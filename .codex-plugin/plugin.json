@@ -1,0 +1,36 @@
+{
+  "name": "surgeist-agent",
+  "version": "0.1.0",
+  "description": "Deterministic planning, implementation, review, verification, and publication workflows for Surgeist repositories.",
+  "author": {
+    "name": "bj-data-eng",
+    "url": "https://github.com/bj-data-eng"
+  },
+  "homepage": "https://github.com/bj-data-eng/surgeist-agent",
+  "repository": "https://github.com/bj-data-eng/surgeist-agent",
+  "keywords": [
+    "codex",
+    "surgeist",
+    "workflow",
+    "rust",
+    "code-review"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Surgeist Agent",
+    "shortDescription": "Coordinate disciplined Surgeist development",
+    "longDescription": "Coordinate Surgeist planning, implementation, debugging, review, verification, publication, and cross-repository integration through one deterministic workflow.",
+    "developerName": "bj-data-eng",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Planning",
+      "Write",
+      "Review"
+    ],
+    "defaultPrompt": [
+      "Use Surgeist Agent to plan and deliver this repository change.",
+      "Use Surgeist Agent to review this Surgeist change.",
+      "Use Surgeist Agent to coordinate a cross-repository integration."
+    ]
+  }
+}
