@@ -765,7 +765,7 @@
     }
 
     .badge.blue,
-    .badge.claimed,
+    .badge.checked_in,
     .badge.in_progress {
       border-color: var(--blue-300);
       background: var(--blue-100);
@@ -2314,7 +2314,11 @@
             node("span", "", "Spec " + item.spec_revision),
             node("span", "", plural(list(item.git_commits).length, "commit"))
           );
-          if (item.claimed_by) metadata.append(node("span", "", item.claimed_by));
+          if (item.checked_in_by_workspace_id) {
+            const domain = node("span", "", "Domain " + workspaceName(item.checked_in_by_workspace_id));
+            domain.title = item.checked_in_by_workspace_id;
+            metadata.append(domain);
+          }
           if (item.blocked_reason) metadata.append(node("span", "", item.blocked_reason));
           body.append(
             node("p", "queue-path", item.path),
@@ -2333,11 +2337,15 @@
         const copy = node("div", "task-copy");
         copy.append(node("p", "task-title", task.title));
         if (task.blocked_reason) copy.append(node("p", "task-note", task.blocked_reason));
-        const evidence = node(
-          "div",
-          "task-evidence",
-          plural(list(task.depends_on_task_ids).length, "dependency", "dependencies") + " · " + plural(list(task.git_commits).length, "commit")
-        );
+        const evidenceParts = [
+          plural(list(task.depends_on_task_ids).length, "dependency", "dependencies"),
+          plural(list(task.git_commits).length, "commit")
+        ];
+        if (task.checked_in_by_workspace_id) {
+          evidenceParts.push("domain " + workspaceName(task.checked_in_by_workspace_id));
+        }
+        const evidence = node("div", "task-evidence", evidenceParts.join(" · "));
+        if (task.checked_in_by_workspace_id) evidence.title = task.checked_in_by_workspace_id;
         row.append(code, copy, makeBadge(task.status), evidence);
         return row;
       }
@@ -2611,7 +2619,8 @@
           case "entity_updated": return payload.current && payload.current.code;
           case "cycle_rebased": return "Revision " + shortId(payload.spec_revision_id);
           case "git_commit_recorded": return payload.commit && shortSha(payload.commit.commit_sha);
-          case "task_claimed": return "Lease until " + formatTime(payload.lease_until_ms);
+          case "task_checked_in": return "Checked in";
+          case "task_checked_out": return payload.note || "Checked out";
           case "task_blocked": return payload.note || "Blocked";
           case "task_completed": return "Completed";
           case "coordination_run_created": return payload.run && payload.run.code;
@@ -2644,7 +2653,7 @@
 
         const panel = node("div", "event-panel");
         const actor = node("div", "event-panel-row");
-        actor.append(node("strong", "", "Actor"), node("span", "", event.actor_id));
+        actor.append(node("strong", "", "Actor workspace"), node("span", "", event.actor_workspace_id));
         const subject = node("div", "event-panel-row");
         subject.append(node("strong", "", "Subject"), node("span", "mono", event.subject_id));
         const command = node("div", "event-panel-row");

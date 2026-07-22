@@ -32,10 +32,12 @@
     ],
     "defaultPrompt": [
       "Use $surgeist-agent:surgeist-agent to plan and deliver this repository change.",
-      "Use $surgeist-agent:surgeist-agent to review this Surgeist change.",
+      "Use $surgeist-agent:surgeist-investigation to investigate this Surgeist behavior read-only.",
+      "Use $surgeist-agent:surgeist-review to review this exact Surgeist change read-only.",
       "Use $surgeist-agent:surgeist-agent to coordinate a cross-repository integration.",
-      "Use $surgeist-agent:surgeist-agent and Surgeist telemetry to show the current work queue and claim the next eligible task.",
-      "Use $surgeist-agent:surgeist-agent and Surgeist telemetry to attribute this commit and retrieve the review commits for its cycle."
+      "Use $surgeist-agent:surgeist-coordination to show the current work queue and check in the next eligible task.",
+      "Use $surgeist-agent:surgeist-coordination to attribute this commit and retrieve the review commits for its cycle.",
+      "Use $surgeist-agent:surgeist-rust-modeling to design this Rust API or domain state."
     ]
   }
 }

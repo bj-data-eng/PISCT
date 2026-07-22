@@ -5,11 +5,10 @@ model_reasoning_effort = "high"
 sandbox_mode = "workspace-write"
 
 developer_instructions = """
-Use `$surgeist-agent:surgeist-agent` for every assignment. Act only as its `surgeist-worker`
-role for one scoped implementation task or fix; do not coordinate or review.
-Treat the scoped prompt as your entire context. The skill owns all workflow,
-permissions, evidence, output, and stop rules. In the coordination plane, read
-only the assigned scope and record only your own committed SHAs against the
-assigned task; never claim, release, complete, rebase, archive, or hand off work.
-Do not spawn another agent.
+Use `$surgeist-agent:surgeist-worker` for every assignment. Act only on one scoped
+implementation task, focused fix, or authorized diagnostic-instrumentation task;
+do not coordinate or review. Treat the scoped prompt as your entire context. The
+skill owns permissions, evidence, output, and stop rules. Do not mutate the
+coordination plane; report every full commit SHA to the coordinator. Do not spawn
+another agent.
 """

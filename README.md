@@ -4,6 +4,21 @@
 
 The server deliberately owns only execution coordination. Plans and specifications remain the semantic authority.
 
+## Plugin Skills
+
+The plugin separates role prompts so a focused task does not load the complete delivery workflow:
+
+| Skill | Scope |
+| --- | --- |
+| `$surgeist-agent:surgeist-agent` | End-to-end coordination, landing, publication, and root integration. |
+| `$surgeist-agent:surgeist-investigation` | Standalone read-only source investigation and diagnosis. |
+| `$surgeist-agent:surgeist-coordination` | MCP hierarchy, queue, check-in/out, Git attribution, handoffs, and dashboard. |
+| `$surgeist-agent:surgeist-worker` | One bounded implementation or fix assignment. |
+| `$surgeist-agent:surgeist-review` | One read-only planning, task, holistic, adjudication, or root review. |
+| `$surgeist-agent:surgeist-rust-modeling` | Focused Rust type, API, state, conversion, and error modeling. |
+
+Custom worker and reviewer profiles invoke their focused skills directly. Only the coordinator writes to the coordination plane.
+
 ## Work Model
 
 Execution has one explicit hierarchy:
@@ -47,35 +62,33 @@ The default database path is:
 
 Set `SURGEIST_TELEMETRY_DB` to select another local file.
 
-Schema v3 contains:
+Schema v4 contains:
 
 - `coordination_events`: authoritative append-only events and idempotent command records.
-- `coordination_*` projection tables: projects, current hierarchy, revisions, status, dependencies, leases, runs, handoffs, and candidates.
+- `coordination_*` projection tables: projects, current hierarchy, revisions, status, dependencies, check-ins, runs, handoffs, and candidates.
 - `coordination_git_commits`: commit-to-entity attributions used to assemble review scopes.
 - `coordination_projection_meta`: the last event applied to the projection.
 
-Events and projection changes commit in one Turso transaction. The projection can be rebuilt by replaying the event ledger. The v3 server has no legacy migration path; an older telemetry database must be deleted.
+Events and projection changes commit in one Turso transaction. The projection can be rebuilt by replaying the event ledger. The v4 server has no legacy migration path; an older telemetry database must be deleted.
 
 ## Concurrency
 
 Every mutation includes `expected_workspace_sequence`, obtained from `get_work_queue.as_of_sequence`. A stale command is rejected with the current sequence instead of applying a decision against outdated state. Within one workspace, reusing the same `command_id` with identical input returns the original event and its original workspace cursor; different input is rejected. The same `command_id` may be used independently in another workspace. Mutation responses contain only that immutable event and cursor, so retries remain identical after later state changes.
 
-`claim_next_task` selects and leases the first eligible task atomically. Eligibility requires:
+`check_in_next_task` checks in the first eligible task atomically. Eligibility requires:
 
 - Active project, initiative, sequence, cycle, and task.
 - Pending state.
 - Every declared dependency completed.
 - Deterministic hierarchy order.
 
-Claims default to 15 minutes and may be set from 30 seconds through 24 hours. Lease expiry does not release ownership: an expired task remains visibly claimed with its owner and lease, never appears as ready work, and cannot be selected by `claim_next_task`. Blocking requires an active claim held by the acting agent. A blocked task retains that owner until the same agent returns it to ready; complete, release, and ready transitions clear the claim data.
+Check-in has no timer or transient worker owner. It records the stable workspace domain coordinating the work and remains current until the coordinator completes, blocks, or checks out the task. Blocking retains the recorded check-in domain. Completion clears it. `check_out_task` returns checked-in or blocked work to pending and clears its occupancy and blocker without deleting history.
 
-`recover_task` is the only operation that replaces the owner of a claimed or blocked task. It is the explicit coordinator path for a failed or abandoned assignment: it atomically starts a fresh lease using the same default and 30-second-through-24-hour bounds as claiming, clears any blocker, and records the prior status, displaced actor, lease, and mandatory recovery reason. Recovery may occur before or after lease expiry once coordinator policy has established that the assignment failed. The request must name the exact displaced actor, and the replacement actor must differ.
-
-`actor_id` is command attribution, not session-authenticated identity. Callers must not treat an accepted actor value as proof of authentication or authorization; coordinator policy and evidence remain outside this local ledger.
+Every mutation may omit `actor_workspace_id`; it then defaults to the target `workspace_id`. For an authorized cross-domain write, the coordinator supplies its own source workspace ID while the command still targets the owning workspace and project. This records which crate domain changed which project without treating a transient worker as an actor. The field is provenance, not authentication; authorization remains coordinator policy.
 
 ## Git Review Scopes
 
-Agents attribute full 40- or 64-character Git object IDs with `record_git_commit`. Each record identifies the project's registered repository and one project, initiative, sequence, cycle, or task. Within one workspace and repository, a Git object ID may be attributed to only one hierarchy entity. Attribution remains append-only: distinct old and rebased object IDs are retained as separate records.
+Coordinators attribute full 40- or 64-character Git object IDs with `record_git_commit`. Each record identifies the project's registered repository and one project, initiative, sequence, cycle, or task. Within one workspace and repository, a Git object ID may be attributed to only one hierarchy entity. Attribution remains append-only: distinct old and rebased object IDs are retained as separate records.
 
 `get_review_commits` derives the requested review scope from the hierarchy:
 
@@ -85,7 +98,7 @@ Agents attribute full 40- or 64-character Git object IDs with `record_git_commit
 - An initiative returns its direct commits and commits from every descendant.
 - A project returns its direct commits and commits from every descendant initiative.
 
-Results retain the attributed entity, actor, and ledger sequence for provenance and deterministic ordering. Git itself remains authoritative for commit topology and diff construction.
+Results retain the attributed entity, recording workspace, and ledger sequence for provenance and deterministic ordering. Git itself remains authoritative for commit topology and diff construction.
 
 ## MCP Tools
 
@@ -101,9 +114,9 @@ Results retain the attributed entity, actor, and ledger sequence for provenance 
 | `set_entity_archived` | Archive or restore an entity while retaining history. |
 | `adopt_spec_revision` | Change the revision a sequence adopts for future planning. |
 | `rebase_cycle` | Rebind an incomplete cycle without recreating it. |
-| `claim_next_task` | Atomically lease the next eligible task. |
-| `recover_task` | Explicitly replace a failed or abandoned claimed/blocked assignment with a fresh lease. |
-| `set_task_state` | Complete, block, unblock, or release a task. |
+| `check_in_next_task` | Atomically check in the next eligible task. |
+| `check_out_task` | Return checked-in or blocked work to pending. |
+| `set_task_state` | Complete or block a checked-in task. |
 | `record_git_commit` | Attribute a full Git commit ID to any hierarchy entity. |
 | `get_review_commits` | Aggregate commits for a task or a recursively inclusive parent scope. |
 | `get_work_queue` | Read hierarchy, current work, ready work, blockers, and next work. |
@@ -127,13 +140,13 @@ create_sequence
 create_cycle
 ```
 
-Each mutation response contains the immutable event, including its subject UUIDv7, and the event's workspace cursor. Claim and recovery responses intentionally do not embed a mutable task snapshot. Agents read a fresh queue after either mutation:
+Each mutation response contains the immutable event, including its subject UUIDv7, actor workspace, and workspace cursor. Check-in and check-out responses intentionally do not embed a mutable task snapshot. Coordinators read a fresh queue after every mutation:
 
 ```text
-get_work_queue → claim_next_task/recover_task → get_work_queue → set_task_state → get_work_queue
+get_work_queue → check_in_next_task → get_work_queue → set_task_state/check_out_task → get_work_queue
 ```
 
-Agents read the projection through MCP. They do not query Turso or reconstruct current state from the raw ledger.
+Coordinators and read-only agents read the projection through MCP. They do not query Turso or reconstruct current state from the raw ledger.
 
 ## Build And Run
 

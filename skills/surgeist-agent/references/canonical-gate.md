@@ -64,91 +64,22 @@ Branches and worktrees do not change the completion contract. They are temporary
 
 ### 2.1 Coordination Plane
 
-Use the local MCP plane for every persisted planning pipeline, implementation
-cycle, implementation review, cross-project handoff, and root integration. Pure
-read-only source investigation and this skill's own maintenance protocol may run
-without creating execution state. If the required MCP tools are unavailable for a
-tracked cycle, do not substitute direct Turso access, plan checkboxes, chat history,
-or an ad hoc ledger; return the canonical missing-tooling blocker before spawning
-or mutating product work.
+Load `$surgeist-agent:surgeist-coordination` for the hierarchy, workspace-domain
+identity, mutation cursor, check-in/check-out, Git attribution, and handoff rules.
+That focused skill is the single authority for coordination-plane operations.
 
-Authority is deliberately split:
+Use the plane for every persisted planning pipeline, implementation cycle,
+implementation review, cross-project handoff, and root integration. Pure read-only
+source investigation and this skill's own maintenance protocol may run without
+execution state. If required MCP tools are unavailable, return the canonical
+missing-tooling blocker before spawning or mutating product work; never substitute
+direct Turso access, plan checkboxes, chat history, or an ad hoc ledger.
 
-- canonical specifications, sequences, cycle plans, and one-task briefs own intent,
-  acceptance, dependencies, and invalidation;
-- `get_work_queue` owns the current hierarchy, claims, blockers, eligibility, and
-  next-work projection;
-- `get_timeline` and the append-only event ledger are audit evidence, not a source
-  from which an agent reconstructs current state;
-- Git owns commit ancestry, parents, ranges, diffs, and repository truth;
-- `get_review_commits` indexes current and historical full attributed commit IDs
-  for a requested hierarchy scope but never proves their topology.
-
-Model one storage and concurrency partition as a workspace. Model every autonomous
-root or leaf repository as a project; a project remains autonomous even when root
-is another project in the same workspace. Every coordination-run owner and
-participant must be registered in that run's workspace. Register root and every
-participating leaf as separate projects in one shared coordination workspace for
-root/intercrate work. A repository is unique within one workspace but may be
-registered independently in another. The required execution hierarchy is
-`project -> initiative -> sequence -> cycle -> task`. A sequence entity is always
-present after the initiative even when a one-cycle initiative does not need a
-persisted sequence document. Human codes and ordinals may change; server-issued
-UUIDv7 identities do not.
-
-Register reviewed work in this order:
-
-1. Read `get_work_queue` and reuse matching entities by stable identity. Create the
-   project and initiative only when absent.
-2. After a specification is `CLEAN`, publish its normalized semantic revision and
-   digest. For the one-task brief exception, publish the verified normalized brief
-   and digest as the initiative revision.
-3. After any required implementation-sequence review is `CLEAN`, create or reuse
-   the corresponding sequence and bind it to the exact revision owned by that
-   initiative or its containing project. For a one-cycle initiative or one-task
-   brief, create the required `S01` execution
-   sequence after its upstream contract is ready even though no sequence document
-   exists.
-4. After the current cycle plan is `CLEAN`, create or reuse its cycle and ordered
-   tasks with every canonical dependency declared. For a one-task brief, create
-   `C01/T01` from the immutable brief.
-5. Compare the resulting projection to the reviewed artifacts before any claim.
-   A hierarchy mismatch is a coordination defect, not permission to reinterpret a
-   plan.
-
-The coordinator owns hierarchy creation, revision adoption, cycle rebasing,
-claims, task state, archival, and handoff lifecycle mutations. A worker may only
-attribute its own committed full Git object IDs to its assigned task with
-`record_git_commit`; if its tool surface cannot do so, it returns the SHAs and the
-coordinator records them before review. Reviewers remain read-only.
-
-Attribute each commit once at its narrowest review scope. Attribute task and fix
-commits to their task. Attribute every other commit inside an exact cycle range,
-including planning and status commits, directly to that cycle after the cycle
-exists. Attribute a commit outside any cycle to the owning sequence, initiative,
-or project. Do not duplicate one SHA across an ancestor and descendant merely to
-make it visible: recursive aggregation already exposes descendant commits to every
-parent scope. Attribution is append-only: when Git legitimately rewrites a local
-candidate during the canonical rebase gate, retain the old attribution, record the
-mapped replacement SHA, and preserve the old/new range-diff evidence. Reviewers
-select the current scope by Git reachability and the assigned exact range; every
-excluded attribution must map to a recorded superseded range.
-
-For every mutation:
-
-1. Read a fresh projection and take `get_work_queue.as_of_sequence` as
-   `expected_workspace_sequence`.
-2. Use one unique `command_id` for one intended command. Reuse it only to retry the
-   byte-for-byte same command after an uncertain transport result.
-3. On a stale-cursor rejection, read the projection again, revalidate that the
-   command is still legal and in scope, and issue the revised command under a new
-   `command_id`. Never change input under an existing id.
-4. Read the projection after the mutation and verify the intended state before
-   spawning, reviewing, or advancing another gate.
-
-Never query or edit the Turso database directly. Never derive current state by
-replaying events in an agent. Projection repair and event replay belong to the
-server.
+The coordinator alone writes the plane. Workers and reviewers are read-only and
+return their full commit SHAs or verdict evidence to the coordinator. Compare each
+fresh projection to the reviewed planning artifacts before a check-in or state
+transition. A hierarchy mismatch is a coordination defect, not permission to
+reinterpret a plan.
 
 ## 3. Planning Artifacts And Thresholds
 
@@ -262,67 +193,27 @@ another correction.
 
 Before each implementation spawn, the coordinator reads `get_work_queue`, confirms
 that the task is eligible inside the coordinator envelope, independently checks its
-write ownership and isolation, and atomically claims it with `claim_next_task`. Use
-a lease intended to cover the complete task gate, not merely the first worker turn.
-Keep the claim through implementation, any fix spans, task review, and the
-coordinator's acceptance rerun. Lease expiry alone never proves abandonment and
-never authorizes evidence disposal.
+write ownership and isolation, and atomically checks it in with
+`check_in_next_task`. Keep the check-in through implementation, any fix spans,
+task review, and the coordinator's acceptance rerun. Check-in has no timer,
+expiration, or transient worker owner.
 
-### 4.1 Failed-Assignment Recovery
+### 4.1 Failed Assignment Continuation
 
-Projection actor IDs are audit labels, not authenticated or durable agent
-sessions. The coordinator may replace a failed assignment without pretending to
-be its prior actor only through this recovery gate:
+When a worker reaches a terminal failed state, freeze overlapping assignments and
+confirm no process still owns its resources. Reconcile its worktree, branch, refs,
+commits, staged and unstaged changes, and untracked files without resetting,
+cleaning, deleting, or overwriting uncertain state. Record every attributable full
+SHA, preserve dirty evidence in place, and give one fresh zero-history worker the
+original task contract plus the reconciled state. The task remains checked in to
+the same stable workspace domain; no ownership transition or recovery command is
+needed. Review the complete accumulated task range after replacement work.
 
-1. Establish a recovery trigger. Accept an explicit terminal agent result,
-   `errored`, `shutdown`, or `not_found` status, or a coordinator-issued interrupt
-   followed by terminal confirmation. A wait timeout, expired lease, missing chat
-   update, or slow command alone is insufficient. Record the exact trigger and
-   assignment identity.
-2. Freeze the task and every overlapping assignment. Do not release, reclaim,
-   spawn a replacement, clean a worktree, or advance a dependent. If the old
-   assignment is still active, interrupt or close it and wait for terminal state;
-   never let old and replacement workers write concurrently.
-3. Read a fresh `get_work_queue` projection and record its cursor, task status,
-   `claimed_by`, lease, blocker, and hierarchy identity. If another coordinator
-   has already recovered or completed the task, stop and reconcile that state
-   instead of issuing another recovery.
-4. Reconcile every resource granted to the failed assignment against the cycle
-   resource ledger: worktree path and status, branch and HEAD, safety/provenance
-   refs, commits since the assigned base, staged and unstaged changes, and
-   untracked files. Preserve dirty or uncertain state in place. Never reset,
-   clean, delete, or overwrite it. Prove no surviving process or assignment still
-   owns the resource before transferring it.
-5. Resolve every discovered commit in Git and compare it with
-   `get_review_commits` for the task. Record any attributable missing full SHA at
-   the task, retain already recorded SHAs, and record the exact dirty-worktree or
-   patch evidence that a replacement must inspect. Do not convert uncommitted
-   work into coordinator-authored implementation.
-6. Read the projection again and call `recover_task` once with that fresh cursor,
-   the exact displaced `claimed_by`, a new coordinator audit identity, a lease
-   covering the remaining task gate, and a reason referencing the recovery
-   evidence. The operation must atomically change a `claimed` or `blocked` task to
-   `claimed`, record the displaced actor and prior state, and clear the old
-   blocker. On stale cursor, owner mismatch, or changed task state, restart at
-   step 3; never impersonate the displaced actor or fall back to an ordinary
-   state transition.
-7. Spawn one new zero-history `surgeist-worker`. Give it the original task
-   contract plus the reconciled base, preserved worktree or clean replacement
-   path, all discovered commits and dirty evidence, required commands, and an
-   explicit instruction to accept, complete, or replace prior work deliberately.
-   Never reuse the failed assignment identity or imply that prior unverified work
-   is accepted.
-8. Append the replacement's commits to the same ordered task range, reconcile all
-   attributions again, and run a new `surgeist-task-reviewer` over the entire
-   accumulated range. Resume the normal task gate only after that review and the
-   coordinator acceptance rerun are clean.
+Check out only when abandoning or rescheduling the task after proving there is no
+active assignment or unintegrated commit. A wait timeout or slow command alone is
+not a failed-worker trigger and never authorizes evidence disposal.
 
-Recovery is an auditable ownership transfer, not task completion, rollback, or a
-way around dependency order. A blocked task recovered under this gate returns to
-`claimed`; if its underlying blocker remains, the new coordinator records a new
-canonical blocker after inspecting it.
-
-To form a concurrent wave, claim each task separately against a newly read cursor.
+To form a concurrent wave, check in each task separately against a newly read cursor.
 Projection eligibility is necessary but not sufficient: every member must also be
 dependency-independent, use a disjoint repository or agent-owned worktree, have an
 explicit non-overlapping write set, and avoid a shared mutable generator or
@@ -340,10 +231,10 @@ For each cycle-plan task, or for the one-task brief:
    - make the minimum implementation pass;
    - refactor only while the focused test stays green.
 3. Pure documentation, generated-output refresh, or mechanical configuration work uses its authoritative check instead of an artificial test. A behavior-preserving refactor first establishes adequate characterization coverage.
-4. The worker runs focused tests plus applicable format, Clippy, feature, snapshot, generator, API, semver, dependency, and MSRV checks. The worker reviews the diff, commits one logical task point, attributes every full commit SHA to the assigned task, and reports its exact assignment span, command results, and status. The coordinator verifies the attribution and appends that span to the task's ordered range.
+4. The worker runs focused tests plus applicable format, Clippy, feature, snapshot, generator, API, semver, dependency, and MSRV checks. The worker reviews the diff, commits one logical task point, and reports every full commit SHA, its exact assignment span, command results, and status. The coordinator records and verifies the attribution, then appends that span to the task's ordered range.
 5. Read `get_review_commits` for the task and resolve every attribution in Git. Require the attributions inside the current ordered task range to equal every commit in that range; require any attribution outside it to map to a recorded superseded range and remain unreachable from the current task heads. Spawn a new separate `surgeist-task-reviewer` with that projection result, the task rubric, the supersession mapping when present, and the exact ordered task range. Any `NOT CLEAN` result goes to another newly spawned `surgeist-worker` for a focused fix, new evidence, and another logical commit; attribute and append its assignment span, then use a newly spawned `surgeist-task-reviewer` to re-review the entire updated ordered task range.
 6. The coordinator independently confirms status, reruns the task's acceptance commands, and reads the projection again. Only then set the task to `completed`; any declared dependent remains ineligible until this transition succeeds.
-7. If work cannot continue, set the task to `blocked` with the canonical blocker reference or release it only after proving that no active assignment or unintegrated commit remains. Never use lease expiry as task completion or evidence disposal.
+7. If work cannot continue, set the task to `blocked` with the canonical blocker reference or check it out only after proving that no active assignment or unintegrated commit remains.
 
 “Applicable” is not discretionary: use the exact planning-packet or brief command set. At minimum, Rust source/test work runs owning-package tests, Clippy with warnings denied, and format check; feature work runs every supported affected combination; public API work runs configured API/semver checks; dependency work runs configured policy/MSRV checks; generated/snapshot work runs its authoritative refresh and check commands.
 

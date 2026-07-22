@@ -1,7 +1,7 @@
 use crate::model::{CyclePhase, TaskSnapshot, TaskStatus, WorkItemSnapshot, WorkQueue};
 
 /// Finish the read model after backend rows have been assembled in hierarchy order.
-pub(crate) fn finalize_work_queue(mut queue: WorkQueue, _now_ms: i64) -> WorkQueue {
+pub(crate) fn finalize_work_queue(mut queue: WorkQueue) -> WorkQueue {
     let mut current = Vec::new();
     let mut ready = Vec::new();
     let mut blocked = Vec::new();
@@ -37,8 +37,7 @@ pub(crate) fn finalize_work_queue(mut queue: WorkQueue, _now_ms: i64) -> WorkQue
                             spec_revision: cycle.spec_revision.revision.clone(),
                             artifact_uri: cycle.spec_revision.artifact_uri.clone(),
                             git_commits: task.git_commits.clone(),
-                            claimed_by: task.claimed_by.clone(),
-                            lease_until_ms: task.lease_until_ms,
+                            checked_in_by_workspace_id: task.checked_in_by_workspace_id.clone(),
                             blocked_reason: task.blocked_reason.clone(),
                         };
 
@@ -47,7 +46,7 @@ pub(crate) fn finalize_work_queue(mut queue: WorkQueue, _now_ms: i64) -> WorkQue
                                 current.push(item.clone());
                                 blocked.push(item);
                             }
-                            TaskStatus::Claimed => {
+                            TaskStatus::CheckedIn => {
                                 current.push(item);
                             }
                             TaskStatus::Pending if task.dependencies_satisfied => {
@@ -84,7 +83,7 @@ fn derive_cycle_phase(tasks: &[TaskSnapshot], archived: bool) -> CyclePhase {
     }
     if tasks
         .iter()
-        .any(|task| task.status == TaskStatus::Completed || task.status == TaskStatus::Claimed)
+        .any(|task| task.status == TaskStatus::Completed || task.status == TaskStatus::CheckedIn)
     {
         return CyclePhase::InProgress;
     }
@@ -120,8 +119,7 @@ mod tests {
             title: code.into(),
             path: format!("P01/I01/S01/C01/{code}"),
             status,
-            claimed_by: None,
-            lease_until_ms: None,
+            checked_in_by_workspace_id: None,
             blocked_reason: None,
             depends_on_task_ids: Vec::new(),
             dependencies_satisfied: true,
@@ -191,30 +189,28 @@ mod tests {
 
     #[test]
     fn next_task_uses_hierarchy_order() {
-        let result = finalize_work_queue(
-            queue(vec![
-                task("T01", 1, TaskStatus::Pending),
-                task("T02", 2, TaskStatus::Pending),
-            ]),
-            100,
-        );
+        let result = finalize_work_queue(queue(vec![
+            task("T01", 1, TaskStatus::Pending),
+            task("T02", 2, TaskStatus::Pending),
+        ]));
 
         assert_eq!(result.next.expect("next").path, "P01/I01/S01/C01/T01");
     }
 
     #[test]
-    fn expired_claim_remains_current_and_owned() {
-        let mut expired = task("T01", 1, TaskStatus::Claimed);
-        expired.claimed_by = Some("agent-a".into());
-        expired.lease_until_ms = Some(99);
+    fn checked_in_task_remains_current_until_checkout() {
+        let mut checked_in = task("T01", 1, TaskStatus::CheckedIn);
+        checked_in.checked_in_by_workspace_id = Some("/workspace-a".into());
 
-        let result = finalize_work_queue(queue(vec![expired]), 100);
+        let result = finalize_work_queue(queue(vec![checked_in]));
 
         assert!(result.ready.is_empty());
         assert_eq!(result.current.len(), 1);
-        assert_eq!(result.current[0].status, TaskStatus::Claimed);
-        assert_eq!(result.current[0].claimed_by.as_deref(), Some("agent-a"));
-        assert_eq!(result.current[0].lease_until_ms, Some(99));
+        assert_eq!(result.current[0].status, TaskStatus::CheckedIn);
+        assert_eq!(
+            result.current[0].checked_in_by_workspace_id.as_deref(),
+            Some("/workspace-a")
+        );
         assert_eq!(
             result.projects[0].initiatives[0].sequences[0].cycles[0].phase,
             CyclePhase::InProgress

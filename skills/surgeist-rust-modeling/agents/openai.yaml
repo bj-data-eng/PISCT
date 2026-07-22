@@ -1,0 +1,4 @@
+interface:
+  display_name: "Surgeist Rust Modeling"
+  short_description: "Apply focused Rust modeling guidance"
+  default_prompt: "Use $surgeist-agent:surgeist-rust-modeling to model this Rust API or domain state."

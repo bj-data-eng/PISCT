@@ -11,15 +11,11 @@ const MAX_TASKS: usize = 256;
 const MAX_DEPENDENCIES: usize = 64;
 const MAX_PARTICIPANTS: usize = 128;
 const MAX_ORDINAL: u32 = 1_000_000;
-const DEFAULT_LEASE_SECONDS: u32 = 900;
-const MIN_LEASE_SECONDS: u32 = 30;
-const MAX_LEASE_SECONDS: u32 = 86_400;
-
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CreateProjectRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub code: String,
     pub ordinal: u32,
@@ -31,7 +27,7 @@ pub struct CreateProjectRequest {
 pub struct CreateInitiativeRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub project_id: String,
     pub code: String,
@@ -43,7 +39,7 @@ pub struct CreateInitiativeRequest {
 pub struct PublishSpecRevisionRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub owner_kind: RevisionOwnerKind,
     pub owner_id: String,
@@ -56,7 +52,7 @@ pub struct PublishSpecRevisionRequest {
 pub struct CreateSequenceRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub initiative_id: String,
     pub spec_revision_id: String,
@@ -69,7 +65,7 @@ pub struct CreateSequenceRequest {
 pub struct CreateCycleRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub sequence_id: String,
     pub code: String,
@@ -83,7 +79,7 @@ pub struct CreateCycleRequest {
 pub struct AddTaskRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub cycle_id: String,
     pub code: String,
@@ -107,7 +103,7 @@ pub struct TaskDefinitionInput {
 pub struct UpdateEntityRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub entity_kind: EntityKind,
     pub entity_id: String,
@@ -120,7 +116,7 @@ pub struct UpdateEntityRequest {
 pub struct SetEntityArchivedRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub entity_kind: EntityKind,
     pub entity_id: String,
@@ -132,7 +128,7 @@ pub struct SetEntityArchivedRequest {
 pub struct AdoptSpecRevisionRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub sequence_id: String,
     pub spec_revision_id: String,
@@ -142,7 +138,7 @@ pub struct AdoptSpecRevisionRequest {
 pub struct RebaseCycleRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub cycle_id: String,
     pub spec_revision_id: String,
@@ -150,35 +146,32 @@ pub struct RebaseCycleRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
-pub struct ClaimNextTaskRequest {
+pub struct CheckInNextTaskRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub project_id: Option<String>,
     pub initiative_id: Option<String>,
     pub sequence_id: Option<String>,
     pub cycle_id: Option<String>,
-    pub lease_seconds: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
-pub struct RecoverTaskRequest {
+pub struct CheckOutTaskRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub task_id: String,
-    pub expected_displaced_actor_id: String,
-    pub lease_seconds: Option<u32>,
-    pub reason: String,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SetTaskStateRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub task_id: String,
     pub transition: TaskTransition,
@@ -189,7 +182,7 @@ pub struct SetTaskStateRequest {
 pub struct RecordGitCommitRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub entity_kind: EntityKind,
     pub entity_id: String,
@@ -231,7 +224,7 @@ pub struct CoordinationParticipantInput {
 pub struct CreateCoordinationRunRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub owner_project_id: String,
     pub code: String,
@@ -245,7 +238,7 @@ pub struct CreateCoordinationRunRequest {
 pub struct IssueHandoffRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub run_id: String,
     pub issuer_project_id: String,
@@ -259,7 +252,7 @@ pub struct IssueHandoffRequest {
 pub struct PublishCandidateRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub handoff_id: String,
     pub repository: String,
@@ -272,7 +265,7 @@ pub struct PublishCandidateRequest {
 pub struct SetHandoffStateRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub handoff_id: String,
     pub transition: HandoffTransition,
@@ -283,7 +276,7 @@ pub struct SetHandoffStateRequest {
 pub struct SetHandoffBlockedRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub handoff_id: String,
     pub blocked: bool,
@@ -294,7 +287,7 @@ pub struct SetHandoffBlockedRequest {
 pub struct SetCoordinationRunStateRequest {
     pub command_id: String,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub run_id: String,
     pub transition: CoordinationRunTransition,
@@ -471,7 +464,7 @@ pub enum HandoffTransition {
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
     Pending,
-    Claimed,
+    CheckedIn,
     Blocked,
     Completed,
 }
@@ -481,7 +474,7 @@ impl TaskStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
-            Self::Claimed => "claimed",
+            Self::CheckedIn => "checked_in",
             Self::Blocked => "blocked",
             Self::Completed => "completed",
         }
@@ -490,7 +483,7 @@ impl TaskStatus {
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
             "pending" => Some(Self::Pending),
-            "claimed" => Some(Self::Claimed),
+            "checked_in" => Some(Self::CheckedIn),
             "blocked" => Some(Self::Blocked),
             "completed" => Some(Self::Completed),
             _ => None,
@@ -503,8 +496,6 @@ impl TaskStatus {
 pub enum TaskTransition {
     Complete,
     Block,
-    Ready,
-    Release,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -641,17 +632,14 @@ pub enum EventPayload {
         spec_revision_id: String,
         reason: String,
     },
-    TaskClaimed {
+    TaskCheckedIn {
         task_id: String,
-        lease_until_ms: i64,
-        replaced_expired_actor_id: Option<String>,
     },
-    TaskRecovered {
+    TaskCheckedOut {
         task_id: String,
         previous: TaskStatus,
-        displaced_actor_id: String,
-        lease_until_ms: i64,
-        reason: String,
+        checked_in_by_workspace_id: String,
+        note: Option<String>,
     },
     TaskStateChanged {
         task_id: String,
@@ -716,13 +704,13 @@ impl EventPayload {
             }
             Self::SequenceSpecRevisionAdopted { .. } => EventKind::SequenceSpecRevisionAdopted,
             Self::CycleRebased { .. } => EventKind::CycleRebased,
-            Self::TaskClaimed { .. } => EventKind::TaskClaimed,
-            Self::TaskRecovered { .. } => EventKind::TaskRecovered,
+            Self::TaskCheckedIn { .. } => EventKind::TaskCheckedIn,
+            Self::TaskCheckedOut { .. } => EventKind::TaskCheckedOut,
             Self::TaskStateChanged { current, .. } => match current {
-                TaskStatus::Pending => EventKind::TaskReady,
+                TaskStatus::Pending => EventKind::TaskCheckedOut,
                 TaskStatus::Blocked => EventKind::TaskBlocked,
                 TaskStatus::Completed => EventKind::TaskCompleted,
-                TaskStatus::Claimed => EventKind::TaskClaimed,
+                TaskStatus::CheckedIn => EventKind::TaskCheckedIn,
             },
             Self::GitCommitRecorded { .. } => EventKind::GitCommitRecorded,
             Self::CoordinationRunCreated { .. } => EventKind::CoordinationRunCreated,
@@ -754,8 +742,8 @@ impl EventPayload {
             | Self::GitCommitRecorded { entity_id, .. } => entity_id,
             Self::SequenceSpecRevisionAdopted { sequence_id, .. } => sequence_id,
             Self::CycleRebased { cycle_id, .. } => cycle_id,
-            Self::TaskClaimed { task_id, .. }
-            | Self::TaskRecovered { task_id, .. }
+            Self::TaskCheckedIn { task_id, .. }
+            | Self::TaskCheckedOut { task_id, .. }
             | Self::TaskStateChanged { task_id, .. } => task_id,
             Self::CoordinationRunCreated { run, .. } => &run.run_id,
             Self::CoordinationRunStateChanged { run_id, .. } => run_id,
@@ -781,9 +769,8 @@ pub enum EventKind {
     EntityRestored,
     SequenceSpecRevisionAdopted,
     CycleRebased,
-    TaskClaimed,
-    TaskRecovered,
-    TaskReady,
+    TaskCheckedIn,
+    TaskCheckedOut,
     TaskBlocked,
     TaskCompleted,
     GitCommitRecorded,
@@ -811,9 +798,8 @@ impl EventKind {
             Self::EntityRestored => "entity_restored",
             Self::SequenceSpecRevisionAdopted => "sequence_spec_revision_adopted",
             Self::CycleRebased => "cycle_rebased",
-            Self::TaskClaimed => "task_claimed",
-            Self::TaskRecovered => "task_recovered",
-            Self::TaskReady => "task_ready",
+            Self::TaskCheckedIn => "task_checked_in",
+            Self::TaskCheckedOut => "task_checked_out",
             Self::TaskBlocked => "task_blocked",
             Self::TaskCompleted => "task_completed",
             Self::GitCommitRecorded => "git_commit_recorded",
@@ -835,7 +821,7 @@ pub struct EventRecord {
     pub command_id: String,
     pub observed_at_ms: i64,
     pub workspace_id: String,
-    pub actor_id: String,
+    pub actor_workspace_id: String,
     pub subject_id: String,
     pub kind: EventKind,
     pub payload: EventPayload,
@@ -869,7 +855,7 @@ pub struct GitCommitSnapshot {
     pub commit_sha: String,
     pub attributed_entity_kind: EntityKind,
     pub attributed_entity_id: String,
-    pub recorded_by: String,
+    pub recorded_by_workspace_id: String,
     pub recorded_sequence: i64,
 }
 
@@ -881,8 +867,7 @@ pub struct TaskSnapshot {
     pub title: String,
     pub path: String,
     pub status: TaskStatus,
-    pub claimed_by: Option<String>,
-    pub lease_until_ms: Option<i64>,
+    pub checked_in_by_workspace_id: Option<String>,
     pub blocked_reason: Option<String>,
     pub depends_on_task_ids: Vec<String>,
     pub dependencies_satisfied: bool,
@@ -973,8 +958,7 @@ pub struct WorkItemSnapshot {
     pub spec_revision: String,
     pub artifact_uri: String,
     pub git_commits: Vec<GitCommitSnapshot>,
-    pub claimed_by: Option<String>,
-    pub lease_until_ms: Option<i64>,
+    pub checked_in_by_workspace_id: Option<String>,
     pub blocked_reason: Option<String>,
 }
 
@@ -1079,7 +1063,7 @@ pub struct DashboardSnapshot {
 pub(crate) struct CommandHeader {
     command_id: CommandId,
     workspace_id: WorkspaceId,
-    actor_id: ActorId,
+    actor_workspace_id: WorkspaceId,
     expected_workspace_sequence: i64,
 }
 
@@ -1092,8 +1076,8 @@ impl CommandHeader {
         &self.workspace_id.0
     }
 
-    pub(crate) fn actor_id(&self) -> &str {
-        &self.actor_id.0
+    pub(crate) fn actor_workspace_id(&self) -> &str {
+        &self.actor_workspace_id.0
     }
 
     pub(crate) const fn expected_workspace_sequence(&self) -> i64 {
@@ -1173,20 +1157,17 @@ pub(crate) enum Command {
         spec_revision_id: String,
         reason: String,
     },
-    ClaimNextTask {
+    CheckInNextTask {
         header: CommandHeader,
         project_id: Option<String>,
         initiative_id: Option<String>,
         sequence_id: Option<String>,
         cycle_id: Option<String>,
-        lease_seconds: u32,
     },
-    RecoverTask {
+    CheckOutTask {
         header: CommandHeader,
         task_id: String,
-        expected_displaced_actor_id: String,
-        lease_seconds: u32,
-        reason: String,
+        note: Option<String>,
     },
     SetTaskState {
         header: CommandHeader,
@@ -1259,8 +1240,8 @@ impl Command {
             | Self::SetEntityArchived { header, .. }
             | Self::AdoptSpecRevision { header, .. }
             | Self::RebaseCycle { header, .. }
-            | Self::ClaimNextTask { header, .. }
-            | Self::RecoverTask { header, .. }
+            | Self::CheckInNextTask { header, .. }
+            | Self::CheckOutTask { header, .. }
             | Self::SetTaskState { header, .. }
             | Self::RecordGitCommit { header, .. }
             | Self::CreateCoordinationRun { header, .. }
@@ -1397,7 +1378,6 @@ macro_rules! identifier {
 }
 
 identifier!(CommandId);
-identifier!(ActorId);
 
 #[derive(Debug, Clone, Serialize)]
 struct WorkspaceId(String);
@@ -1419,7 +1399,7 @@ impl CreateProjectRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             code: self.code,
@@ -1439,7 +1419,7 @@ impl CreateInitiativeRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             project_id: parse_entity_id("project_id", &self.project_id)?,
@@ -1459,7 +1439,7 @@ impl PublishSpecRevisionRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             owner_kind: self.owner_kind,
@@ -1480,7 +1460,7 @@ impl CreateSequenceRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             initiative_id: parse_entity_id("initiative_id", &self.initiative_id)?,
@@ -1502,7 +1482,7 @@ impl CreateCycleRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             sequence_id: parse_entity_id("sequence_id", &self.sequence_id)?,
@@ -1526,7 +1506,7 @@ impl AddTaskRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             cycle_id: parse_entity_id("cycle_id", &self.cycle_id)?,
@@ -1553,7 +1533,7 @@ impl UpdateEntityRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             entity_kind: self.entity_kind,
@@ -1572,7 +1552,7 @@ impl SetEntityArchivedRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             entity_kind: self.entity_kind,
@@ -1589,7 +1569,7 @@ impl AdoptSpecRevisionRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             sequence_id: parse_entity_id("sequence_id", &self.sequence_id)?,
@@ -1605,7 +1585,7 @@ impl RebaseCycleRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             cycle_id: parse_entity_id("cycle_id", &self.cycle_id)?,
@@ -1615,14 +1595,13 @@ impl RebaseCycleRequest {
     }
 }
 
-impl ClaimNextTaskRequest {
+impl CheckInNextTaskRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
-        let lease_seconds = normalize_lease_seconds(self.lease_seconds)?;
-        Ok(Command::ClaimNextTask {
+        Ok(Command::CheckInNextTask {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             project_id: self
@@ -1641,31 +1620,24 @@ impl ClaimNextTaskRequest {
                 .cycle_id
                 .map(|value| parse_entity_id("cycle_id", &value))
                 .transpose()?,
-            lease_seconds,
         })
     }
 }
 
-impl RecoverTaskRequest {
+impl CheckOutTaskRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
-        let lease_seconds = normalize_lease_seconds(self.lease_seconds)?;
-        validate_text("reason", &self.reason, MAX_TEXT_BYTES)?;
-        let expected_displaced_actor_id = ActorId::parse(
-            "expected_displaced_actor_id",
-            self.expected_displaced_actor_id,
-        )?
-        .0;
-        Ok(Command::RecoverTask {
+        if let Some(note) = &self.note {
+            validate_text("note", note, MAX_TEXT_BYTES)?;
+        }
+        Ok(Command::CheckOutTask {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             task_id: parse_entity_id("task_id", &self.task_id)?,
-            expected_displaced_actor_id,
-            lease_seconds,
-            reason: self.reason,
+            note: self.note,
         })
     }
 }
@@ -1682,7 +1654,7 @@ impl SetTaskStateRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             task_id: parse_entity_id("task_id", &self.task_id)?,
@@ -1700,7 +1672,7 @@ impl RecordGitCommitRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             entity_kind: self.entity_kind,
@@ -1775,7 +1747,7 @@ impl CreateCoordinationRunRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             owner_project_id,
@@ -1803,7 +1775,7 @@ impl IssueHandoffRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             run_id: parse_entity_id("run_id", &self.run_id)?,
@@ -1825,7 +1797,7 @@ impl PublishCandidateRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             handoff_id: parse_entity_id("handoff_id", &self.handoff_id)?,
@@ -1853,7 +1825,7 @@ impl SetHandoffStateRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             handoff_id: parse_entity_id("handoff_id", &self.handoff_id)?,
@@ -1870,7 +1842,7 @@ impl SetHandoffBlockedRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             handoff_id: parse_entity_id("handoff_id", &self.handoff_id)?,
@@ -1896,7 +1868,7 @@ impl SetCoordinationRunStateRequest {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
-                self.actor_id,
+                self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
             run_id: parse_entity_id("run_id", &self.run_id)?,
@@ -1922,7 +1894,7 @@ impl CoordinationRunsRequest {
 fn normalize_header(
     command_id: String,
     workspace_id: String,
-    actor_id: String,
+    actor_workspace_id: Option<String>,
     expected_workspace_sequence: i64,
 ) -> Result<CommandHeader, ModelError> {
     if expected_workspace_sequence < 0 {
@@ -1931,23 +1903,18 @@ fn normalize_header(
             reason: "must be zero or greater",
         });
     }
+    let actor_workspace_id = actor_workspace_id.unwrap_or_else(|| workspace_id.clone());
+    validate_text(
+        "actor_workspace_id",
+        &actor_workspace_id,
+        MAX_WORKSPACE_BYTES,
+    )?;
     Ok(CommandHeader {
         command_id: CommandId::parse("command_id", command_id)?,
         workspace_id: WorkspaceId::parse(workspace_id)?,
-        actor_id: ActorId::parse("actor_id", actor_id)?,
+        actor_workspace_id: WorkspaceId(actor_workspace_id),
         expected_workspace_sequence,
     })
-}
-
-fn normalize_lease_seconds(lease_seconds: Option<u32>) -> Result<u32, ModelError> {
-    let lease_seconds = lease_seconds.unwrap_or(DEFAULT_LEASE_SECONDS);
-    if !(MIN_LEASE_SECONDS..=MAX_LEASE_SECONDS).contains(&lease_seconds) {
-        return Err(ModelError::InvalidLease {
-            minimum: MIN_LEASE_SECONDS,
-            maximum: MAX_LEASE_SECONDS,
-        });
-    }
-    Ok(lease_seconds)
 }
 
 fn normalize_participants(
@@ -2170,10 +2137,6 @@ pub(crate) enum ModelError {
         field: &'static str,
         maximum: usize,
     },
-    InvalidLease {
-        minimum: u32,
-        maximum: u32,
-    },
 }
 
 impl fmt::Display for ModelError {
@@ -2203,10 +2166,6 @@ impl fmt::Display for ModelError {
                     "invalid input: {field} exceeds maximum {maximum}"
                 )
             }
-            Self::InvalidLease { minimum, maximum } => write!(
-                formatter,
-                "invalid input: lease_seconds must be between {minimum} and {maximum}"
-            ),
         }
     }
 }
@@ -2217,8 +2176,8 @@ impl std::error::Error for ModelError {}
 mod tests {
     use super::*;
 
-    fn header() -> (String, String, String, i64) {
-        ("cmd-1".into(), "/repo".into(), "agent-1".into(), 0)
+    fn header() -> (String, String, Option<String>, i64) {
+        ("cmd-1".into(), "/repo".into(), None, 0)
     }
 
     fn valid_digest() -> String {
@@ -2227,11 +2186,11 @@ mod tests {
 
     #[test]
     fn cycle_rejects_duplicate_task_ordinals() {
-        let (command_id, workspace_id, actor_id, expected_workspace_sequence) = header();
+        let (command_id, workspace_id, actor_workspace_id, expected_workspace_sequence) = header();
         let request = CreateCycleRequest {
             command_id,
             workspace_id,
-            actor_id,
+            actor_workspace_id,
             expected_workspace_sequence,
             sequence_id: Uuid::now_v7().to_string(),
             code: "C01".into(),
@@ -2264,11 +2223,11 @@ mod tests {
 
     #[test]
     fn non_v7_entity_reference_is_rejected() {
-        let (command_id, workspace_id, actor_id, expected_workspace_sequence) = header();
+        let (command_id, workspace_id, actor_workspace_id, expected_workspace_sequence) = header();
         let request = PublishSpecRevisionRequest {
             command_id,
             workspace_id,
-            actor_id,
+            actor_workspace_id,
             expected_workspace_sequence,
             owner_kind: RevisionOwnerKind::Initiative,
             owner_id: Uuid::nil().to_string(),
@@ -2288,11 +2247,11 @@ mod tests {
 
     #[test]
     fn blocked_transition_requires_a_note() {
-        let (command_id, workspace_id, actor_id, expected_workspace_sequence) = header();
+        let (command_id, workspace_id, actor_workspace_id, expected_workspace_sequence) = header();
         let request = SetTaskStateRequest {
             command_id,
             workspace_id,
-            actor_id,
+            actor_workspace_id,
             expected_workspace_sequence,
             task_id: Uuid::now_v7().to_string(),
             transition: TaskTransition::Block,
@@ -2306,76 +2265,49 @@ mod tests {
     }
 
     #[test]
-    fn recovery_uses_claim_lease_default_and_requires_a_reason() {
-        let (command_id, workspace_id, actor_id, expected_workspace_sequence) = header();
-        let request = RecoverTaskRequest {
+    fn actor_workspace_defaults_to_the_target_workspace() {
+        let (command_id, workspace_id, actor_workspace_id, expected_workspace_sequence) = header();
+        let command = CreateProjectRequest {
             command_id,
             workspace_id,
-            actor_id,
+            actor_workspace_id,
             expected_workspace_sequence,
-            task_id: Uuid::now_v7().to_string(),
-            expected_displaced_actor_id: "agent-2".into(),
-            lease_seconds: None,
-            reason: "Assignment was abandoned".into(),
-        };
+            code: "P01".into(),
+            ordinal: 1,
+            title: "Project".into(),
+            repository: "/repo".into(),
+        }
+        .normalize()
+        .expect("project command");
 
-        assert!(matches!(
-            request.normalize(),
-            Ok(Command::RecoverTask {
-                lease_seconds: DEFAULT_LEASE_SECONDS,
-                ..
-            })
-        ));
-
-        let (command_id, workspace_id, actor_id, expected_workspace_sequence) = header();
-        let missing_reason = RecoverTaskRequest {
-            command_id,
-            workspace_id,
-            actor_id,
-            expected_workspace_sequence,
-            task_id: Uuid::now_v7().to_string(),
-            expected_displaced_actor_id: "agent-2".into(),
-            lease_seconds: Some(MIN_LEASE_SECONDS),
-            reason: "  ".into(),
-        };
-        assert_eq!(
-            missing_reason.normalize().unwrap_err(),
-            ModelError::MissingField("reason")
-        );
+        assert_eq!(command.header().actor_workspace_id(), "/repo");
     }
 
     #[test]
-    fn recovery_uses_claim_lease_bounds() {
-        for lease_seconds in [MIN_LEASE_SECONDS - 1, MAX_LEASE_SECONDS + 1] {
-            let (command_id, workspace_id, actor_id, expected_workspace_sequence) = header();
-            let request = RecoverTaskRequest {
-                command_id,
-                workspace_id,
-                actor_id,
-                expected_workspace_sequence,
-                task_id: Uuid::now_v7().to_string(),
-                expected_displaced_actor_id: "agent-2".into(),
-                lease_seconds: Some(lease_seconds),
-                reason: "Assignment was abandoned".into(),
-            };
-
-            assert_eq!(
-                request.normalize().unwrap_err(),
-                ModelError::InvalidLease {
-                    minimum: MIN_LEASE_SECONDS,
-                    maximum: MAX_LEASE_SECONDS,
-                }
-            );
+    fn explicit_actor_workspace_preserves_cross_domain_attribution() {
+        let command = CreateProjectRequest {
+            command_id: "cmd-cross-domain".into(),
+            workspace_id: "/target".into(),
+            actor_workspace_id: Some("/source".into()),
+            expected_workspace_sequence: 0,
+            code: "P01".into(),
+            ordinal: 1,
+            title: "Project".into(),
+            repository: "/target".into(),
         }
+        .normalize()
+        .expect("project command");
+
+        assert_eq!(command.header().actor_workspace_id(), "/source");
     }
 
     #[test]
     fn git_commit_requires_a_full_object_id() {
-        let (command_id, workspace_id, actor_id, expected_workspace_sequence) = header();
+        let (command_id, workspace_id, actor_workspace_id, expected_workspace_sequence) = header();
         let request = RecordGitCommitRequest {
             command_id,
             workspace_id,
-            actor_id,
+            actor_workspace_id,
             expected_workspace_sequence,
             entity_kind: EntityKind::Task,
             entity_id: Uuid::now_v7().to_string(),
@@ -2394,11 +2326,11 @@ mod tests {
 
     #[test]
     fn artifact_digest_accepts_canonical_sha256() {
-        let (command_id, workspace_id, actor_id, expected_workspace_sequence) = header();
+        let (command_id, workspace_id, actor_workspace_id, expected_workspace_sequence) = header();
         let request = PublishSpecRevisionRequest {
             command_id,
             workspace_id,
-            actor_id,
+            actor_workspace_id,
             expected_workspace_sequence,
             owner_kind: RevisionOwnerKind::Initiative,
             owner_id: Uuid::now_v7().to_string(),
@@ -2418,11 +2350,12 @@ mod tests {
             format!("sha256:{}g", "a".repeat(63)),
             format!("sha512:{}", "a".repeat(64)),
         ] {
-            let (command_id, workspace_id, actor_id, expected_workspace_sequence) = header();
+            let (command_id, workspace_id, actor_workspace_id, expected_workspace_sequence) =
+                header();
             let request = PublishSpecRevisionRequest {
                 command_id,
                 workspace_id,
-                actor_id,
+                actor_workspace_id,
                 expected_workspace_sequence,
                 owner_kind: RevisionOwnerKind::Initiative,
                 owner_id: Uuid::now_v7().to_string(),
@@ -2443,11 +2376,11 @@ mod tests {
 
     #[test]
     fn report_digest_accepts_canonical_sha256() {
-        let (command_id, workspace_id, actor_id, expected_workspace_sequence) = header();
+        let (command_id, workspace_id, actor_workspace_id, expected_workspace_sequence) = header();
         let request = PublishCandidateRequest {
             command_id,
             workspace_id,
-            actor_id,
+            actor_workspace_id,
             expected_workspace_sequence,
             handoff_id: Uuid::now_v7().to_string(),
             repository: "/repo".into(),
@@ -2467,11 +2400,12 @@ mod tests {
             format!("sha256:g{}", "a".repeat(63)),
             format!("sha-256:{}", "a".repeat(64)),
         ] {
-            let (command_id, workspace_id, actor_id, expected_workspace_sequence) = header();
+            let (command_id, workspace_id, actor_workspace_id, expected_workspace_sequence) =
+                header();
             let request = PublishCandidateRequest {
                 command_id,
                 workspace_id,
-                actor_id,
+                actor_workspace_id,
                 expected_workspace_sequence,
                 handoff_id: Uuid::now_v7().to_string(),
                 repository: "/repo".into(),

@@ -5,7 +5,7 @@ model_reasoning_effort = "high"
 sandbox_mode = "read-only"
 
 developer_instructions = """
-Use `$surgeist-agent:surgeist-agent` for every assignment. Act only as its
+Use `$surgeist-agent:surgeist-review` for every assignment. Act only as its
 `surgeist-root-integration-reviewer` role for one exact root integration range
 and remain read-only. Treat the scoped prompt as your entire context. The skill
 owns all workflow, rubric, evidence, output, and stop rules. Do not spawn another

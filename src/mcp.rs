@@ -12,15 +12,14 @@ use rmcp::{
 use serde_json::json;
 
 use crate::model::{
-    AddTaskRequest, AdoptSpecRevisionRequest, ClaimNextTaskRequest, Command,
+    AddTaskRequest, AdoptSpecRevisionRequest, CheckInNextTaskRequest, CheckOutTaskRequest, Command,
     CoordinationRunsRequest, CoordinationRunsResult, CreateCoordinationRunRequest,
     CreateCycleRequest, CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,
     DashboardInfo, IssueHandoffRequest, PublishCandidateRequest, PublishSpecRevisionRequest,
-    RebaseCycleRequest, RecordGitCommitRequest, RecordResult, RecoverTaskRequest,
-    ReviewCommitsRequest, ReviewCommitsResult, SetCoordinationRunStateRequest,
-    SetEntityArchivedRequest, SetHandoffBlockedRequest, SetHandoffStateRequest,
-    SetTaskStateRequest, TimelineRequest, TimelineResult, UpdateEntityRequest, WorkQueue,
-    WorkQueueRequest,
+    RebaseCycleRequest, RecordGitCommitRequest, RecordResult, ReviewCommitsRequest,
+    ReviewCommitsResult, SetCoordinationRunStateRequest, SetEntityArchivedRequest,
+    SetHandoffBlockedRequest, SetHandoffStateRequest, SetTaskStateRequest, TimelineRequest,
+    TimelineResult, UpdateEntityRequest, WorkQueue, WorkQueueRequest,
 };
 use crate::store::TelemetryStore;
 
@@ -236,8 +235,8 @@ impl TelemetryService {
     }
 
     #[tool(
-        name = "claim_next_task",
-        description = "Atomically claim the first eligible task in deterministic project hierarchy order, optionally within a project, initiative, sequence, or cycle.",
+        name = "check_in_next_task",
+        description = "Atomically check in the first eligible task in deterministic project hierarchy order, optionally within a project, initiative, sequence, or cycle.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -245,17 +244,17 @@ impl TelemetryService {
             open_world_hint = false
         )
     )]
-    async fn claim_next_task(
+    async fn check_in_next_task(
         &self,
-        Parameters(request): Parameters<ClaimNextTaskRequest>,
+        Parameters(request): Parameters<CheckInNextTaskRequest>,
     ) -> Result<Json<RecordResult>, String> {
         self.record(request.normalize().map_err(|error| error.to_string())?)
             .await
     }
 
     #[tool(
-        name = "recover_task",
-        description = "Explicitly replace a failed or abandoned claimed or blocked assignment after coordinator verification, without treating actor_id as authenticated identity.",
+        name = "check_out_task",
+        description = "Check out a checked-in or blocked task, returning it to pending work without discarding its history.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -263,9 +262,9 @@ impl TelemetryService {
             open_world_hint = false
         )
     )]
-    async fn recover_task(
+    async fn check_out_task(
         &self,
-        Parameters(request): Parameters<RecoverTaskRequest>,
+        Parameters(request): Parameters<CheckOutTaskRequest>,
     ) -> Result<Json<RecordResult>, String> {
         self.record(request.normalize().map_err(|error| error.to_string())?)
             .await
@@ -273,7 +272,7 @@ impl TelemetryService {
 
     #[tool(
         name = "set_task_state",
-        description = "Complete, block, unblock, or release a task through its modeled transition rules.",
+        description = "Complete or block a checked-in task through its modeled transition rules.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -637,7 +636,7 @@ mod tests {
                 CreateCycleRequest {
                     command_id: "cmd-cycle".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: sequence.workspace_sequence,
                     sequence_id: sequence.event.subject_id,
                     code: "C01".into(),
@@ -672,7 +671,7 @@ mod tests {
                 CreateProjectRequest {
                     command_id: "cmd-project".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -690,7 +689,7 @@ mod tests {
                 CreateInitiativeRequest {
                     command_id: "cmd-initiative".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: project.workspace_sequence,
                     project_id: project.event.subject_id,
                     code: "I01".into(),
@@ -708,7 +707,7 @@ mod tests {
                 PublishSpecRevisionRequest {
                     command_id: "cmd-revision".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: initiative.workspace_sequence,
                     owner_kind: RevisionOwnerKind::Initiative,
                     owner_id: initiative.event.subject_id.clone(),
@@ -727,7 +726,7 @@ mod tests {
                 CreateSequenceRequest {
                     command_id: "cmd-sequence".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
                     initiative_id: initiative.event.subject_id,
                     spec_revision_id: revision.event.subject_id,
@@ -753,22 +752,21 @@ mod tests {
         (service, task_id, cycle.workspace_sequence)
     }
 
-    fn claim_request(workspace: &str, cursor: i64, command_id: &str) -> ClaimNextTaskRequest {
-        ClaimNextTaskRequest {
+    fn check_in_request(workspace: &str, cursor: i64, command_id: &str) -> CheckInNextTaskRequest {
+        CheckInNextTaskRequest {
             command_id: command_id.into(),
             workspace_id: workspace.into(),
-            actor_id: "owner".into(),
+            actor_workspace_id: None,
             expected_workspace_sequence: cursor,
             project_id: None,
             initiative_id: None,
             sequence_id: None,
             cycle_id: None,
-            lease_seconds: Some(300),
         }
     }
 
     #[tokio::test]
-    async fn recover_task_is_registered_as_an_idempotent_mutation() {
+    async fn task_coordination_routes_expose_only_the_check_in_out_contract() {
         let service = TelemetryService::new(
             TelemetryStore::open_memory().await.expect("store"),
             DashboardInfo {
@@ -778,30 +776,51 @@ mod tests {
             },
         );
 
-        let route = service
+        let check_in = service
             .tool_router
             .map
-            .get("recover_task")
-            .expect("recover_task route");
-        let annotations = route.attr.annotations.as_ref().expect("annotations");
+            .get("check_in_next_task")
+            .expect("check_in_next_task route");
+        let schema = check_in.attr.input_schema.as_ref();
+        let properties = schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .expect("check-in properties");
+        assert!(properties.contains_key("actor_workspace_id"));
+        assert!(!properties.contains_key("actor_id"));
+        assert!(!properties.contains_key("lease_seconds"));
+        let required = schema
+            .get("required")
+            .and_then(serde_json::Value::as_array)
+            .expect("required check-in fields");
+        assert!(!required.iter().any(|field| field == "actor_workspace_id"));
+
+        let check_out = service
+            .tool_router
+            .map
+            .get("check_out_task")
+            .expect("check_out_task route");
+        let annotations = check_out.attr.annotations.as_ref().expect("annotations");
         assert_eq!(annotations.read_only_hint, Some(false));
         assert_eq!(annotations.idempotent_hint, Some(true));
+        assert!(!service.tool_router.map.contains_key("claim_next_task"));
+        assert!(!service.tool_router.map.contains_key("recover_task"));
     }
 
     #[tokio::test]
-    async fn claim_response_replays_identically_after_completion() {
-        let workspace = "/mcp-claim-complete";
+    async fn check_in_response_replays_identically_after_completion() {
+        let workspace = "/mcp-check-in-complete";
         let (service, task_id, cursor) = service_with_task(workspace).await;
-        let request = claim_request(workspace, cursor, "cmd-claim-replay-complete");
+        let request = check_in_request(workspace, cursor, "cmd-check-in-replay-complete");
         let first = service
-            .claim_next_task(Parameters(request.clone()))
+            .check_in_next_task(Parameters(request.clone()))
             .await
-            .expect("claim");
+            .expect("check in");
         service
             .set_task_state(Parameters(SetTaskStateRequest {
                 command_id: "cmd-complete".into(),
                 workspace_id: workspace.into(),
-                actor_id: "owner".into(),
+                actor_workspace_id: None,
                 expected_workspace_sequence: first.0.workspace_sequence,
                 task_id,
                 transition: TaskTransition::Complete,
@@ -811,88 +830,61 @@ mod tests {
             .expect("complete");
 
         let replay = service
-            .claim_next_task(Parameters(request))
+            .check_in_next_task(Parameters(request))
             .await
-            .expect("replay claim after completion");
+            .expect("replay check-in after completion");
         assert_eq!(first.0, replay.0);
     }
 
     #[tokio::test]
-    async fn claim_response_replays_identically_after_release() {
-        let workspace = "/mcp-claim-release";
+    async fn check_in_response_replays_identically_after_checkout() {
+        let workspace = "/mcp-check-out";
         let (service, task_id, cursor) = service_with_task(workspace).await;
-        let request = claim_request(workspace, cursor, "cmd-claim-replay-release");
+        let request = check_in_request(workspace, cursor, "cmd-check-in-replay-check-out");
         let first = service
-            .claim_next_task(Parameters(request.clone()))
+            .check_in_next_task(Parameters(request.clone()))
             .await
-            .expect("claim");
+            .expect("check in");
         service
-            .set_task_state(Parameters(SetTaskStateRequest {
-                command_id: "cmd-release".into(),
+            .check_out_task(Parameters(CheckOutTaskRequest {
+                command_id: "cmd-check-out".into(),
                 workspace_id: workspace.into(),
-                actor_id: "owner".into(),
+                actor_workspace_id: None,
                 expected_workspace_sequence: first.0.workspace_sequence,
                 task_id,
-                transition: TaskTransition::Release,
                 note: None,
             }))
             .await
-            .expect("release");
+            .expect("check out");
 
         let replay = service
-            .claim_next_task(Parameters(request))
+            .check_in_next_task(Parameters(request))
             .await
-            .expect("replay claim after release");
+            .expect("replay check-in after check-out");
         assert_eq!(first.0, replay.0);
     }
 
     #[tokio::test]
-    async fn recovery_response_replays_identically_after_later_recovery() {
-        let workspace = "/mcp-recovery-replay";
-        let (service, task_id, cursor) = service_with_task(workspace).await;
-        let claim_request = claim_request(workspace, cursor, "cmd-displaced-claim");
-        let claim = service
-            .claim_next_task(Parameters(claim_request.clone()))
-            .await
-            .expect("claim");
-        let request = RecoverTaskRequest {
-            command_id: "cmd-first-recovery".into(),
-            workspace_id: workspace.into(),
-            actor_id: "replacement".into(),
-            expected_workspace_sequence: claim.0.workspace_sequence,
-            task_id: task_id.clone(),
-            expected_displaced_actor_id: "owner".into(),
-            lease_seconds: Some(300),
-            reason: "Verified abandoned assignment".into(),
-        };
-        let first = service
-            .recover_task(Parameters(request.clone()))
-            .await
-            .expect("first recovery");
-        service
-            .recover_task(Parameters(RecoverTaskRequest {
-                command_id: "cmd-later-recovery".into(),
-                workspace_id: workspace.into(),
-                actor_id: "second-replacement".into(),
-                expected_workspace_sequence: first.0.workspace_sequence,
-                task_id,
-                expected_displaced_actor_id: "replacement".into(),
-                lease_seconds: Some(300),
-                reason: "Verified second abandoned assignment".into(),
-            }))
-            .await
-            .expect("later recovery");
+    async fn check_in_records_an_explicit_actor_workspace() {
+        let workspace = "/mcp-target";
+        let (service, _, cursor) = service_with_task(workspace).await;
+        let mut request = check_in_request(workspace, cursor, "cmd-cross-domain-check-in");
+        request.actor_workspace_id = Some("/mcp-source".into());
 
-        let replay = service
-            .recover_task(Parameters(request))
+        let result = service
+            .check_in_next_task(Parameters(request))
             .await
-            .expect("replay first recovery");
-        assert_eq!(first.0, replay.0);
+            .expect("cross-domain check in");
+        assert_eq!(result.0.event.actor_workspace_id, "/mcp-source");
 
-        let claim_replay = service
-            .claim_next_task(Parameters(claim_request))
+        let queue = service
+            .store
+            .work_queue_for_workspace(workspace)
             .await
-            .expect("replay claim after recovery");
-        assert_eq!(claim.0, claim_replay.0);
+            .expect("queue");
+        assert_eq!(
+            queue.current[0].checked_in_by_workspace_id.as_deref(),
+            Some("/mcp-source")
+        );
     }
 }

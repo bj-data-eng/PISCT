@@ -1,0 +1,4 @@
+interface:
+  display_name: "Surgeist Coordination"
+  short_description: "Operate the local Surgeist coordination plane"
+  default_prompt: "Use $surgeist-agent:surgeist-coordination to inspect or update the Surgeist coordination plane."

@@ -16,7 +16,7 @@
 - Use stable repository identities, full Git SHAs, exact commands, and stable handoff IDs. Include an absolute repository path when sender and receiver share a filesystem; otherwise include the authoritative remote URL.
 - Root sends leaf implementation to a coordinator or worker whose assignment names that leaf as its owning repository and grants it write scope inside the immutable coordinator envelope. The execution surface may be a standalone Codex project, another task, or an authorized parent workspace; merely naming a leaf directory never transfers repository ownership.
 - A leaf returns a published candidate; it never changes root pointers or sibling code.
-- Root may coordinate independent leaf directives concurrently. Each leaf still runs its own complete task, review, landing, and publication gate; task-level concurrency is allowed only under the claim, isolation, and dependency rules in `canonical-gate.md`.
+- Root may coordinate independent leaf directives concurrently. Each leaf still runs its own complete task, review, landing, and publication gate; task-level concurrency is allowed only under the check-in, isolation, and dependency rules in `canonical-gate.md` and `$surgeist-agent:surgeist-coordination`.
 - Root chooses compatibility pins deliberately. A pointer need not follow every later leaf commit, but the selected SHA must remain fetchable and reviewed.
 - If cross-project messaging is unavailable, produce the complete directive/report for the receiving coordinator. Do not cross the repository boundary as a workaround.
 

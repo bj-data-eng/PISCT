@@ -1,7 +1,8 @@
 # Surgeist Agent Skill Maintenance
 
-Use this protocol when changing `surgeist-agent` itself. It validates decisions
-and workflow outcomes from the canonical text rather than preferred wording.
+Use this protocol when changing the `surgeist-agent` plugin or any of its focused
+skills. It validates decisions and workflow outcomes from canonical text rather
+than preferred wording.
 
 ## 1. Classify The Change
 
@@ -27,9 +28,11 @@ For a behavioral change, write a compact acceptance matrix with:
 - the skill file that should own the rule;
 - the evidence that distinguishes a pass from a plausible paraphrase.
 
-Keep one canonical owner for each rule. `SKILL.md` routes and states iron rules;
-references contain detailed procedures and rubrics. Do not duplicate a complete
-procedure across them.
+Keep one canonical owner for each rule. The main `surgeist-agent` skill routes the
+complete delivery workflow and states coordinator iron rules. Focused skills own
+standalone investigation, coordination-plane operations, worker execution,
+read-only review, and Rust modeling. References contain shared detailed procedures and rubrics. Do not
+duplicate a complete procedure across them.
 
 ## 3. Baseline Evidence
 
@@ -43,20 +46,23 @@ change the skill.
 
 Change the smallest canonical files that can produce the required decisions.
 
-- Put task routing and unconditional invariants in `SKILL.md`.
+- Put complete-workflow routing and coordinator invariants in
+  `skills/surgeist-agent/SKILL.md`.
+- Put role-local triggers and rules in the smallest focused skill that owns them.
 - Put engineering policy in `references/invariants.md`.
 - Put execution state transitions in `references/canonical-gate.md`.
 - Put reviewer decisions in `references/review-rubrics.md`.
 - Put transfer schemas in `references/handoff-contracts.md`.
-- Add a focused reference only when a procedure would otherwise obscure routing or
-  force repeated loading for unrelated tasks and the coordinator envelope already
-  authorizes a new reference.
+- Add a focused skill or reference when a procedure would otherwise obscure
+  routing or force unrelated roles to load it and the coordinator envelope already
+  authorizes that artifact class.
 - Do not create a script, asset, metadata file, repository policy file, mirror, or
   other artifact class unless the user-defined/discussed goal placed that class in
   the coordinator envelope.
 
-Keep references one hop from `SKILL.md`. Do not introduce a runtime dependency on
-Superpowers or another general development workflow.
+Keep references one explicit relative path from their invoking `SKILL.md`. Do not
+introduce a runtime dependency on Superpowers or another general development
+workflow.
 
 ## 5. Forward And Non-Regression Trace
 
@@ -76,17 +82,22 @@ When a trace fails:
 
 Run all applicable checks:
 
-1. validate YAML frontmatter and require only `name` and `description` there;
-2. confirm `name: surgeist-agent` and that the description still triggers every
-   Surgeist repository, coordination, planning, implementation, debugging, review,
-   publication, and integration task;
-3. validate `agents/openai.yaml` and keep its default prompt explicitly invoking
-   `$surgeist-agent:surgeist-agent`;
-4. resolve every local path referenced by `SKILL.md` and every first-hop reference;
-5. validate existing bundled resources with already-installed, non-mutating tools;
-6. scan the skill for unresolved placeholders, stale filenames, copied external
-   workflow dependencies, and contradictory authority claims;
-7. run the platform `skill-creator` `quick_validate.py` only when it and all of its
+1. validate every skill's YAML frontmatter and require only `name` and
+   `description` there;
+2. confirm each skill name matches its directory and that descriptions are
+   mutually scoped: the main skill triggers complete delivery and integration,
+   while investigation, coordination, worker, review, and modeling tasks trigger
+   their focused skills;
+3. validate every `agents/openai.yaml` and require its default prompt to invoke
+   that directory's fully qualified `$surgeist-agent:<skill>` name;
+4. confirm every custom worker and reviewer profile invokes its focused skill;
+5. resolve every local path referenced by every `SKILL.md` and every first-hop
+   reference;
+6. validate existing bundled resources with already-installed, non-mutating tools;
+7. scan all skills for unresolved placeholders, stale filenames, copied external
+   workflow dependencies, contradictory authority claims, and duplicated
+   procedures that force unnecessary prompt loading;
+8. run the platform `skill-creator` `quick_validate.py` for every skill only when it and all of its
    dependencies are already installed. Never install a validator dependency; if
    the validator is unavailable, record that fact and complete the equivalent
    checks above.

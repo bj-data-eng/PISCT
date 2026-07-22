@@ -1,0 +1,4 @@
+interface:
+  display_name: "Surgeist Review"
+  short_description: "Review one exact Surgeist artifact or range"
+  default_prompt: "Use $surgeist-agent:surgeist-review to review this exact Surgeist scope read-only."

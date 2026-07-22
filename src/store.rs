@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS coordination_events (
     command_json TEXT NOT NULL,
     observed_at_ms INTEGER NOT NULL,
     workspace_id TEXT NOT NULL,
-    actor_id TEXT NOT NULL,
+    actor_workspace_id TEXT NOT NULL,
     subject_id TEXT NOT NULL,
     kind TEXT NOT NULL,
     payload_json TEXT NOT NULL,
@@ -123,18 +123,17 @@ CREATE TABLE IF NOT EXISTS coordination_tasks (
     code TEXT NOT NULL,
     ordinal INTEGER NOT NULL CHECK (ordinal > 0),
     title TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('pending', 'claimed', 'blocked', 'completed')),
-    claimed_by TEXT,
-    lease_until_ms INTEGER,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'checked_in', 'blocked', 'completed')),
+    checked_in_by_workspace_id TEXT,
     blocked_reason TEXT,
     archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
     last_sequence INTEGER NOT NULL,
     UNIQUE (cycle_id, code),
     CHECK (
-        (status = 'pending' AND claimed_by IS NULL AND lease_until_ms IS NULL AND blocked_reason IS NULL)
-        OR (status = 'claimed' AND claimed_by IS NOT NULL AND lease_until_ms IS NOT NULL AND blocked_reason IS NULL)
-        OR (status = 'blocked' AND claimed_by IS NOT NULL AND lease_until_ms IS NULL AND blocked_reason IS NOT NULL)
-        OR (status = 'completed' AND claimed_by IS NULL AND lease_until_ms IS NULL AND blocked_reason IS NULL)
+        (status = 'pending' AND checked_in_by_workspace_id IS NULL AND blocked_reason IS NULL)
+        OR (status = 'checked_in' AND checked_in_by_workspace_id IS NOT NULL AND blocked_reason IS NULL)
+        OR (status = 'blocked' AND checked_in_by_workspace_id IS NOT NULL AND blocked_reason IS NOT NULL)
+        OR (status = 'completed' AND checked_in_by_workspace_id IS NULL AND blocked_reason IS NULL)
     )
 );
 CREATE TABLE IF NOT EXISTS coordination_task_dependencies (
@@ -148,7 +147,7 @@ CREATE TABLE IF NOT EXISTS coordination_git_commits (
     entity_kind TEXT NOT NULL CHECK (entity_kind IN ('project', 'initiative', 'sequence', 'cycle', 'task')),
     repository TEXT NOT NULL,
     commit_sha TEXT NOT NULL,
-    recorded_by TEXT NOT NULL,
+    recorded_by_workspace_id TEXT NOT NULL,
     recorded_sequence INTEGER NOT NULL,
     PRIMARY KEY (entity_id, repository, commit_sha),
     UNIQUE (workspace_id, repository, commit_sha)
@@ -211,10 +210,10 @@ CREATE TABLE IF NOT EXISTS coordination_projection_meta (
     last_sequence INTEGER NOT NULL
 );
 INSERT OR IGNORE INTO coordination_projection_meta (singleton, last_sequence) VALUES (1, 0);
-INSERT OR REPLACE INTO telemetry_meta (key, value) VALUES ('schema_version', '3');
+INSERT OR REPLACE INTO telemetry_meta (key, value) VALUES ('schema_version', '4');
 ";
 
-const EVENT_COLUMNS: &str = "sequence, event_id, command_id, observed_at_ms, workspace_id, actor_id, subject_id, kind, payload_json, command_json";
+const EVENT_COLUMNS: &str = "sequence, event_id, command_id, observed_at_ms, workspace_id, actor_workspace_id, subject_id, kind, payload_json, command_json";
 const MAX_WRITE_ATTEMPTS: u32 = 8;
 
 #[derive(Clone)]
@@ -287,10 +286,10 @@ impl TelemetryStore {
                 .map_err(StoreError::Backend)?;
             if let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
                 let found = row.get::<String>(0).map_err(StoreError::Backend)?;
-                if found != "3" {
+                if found != "4" {
                     return Err(StoreError::UnsupportedSchema {
                         found,
-                        expected: "3",
+                        expected: "4",
                     });
                 }
             }
@@ -366,19 +365,19 @@ impl TelemetryStore {
         }
 
         let observed_at_ms = now_ms()?;
-        let payload = prepare_payload(&transaction, command, observed_at_ms).await?;
+        let payload = prepare_payload(&transaction, command).await?;
         let payload_json = serde_json::to_string(&payload).map_err(StoreError::Serialize)?;
         let event_id = Uuid::now_v7().to_string();
         transaction
             .execute(
-                "INSERT INTO coordination_events (event_id, command_id, command_json, observed_at_ms, workspace_id, actor_id, subject_id, kind, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO coordination_events (event_id, command_id, command_json, observed_at_ms, workspace_id, actor_workspace_id, subject_id, kind, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 vec![
                     Value::Text(event_id.clone()),
                     Value::Text(header.command_id().to_owned()),
                     Value::Text(command_json.to_owned()),
                     Value::Integer(observed_at_ms),
                     Value::Text(header.workspace_id().to_owned()),
-                    Value::Text(header.actor_id().to_owned()),
+                    Value::Text(header.actor_workspace_id().to_owned()),
                     Value::Text(payload.subject_id().to_owned()),
                     Value::Text(payload.kind().as_str().to_owned()),
                     Value::Text(payload_json),
@@ -390,7 +389,7 @@ impl TelemetryStore {
         apply_projection(
             &transaction,
             header.workspace_id(),
-            header.actor_id(),
+            header.actor_workspace_id(),
             &payload,
             sequence,
         )
@@ -404,7 +403,7 @@ impl TelemetryStore {
                 command_id: header.command_id().to_owned(),
                 observed_at_ms,
                 workspace_id: header.workspace_id().to_owned(),
-                actor_id: header.actor_id().to_owned(),
+                actor_workspace_id: header.actor_workspace_id().to_owned(),
                 subject_id: payload.subject_id().to_owned(),
                 kind: payload.kind(),
                 payload,
@@ -540,7 +539,6 @@ impl TelemetryStore {
 async fn prepare_payload(
     connection: &Connection,
     command: &Command,
-    observed_at_ms: i64,
 ) -> Result<EventPayload, StoreError> {
     let workspace_id = command.header().workspace_id();
     match command {
@@ -893,15 +891,14 @@ async fn prepare_payload(
                 reason: reason.clone(),
             })
         }
-        Command::ClaimNextTask {
+        Command::CheckInNextTask {
             project_id,
             initiative_id,
             sequence_id,
             cycle_id,
-            lease_seconds,
             ..
         } => {
-            validate_claim_filters(
+            validate_check_in_filters(
                 connection,
                 workspace_id,
                 project_id.as_deref(),
@@ -920,52 +917,29 @@ async fn prepare_payload(
             )
             .await?
             .ok_or(StoreError::NoReadyTask)?;
-            let lease_ms = i64::from(*lease_seconds)
-                .checked_mul(1_000)
-                .and_then(|duration| observed_at_ms.checked_add(duration))
-                .ok_or(StoreError::ClockOverflow)?;
-            Ok(EventPayload::TaskClaimed {
+            Ok(EventPayload::TaskCheckedIn {
                 task_id: candidate.task_id,
-                lease_until_ms: lease_ms,
-                replaced_expired_actor_id: None,
             })
         }
-        Command::RecoverTask {
-            task_id,
-            expected_displaced_actor_id,
-            lease_seconds,
-            reason,
-            ..
-        } => {
+        Command::CheckOutTask { task_id, note, .. } => {
             let task = require_task_state(connection, task_id, workspace_id).await?;
             if let Some(archived) = task.archived_entity {
                 return Err(archived.into_error());
             }
-            if !matches!(task.status, TaskStatus::Claimed | TaskStatus::Blocked) {
+            if !matches!(task.status, TaskStatus::CheckedIn | TaskStatus::Blocked) {
                 return Err(StoreError::InvalidTransition(format!(
-                    "task '{task_id}' must be claimed or blocked to be recovered"
+                    "task '{task_id}' must be checked in or blocked to be checked out"
                 )));
             }
-            if task.claimed_by.as_deref() != Some(expected_displaced_actor_id) {
-                return Err(StoreError::InvalidTransition(format!(
-                    "task '{task_id}' is not assigned to expected displaced actor '{expected_displaced_actor_id}'"
-                )));
-            }
-            if command.header().actor_id() == expected_displaced_actor_id {
-                return Err(StoreError::InvalidTransition(
-                    "recovery actor must differ from the displaced actor".into(),
-                ));
-            }
-            let lease_until_ms = i64::from(*lease_seconds)
-                .checked_mul(1_000)
-                .and_then(|duration| observed_at_ms.checked_add(duration))
-                .ok_or(StoreError::ClockOverflow)?;
-            Ok(EventPayload::TaskRecovered {
+            Ok(EventPayload::TaskCheckedOut {
                 task_id: task_id.clone(),
                 previous: task.status,
-                displaced_actor_id: expected_displaced_actor_id.clone(),
-                lease_until_ms,
-                reason: reason.clone(),
+                checked_in_by_workspace_id: task.checked_in_by_workspace_id.ok_or_else(|| {
+                    StoreError::CorruptProjection(format!(
+                        "task '{task_id}' is checked in without a workspace owner"
+                    ))
+                })?,
+                note: note.clone(),
             })
         }
         Command::SetTaskState {
@@ -978,31 +952,14 @@ async fn prepare_payload(
             if let Some(archived) = task.archived_entity {
                 return Err(archived.into_error());
             }
-            let actor_id = command.header().actor_id();
             let current = match transition {
                 TaskTransition::Complete => {
-                    require_active_claim(&task, actor_id, observed_at_ms)?;
+                    require_checked_in(&task)?;
                     TaskStatus::Completed
                 }
                 TaskTransition::Block => {
-                    require_active_claim(&task, actor_id, observed_at_ms)?;
+                    require_checked_in(&task)?;
                     TaskStatus::Blocked
-                }
-                TaskTransition::Ready => {
-                    if task.status != TaskStatus::Blocked
-                        || task.claimed_by.as_deref() != Some(actor_id)
-                    {
-                        return Err(invalid_task_transition(task_id, task.status, *transition));
-                    }
-                    TaskStatus::Pending
-                }
-                TaskTransition::Release => {
-                    if task.status != TaskStatus::Claimed
-                        || task.claimed_by.as_deref() != Some(actor_id)
-                    {
-                        return Err(invalid_task_transition(task_id, task.status, *transition));
-                    }
-                    TaskStatus::Pending
                 }
             };
             Ok(EventPayload::TaskStateChanged {
@@ -1475,7 +1432,7 @@ fn ensure_acyclic_dependencies(tasks: &[TaskDefinition]) -> Result<(), StoreErro
 async fn apply_projection(
     connection: &Connection,
     workspace_id: &str,
-    actor_id: &str,
+    actor_workspace_id: &str,
     payload: &EventPayload,
     sequence: i64,
 ) -> Result<(), StoreError> {
@@ -1724,25 +1681,24 @@ async fn apply_projection(
                 .await
                 .map_err(StoreError::Backend)?;
         }
-        EventPayload::TaskClaimed {
-            task_id,
-            lease_until_ms,
-            ..
-        }
-        | EventPayload::TaskRecovered {
-            task_id,
-            lease_until_ms,
-            ..
-        } => {
+        EventPayload::TaskCheckedIn { task_id } => {
             connection
                 .execute(
-                    "UPDATE coordination_tasks SET status = 'claimed', claimed_by = ?, lease_until_ms = ?, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
+                    "UPDATE coordination_tasks SET status = 'checked_in', checked_in_by_workspace_id = ?, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
                     vec![
-                        Value::Text(actor_id.to_owned()),
-                        Value::Integer(*lease_until_ms),
+                        Value::Text(actor_workspace_id.to_owned()),
                         Value::Integer(sequence),
                         Value::Text(task_id.clone()),
                     ],
+                )
+                .await
+                .map_err(StoreError::Backend)?;
+        }
+        EventPayload::TaskCheckedOut { task_id, .. } => {
+            connection
+                .execute(
+                    "UPDATE coordination_tasks SET status = 'pending', checked_in_by_workspace_id = NULL, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
+                    vec![Value::Integer(sequence), Value::Text(task_id.clone())],
                 )
                 .await
                 .map_err(StoreError::Backend)?;
@@ -1756,7 +1712,7 @@ async fn apply_projection(
             if *current == TaskStatus::Blocked {
                 connection
                     .execute(
-                        "UPDATE coordination_tasks SET status = 'blocked', lease_until_ms = NULL, blocked_reason = ?, last_sequence = ? WHERE entity_id = ?",
+                        "UPDATE coordination_tasks SET status = 'blocked', blocked_reason = ?, last_sequence = ? WHERE entity_id = ?",
                         vec![
                             note.clone().map_or(Value::Null, Value::Text),
                             Value::Integer(sequence),
@@ -1768,7 +1724,7 @@ async fn apply_projection(
             } else {
                 connection
                     .execute(
-                        "UPDATE coordination_tasks SET status = ?, claimed_by = NULL, lease_until_ms = NULL, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
+                        "UPDATE coordination_tasks SET status = ?, checked_in_by_workspace_id = NULL, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
                         vec![
                             Value::Text(current.as_str().to_owned()),
                             Value::Integer(sequence),
@@ -1786,14 +1742,14 @@ async fn apply_projection(
         } => {
             connection
                 .execute(
-                    "INSERT INTO coordination_git_commits (entity_id, workspace_id, entity_kind, repository, commit_sha, recorded_by, recorded_sequence) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO coordination_git_commits (entity_id, workspace_id, entity_kind, repository, commit_sha, recorded_by_workspace_id, recorded_sequence) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     vec![
                         Value::Text(entity_id.clone()),
                         Value::Text(workspace_id.to_owned()),
                         Value::Text(entity_kind.as_str().to_owned()),
                         Value::Text(commit.repository.clone()),
                         Value::Text(commit.commit_sha.clone()),
-                        Value::Text(actor_id.to_owned()),
+                        Value::Text(actor_workspace_id.to_owned()),
                         Value::Integer(sequence),
                     ],
                 )
@@ -2156,7 +2112,7 @@ async fn rebuild_projection_if_needed(database: &Database) -> Result<(), StoreEr
         apply_projection(
             &transaction,
             &event.workspace_id,
-            &event.actor_id,
+            &event.actor_workspace_id,
             &event.payload,
             event.sequence,
         )
@@ -2184,7 +2140,6 @@ async fn build_work_queue(
         .await
         .map_err(StoreError::Backend)?;
     let as_of_sequence = workspace_sequence_on(&transaction, workspace_id).await?;
-    let now = now_ms()?;
 
     if let Some(project_id) = project_filter {
         require_entity(&transaction, EntityKind::Project, project_id, workspace_id).await?;
@@ -2334,8 +2289,7 @@ async fn build_work_queue(
                             title: task.title,
                             path: format!("{cycle_path}/{}", task.code),
                             status: task.status,
-                            claimed_by: task.claimed_by,
-                            lease_until_ms: task.lease_until_ms,
+                            checked_in_by_workspace_id: task.checked_in_by_workspace_id,
                             blocked_reason: task.blocked_reason,
                             depends_on_task_ids: dependency_ids,
                             dependencies_satisfied,
@@ -2428,18 +2382,15 @@ async fn build_work_queue(
     }
     transaction.commit().await.map_err(StoreError::Backend)?;
 
-    Ok(finalize_work_queue(
-        WorkQueue {
-            workspace_id: workspace_id.to_owned(),
-            as_of_sequence,
-            projects,
-            current: Vec::new(),
-            ready: Vec::new(),
-            blocked: Vec::new(),
-            next: None,
-        },
-        now,
-    ))
+    Ok(finalize_work_queue(WorkQueue {
+        workspace_id: workspace_id.to_owned(),
+        as_of_sequence,
+        projects,
+        current: Vec::new(),
+        ready: Vec::new(),
+        blocked: Vec::new(),
+        next: None,
+    }))
 }
 
 async fn build_coordination_runs(
@@ -2685,7 +2636,7 @@ async fn build_review_commits(
     let path = entity_path(connection, workspace_id, entity_kind, &entity).await?;
     let (sql, parameters) = match entity_kind {
         EntityKind::Project => (
-            "SELECT repository, commit_sha, entity_kind, entity_id, recorded_by, recorded_sequence FROM coordination_git_commits WHERE workspace_id = ? AND (entity_id = ? OR entity_id IN (SELECT entity_id FROM coordination_initiatives WHERE workspace_id = ? AND project_id = ?) OR entity_id IN (SELECT entity_id FROM coordination_sequences WHERE workspace_id = ? AND project_id = ?) OR entity_id IN (SELECT entity_id FROM coordination_cycles WHERE workspace_id = ? AND project_id = ?) OR entity_id IN (SELECT entity_id FROM coordination_tasks WHERE workspace_id = ? AND project_id = ?)) ORDER BY recorded_sequence, repository, commit_sha",
+            "SELECT repository, commit_sha, entity_kind, entity_id, recorded_by_workspace_id, recorded_sequence FROM coordination_git_commits WHERE workspace_id = ? AND (entity_id = ? OR entity_id IN (SELECT entity_id FROM coordination_initiatives WHERE workspace_id = ? AND project_id = ?) OR entity_id IN (SELECT entity_id FROM coordination_sequences WHERE workspace_id = ? AND project_id = ?) OR entity_id IN (SELECT entity_id FROM coordination_cycles WHERE workspace_id = ? AND project_id = ?) OR entity_id IN (SELECT entity_id FROM coordination_tasks WHERE workspace_id = ? AND project_id = ?)) ORDER BY recorded_sequence, repository, commit_sha",
             vec![
                 Value::Text(workspace_id.to_owned()),
                 Value::Text(entity_id.to_owned()),
@@ -2700,7 +2651,7 @@ async fn build_review_commits(
             ],
         ),
         EntityKind::Initiative => (
-            "SELECT repository, commit_sha, entity_kind, entity_id, recorded_by, recorded_sequence FROM coordination_git_commits WHERE workspace_id = ? AND (entity_id = ? OR entity_id IN (SELECT entity_id FROM coordination_sequences WHERE workspace_id = ? AND initiative_id = ?) OR entity_id IN (SELECT entity_id FROM coordination_cycles WHERE workspace_id = ? AND initiative_id = ?) OR entity_id IN (SELECT entity_id FROM coordination_tasks WHERE workspace_id = ? AND initiative_id = ?)) ORDER BY recorded_sequence, repository, commit_sha",
+            "SELECT repository, commit_sha, entity_kind, entity_id, recorded_by_workspace_id, recorded_sequence FROM coordination_git_commits WHERE workspace_id = ? AND (entity_id = ? OR entity_id IN (SELECT entity_id FROM coordination_sequences WHERE workspace_id = ? AND initiative_id = ?) OR entity_id IN (SELECT entity_id FROM coordination_cycles WHERE workspace_id = ? AND initiative_id = ?) OR entity_id IN (SELECT entity_id FROM coordination_tasks WHERE workspace_id = ? AND initiative_id = ?)) ORDER BY recorded_sequence, repository, commit_sha",
             vec![
                 Value::Text(workspace_id.to_owned()),
                 Value::Text(entity_id.to_owned()),
@@ -2713,7 +2664,7 @@ async fn build_review_commits(
             ],
         ),
         EntityKind::Sequence => (
-            "SELECT repository, commit_sha, entity_kind, entity_id, recorded_by, recorded_sequence FROM coordination_git_commits WHERE workspace_id = ? AND (entity_id = ? OR entity_id IN (SELECT entity_id FROM coordination_cycles WHERE workspace_id = ? AND sequence_id = ?) OR entity_id IN (SELECT entity_id FROM coordination_tasks WHERE workspace_id = ? AND sequence_id = ?)) ORDER BY recorded_sequence, repository, commit_sha",
+            "SELECT repository, commit_sha, entity_kind, entity_id, recorded_by_workspace_id, recorded_sequence FROM coordination_git_commits WHERE workspace_id = ? AND (entity_id = ? OR entity_id IN (SELECT entity_id FROM coordination_cycles WHERE workspace_id = ? AND sequence_id = ?) OR entity_id IN (SELECT entity_id FROM coordination_tasks WHERE workspace_id = ? AND sequence_id = ?)) ORDER BY recorded_sequence, repository, commit_sha",
             vec![
                 Value::Text(workspace_id.to_owned()),
                 Value::Text(entity_id.to_owned()),
@@ -2724,7 +2675,7 @@ async fn build_review_commits(
             ],
         ),
         EntityKind::Cycle => (
-            "SELECT repository, commit_sha, entity_kind, entity_id, recorded_by, recorded_sequence FROM coordination_git_commits WHERE workspace_id = ? AND (entity_id = ? OR entity_id IN (SELECT entity_id FROM coordination_tasks WHERE workspace_id = ? AND cycle_id = ?)) ORDER BY recorded_sequence, repository, commit_sha",
+            "SELECT repository, commit_sha, entity_kind, entity_id, recorded_by_workspace_id, recorded_sequence FROM coordination_git_commits WHERE workspace_id = ? AND (entity_id = ? OR entity_id IN (SELECT entity_id FROM coordination_tasks WHERE workspace_id = ? AND cycle_id = ?)) ORDER BY recorded_sequence, repository, commit_sha",
             vec![
                 Value::Text(workspace_id.to_owned()),
                 Value::Text(entity_id.to_owned()),
@@ -2733,7 +2684,7 @@ async fn build_review_commits(
             ],
         ),
         EntityKind::Task => (
-            "SELECT repository, commit_sha, entity_kind, entity_id, recorded_by, recorded_sequence FROM coordination_git_commits WHERE workspace_id = ? AND entity_id = ? ORDER BY recorded_sequence, repository, commit_sha",
+            "SELECT repository, commit_sha, entity_kind, entity_id, recorded_by_workspace_id, recorded_sequence FROM coordination_git_commits WHERE workspace_id = ? AND entity_id = ? ORDER BY recorded_sequence, repository, commit_sha",
             vec![
                 Value::Text(workspace_id.to_owned()),
                 Value::Text(entity_id.to_owned()),
@@ -2934,7 +2885,7 @@ fn decode_stored_event(row: &turso::Row) -> Result<StoredEvent, StoreError> {
             command_id: row.get::<String>(2).map_err(StoreError::Backend)?,
             observed_at_ms: row.get::<i64>(3).map_err(StoreError::Backend)?,
             workspace_id: row.get::<String>(4).map_err(StoreError::Backend)?,
-            actor_id: row.get::<String>(5).map_err(StoreError::Backend)?,
+            actor_workspace_id: row.get::<String>(5).map_err(StoreError::Backend)?,
             subject_id: row.get::<String>(6).map_err(StoreError::Backend)?,
             kind,
             payload,
@@ -3609,8 +3560,7 @@ async fn require_task_dependency(
 #[derive(Debug)]
 struct TaskStateRow {
     status: TaskStatus,
-    claimed_by: Option<String>,
-    lease_until_ms: Option<i64>,
+    checked_in_by_workspace_id: Option<String>,
     archived_entity: Option<ArchivedEntity>,
 }
 
@@ -3621,7 +3571,7 @@ async fn require_task_state(
 ) -> Result<TaskStateRow, StoreError> {
     let mut rows = connection
         .query(
-            "SELECT t.status, COALESCE(t.claimed_by, ''), COALESCE(t.lease_until_ms, 0), t.archived, t.cycle_id, c.archived, t.sequence_id, s.archived, t.initiative_id, i.archived, t.project_id, p.archived FROM coordination_tasks t JOIN coordination_cycles c ON c.entity_id = t.cycle_id AND c.workspace_id = t.workspace_id JOIN coordination_sequences s ON s.entity_id = t.sequence_id AND s.workspace_id = t.workspace_id JOIN coordination_initiatives i ON i.entity_id = t.initiative_id AND i.workspace_id = t.workspace_id JOIN coordination_projects p ON p.entity_id = t.project_id AND p.workspace_id = t.workspace_id WHERE t.entity_id = ? AND t.workspace_id = ? LIMIT 1",
+            "SELECT t.status, COALESCE(t.checked_in_by_workspace_id, ''), t.archived, t.cycle_id, c.archived, t.sequence_id, s.archived, t.initiative_id, i.archived, t.project_id, p.archived FROM coordination_tasks t JOIN coordination_cycles c ON c.entity_id = t.cycle_id AND c.workspace_id = t.workspace_id JOIN coordination_sequences s ON s.entity_id = t.sequence_id AND s.workspace_id = t.workspace_id JOIN coordination_initiatives i ON i.entity_id = t.initiative_id AND i.workspace_id = t.workspace_id JOIN coordination_projects p ON p.entity_id = t.project_id AND p.workspace_id = t.workspace_id WHERE t.entity_id = ? AND t.workspace_id = ? LIMIT 1",
             vec![
                 Value::Text(task_id.to_owned()),
                 Value::Text(workspace_id.to_owned()),
@@ -3641,71 +3591,53 @@ async fn require_task_state(
     let status = TaskStatus::parse(&status_text).ok_or_else(|| {
         StoreError::CorruptProjection(format!("task '{task_id}' has status '{status_text}'"))
     })?;
-    let claimed = row.get::<String>(1).map_err(StoreError::Backend)?;
-    let lease = row.get::<i64>(2).map_err(StoreError::Backend)?;
-    let archived_entity = if row.get::<i64>(3).map_err(StoreError::Backend)? != 0 {
+    let checked_in_by_workspace_id = row.get::<String>(1).map_err(StoreError::Backend)?;
+    let archived_entity = if row.get::<i64>(2).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Task,
             entity_id: task_id.to_owned(),
         })
-    } else if row.get::<i64>(5).map_err(StoreError::Backend)? != 0 {
+    } else if row.get::<i64>(4).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Cycle,
-            entity_id: row.get::<String>(4).map_err(StoreError::Backend)?,
+            entity_id: row.get::<String>(3).map_err(StoreError::Backend)?,
         })
-    } else if row.get::<i64>(7).map_err(StoreError::Backend)? != 0 {
+    } else if row.get::<i64>(6).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Sequence,
-            entity_id: row.get::<String>(6).map_err(StoreError::Backend)?,
+            entity_id: row.get::<String>(5).map_err(StoreError::Backend)?,
         })
-    } else if row.get::<i64>(9).map_err(StoreError::Backend)? != 0 {
+    } else if row.get::<i64>(8).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Initiative,
-            entity_id: row.get::<String>(8).map_err(StoreError::Backend)?,
+            entity_id: row.get::<String>(7).map_err(StoreError::Backend)?,
         })
-    } else if row.get::<i64>(11).map_err(StoreError::Backend)? != 0 {
+    } else if row.get::<i64>(10).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Project,
-            entity_id: row.get::<String>(10).map_err(StoreError::Backend)?,
+            entity_id: row.get::<String>(9).map_err(StoreError::Backend)?,
         })
     } else {
         None
     };
     Ok(TaskStateRow {
         status,
-        claimed_by: (!claimed.is_empty()).then_some(claimed),
-        lease_until_ms: (lease != 0).then_some(lease),
+        checked_in_by_workspace_id: (!checked_in_by_workspace_id.is_empty())
+            .then_some(checked_in_by_workspace_id),
         archived_entity,
     })
 }
 
-fn require_active_claim(
-    task: &TaskStateRow,
-    actor_id: &str,
-    now_ms: i64,
-) -> Result<(), StoreError> {
-    if task.status != TaskStatus::Claimed
-        || task.claimed_by.as_deref() != Some(actor_id)
-        || task.lease_until_ms.is_none_or(|lease| lease <= now_ms)
-    {
+fn require_checked_in(task: &TaskStateRow) -> Result<(), StoreError> {
+    if task.status != TaskStatus::CheckedIn {
         return Err(StoreError::InvalidTransition(
-            "task requires an active claim held by the acting agent".into(),
+            "task must be checked in before it can be completed or blocked".into(),
         ));
     }
     Ok(())
 }
 
-fn invalid_task_transition(
-    task_id: &str,
-    status: TaskStatus,
-    transition: TaskTransition,
-) -> StoreError {
-    StoreError::InvalidTransition(format!(
-        "task '{task_id}' is {status:?} and cannot apply {transition:?}"
-    ))
-}
-
-async fn validate_claim_filters(
+async fn validate_check_in_filters(
     connection: &Connection,
     workspace_id: &str,
     project_id: Option<&str>,
@@ -3834,7 +3766,7 @@ async fn load_git_commits(
 ) -> Result<HashMap<String, Vec<GitCommitSnapshot>>, StoreError> {
     let mut rows = connection
         .query(
-            "SELECT repository, commit_sha, entity_kind, entity_id, recorded_by, recorded_sequence FROM coordination_git_commits WHERE workspace_id = ? ORDER BY recorded_sequence, repository, commit_sha",
+            "SELECT repository, commit_sha, entity_kind, entity_id, recorded_by_workspace_id, recorded_sequence FROM coordination_git_commits WHERE workspace_id = ? ORDER BY recorded_sequence, repository, commit_sha",
             vec![Value::Text(workspace_id.to_owned())],
         )
         .await
@@ -3862,7 +3794,7 @@ fn decode_git_commit(row: &turso::Row) -> Result<GitCommitSnapshot, StoreError> 
         commit_sha: row.get::<String>(1).map_err(StoreError::Backend)?,
         attributed_entity_kind,
         attributed_entity_id: row.get::<String>(3).map_err(StoreError::Backend)?,
-        recorded_by: row.get::<String>(4).map_err(StoreError::Backend)?,
+        recorded_by_workspace_id: row.get::<String>(4).map_err(StoreError::Backend)?,
         recorded_sequence: row.get::<i64>(5).map_err(StoreError::Backend)?,
     })
 }
@@ -4110,8 +4042,7 @@ struct TaskRow {
     ordinal: u32,
     title: String,
     status: TaskStatus,
-    claimed_by: Option<String>,
-    lease_until_ms: Option<i64>,
+    checked_in_by_workspace_id: Option<String>,
     blocked_reason: Option<String>,
     archived: bool,
     last_sequence: i64,
@@ -4123,7 +4054,7 @@ async fn load_tasks(
 ) -> Result<Vec<TaskRow>, StoreError> {
     let mut rows = connection
         .query(
-            "SELECT entity_id, cycle_id, code, ordinal, title, status, COALESCE(claimed_by, ''), COALESCE(lease_until_ms, 0), COALESCE(blocked_reason, ''), archived, last_sequence FROM coordination_tasks WHERE workspace_id = ? ORDER BY cycle_id, ordinal, code, entity_id",
+            "SELECT entity_id, cycle_id, code, ordinal, title, status, COALESCE(checked_in_by_workspace_id, ''), COALESCE(blocked_reason, ''), archived, last_sequence FROM coordination_tasks WHERE workspace_id = ? ORDER BY cycle_id, ordinal, code, entity_id",
             vec![Value::Text(workspace_id.to_owned())],
         )
         .await
@@ -4137,9 +4068,8 @@ async fn load_tasks(
                 "task '{entity_id}' has unknown status '{status_text}'"
             ))
         })?;
-        let claimed_by = row.get::<String>(6).map_err(StoreError::Backend)?;
-        let lease = row.get::<i64>(7).map_err(StoreError::Backend)?;
-        let blocked = row.get::<String>(8).map_err(StoreError::Backend)?;
+        let checked_in_by_workspace_id = row.get::<String>(6).map_err(StoreError::Backend)?;
+        let blocked = row.get::<String>(7).map_err(StoreError::Backend)?;
         result.push(TaskRow {
             entity_id,
             cycle_id: row.get::<String>(1).map_err(StoreError::Backend)?,
@@ -4147,11 +4077,11 @@ async fn load_tasks(
             ordinal: decode_ordinal(&row, 3)?,
             title: row.get::<String>(4).map_err(StoreError::Backend)?,
             status,
-            claimed_by: (!claimed_by.is_empty()).then_some(claimed_by),
-            lease_until_ms: (lease != 0).then_some(lease),
+            checked_in_by_workspace_id: (!checked_in_by_workspace_id.is_empty())
+                .then_some(checked_in_by_workspace_id),
             blocked_reason: (!blocked.is_empty()).then_some(blocked),
-            archived: row.get::<i64>(9).map_err(StoreError::Backend)? != 0,
-            last_sequence: row.get::<i64>(10).map_err(StoreError::Backend)?,
+            archived: row.get::<i64>(8).map_err(StoreError::Backend)? != 0,
+            last_sequence: row.get::<i64>(9).map_err(StoreError::Backend)?,
         });
     }
     Ok(result)
@@ -4380,7 +4310,7 @@ impl fmt::Display for StoreError {
                     entity_kind.as_str()
                 )
             }
-            Self::NoReadyTask => formatter.write_str("no eligible task is ready to claim"),
+            Self::NoReadyTask => formatter.write_str("no eligible task is ready to check in"),
             Self::WriteContention { attempts } => write!(
                 formatter,
                 "local Turso write remained busy after {attempts} attempts"
@@ -4403,12 +4333,12 @@ impl std::error::Error for StoreError {}
 #[cfg(test)]
 mod tests {
     use crate::model::{
-        AdoptSpecRevisionRequest, ClaimNextTaskRequest, CoordinationParticipantInput,
-        CoordinationRunTransition, CoordinationRunsRequest, CreateCoordinationRunRequest,
-        CreateCycleRequest, CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,
-        EntityKind, EventKind, HandoffStatus, HandoffTransition, IssueHandoffRequest,
-        PublishCandidateRequest, PublishSpecRevisionRequest, RebaseCycleRequest,
-        RecordGitCommitRequest, RecoverTaskRequest, ReviewCommitsRequest, RevisionOwnerKind,
+        AdoptSpecRevisionRequest, CheckInNextTaskRequest, CheckOutTaskRequest,
+        CoordinationParticipantInput, CoordinationRunTransition, CoordinationRunsRequest,
+        CreateCoordinationRunRequest, CreateCycleRequest, CreateInitiativeRequest,
+        CreateProjectRequest, CreateSequenceRequest, EntityKind, HandoffStatus, HandoffTransition,
+        IssueHandoffRequest, PublishCandidateRequest, PublishSpecRevisionRequest,
+        RebaseCycleRequest, RecordGitCommitRequest, ReviewCommitsRequest, RevisionOwnerKind,
         SetCoordinationRunStateRequest, SetEntityArchivedRequest, SetHandoffStateRequest,
         SetTaskStateRequest, TaskDefinitionInput, TaskTransition, UpdateEntityRequest,
         WorkQueueRequest,
@@ -4426,7 +4356,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-project".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -4444,7 +4374,7 @@ mod tests {
                 &CreateInitiativeRequest {
                     command_id: "cmd-initiative".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: project.workspace_sequence,
                     project_id,
                     code: "I01".into(),
@@ -4462,7 +4392,7 @@ mod tests {
                 &PublishSpecRevisionRequest {
                     command_id: "cmd-revision".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: initiative.workspace_sequence,
                     owner_kind: RevisionOwnerKind::Initiative,
                     owner_id: initiative_id.clone(),
@@ -4481,7 +4411,7 @@ mod tests {
                 &CreateSequenceRequest {
                     command_id: "cmd-sequence".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
                     initiative_id: initiative_id.clone(),
                     spec_revision_id: revision_id.clone(),
@@ -4503,7 +4433,7 @@ mod tests {
                 &CreateCycleRequest {
                     command_id: "cmd-cycle".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: cursor,
                     sequence_id: sequence_id.into(),
                     code: "C01".into(),
@@ -4600,7 +4530,7 @@ mod tests {
                 &SetEntityArchivedRequest {
                     command_id: command_id.into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: cursor,
                     entity_kind,
                     entity_id: entity_id.into(),
@@ -4617,10 +4547,10 @@ mod tests {
             .await
     }
 
-    async fn claim_task(
+    async fn check_in_task(
         store: &TelemetryStore,
         workspace: &str,
-        actor_id: &str,
+        actor_workspace_id: &str,
         command_id: &str,
     ) -> RecordResult {
         let cursor = store
@@ -4630,44 +4560,40 @@ mod tests {
             .as_of_sequence;
         store
             .execute(
-                &ClaimNextTaskRequest {
+                &CheckInNextTaskRequest {
                     command_id: command_id.into(),
                     workspace_id: workspace.into(),
-                    actor_id: actor_id.into(),
+                    actor_workspace_id: Some(actor_workspace_id.into()),
                     expected_workspace_sequence: cursor,
                     project_id: None,
                     initiative_id: None,
                     sequence_id: None,
                     cycle_id: None,
-                    lease_seconds: Some(300),
                 }
                 .normalize()
-                .expect("claim command"),
+                .expect("check-in command"),
             )
             .await
-            .expect("claim")
+            .expect("check in")
     }
 
-    fn recover_task_command(
+    fn check_out_task_command(
         workspace: &str,
         task_id: &str,
-        actor_id: &str,
-        displaced_actor_id: &str,
+        actor_workspace_id: &str,
         command_id: &str,
         cursor: i64,
     ) -> Command {
-        RecoverTaskRequest {
+        CheckOutTaskRequest {
             command_id: command_id.into(),
             workspace_id: workspace.into(),
-            actor_id: actor_id.into(),
+            actor_workspace_id: Some(actor_workspace_id.into()),
             expected_workspace_sequence: cursor,
             task_id: task_id.into(),
-            expected_displaced_actor_id: displaced_actor_id.into(),
-            lease_seconds: Some(600),
-            reason: "The previous assignment was abandoned after coordinator verification".into(),
+            note: Some("Coordinator returned the task to pending work".into()),
         }
         .normalize()
-        .expect("recover command")
+        .expect("check-out command")
     }
 
     #[tokio::test]
@@ -4710,7 +4636,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: command_id.into(),
                     workspace_id: "/workspace-command-a".into(),
-                    actor_id: "coordinator-a".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -4727,7 +4653,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: command_id.into(),
                     workspace_id: "/workspace-command-b".into(),
-                    actor_id: "coordinator-b".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -4769,7 +4695,7 @@ mod tests {
         let command = CreateProjectRequest {
             command_id: "cmd-idempotent".into(),
             workspace_id: "/repo-idempotent".into(),
-            actor_id: "coordinator".into(),
+            actor_workspace_id: None,
             expected_workspace_sequence: 0,
             code: "P01".into(),
             ordinal: 1,
@@ -4785,7 +4711,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-later-project".into(),
                     workspace_id: "/repo-idempotent".into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: first.workspace_sequence,
                     code: "P02".into(),
                     ordinal: 2,
@@ -4813,7 +4739,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-conflict".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -4828,7 +4754,7 @@ mod tests {
         let conflicting = CreateProjectRequest {
             command_id: "cmd-conflict".into(),
             workspace_id: workspace.into(),
-            actor_id: "coordinator".into(),
+            actor_workspace_id: None,
             expected_workspace_sequence: first.workspace_sequence,
             code: "P02".into(),
             ordinal: 2,
@@ -4854,7 +4780,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-project-stale".into(),
                     workspace_id: "/repo-stale".into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -4872,7 +4798,7 @@ mod tests {
                 &CreateInitiativeRequest {
                     command_id: "cmd-first".into(),
                     workspace_id: "/repo-stale".into(),
-                    actor_id: "agent-a".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: project.workspace_sequence,
                     project_id: project_id.clone(),
                     code: "I01".into(),
@@ -4889,7 +4815,7 @@ mod tests {
                 &CreateInitiativeRequest {
                     command_id: "cmd-second".into(),
                     workspace_id: "/repo-stale".into(),
-                    actor_id: "agent-a".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: first.workspace_sequence,
                     project_id: project_id.clone(),
                     code: "I02".into(),
@@ -4906,7 +4832,7 @@ mod tests {
                 &CreateInitiativeRequest {
                     command_id: "cmd-third".into(),
                     workspace_id: "/repo-stale".into(),
-                    actor_id: "agent-b".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: first.workspace_sequence,
                     project_id,
                     code: "I03".into(),
@@ -4937,7 +4863,7 @@ mod tests {
                 &CreateCycleRequest {
                     command_id: "cmd-cycle-loop".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: cursor,
                     sequence_id,
                     code: "C01".into(),
@@ -4976,7 +4902,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-project-reorder".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -4994,7 +4920,7 @@ mod tests {
                 &CreateInitiativeRequest {
                     command_id: "cmd-i1".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: project.workspace_sequence,
                     project_id: project_id.clone(),
                     code: "I01".into(),
@@ -5011,7 +4937,7 @@ mod tests {
                 &CreateInitiativeRequest {
                     command_id: "cmd-i2".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: first.workspace_sequence,
                     project_id,
                     code: "I02".into(),
@@ -5028,7 +4954,7 @@ mod tests {
                 &UpdateEntityRequest {
                     command_id: "cmd-reorder".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: second.workspace_sequence,
                     entity_kind: EntityKind::Initiative,
                     entity_id: second.event.subject_id,
@@ -5073,7 +4999,7 @@ mod tests {
                 &PublishSpecRevisionRequest {
                     command_id: "cmd-revision-2".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: before.as_of_sequence,
                     owner_kind: RevisionOwnerKind::Initiative,
                     owner_id: initiative_id,
@@ -5091,7 +5017,7 @@ mod tests {
                 &RebaseCycleRequest {
                     command_id: "cmd-rebase".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
                     cycle_id: cycle_id.clone(),
                     spec_revision_id: revision.event.subject_id,
@@ -5127,7 +5053,7 @@ mod tests {
                 &PublishSpecRevisionRequest {
                     command_id: "cmd-project-revision-for-sequence".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
                     owner_kind: RevisionOwnerKind::Project,
                     owner_id: project_id.clone(),
@@ -5146,7 +5072,7 @@ mod tests {
                 &CreateSequenceRequest {
                     command_id: "cmd-sequence-project-revision".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
                     initiative_id,
                     spec_revision_id: revision.event.subject_id,
@@ -5184,7 +5110,7 @@ mod tests {
                 &PublishSpecRevisionRequest {
                     command_id: "cmd-project-revision-for-adoption".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
                     owner_kind: RevisionOwnerKind::Project,
                     owner_id: project_id.clone(),
@@ -5203,7 +5129,7 @@ mod tests {
                 &AdoptSpecRevisionRequest {
                     command_id: "cmd-adopt-project-revision".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
                     sequence_id,
                     spec_revision_id: revision.event.subject_id,
@@ -5247,7 +5173,7 @@ mod tests {
                 &PublishSpecRevisionRequest {
                     command_id: "cmd-project-revision-for-rebase".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
                     owner_kind: RevisionOwnerKind::Project,
                     owner_id: project_id.clone(),
@@ -5266,7 +5192,7 @@ mod tests {
                 &RebaseCycleRequest {
                     command_id: "cmd-rebase-project-revision".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
                     cycle_id: cycle_id.clone(),
                     spec_revision_id: revision.event.subject_id,
@@ -5302,7 +5228,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-other-project".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
                     code: "P02".into(),
                     ordinal: 2,
@@ -5319,7 +5245,7 @@ mod tests {
                 &PublishSpecRevisionRequest {
                     command_id: "cmd-other-project-revision".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: other_project.workspace_sequence,
                     owner_kind: RevisionOwnerKind::Project,
                     owner_id: other_project.event.subject_id,
@@ -5338,7 +5264,7 @@ mod tests {
                 &AdoptSpecRevisionRequest {
                     command_id: "cmd-adopt-other-project-revision".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
                     sequence_id,
                     spec_revision_id: revision.event.subject_id.clone(),
@@ -5372,7 +5298,7 @@ mod tests {
                 &CreateInitiativeRequest {
                     command_id: "cmd-sibling-initiative".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
                     project_id: queue.projects[0].entity_id.clone(),
                     code: "I02".into(),
@@ -5389,7 +5315,7 @@ mod tests {
                 &PublishSpecRevisionRequest {
                     command_id: "cmd-sibling-initiative-revision".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: sibling.workspace_sequence,
                     owner_kind: RevisionOwnerKind::Initiative,
                     owner_id: sibling.event.subject_id,
@@ -5408,7 +5334,7 @@ mod tests {
                 &AdoptSpecRevisionRequest {
                     command_id: "cmd-adopt-sibling-initiative-revision".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
                     sequence_id,
                     spec_revision_id: revision.event.subject_id.clone(),
@@ -5442,7 +5368,7 @@ mod tests {
                 &PublishSpecRevisionRequest {
                     command_id: "cmd-adopt-archived-revision".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
                     owner_kind: RevisionOwnerKind::Initiative,
                     owner_id: initiative_id,
@@ -5460,7 +5386,7 @@ mod tests {
                 &SetEntityArchivedRequest {
                     command_id: "cmd-archive-sequence-before-adopt".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
                     entity_kind: EntityKind::Sequence,
                     entity_id: sequence_id.clone(),
@@ -5478,7 +5404,7 @@ mod tests {
                 &AdoptSpecRevisionRequest {
                     command_id: "cmd-adopt-on-archived-sequence".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
                     sequence_id: sequence_id.clone(),
                     spec_revision_id: revision.event.subject_id,
@@ -5521,7 +5447,7 @@ mod tests {
                 &PublishSpecRevisionRequest {
                     command_id: "cmd-rebase-archived-revision".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
                     owner_kind: RevisionOwnerKind::Initiative,
                     owner_id: initiative_id,
@@ -5539,7 +5465,7 @@ mod tests {
                 &SetEntityArchivedRequest {
                     command_id: "cmd-archive-cycle-before-rebase".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
                     entity_kind: EntityKind::Cycle,
                     entity_id: cycle_id.clone(),
@@ -5557,7 +5483,7 @@ mod tests {
                 &RebaseCycleRequest {
                     command_id: "cmd-rebase-on-archived-cycle".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
                     cycle_id: cycle_id.clone(),
                     spec_revision_id: revision.event.subject_id,
@@ -5600,7 +5526,7 @@ mod tests {
                 &UpdateEntityRequest {
                     command_id: "cmd-update-archived-target".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
                     entity_kind: EntityKind::Task,
                     entity_id: fixture.task_id.clone(),
@@ -5645,7 +5571,7 @@ mod tests {
                 &UpdateEntityRequest {
                     command_id: "cmd-update-under-archived-ancestor".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
                     entity_kind: EntityKind::Task,
                     entity_id: fixture.task_id,
@@ -5690,7 +5616,7 @@ mod tests {
                 &RecordGitCommitRequest {
                     command_id: "cmd-commit-archived-target".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-task".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
                     entity_kind: EntityKind::Task,
                     entity_id: fixture.task_id.clone(),
@@ -5734,7 +5660,7 @@ mod tests {
                 &RecordGitCommitRequest {
                     command_id: "cmd-commit-under-archived-ancestor".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-task".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
                     entity_kind: EntityKind::Task,
                     entity_id: fixture.task_id,
@@ -5828,9 +5754,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claim_filter_under_archived_project_reports_the_archived_ancestor() {
+    async fn check_in_filter_under_archived_project_reports_the_archived_ancestor() {
         let store = TelemetryStore::open_memory().await.expect("store");
-        let workspace = "/repo-claim-filter-archived-ancestor";
+        let workspace = "/repo-check-in-filter-archived-ancestor";
         let fixture = create_hierarchy_fixture(&store, workspace).await;
         let archived = set_archived(
             &store,
@@ -5839,29 +5765,28 @@ mod tests {
             EntityKind::Project,
             &fixture.project_id,
             true,
-            "cmd-archive-project-before-filtered-claim",
+            "cmd-archive-project-before-filtered-check-in",
         )
         .await
         .expect("archive project");
 
         let error = store
             .execute(
-                &ClaimNextTaskRequest {
-                    command_id: "cmd-claim-under-archived-project".into(),
+                &CheckInNextTaskRequest {
+                    command_id: "cmd-check-in-under-archived-project".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-task".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
                     project_id: None,
                     initiative_id: Some(fixture.initiative_id),
                     sequence_id: None,
                     cycle_id: None,
-                    lease_seconds: Some(300),
                 }
                 .normalize()
-                .expect("claim command"),
+                .expect("check-in command"),
             )
             .await
-            .expect_err("claim filtered beneath archived project");
+            .expect_err("check in filtered beneath archived project");
 
         assert!(matches!(
             error,
@@ -5882,7 +5807,7 @@ mod tests {
                 &RecordGitCommitRequest {
                     command_id: "cmd-record-before-archive".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-task".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: fixture.cursor,
                     entity_kind: EntityKind::Task,
                     entity_id: fixture.task_id.clone(),
@@ -5950,7 +5875,7 @@ mod tests {
                 &RecordGitCommitRequest {
                     command_id: "cmd-task-commit".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-task".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
                     entity_kind: EntityKind::Task,
                     entity_id: task_id.clone(),
@@ -5967,7 +5892,7 @@ mod tests {
                 &RecordGitCommitRequest {
                     command_id: "cmd-cycle-commit".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-cycle".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: task_commit.workspace_sequence,
                     entity_kind: EntityKind::Cycle,
                     entity_id: cycle_id.clone(),
@@ -6042,7 +5967,7 @@ mod tests {
                 &RecordGitCommitRequest {
                     command_id: "cmd-unique-task-commit".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-task".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
                     entity_kind: EntityKind::Task,
                     entity_id: task_id,
@@ -6059,7 +5984,7 @@ mod tests {
                 &RecordGitCommitRequest {
                     command_id: "cmd-duplicate-cycle-commit".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-cycle".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: task_commit.workspace_sequence,
                     entity_kind: EntityKind::Cycle,
                     entity_id: cycle_id.clone(),
@@ -6078,7 +6003,7 @@ mod tests {
                 &RecordGitCommitRequest {
                     command_id: "cmd-rebased-cycle-commit".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-cycle".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: task_commit.workspace_sequence,
                     entity_kind: EntityKind::Cycle,
                     entity_id: cycle_id.clone(),
@@ -6094,7 +6019,7 @@ mod tests {
         let connection = store.database.connect().expect("connection");
         let schema_duplicate = connection
             .execute(
-                "INSERT INTO coordination_git_commits (entity_id, workspace_id, entity_kind, repository, commit_sha, recorded_by, recorded_sequence) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO coordination_git_commits (entity_id, workspace_id, entity_kind, repository, commit_sha, recorded_by_workspace_id, recorded_sequence) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 vec![
                     Value::Text(cycle_id),
                     Value::Text(workspace.into()),
@@ -6125,7 +6050,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-project-a".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-a".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -6143,7 +6068,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-project-b".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-b".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: project_a.workspace_sequence,
                     code: "P02".into(),
                     ordinal: 2,
@@ -6162,7 +6087,7 @@ mod tests {
                 &CreateCoordinationRunRequest {
                     command_id: "cmd-run".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-a".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: project_b.workspace_sequence,
                     owner_project_id: owner_id.clone(),
                     code: "R01".into(),
@@ -6193,7 +6118,7 @@ mod tests {
                 &SetCoordinationRunStateRequest {
                     command_id: "cmd-run-active".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-a".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: run.workspace_sequence,
                     run_id: run_id.clone(),
                     transition: CoordinationRunTransition::Activate,
@@ -6209,7 +6134,7 @@ mod tests {
                 &IssueHandoffRequest {
                     command_id: "cmd-handoff".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-a".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: active.workspace_sequence,
                     run_id: run_id.clone(),
                     issuer_project_id: owner_id,
@@ -6229,7 +6154,7 @@ mod tests {
                 &PublishCandidateRequest {
                     command_id: "cmd-candidate".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-b".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: handoff.workspace_sequence,
                     handoff_id: handoff_id.clone(),
                     repository: "/repo-b".into(),
@@ -6247,7 +6172,7 @@ mod tests {
                 &SetHandoffStateRequest {
                     command_id: "cmd-accept".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-a".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: candidate.workspace_sequence,
                     handoff_id: handoff_id.clone(),
                     transition: HandoffTransition::Accept,
@@ -6263,7 +6188,7 @@ mod tests {
                 &SetHandoffStateRequest {
                     command_id: "cmd-integrate".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-a".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: accepted.workspace_sequence,
                     handoff_id,
                     transition: HandoffTransition::Integrate,
@@ -6314,7 +6239,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-projection-owner".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -6331,7 +6256,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-projection-foreign".into(),
                     workspace_id: foreign_workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -6485,7 +6410,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-owner-project".into(),
                     workspace_id: owner_workspace.into(),
-                    actor_id: "owner".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -6502,7 +6427,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-foreign-project".into(),
                     workspace_id: "/foreign-workspace".into(),
-                    actor_id: "foreign".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -6520,7 +6445,7 @@ mod tests {
                 &CreateCoordinationRunRequest {
                     command_id: "cmd-cross-workspace-run".into(),
                     workspace_id: owner_workspace.into(),
-                    actor_id: "owner".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: owner.workspace_sequence,
                     owner_project_id: owner.event.subject_id.clone(),
                     code: "R01".into(),
@@ -6584,7 +6509,7 @@ mod tests {
                     &CreateProjectRequest {
                         command_id: command_id.into(),
                         workspace_id: workspace.into(),
-                        actor_id: "coordinator".into(),
+                        actor_workspace_id: None,
                         expected_workspace_sequence: 0,
                         code: "P01".into(),
                         ordinal: 1,
@@ -6618,7 +6543,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-first-project".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: 0,
                     code: "P01".into(),
                     ordinal: 1,
@@ -6636,7 +6561,7 @@ mod tests {
                 &CreateProjectRequest {
                     command_id: "cmd-duplicate-project".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: project.workspace_sequence,
                     code: "P02".into(),
                     ordinal: 2,
@@ -6672,7 +6597,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn projection_rebuild_replays_v3_events() {
+    async fn projection_rebuild_replays_v4_events() {
         let root = std::env::temp_dir().join(format!("surgeist-replay-{}", Uuid::now_v7()));
         let database_path = root.join("telemetry.db");
         let workspace = "/repo-replay";
@@ -6684,29 +6609,13 @@ mod tests {
             .expect("queue")
             .as_of_sequence;
         create_cycle(&store, workspace, &sequence_id, cursor).await;
-        let task_id = store
-            .work_queue_for_workspace(workspace)
-            .await
-            .expect("queue")
-            .projects[0]
-            .initiatives[0]
-            .sequences[0]
-            .cycles[0]
-            .tasks[0]
-            .entity_id
-            .clone();
-        let claim = claim_task(&store, workspace, "displaced", "cmd-replay-claim").await;
-        let recovery = store
-            .execute(&recover_task_command(
-                workspace,
-                &task_id,
-                "replacement",
-                "displaced",
-                "cmd-replay-recover",
-                claim.workspace_sequence,
-            ))
-            .await
-            .expect("recover task");
+        let check_in = check_in_task(
+            &store,
+            workspace,
+            "/source-workspace",
+            "cmd-replay-check-in",
+        )
+        .await;
         let connection = store.database.connect().expect("connection");
         connection
             .execute(
@@ -6732,11 +6641,13 @@ mod tests {
             "P01/I01/S01"
         );
         let task = &queue.projects[0].initiatives[0].sequences[0].cycles[0].tasks[0];
-        assert_eq!(task.status, TaskStatus::Claimed);
-        assert_eq!(task.claimed_by.as_deref(), Some("replacement"));
-        assert_eq!(task.lease_until_ms, queue.current[0].lease_until_ms);
+        assert_eq!(task.status, TaskStatus::CheckedIn);
+        assert_eq!(
+            task.checked_in_by_workspace_id.as_deref(),
+            Some("/source-workspace")
+        );
         assert_eq!(task.blocked_reason, None);
-        assert_eq!(queue.as_of_sequence, recovery.workspace_sequence);
+        assert_eq!(queue.as_of_sequence, check_in.workspace_sequence);
         drop(rebuilt);
         std::fs::remove_dir_all(root).expect("remove replay fixture");
     }
@@ -6753,7 +6664,7 @@ mod tests {
                         &CreateProjectRequest {
                             command_id: format!("cmd-{index}"),
                             workspace_id: format!("/repo-{index}"),
-                            actor_id: format!("agent-{index}"),
+                            actor_workspace_id: None,
                             expected_workspace_sequence: 0,
                             code: "P01".into(),
                             ordinal: 1,
@@ -6773,9 +6684,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claim_next_is_atomic_and_respects_dependencies() {
+    async fn check_in_next_is_atomic_and_respects_dependencies() {
         let store = TelemetryStore::open_memory().await.expect("store");
-        let workspace = "/repo-claim";
+        let workspace = "/repo-check-in";
         let (_, _, sequence_id) = create_fixture(&store, workspace).await;
         let cursor = store
             .work_queue_for_workspace(workspace)
@@ -6787,436 +6698,39 @@ mod tests {
             .work_queue_for_workspace(workspace)
             .await
             .expect("queue");
-        let claim = store
+        let check_in = store
             .execute(
-                &ClaimNextTaskRequest {
-                    command_id: "cmd-claim".into(),
+                &CheckInNextTaskRequest {
+                    command_id: "cmd-check-in".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-a".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
                     project_id: None,
                     initiative_id: None,
                     sequence_id: None,
                     cycle_id: None,
-                    lease_seconds: Some(300),
                 }
                 .normalize()
-                .expect("claim command"),
+                .expect("check-in command"),
             )
             .await
-            .expect("claim");
+            .expect("check in");
 
         let after = store
             .work_queue_for_workspace(workspace)
             .await
             .expect("queue");
-        assert_eq!(claim.event.subject_id, after.current[0].task_id);
+        assert_eq!(check_in.event.subject_id, after.current[0].task_id);
+        assert_eq!(after.current[0].status, TaskStatus::CheckedIn);
+        assert_eq!(
+            after.current[0].checked_in_by_workspace_id.as_deref(),
+            Some(workspace)
+        );
         assert!(after.ready.is_empty());
     }
 
     #[tokio::test]
-    async fn ordinary_claim_does_not_replace_an_expired_claim_owner() {
-        let store = TelemetryStore::open_memory().await.expect("store");
-        let workspace = "/repo-expired-claim";
-        let task_id = create_task_fixture(&store, workspace).await;
-        let claim = claim_task(&store, workspace, "original-owner", "cmd-original-claim").await;
-        let connection = store.database.connect().expect("connection");
-        connection
-            .execute(
-                "UPDATE coordination_tasks SET lease_until_ms = 1 WHERE entity_id = ?",
-                vec![Value::Text(task_id.clone())],
-            )
-            .await
-            .expect("expire claim for clock-boundary test");
-
-        let error = store
-            .execute(
-                &ClaimNextTaskRequest {
-                    command_id: "cmd-ordinary-reclaim".into(),
-                    workspace_id: workspace.into(),
-                    actor_id: "new-owner".into(),
-                    expected_workspace_sequence: claim.workspace_sequence,
-                    project_id: None,
-                    initiative_id: None,
-                    sequence_id: None,
-                    cycle_id: None,
-                    lease_seconds: Some(300),
-                }
-                .normalize()
-                .expect("claim command"),
-            )
-            .await
-            .expect_err("expired claim is not ordinary ready work");
-        assert!(matches!(error, StoreError::NoReadyTask));
-
-        let queue = store
-            .work_queue_for_workspace(workspace)
-            .await
-            .expect("queue");
-        let task = &queue.projects[0].initiatives[0].sequences[0].cycles[0].tasks[0];
-        assert_eq!(task.status, TaskStatus::Claimed);
-        assert_eq!(task.claimed_by.as_deref(), Some("original-owner"));
-        assert_eq!(task.lease_until_ms, Some(1));
-        assert!(queue.ready.is_empty());
-        assert_eq!(queue.current[0].task_id, task_id);
-    }
-
-    #[tokio::test]
-    async fn claimed_task_can_be_recovered_before_lease_expiry() {
-        let store = TelemetryStore::open_memory().await.expect("store");
-        let workspace = "/repo-recover-claimed";
-        let task_id = create_task_fixture(&store, workspace).await;
-        let claim = claim_task(&store, workspace, "displaced", "cmd-displaced-claim").await;
-        let command = recover_task_command(
-            workspace,
-            &task_id,
-            "replacement",
-            "displaced",
-            "cmd-recover-claimed",
-            claim.workspace_sequence,
-        );
-
-        let recovered = store.execute(&command).await.expect("recover claimed task");
-        let queue = store
-            .work_queue_for_workspace(workspace)
-            .await
-            .expect("queue");
-        let task = &queue.projects[0].initiatives[0].sequences[0].cycles[0].tasks[0];
-
-        assert_eq!(recovered.event.kind, EventKind::TaskRecovered);
-        assert!(matches!(
-            recovered.event.payload,
-            EventPayload::TaskRecovered {
-                previous: TaskStatus::Claimed,
-                ref displaced_actor_id,
-                ref reason,
-                ..
-            } if displaced_actor_id == "displaced"
-                && reason == "The previous assignment was abandoned after coordinator verification"
-        ));
-        assert_eq!(task.status, TaskStatus::Claimed);
-        assert_eq!(task.claimed_by.as_deref(), Some("replacement"));
-        assert!(task.lease_until_ms.is_some());
-        assert_eq!(task.blocked_reason, None);
-    }
-
-    #[tokio::test]
-    async fn blocked_task_recovery_clears_the_blocker_and_sets_a_fresh_lease() {
-        let store = TelemetryStore::open_memory().await.expect("store");
-        let workspace = "/repo-recover-blocked";
-        let task_id = create_task_fixture(&store, workspace).await;
-        let claim = claim_task(&store, workspace, "displaced", "cmd-displaced-claim").await;
-        let blocked = store
-            .execute(
-                &SetTaskStateRequest {
-                    command_id: "cmd-block-abandoned".into(),
-                    workspace_id: workspace.into(),
-                    actor_id: "displaced".into(),
-                    expected_workspace_sequence: claim.workspace_sequence,
-                    task_id: task_id.clone(),
-                    transition: TaskTransition::Block,
-                    note: Some("Assignment stopped".into()),
-                }
-                .normalize()
-                .expect("block command"),
-            )
-            .await
-            .expect("block task");
-
-        let recovered = store
-            .execute(&recover_task_command(
-                workspace,
-                &task_id,
-                "replacement",
-                "displaced",
-                "cmd-recover-blocked",
-                blocked.workspace_sequence,
-            ))
-            .await
-            .expect("recover blocked task");
-        let queue = store
-            .work_queue_for_workspace(workspace)
-            .await
-            .expect("queue");
-        let task = &queue.projects[0].initiatives[0].sequences[0].cycles[0].tasks[0];
-
-        assert!(matches!(
-            recovered.event.payload,
-            EventPayload::TaskRecovered {
-                previous: TaskStatus::Blocked,
-                ..
-            }
-        ));
-        assert_eq!(task.status, TaskStatus::Claimed);
-        assert_eq!(task.claimed_by.as_deref(), Some("replacement"));
-        assert!(task.lease_until_ms.is_some());
-        assert_eq!(task.blocked_reason, None);
-    }
-
-    #[tokio::test]
-    async fn recovery_rejects_wrong_displaced_actor_and_same_actor() {
-        let store = TelemetryStore::open_memory().await.expect("store");
-        let workspace = "/repo-recover-actors";
-        let task_id = create_task_fixture(&store, workspace).await;
-        let claim = claim_task(&store, workspace, "displaced", "cmd-displaced-claim").await;
-
-        let wrong = store
-            .execute(&recover_task_command(
-                workspace,
-                &task_id,
-                "replacement",
-                "not-the-owner",
-                "cmd-recover-wrong-owner",
-                claim.workspace_sequence,
-            ))
-            .await
-            .expect_err("wrong displaced actor");
-        assert!(matches!(wrong, StoreError::InvalidTransition(_)));
-
-        let same = store
-            .execute(&recover_task_command(
-                workspace,
-                &task_id,
-                "displaced",
-                "displaced",
-                "cmd-recover-same-actor",
-                claim.workspace_sequence,
-            ))
-            .await
-            .expect_err("same actor recovery");
-        assert!(matches!(same, StoreError::InvalidTransition(_)));
-    }
-
-    #[tokio::test]
-    async fn recovery_rejects_a_task_with_an_archived_parent() {
-        let store = TelemetryStore::open_memory().await.expect("store");
-        let workspace = "/repo-recover-archived";
-        let task_id = create_task_fixture(&store, workspace).await;
-        let claim = claim_task(&store, workspace, "displaced", "cmd-displaced-claim").await;
-        let queue = store
-            .work_queue_for_workspace(workspace)
-            .await
-            .expect("queue");
-        let cycle_id = queue.projects[0].initiatives[0].sequences[0].cycles[0]
-            .entity_id
-            .clone();
-        let archived = store
-            .execute(
-                &SetEntityArchivedRequest {
-                    command_id: "cmd-archive-cycle".into(),
-                    workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
-                    expected_workspace_sequence: claim.workspace_sequence,
-                    entity_kind: EntityKind::Cycle,
-                    entity_id: cycle_id.clone(),
-                    archived: true,
-                    reason: "Cycle paused".into(),
-                }
-                .normalize()
-                .expect("archive command"),
-            )
-            .await
-            .expect("archive cycle");
-
-        let error = store
-            .execute(&recover_task_command(
-                workspace,
-                &task_id,
-                "replacement",
-                "displaced",
-                "cmd-recover-archived",
-                archived.workspace_sequence,
-            ))
-            .await
-            .expect_err("archived parent recovery");
-        assert_eq!(error.to_string(), format!("cycle '{cycle_id}' is archived"));
-    }
-
-    #[tokio::test]
-    async fn archived_project_diagnostic_names_the_project_not_the_workspace() {
-        let store = TelemetryStore::open_memory().await.expect("store");
-        let workspace = "/repo-archived-project-diagnostic";
-        let project = store
-            .execute(
-                &CreateProjectRequest {
-                    command_id: "cmd-project-for-archive".into(),
-                    workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
-                    expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
-                    title: "Project".into(),
-                    repository: workspace.into(),
-                }
-                .normalize()
-                .expect("project command"),
-            )
-            .await
-            .expect("project");
-        let project_id = project.event.subject_id;
-        let archived = store
-            .execute(
-                &SetEntityArchivedRequest {
-                    command_id: "cmd-archive-project".into(),
-                    workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
-                    expected_workspace_sequence: project.workspace_sequence,
-                    entity_kind: EntityKind::Project,
-                    entity_id: project_id.clone(),
-                    archived: true,
-                    reason: "Project paused".into(),
-                }
-                .normalize()
-                .expect("archive command"),
-            )
-            .await
-            .expect("archive project");
-        let error = store
-            .execute(
-                &CreateInitiativeRequest {
-                    command_id: "cmd-initiative-under-archive".into(),
-                    workspace_id: workspace.into(),
-                    actor_id: "coordinator".into(),
-                    expected_workspace_sequence: archived.workspace_sequence,
-                    project_id: project_id.clone(),
-                    code: "I01".into(),
-                    ordinal: 1,
-                    title: "Initiative".into(),
-                }
-                .normalize()
-                .expect("initiative command"),
-            )
-            .await
-            .expect_err("archived project");
-
-        assert_eq!(
-            error.to_string(),
-            format!("project '{project_id}' is archived")
-        );
-    }
-
-    #[tokio::test]
-    async fn recovery_rejects_pending_and_completed_tasks() {
-        let store = TelemetryStore::open_memory().await.expect("store");
-        let pending_workspace = "/repo-recover-pending";
-        let pending_task = create_task_fixture(&store, pending_workspace).await;
-        let pending_cursor = store
-            .work_queue_for_workspace(pending_workspace)
-            .await
-            .expect("pending queue")
-            .as_of_sequence;
-        let pending = store
-            .execute(&recover_task_command(
-                pending_workspace,
-                &pending_task,
-                "replacement",
-                "displaced",
-                "cmd-recover-pending",
-                pending_cursor,
-            ))
-            .await
-            .expect_err("pending recovery");
-        assert!(matches!(pending, StoreError::InvalidTransition(_)));
-
-        let completed_store = TelemetryStore::open_memory()
-            .await
-            .expect("completed store");
-        let completed_workspace = "/repo-recover-completed";
-        let completed_task = create_task_fixture(&completed_store, completed_workspace).await;
-        let claim = claim_task(
-            &completed_store,
-            completed_workspace,
-            "displaced",
-            "cmd-completed-claim",
-        )
-        .await;
-        let completed = completed_store
-            .execute(
-                &SetTaskStateRequest {
-                    command_id: "cmd-complete".into(),
-                    workspace_id: completed_workspace.into(),
-                    actor_id: "displaced".into(),
-                    expected_workspace_sequence: claim.workspace_sequence,
-                    task_id: completed_task.clone(),
-                    transition: TaskTransition::Complete,
-                    note: None,
-                }
-                .normalize()
-                .expect("complete command"),
-            )
-            .await
-            .expect("complete task");
-        let completed_error = completed_store
-            .execute(&recover_task_command(
-                completed_workspace,
-                &completed_task,
-                "replacement",
-                "displaced",
-                "cmd-recover-completed",
-                completed.workspace_sequence,
-            ))
-            .await
-            .expect_err("completed recovery");
-        assert!(matches!(completed_error, StoreError::InvalidTransition(_)));
-    }
-
-    #[tokio::test]
-    async fn recovery_obeys_cursor_and_command_idempotency() {
-        let store = TelemetryStore::open_memory().await.expect("store");
-        let workspace = "/repo-recover-command";
-        let task_id = create_task_fixture(&store, workspace).await;
-        let claim = claim_task(&store, workspace, "displaced", "cmd-displaced-claim").await;
-        let stale = recover_task_command(
-            workspace,
-            &task_id,
-            "replacement",
-            "displaced",
-            "cmd-recover-stale",
-            claim.workspace_sequence - 1,
-        );
-        assert!(matches!(
-            store.execute(&stale).await.expect_err("stale recovery"),
-            StoreError::StaleWorkspace { .. }
-        ));
-
-        let command = recover_task_command(
-            workspace,
-            &task_id,
-            "replacement",
-            "displaced",
-            "cmd-recover-idempotent",
-            claim.workspace_sequence,
-        );
-        let first = store.execute(&command).await.expect("first recovery");
-        let replay = store.execute(&command).await.expect("replayed recovery");
-
-        assert_eq!(first.event, replay.event);
-        assert_eq!(first.workspace_sequence, replay.workspace_sequence);
-        assert_eq!(first, replay);
-
-        let conflicting = RecoverTaskRequest {
-            command_id: "cmd-recover-idempotent".into(),
-            workspace_id: workspace.into(),
-            actor_id: "another-replacement".into(),
-            expected_workspace_sequence: first.workspace_sequence,
-            task_id,
-            expected_displaced_actor_id: "displaced".into(),
-            lease_seconds: Some(600),
-            reason: "Different command content".into(),
-        }
-        .normalize()
-        .expect("conflicting command");
-        assert!(matches!(
-            store
-                .execute(&conflicting)
-                .await
-                .expect_err("idempotency conflict"),
-            StoreError::IdempotencyConflict { .. }
-        ));
-    }
-
-    #[tokio::test]
-    async fn pending_task_cannot_be_blocked_without_an_active_claim() {
+    async fn pending_task_cannot_be_blocked_without_check_in() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-pending-block";
         let task_id = create_task_fixture(&store, workspace).await;
@@ -7231,7 +6745,7 @@ mod tests {
                 &SetTaskStateRequest {
                     command_id: "cmd-pending-block".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "agent-a".into(),
+                    actor_workspace_id: None,
                     expected_workspace_sequence: cursor,
                     task_id,
                     transition: TaskTransition::Block,
@@ -7247,78 +6761,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wrong_actor_cannot_block_or_ready_task() {
+    async fn coordinator_can_block_work_checked_in_by_another_workspace_domain() {
         let store = TelemetryStore::open_memory().await.expect("store");
-        let workspace = "/repo-wrong-actor";
+        let workspace = "/repo-cross-domain";
         let task_id = create_task_fixture(&store, workspace).await;
-        let claim = claim_task(&store, workspace, "owner", "cmd-owner-claim").await;
-
-        let block_error = store
-            .execute(
-                &SetTaskStateRequest {
-                    command_id: "cmd-intruder-block".into(),
-                    workspace_id: workspace.into(),
-                    actor_id: "intruder".into(),
-                    expected_workspace_sequence: claim.workspace_sequence,
-                    task_id: task_id.clone(),
-                    transition: TaskTransition::Block,
-                    note: Some("Cannot proceed".into()),
-                }
-                .normalize()
-                .expect("block command"),
-            )
-            .await
-            .expect_err("wrong actor block");
-        assert!(matches!(block_error, StoreError::InvalidTransition(_)));
+        let check_in = check_in_task(
+            &store,
+            workspace,
+            "/source-workspace",
+            "cmd-source-check-in",
+        )
+        .await;
 
         let blocked = store
             .execute(
                 &SetTaskStateRequest {
-                    command_id: "cmd-owner-block".into(),
+                    command_id: "cmd-target-block".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "owner".into(),
-                    expected_workspace_sequence: claim.workspace_sequence,
-                    task_id: task_id.clone(),
+                    actor_workspace_id: Some("/target-workspace".into()),
+                    expected_workspace_sequence: check_in.workspace_sequence,
+                    task_id,
                     transition: TaskTransition::Block,
-                    note: Some("Cannot proceed".into()),
+                    note: Some("Waiting for root evidence".into()),
                 }
                 .normalize()
                 .expect("block command"),
             )
             .await
-            .expect("owner block");
-        let ready_error = store
-            .execute(
-                &SetTaskStateRequest {
-                    command_id: "cmd-intruder-ready".into(),
-                    workspace_id: workspace.into(),
-                    actor_id: "intruder".into(),
-                    expected_workspace_sequence: blocked.workspace_sequence,
-                    task_id,
-                    transition: TaskTransition::Ready,
-                    note: None,
-                }
-                .normalize()
-                .expect("ready command"),
-            )
+            .expect("block checked-in task");
+
+        assert_eq!(blocked.event.actor_workspace_id, "/target-workspace");
+        let queue = store
+            .work_queue_for_workspace(workspace)
             .await
-            .expect_err("wrong actor ready");
-        assert!(matches!(ready_error, StoreError::InvalidTransition(_)));
+            .expect("blocked queue");
+        assert_eq!(queue.current[0].status, TaskStatus::Blocked);
+        assert_eq!(
+            queue.current[0].checked_in_by_workspace_id.as_deref(),
+            Some("/source-workspace")
+        );
     }
 
     #[tokio::test]
-    async fn claim_owner_can_ready_blocked_task_and_claim_data_is_cleared() {
+    async fn check_out_returns_blocked_work_to_pending_and_clears_occupancy() {
         let store = TelemetryStore::open_memory().await.expect("store");
-        let workspace = "/repo-owner-ready";
+        let workspace = "/repo-check-out";
         let task_id = create_task_fixture(&store, workspace).await;
-        let claim = claim_task(&store, workspace, "owner", "cmd-owner-claim").await;
+        let check_in = check_in_task(
+            &store,
+            workspace,
+            "/source-workspace",
+            "cmd-source-check-in",
+        )
+        .await;
         let blocked = store
             .execute(
                 &SetTaskStateRequest {
-                    command_id: "cmd-owner-block".into(),
+                    command_id: "cmd-block-before-check-out".into(),
                     workspace_id: workspace.into(),
-                    actor_id: "owner".into(),
-                    expected_workspace_sequence: claim.workspace_sequence,
+                    actor_workspace_id: None,
+                    expected_workspace_sequence: check_in.workspace_sequence,
                     task_id: task_id.clone(),
                     transition: TaskTransition::Block,
                     note: Some("Waiting for evidence".into()),
@@ -7327,45 +6829,34 @@ mod tests {
                 .expect("block command"),
             )
             .await
-            .expect("owner block");
-        let blocked_queue = store
-            .work_queue_for_workspace(workspace)
-            .await
-            .expect("blocked queue");
-        let blocked_task =
-            &blocked_queue.projects[0].initiatives[0].sequences[0].cycles[0].tasks[0];
-        assert_eq!(blocked_task.status, TaskStatus::Blocked);
-        assert_eq!(blocked_task.claimed_by.as_deref(), Some("owner"));
-        assert_eq!(blocked_task.lease_until_ms, None);
-        assert_eq!(
-            blocked_task.blocked_reason.as_deref(),
-            Some("Waiting for evidence")
-        );
+            .expect("block task");
 
-        store
-            .execute(
-                &SetTaskStateRequest {
-                    command_id: "cmd-owner-ready".into(),
-                    workspace_id: workspace.into(),
-                    actor_id: "owner".into(),
-                    expected_workspace_sequence: blocked.workspace_sequence,
-                    task_id,
-                    transition: TaskTransition::Ready,
-                    note: None,
-                }
-                .normalize()
-                .expect("ready command"),
-            )
+        let checked_out = store
+            .execute(&check_out_task_command(
+                workspace,
+                &task_id,
+                "/target-workspace",
+                "cmd-check-out",
+                blocked.workspace_sequence,
+            ))
             .await
-            .expect("owner ready");
-        let ready_queue = store
+            .expect("check out task");
+        assert!(matches!(
+            checked_out.event.payload,
+            EventPayload::TaskCheckedOut {
+                previous: TaskStatus::Blocked,
+                ref checked_in_by_workspace_id,
+                ..
+            } if checked_in_by_workspace_id == "/source-workspace"
+        ));
+
+        let queue = store
             .work_queue_for_workspace(workspace)
             .await
             .expect("ready queue");
-        let ready_task = &ready_queue.projects[0].initiatives[0].sequences[0].cycles[0].tasks[0];
-        assert_eq!(ready_task.status, TaskStatus::Pending);
-        assert_eq!(ready_task.claimed_by, None);
-        assert_eq!(ready_task.lease_until_ms, None);
-        assert_eq!(ready_task.blocked_reason, None);
+        assert!(queue.current.is_empty());
+        assert_eq!(queue.ready[0].status, TaskStatus::Pending);
+        assert_eq!(queue.ready[0].checked_in_by_workspace_id, None);
+        assert_eq!(queue.ready[0].blocked_reason, None);
     }
 }
