@@ -3,7 +3,7 @@
 ## Contents
 
 1. Definitions
-2. Intake and isolation
+2. Intake, isolation, and coordination plane
 3. Planning artifacts and thresholds
 4. Implementation-cycle gate
 5. Automated landing and publication
@@ -30,6 +30,7 @@
 - **Observed remote-main SHA:** the remote `main` tip at a named readback. It normally equals the candidate SHA; if later work landed concurrently, it may be a descendant.
 - **Authority remote:** the remote configured by local `main@{upstream}`. Record its name, URL, upstream branch, and local tracking ref. Surgeist publishes to branch `main`; a differently configured upstream branch is a configuration blocker rather than an implicit retargeting.
 - **Published:** the candidate was accepted by or is already reachable from the authority remote's `main`; after a fresh readback, local `main`, its authority tracking ref, and the observed remote-main SHA agree, and the candidate is equal to or an ancestor of that SHA.
+- **Coordination projection:** the rebuildable current-state view exposed by the local `surgeist-telemetry` MCP server. It schedules work and indexes evidence; it never replaces canonical planning content or Git topology.
 
 The lifecycle is:
 
@@ -60,6 +61,94 @@ No later state implies or excuses an earlier one.
 8. Resolve the active planning packet from the explicit user request, reviewed artifact revisions, sequence state, and cycle-plan status. Never infer that unchecked boxes or the newest legacy filename make an artifact active.
 
 Branches and worktrees do not change the completion contract. They are temporary execution mechanisms, never deliverables.
+
+### 2.1 Coordination Plane
+
+Use the local MCP plane for every persisted planning pipeline, implementation
+cycle, implementation review, cross-project handoff, and root integration. Pure
+read-only source investigation and this skill's own maintenance protocol may run
+without creating execution state. If the required MCP tools are unavailable for a
+tracked cycle, do not substitute direct Turso access, plan checkboxes, chat history,
+or an ad hoc ledger; return the canonical missing-tooling blocker before spawning
+or mutating product work.
+
+Authority is deliberately split:
+
+- canonical specifications, sequences, cycle plans, and one-task briefs own intent,
+  acceptance, dependencies, and invalidation;
+- `get_work_queue` owns the current hierarchy, claims, blockers, eligibility, and
+  next-work projection;
+- `get_timeline` and the append-only event ledger are audit evidence, not a source
+  from which an agent reconstructs current state;
+- Git owns commit ancestry, parents, ranges, diffs, and repository truth;
+- `get_review_commits` indexes current and historical full attributed commit IDs
+  for a requested hierarchy scope but never proves their topology.
+
+Model one storage and concurrency partition as a workspace. Model every autonomous
+root or leaf repository as a project; a project remains autonomous even when root
+is another project in the same workspace. Every coordination-run owner and
+participant must be registered in that run's workspace. Register root and every
+participating leaf as separate projects in one shared coordination workspace for
+root/intercrate work. A repository is unique within one workspace but may be
+registered independently in another. The required execution hierarchy is
+`project -> initiative -> sequence -> cycle -> task`. A sequence entity is always
+present after the initiative even when a one-cycle initiative does not need a
+persisted sequence document. Human codes and ordinals may change; server-issued
+UUIDv7 identities do not.
+
+Register reviewed work in this order:
+
+1. Read `get_work_queue` and reuse matching entities by stable identity. Create the
+   project and initiative only when absent.
+2. After a specification is `CLEAN`, publish its normalized semantic revision and
+   digest. For the one-task brief exception, publish the verified normalized brief
+   and digest as the initiative revision.
+3. After any required implementation-sequence review is `CLEAN`, create or reuse
+   the corresponding sequence and bind it to the exact revision owned by that
+   initiative or its containing project. For a one-cycle initiative or one-task
+   brief, create the required `S01` execution
+   sequence after its upstream contract is ready even though no sequence document
+   exists.
+4. After the current cycle plan is `CLEAN`, create or reuse its cycle and ordered
+   tasks with every canonical dependency declared. For a one-task brief, create
+   `C01/T01` from the immutable brief.
+5. Compare the resulting projection to the reviewed artifacts before any claim.
+   A hierarchy mismatch is a coordination defect, not permission to reinterpret a
+   plan.
+
+The coordinator owns hierarchy creation, revision adoption, cycle rebasing,
+claims, task state, archival, and handoff lifecycle mutations. A worker may only
+attribute its own committed full Git object IDs to its assigned task with
+`record_git_commit`; if its tool surface cannot do so, it returns the SHAs and the
+coordinator records them before review. Reviewers remain read-only.
+
+Attribute each commit once at its narrowest review scope. Attribute task and fix
+commits to their task. Attribute every other commit inside an exact cycle range,
+including planning and status commits, directly to that cycle after the cycle
+exists. Attribute a commit outside any cycle to the owning sequence, initiative,
+or project. Do not duplicate one SHA across an ancestor and descendant merely to
+make it visible: recursive aggregation already exposes descendant commits to every
+parent scope. Attribution is append-only: when Git legitimately rewrites a local
+candidate during the canonical rebase gate, retain the old attribution, record the
+mapped replacement SHA, and preserve the old/new range-diff evidence. Reviewers
+select the current scope by Git reachability and the assigned exact range; every
+excluded attribution must map to a recorded superseded range.
+
+For every mutation:
+
+1. Read a fresh projection and take `get_work_queue.as_of_sequence` as
+   `expected_workspace_sequence`.
+2. Use one unique `command_id` for one intended command. Reuse it only to retry the
+   byte-for-byte same command after an uncertain transport result.
+3. On a stale-cursor rejection, read the projection again, revalidate that the
+   command is still legal and in scope, and issue the revised command under a new
+   `command_id`. Never change input under an existing id.
+4. Read the projection after the mutation and verify the intended state before
+   spawning, reviewing, or advancing another gate.
+
+Never query or edit the Turso database directly. Never derive current state by
+replaying events in an agent. Projection repair and event replay belong to the
+server.
 
 ## 3. Planning Artifacts And Thresholds
 
@@ -136,6 +225,14 @@ Obtain a separate clean cycle-plan review from a newly spawned `surgeist-plannin
 
 Any non-status-only change to a reviewed planning artifact creates a new semantic revision and requires a fresh `surgeist-planning-reviewer` review of that artifact. Downstream reviews are invalidated only by material changes: specification changes to objective, boundary, ownership, API/model, behavior/error/test contract, or cycle decomposition invalidate the affected sequence and cycle-plan reviews; sequence changes to order, ownership, dependency, entry/exit evidence, or handoff invalidate affected cycle-plan reviews; cycle-plan changes to scope, task acceptance/order, dependency/feature/artifact handling, command set, landing, or handoff invalidate its review. If a material change alters the contract of an implemented or reviewed task, stop, return the cycle plan to `in_progress`, use a fresh `surgeist-worker` to reconcile it, append the fix span to that task's ordered range, rerun its acceptance evidence, and obtain a fresh `surgeist-task-reviewer` review of the complete ordered task range; invalidate and repeat the `surgeist-holistic-reviewer` review for any affected cycle. Invalidation is transitive through every gate that consumed the superseded revision.
 
+Mirror that revision transition without replacing execution identities. Publish the
+new immutable revision, use `adopt_spec_revision` to change the sequence default for
+future work, and use `rebase_cycle` only for an affected incomplete cycle after its
+required planning re-review. Rebase retains the cycle and task UUIDv7 identities;
+it does not create replacement tasks or erase their history. Never rebase a
+completed cycle. Projection rebasing records the new target and never weakens the
+transitive invalidation and re-review rules above.
+
 Cycle-plan status transitions are administrative but auditable: `draft` before cycle-plan review, `reviewed` after its clean verdict, `in_progress` before the first implementation task, and `complete` in a separate coordinator-owned status-only planning commit after all task acceptance criteria and task reviews are clean but before final checks and holistic review. If holistic review or a final check fails, make a status-only `in_progress` commit before corrective implementation; after the fix is task-clean, make a new status-only `complete` commit before repeating final checks and holistic review. These administrative commits are part of the cycle range but not a task range and do not change the reviewed semantic revision. Publication is recorded in the handoff, so no post-publication status commit exists.
 
 Legacy plans are inert evidence, not active planning packets. Never select, adopt, or reinterpret one implicitly. When the user explicitly asks to continue an old plan, adapt its still-valid material into new artifacts under `plans/specs/`, `plans/sequences/`, and `plans/cycles/`, then run the normal reviews before implementation. Leave the original untouched unless the user explicitly requests moving or rewriting it.
@@ -163,6 +260,77 @@ diagnosis gate. After three consecutive failed corrections for the same symptom,
 reopen ownership, model, architecture, and specification assumptions before
 another correction.
 
+Before each implementation spawn, the coordinator reads `get_work_queue`, confirms
+that the task is eligible inside the coordinator envelope, independently checks its
+write ownership and isolation, and atomically claims it with `claim_next_task`. Use
+a lease intended to cover the complete task gate, not merely the first worker turn.
+Keep the claim through implementation, any fix spans, task review, and the
+coordinator's acceptance rerun. Lease expiry alone never proves abandonment and
+never authorizes evidence disposal.
+
+### 4.1 Failed-Assignment Recovery
+
+Projection actor IDs are audit labels, not authenticated or durable agent
+sessions. The coordinator may replace a failed assignment without pretending to
+be its prior actor only through this recovery gate:
+
+1. Establish a recovery trigger. Accept an explicit terminal agent result,
+   `errored`, `shutdown`, or `not_found` status, or a coordinator-issued interrupt
+   followed by terminal confirmation. A wait timeout, expired lease, missing chat
+   update, or slow command alone is insufficient. Record the exact trigger and
+   assignment identity.
+2. Freeze the task and every overlapping assignment. Do not release, reclaim,
+   spawn a replacement, clean a worktree, or advance a dependent. If the old
+   assignment is still active, interrupt or close it and wait for terminal state;
+   never let old and replacement workers write concurrently.
+3. Read a fresh `get_work_queue` projection and record its cursor, task status,
+   `claimed_by`, lease, blocker, and hierarchy identity. If another coordinator
+   has already recovered or completed the task, stop and reconcile that state
+   instead of issuing another recovery.
+4. Reconcile every resource granted to the failed assignment against the cycle
+   resource ledger: worktree path and status, branch and HEAD, safety/provenance
+   refs, commits since the assigned base, staged and unstaged changes, and
+   untracked files. Preserve dirty or uncertain state in place. Never reset,
+   clean, delete, or overwrite it. Prove no surviving process or assignment still
+   owns the resource before transferring it.
+5. Resolve every discovered commit in Git and compare it with
+   `get_review_commits` for the task. Record any attributable missing full SHA at
+   the task, retain already recorded SHAs, and record the exact dirty-worktree or
+   patch evidence that a replacement must inspect. Do not convert uncommitted
+   work into coordinator-authored implementation.
+6. Read the projection again and call `recover_task` once with that fresh cursor,
+   the exact displaced `claimed_by`, a new coordinator audit identity, a lease
+   covering the remaining task gate, and a reason referencing the recovery
+   evidence. The operation must atomically change a `claimed` or `blocked` task to
+   `claimed`, record the displaced actor and prior state, and clear the old
+   blocker. On stale cursor, owner mismatch, or changed task state, restart at
+   step 3; never impersonate the displaced actor or fall back to an ordinary
+   state transition.
+7. Spawn one new zero-history `surgeist-worker`. Give it the original task
+   contract plus the reconciled base, preserved worktree or clean replacement
+   path, all discovered commits and dirty evidence, required commands, and an
+   explicit instruction to accept, complete, or replace prior work deliberately.
+   Never reuse the failed assignment identity or imply that prior unverified work
+   is accepted.
+8. Append the replacement's commits to the same ordered task range, reconcile all
+   attributions again, and run a new `surgeist-task-reviewer` over the entire
+   accumulated range. Resume the normal task gate only after that review and the
+   coordinator acceptance rerun are clean.
+
+Recovery is an auditable ownership transfer, not task completion, rollback, or a
+way around dependency order. A blocked task recovered under this gate returns to
+`claimed`; if its underlying blocker remains, the new coordinator records a new
+canonical blocker after inspecting it.
+
+To form a concurrent wave, claim each task separately against a newly read cursor.
+Projection eligibility is necessary but not sufficient: every member must also be
+dependency-independent, use a disjoint repository or agent-owned worktree, have an
+explicit non-overlapping write set, and avoid a shared mutable generator or
+order-sensitive integration surface. Spawn the smallest useful wave, normally two
+or three tasks. Integrate results in canonical task order. Any conflict resolution,
+patch transformation, or semantic adjustment is implementation work and reopens
+the affected review gate.
+
 For each cycle-plan task, or for the one-task brief:
 
 1. Spawn one new `surgeist-worker` and give it only the scope envelope, task contract, repository path, relevant files, base SHA, constraints, commands, and stop condition. Tell the worker to preserve unrelated work and stay in the owning repository.
@@ -172,10 +340,10 @@ For each cycle-plan task, or for the one-task brief:
    - make the minimum implementation pass;
    - refactor only while the focused test stays green.
 3. Pure documentation, generated-output refresh, or mechanical configuration work uses its authoritative check instead of an artificial test. A behavior-preserving refactor first establishes adequate characterization coverage.
-4. The worker runs focused tests plus applicable format, Clippy, feature, snapshot, generator, API, semver, dependency, and MSRV checks. The worker reviews the diff, commits one logical task point, and reports its exact assignment span, command results, and status. The coordinator appends that span to the task's ordered range.
-5. Spawn a new separate `surgeist-task-reviewer` with the task rubric and the exact ordered task range. Any `NOT CLEAN` result goes to another newly spawned `surgeist-worker` for a focused fix, new evidence, and another logical commit; append its assignment span, then use a newly spawned `surgeist-task-reviewer` to re-review the entire updated ordered task range.
-6. The coordinator independently confirms status and reruns the task's acceptance commands before advancing.
-7. Do not start a dependent task until the preceding task is `TASK_CLEAN`. Independent work may run concurrently only in disjoint repositories or agent-owned worktrees with explicit non-overlapping ownership.
+4. The worker runs focused tests plus applicable format, Clippy, feature, snapshot, generator, API, semver, dependency, and MSRV checks. The worker reviews the diff, commits one logical task point, attributes every full commit SHA to the assigned task, and reports its exact assignment span, command results, and status. The coordinator verifies the attribution and appends that span to the task's ordered range.
+5. Read `get_review_commits` for the task and resolve every attribution in Git. Require the attributions inside the current ordered task range to equal every commit in that range; require any attribution outside it to map to a recorded superseded range and remain unreachable from the current task heads. Spawn a new separate `surgeist-task-reviewer` with that projection result, the task rubric, the supersession mapping when present, and the exact ordered task range. Any `NOT CLEAN` result goes to another newly spawned `surgeist-worker` for a focused fix, new evidence, and another logical commit; attribute and append its assignment span, then use a newly spawned `surgeist-task-reviewer` to re-review the entire updated ordered task range.
+6. The coordinator independently confirms status, reruns the task's acceptance commands, and reads the projection again. Only then set the task to `completed`; any declared dependent remains ineligible until this transition succeeds.
+7. If work cannot continue, set the task to `blocked` with the canonical blocker reference or release it only after proving that no active assignment or unintegrated commit remains. Never use lease expiry as task completion or evidence disposal.
 
 “Applicable” is not discretionary: use the exact planning-packet or brief command set. At minimum, Rust source/test work runs owning-package tests, Clippy with warnings denied, and format check; feature work runs every supported affected combination; public API work runs configured API/semver checks; dependency work runs configured policy/MSRV checks; generated/snapshot work runs its authoritative refresh and check commands.
 
@@ -183,9 +351,9 @@ If implementation began without its required reviewed planning packet or immutab
 
 After every task is clean:
 
-1. For a persisted cycle plan, make its separate status-only `complete` commit. Set `cycle_head` to the current commit and inspect `cycle_base..cycle_head` plus the resulting source.
+1. For a persisted cycle plan, make its separate status-only `complete` commit. Set `cycle_head` to the current commit, then attribute that commit and every other non-task commit in `cycle_base..cycle_head` directly to the cycle. Inspect `cycle_base..cycle_head` plus the resulting source.
 2. Run the repository's complete final command set and confirm a clean worktree. A source-changing formatter, generator, snapshot refresh, or fix returns the plan to `in_progress`; route the change through a newly spawned `surgeist-worker` and then a newly spawned `surgeist-task-reviewer`, restore `complete`, reset `cycle_head`, and repeat this step.
-3. Spawn a distinct, clean-context `surgeist-holistic-reviewer` who did not coordinate, implement, task-review, adjudicate, or perform root-integration review in the cycle. A planning-only reviewer role remains eligible only as prior experience under a different identity; this assignment still uses a new `surgeist-holistic-reviewer` identity and receives only the current cycle plan, its exact referenced specification/sequence sections and reviewed revisions, the exact range, final command evidence, and task verdict artifacts—not worker or reviewer narrative summaries. Use the holistic rubric and exact cycle range. This gate remains distinct even for a one-task cycle.
+3. Read `get_review_commits` for the cycle and resolve every attribution in Git. Require the attributions inside `cycle_base..cycle_head` to equal every commit in that exact range; require any attribution outside it to map to a recorded superseded range and remain unreachable from `cycle_head`. Spawn a distinct, clean-context `surgeist-holistic-reviewer` who did not coordinate, implement, task-review, adjudicate, or perform root-integration review in the cycle. A planning-only reviewer role remains eligible only as prior experience under a different identity; this assignment still uses a new `surgeist-holistic-reviewer` identity and receives only the current cycle plan, its exact referenced specification/sequence sections and reviewed revisions, the exact range, scoped projection result and supersession mapping, final command evidence, and task verdict artifacts—not worker or reviewer narrative summaries. Use the holistic rubric and exact cycle range. This gate remains distinct even for a one-task cycle.
 4. Route a localized holistic finding to a newly spawned `surgeist-worker` under its existing task, append the fix span, and use a newly spawned `surgeist-task-reviewer` to re-review the complete updated ordered task range. For a finding spanning tasks, append a bounded integration-fix task only when the cycle has fewer than eight tasks. At eight tasks, revise and re-review the cycle plan with a newly spawned `surgeist-planning-reviewer` to reopen or expand the smallest affected existing task, then append the fix span and re-review that complete ordered task range; never create a ninth task or defer a correctness finding. Materially changed planning artifacts follow the transitive invalidation rules first. Then repeat final checks and `surgeist-holistic-reviewer` review over the updated complete range.
 5. Once holistic review is `CLEAN`, rerun the complete final command set and confirm the exact reviewed head and clean worktree. Any source change invalidates the head and returns to step 2.
 
@@ -203,7 +371,7 @@ Standard Surgeist completion publishes the reviewed cycle to `main` on the recor
 
 1. Fetch and query `main` on the authority remote immediately before landing. Record that full SHA as `expected_remote_sha` and refresh the authority tracking ref.
 2. If it moved from the cycle base, preserve the old base/head and every ordered task range. Create a cycle-owned safety ref `refs/surgeist/<resource-id>/pre-rebase` at the old head and add it to the resource ledger. Require a clean linear candidate range, then rebase the current candidate in place—on `main` when the cycle ran there, otherwise on its agent-owned branch—using no autostash, no automatic update of other refs, and no automatic rerere staging. Never rewrite remote refs or remote history.
-3. After every rebase, prove no commit was dropped, reordered, squashed, or transformed by mapping the old and new ordered commits with stable patch IDs and inspecting `git range-diff`. Remap every span in every ordered task range to full new SHAs and repeat every task review with a new `surgeist-task-reviewer` against those exact ordered ranges, even when patches are equivalent. Update and commit the cycle plan's cycle-base metadata, then re-run cycle-plan review with a new `surgeist-planning-reviewer` against the new base; re-review the specification or sequence with another new `surgeist-planning-reviewer` only when the rebase invalidates evidence or assumptions they own. For a one-task brief, the coordinator revalidates the hashed brief and command inventory against that base. Repeat final checks and holistic review with a new `surgeist-holistic-reviewer` over the new exact cycle range.
+3. After every rebase, prove no commit was dropped, reordered, squashed, or transformed by mapping the old and new ordered commits with stable patch IDs and inspecting `git range-diff`. Remap every span in every ordered task range to full new SHAs, record each mapped replacement SHA against the same task or cycle entity, and preserve the old attributions as superseded provenance. Repeat every task review with a new `surgeist-task-reviewer` against those exact ordered ranges, even when patches are equivalent. Update and commit the cycle plan's cycle-base metadata, then re-run cycle-plan review with a new `surgeist-planning-reviewer` against the new base; re-review the specification or sequence with another new `surgeist-planning-reviewer` only when the rebase invalidates evidence or assumptions they own. For a one-task brief, the coordinator revalidates the hashed brief and command inventory against that base. Repeat final checks and holistic review with a new `surgeist-holistic-reviewer` over the new exact cycle range.
 4. Any patch mismatch, conflict resolution, or semantic adjustment is implementation: assign it to a new `surgeist-worker`, obtain focused evidence, repeat affected task reviews with new `surgeist-task-reviewer` identities, run full checks, and repeat holistic review with a new `surgeist-holistic-reviewer`. Stop only when resolution needs an unprovided product or architecture decision.
 5. If the candidate is on an isolation branch, use the recorded canonical clean worktree to land it. When canonical `main` still fast-forwards, advance it to the authority tracking ref and then the candidate. When an earlier attempt left canonical `main` diverged, require that worktree to be clean and its old head preserved by the recorded safety ref; detach at that recorded head, move `refs/heads/main` to the authority tracking SHA with `git update-ref refs/heads/main <authority-main-sha> <expected-old-main-sha>`, switch back to `main`, then fast-forward to the reviewed candidate. If any expected ref or ownership check fails, stop as unowned state. If the cycle ran directly on `main`, the rebased/verified `main` is already landed. Never reset a dirty worktree, update a checked-out branch behind another worktree, or create an ordinary landing merge commit.
 6. Rerun the complete final command set on local `main`. Confirm the exact candidate SHA, intended range, clean status, and absence of unrelated commits.

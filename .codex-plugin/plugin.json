@@ -1,7 +1,7 @@
 {
   "name": "surgeist-agent",
   "version": "0.1.0",
-  "description": "Deterministic planning, implementation, review, verification, and publication workflows for Surgeist repositories.",
+  "description": "Modeled Surgeist guidance with a local-only agent telemetry ledger and dashboard.",
   "author": {
     "name": "bj-data-eng",
     "url": "https://github.com/bj-data-eng"
@@ -16,21 +16,26 @@
     "code-review"
   ],
   "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Surgeist Agent",
-    "shortDescription": "Coordinate disciplined Surgeist development",
-    "longDescription": "Coordinate Surgeist planning, implementation, debugging, review, verification, publication, and cross-repository integration through one deterministic workflow.",
+    "shortDescription": "Model and observe Surgeist development",
+    "longDescription": "Apply Surgeist modeling guidance and record local operational telemetry without replacing durable plan contracts.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [
       "Planning",
       "Write",
-      "Review"
+      "Review",
+      "Telemetry",
+      "Interactive"
     ],
     "defaultPrompt": [
-      "Use Surgeist Agent to plan and deliver this repository change.",
-      "Use Surgeist Agent to review this Surgeist change.",
-      "Use Surgeist Agent to coordinate a cross-repository integration."
+      "Use $surgeist-agent:surgeist-agent to plan and deliver this repository change.",
+      "Use $surgeist-agent:surgeist-agent to review this Surgeist change.",
+      "Use $surgeist-agent:surgeist-agent to coordinate a cross-repository integration.",
+      "Use $surgeist-agent:surgeist-agent and Surgeist telemetry to show the current work queue and claim the next eligible task.",
+      "Use $surgeist-agent:surgeist-agent and Surgeist telemetry to attribute this commit and retrieve the review commits for its cycle."
     ]
   }
 }

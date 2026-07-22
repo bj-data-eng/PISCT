@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "surgeist-telemetry": {
+      "command": "cargo",
+      "args": [
+        "run",
+        "--offline",
+        "--locked",
+        "--quiet",
+        "--manifest-path",
+        "./Cargo.toml",
+        "--bin",
+        "surgeist-agent-mcp",
+        "--",
+        "serve"
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "SURGEIST_TELEMETRY_DB",
+        "SURGEIST_DASHBOARD_ADDR"
+      ],
+      "tool_timeout_sec": 120
+    }
+  }
+}

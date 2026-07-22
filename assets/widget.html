@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <link rel="icon" href="data:,">
+  <title>Open Surgeist Telemetry</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+        "Segoe UI", sans-serif;
+      --surface: #f7f8f5;
+      --ink: #222722;
+      --muted: #68706a;
+      --line: #d1d7d1;
+      --action: #286e56;
+      --action-hover: #205b47;
+      --disabled: #e4e8e4;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      min-width: 240px;
+      margin: 0;
+      background: var(--surface);
+      color: var(--ink);
+    }
+
+    body {
+      padding: 14px;
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 8px 14px;
+    }
+
+    .copy {
+      min-width: 0;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 720;
+      letter-spacing: 0;
+      overflow-wrap: anywhere;
+    }
+
+    p {
+      margin: 2px 0 0;
+      color: var(--muted);
+      font-size: 11px;
+      overflow-wrap: anywhere;
+    }
+
+    button {
+      min-height: 34px;
+      padding: 7px 11px;
+      border: 1px solid var(--action);
+      border-radius: 5px;
+      background: var(--action);
+      color: #ffffff;
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0;
+      white-space: nowrap;
+    }
+
+    button:hover {
+      border-color: var(--action-hover);
+      background: var(--action-hover);
+    }
+
+    button:focus-visible {
+      outline: 3px solid rgba(40, 110, 86, 0.25);
+      outline-offset: 2px;
+    }
+
+    button:disabled {
+      border-color: var(--line);
+      background: var(--disabled);
+      color: #858c86;
+      cursor: default;
+    }
+
+    @media (max-width: 330px) {
+      main {
+        grid-template-columns: 1fr;
+      }
+
+      button {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="copy">
+      <h1>Surgeist telemetry</h1>
+      <p id="status" role="status" aria-live="polite">Waiting for dashboard URL</p>
+    </div>
+    <button id="openDashboard" type="button" disabled>Open dashboard</button>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const button = document.getElementById("openDashboard");
+      const status = document.getElementById("status");
+      let dashboardUrl = null;
+
+      function isRecord(value) {
+        return value !== null && typeof value === "object" && !Array.isArray(value);
+      }
+
+      function isLoopbackHostname(hostname) {
+        const normalized = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        if (normalized === "::1") {
+          return true;
+        }
+
+        const octets = normalized.split(".");
+        return octets.length === 4
+          && octets[0] === "127"
+          && octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
+      }
+
+      function normalizeLoopbackUrl(value) {
+        if (typeof value !== "string" || !value.trim()) {
+          return null;
+        }
+        try {
+          const parsed = new URL(value);
+          const hasCredentials = parsed.username !== "" || parsed.password !== "";
+          const valid = parsed.protocol === "http:"
+            && !hasCredentials
+            && isLoopbackHostname(parsed.hostname);
+          return valid ? parsed.href : null;
+        } catch (_error) {
+          return null;
+        }
+      }
+
+      function extractDashboardUrl(output) {
+        const queue = [output];
+        const visited = new Set();
+        const nestedKeys = ["structuredContent", "toolOutput", "output", "result", "params"];
+
+        while (queue.length && visited.size < 16) {
+          const candidate = queue.shift();
+          if (!isRecord(candidate) || visited.has(candidate)) {
+            continue;
+          }
+          visited.add(candidate);
+
+          const direct = normalizeLoopbackUrl(candidate.dashboard_url);
+          if (direct) {
+            return direct;
+          }
+
+          for (const key of nestedKeys) {
+            if (isRecord(candidate[key])) {
+              queue.push(candidate[key]);
+            }
+          }
+        }
+        return null;
+      }
+
+      function acceptToolOutput(output) {
+        const url = extractDashboardUrl(output);
+        if (!url) {
+          return;
+        }
+        dashboardUrl = url;
+        button.disabled = false;
+        status.textContent = "Ready on " + new URL(url).host;
+      }
+
+      function openFallback(url) {
+        const opened = window.open(url, "_blank", "noopener,noreferrer");
+        if (opened) {
+          try {
+            opened.opener = null;
+          } catch (_error) {
+            // The new window is already isolated by the feature string.
+          }
+        } else {
+          status.textContent = "Browser blocked the new window";
+        }
+      }
+
+      function openDashboard() {
+        const url = dashboardUrl;
+        if (!url) {
+          return;
+        }
+
+        const bridge = window.openai;
+        if (bridge && typeof bridge.openExternal === "function") {
+          try {
+            const result = bridge.openExternal({ href: url, redirectUrl: false });
+            if (result && typeof result.catch === "function") {
+              result.catch(() => openFallback(url));
+            }
+            return;
+          } catch (_error) {
+            openFallback(url);
+            return;
+          }
+        }
+        openFallback(url);
+      }
+
+      button.addEventListener("click", openDashboard);
+
+      window.addEventListener("message", (event) => {
+        const message = event.data;
+        if (!isRecord(message) || message.method !== "ui/notifications/tool-result") {
+          return;
+        }
+        const params = isRecord(message.params) ? message.params : {};
+        acceptToolOutput(params.structuredContent);
+      });
+
+      window.addEventListener("openai:set_globals", (event) => {
+        const detail = isRecord(event.detail) ? event.detail : {};
+        const globals = isRecord(detail.globals) ? detail.globals : detail;
+        acceptToolOutput(globals.toolOutput);
+      });
+
+      if (window.openai) {
+        acceptToolOutput(window.openai.toolOutput);
+      }
+    })();
+  </script>
+</body>
+</html>

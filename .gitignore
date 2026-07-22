@@ -1,0 +1,8 @@
+/target/
+/.surgeist-agent/
+.DS_Store
+*.db
+*.db-log
+*.db-shm
+*.db-wal
+*.tshm

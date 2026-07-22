@@ -1,0 +1,2844 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Surgeist Coordination</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --background-100: #ffffff;
+      --background-200: #fafafa;
+      --gray-100: #f2f2f2;
+      --gray-200: #ebebeb;
+      --gray-300: #e6e6e6;
+      --gray-400: #d8d8d8;
+      --gray-500: #c4c4c4;
+      --gray-600: #8f8f8f;
+      --gray-700: #666666;
+      --gray-800: #3f3f3f;
+      --gray-900: #1f1f1f;
+      --gray-1000: #000000;
+      --blue-100: #edf6ff;
+      --blue-300: #d5eaff;
+      --blue-700: #0068d6;
+      --blue-900: #0052ad;
+      --green-100: #eefbf3;
+      --green-300: #c6f1d5;
+      --green-800: #18794e;
+      --amber-100: #fff8e6;
+      --amber-300: #f9e2af;
+      --amber-800: #8a5d00;
+      --red-100: #fff0ee;
+      --red-300: #ffd1cd;
+      --red-800: #b42318;
+      --focus: #0070f3;
+      --topbar-height: 48px;
+      --rail-width: 244px;
+      --radius: 6px;
+      --sans: "Geist Sans", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "Geist Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      min-width: 320px;
+      min-height: 100%;
+      background: var(--background-200);
+    }
+
+    body {
+      min-width: 320px;
+      min-height: 100vh;
+      margin: 0;
+      background: var(--background-200);
+      color: var(--gray-1000);
+      font-family: var(--sans);
+      font-size: 14px;
+      letter-spacing: 0;
+      line-height: 1.45;
+      text-rendering: optimizeLegibility;
+    }
+
+    button,
+    select {
+      color: inherit;
+      font: inherit;
+      letter-spacing: 0;
+    }
+
+    button {
+      border: 0;
+    }
+
+    button:focus-visible,
+    select:focus-visible,
+    summary:focus-visible {
+      outline: 2px solid var(--focus);
+      outline-offset: 2px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .topbar {
+      position: sticky;
+      z-index: 20;
+      top: 0;
+      height: var(--topbar-height);
+      border-bottom: 1px solid var(--gray-200);
+      background: rgba(255, 255, 255, 0.96);
+    }
+
+    .topbar-inner {
+      height: 100%;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .brand {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-mark {
+      width: 26px;
+      height: 26px;
+      flex: 0 0 26px;
+      display: grid;
+      place-items: center;
+      border-radius: var(--radius);
+      background: var(--gray-1000);
+      color: var(--background-100);
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+    }
+
+    .brand-copy {
+      min-width: 0;
+      display: flex;
+      align-items: baseline;
+      gap: 7px;
+      white-space: nowrap;
+    }
+
+    .brand-name {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .brand-context {
+      color: var(--gray-700);
+      font-size: 12px;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .connection-badge {
+      min-height: 26px;
+      padding: 0 9px;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      border: 1px solid var(--green-300);
+      border-radius: 999px;
+      background: var(--green-100);
+      color: var(--green-800);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .connection-badge.error {
+      border-color: var(--red-300);
+      background: var(--red-100);
+      color: var(--red-800);
+    }
+
+    .connection-badge.syncing {
+      border-color: var(--amber-300);
+      background: var(--amber-100);
+      color: var(--amber-800);
+    }
+
+    .connection-dot {
+      width: 6px;
+      height: 6px;
+      flex: 0 0 6px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .icon-button {
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      display: inline-grid;
+      place-items: center;
+      border: 1px solid var(--gray-300);
+      border-radius: var(--radius);
+      background: var(--background-100);
+      color: var(--gray-800);
+      cursor: pointer;
+    }
+
+    .icon-button:hover {
+      border-color: var(--gray-500);
+      background: var(--gray-100);
+    }
+
+    .icon-button:disabled {
+      cursor: wait;
+      opacity: 0.6;
+    }
+
+    .icon-button svg {
+      width: 16px;
+      height: 16px;
+      fill: none;
+      stroke: currentColor;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-width: 2;
+    }
+
+    .icon-button.syncing svg {
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .app-frame {
+      min-height: calc(100vh - var(--topbar-height));
+      display: grid;
+      grid-template-columns: var(--rail-width) minmax(0, 1fr);
+    }
+
+    .workspace-rail {
+      position: sticky;
+      top: var(--topbar-height);
+      height: calc(100vh - var(--topbar-height));
+      min-width: 0;
+      padding: 12px 8px 10px;
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid var(--gray-200);
+      background: var(--background-200);
+    }
+
+    .rail-heading {
+      min-height: 24px;
+      padding: 0 6px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      color: var(--gray-700);
+    }
+
+    .rail-title {
+      margin: 0;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+
+    .rail-count {
+      min-width: 20px;
+      height: 20px;
+      padding: 0 6px;
+      display: inline-grid;
+      place-items: center;
+      border: 1px solid var(--gray-300);
+      border-radius: 999px;
+      background: var(--background-100);
+      color: var(--gray-700);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .workspace-list {
+      min-height: 0;
+      margin-top: 4px;
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      gap: 6px;
+      overflow-y: auto;
+      scrollbar-width: thin;
+    }
+
+    .workspace-group {
+      min-width: 0;
+    }
+
+    .workspace-button {
+      width: 100%;
+      min-width: 0;
+      min-height: 46px;
+      padding: 5px 6px;
+      display: grid;
+      grid-template-columns: 28px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 7px;
+      border: 1px solid transparent;
+      border-radius: var(--radius);
+      background: transparent;
+      color: var(--gray-900);
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .workspace-button:hover {
+      background: var(--gray-100);
+    }
+
+    .workspace-button[aria-current="page"] {
+      border-color: var(--gray-300);
+      background: var(--background-100);
+    }
+
+    .workspace-group[data-active="true"] > .workspace-button:not([aria-current="page"]) {
+      color: var(--gray-1000);
+    }
+
+    .project-list {
+      margin: 2px 0 0 14px;
+      padding-left: 7px;
+      display: grid;
+      gap: 2px;
+      border-left: 1px solid var(--gray-300);
+    }
+
+    .project-button {
+      min-height: 38px;
+      padding: 3px 5px;
+      grid-template-columns: 22px minmax(0, 1fr) auto;
+      gap: 6px;
+    }
+
+    .project-button .workspace-avatar {
+      width: 22px;
+      height: 22px;
+      border-radius: 4px;
+      font-size: 9px;
+    }
+
+    .project-button .workspace-path-short {
+      font-size: 9px;
+    }
+
+    .workspace-avatar {
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--gray-400);
+      border-radius: var(--radius);
+      background: var(--background-100);
+      color: var(--gray-800);
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .workspace-button[aria-current="page"] .workspace-avatar {
+      border-color: var(--gray-1000);
+      background: var(--gray-1000);
+      color: var(--background-100);
+    }
+
+    .workspace-identity {
+      min-width: 0;
+      display: grid;
+      align-content: center;
+    }
+
+    .workspace-name {
+      display: block;
+      margin: 0;
+      overflow: hidden;
+      font-size: 12px;
+      font-weight: 600;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .workspace-path-short {
+      display: block;
+      margin: 2px 0 0;
+      overflow: hidden;
+      color: var(--gray-700);
+      font-family: var(--mono);
+      font-size: 10px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .workspace-ready {
+      min-width: 34px;
+      text-align: right;
+    }
+
+    .workspace-ready strong {
+      display: block;
+      color: var(--gray-900);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.2;
+    }
+
+    .workspace-ready span {
+      color: var(--gray-600);
+      font-size: 9px;
+    }
+
+    .rail-footer {
+      margin-top: 10px;
+      padding: 9px 6px 0;
+      border-top: 1px solid var(--gray-200);
+    }
+
+    .storage-label {
+      margin: 0;
+      color: var(--gray-800);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .storage-detail {
+      margin: 2px 0 0;
+      color: var(--gray-600);
+      font-size: 10px;
+    }
+
+    .main {
+      min-width: 0;
+    }
+
+    .main-inner {
+      width: 100%;
+      max-width: 1600px;
+      margin: 0 auto;
+      padding: 18px 22px 32px;
+    }
+
+    .page-header {
+      min-height: 52px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .page-heading {
+      min-width: 0;
+    }
+
+    .eyebrow {
+      margin: 0 0 1px;
+      color: var(--gray-700);
+      font-size: 10px;
+      font-weight: 500;
+    }
+
+    .page-title {
+      margin: 0;
+      overflow-wrap: anywhere;
+      font-size: 20px;
+      font-weight: 650;
+      line-height: 1.25;
+    }
+
+    .page-path {
+      margin: 3px 0 0;
+      color: var(--gray-700);
+      font-family: var(--mono);
+      font-size: 10px;
+      overflow-wrap: anywhere;
+    }
+
+    .page-meta {
+      flex: 0 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      color: var(--gray-700);
+      font-size: 11px;
+      white-space: nowrap;
+    }
+
+    .scope-tabs {
+      height: 26px;
+      padding: 2px;
+      display: inline-grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 2px;
+      border: 1px solid var(--gray-300);
+      border-radius: var(--radius);
+      background: var(--gray-100);
+    }
+
+    .scope-tab {
+      min-width: 66px;
+      padding: 0 8px;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--gray-700);
+      cursor: pointer;
+      font-size: 10px;
+      font-weight: 600;
+    }
+
+    .scope-tab:hover:not(:disabled) {
+      color: var(--gray-1000);
+    }
+
+    .scope-tab[aria-selected="true"] {
+      background: var(--background-100);
+      color: var(--gray-1000);
+      box-shadow: 0 0 0 1px var(--gray-300);
+    }
+
+    .scope-tab:disabled {
+      cursor: default;
+      opacity: 0.45;
+    }
+
+    .cursor {
+      min-height: 26px;
+      padding: 0 8px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--gray-300);
+      border-radius: var(--radius);
+      background: var(--background-100);
+      color: var(--gray-800);
+      font-family: var(--mono);
+      font-size: 10px;
+    }
+
+    .cursor strong {
+      color: var(--gray-1000);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metrics {
+      margin-top: 10px;
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      border: 1px solid var(--gray-200);
+      border-radius: var(--radius);
+      background: var(--background-100);
+      overflow: hidden;
+    }
+
+    .metric {
+      min-width: 0;
+      min-height: 54px;
+      padding: 9px 12px;
+      border-left: 1px solid var(--gray-200);
+    }
+
+    .metric:first-child {
+      border-left: 0;
+    }
+
+    .metric-label {
+      margin: 0;
+      color: var(--gray-700);
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+
+    .metric-value {
+      margin: 3px 0 0;
+      color: var(--gray-1000);
+      font-size: 18px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+    }
+
+    .metric-value.ready {
+      color: var(--green-800);
+    }
+
+    .metric-value.blocked {
+      color: var(--red-800);
+    }
+
+    .content-grid {
+      margin-top: 14px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(310px, 350px);
+      align-items: start;
+      gap: 14px;
+    }
+
+    .primary-column,
+    .secondary-column {
+      min-width: 0;
+      display: grid;
+      gap: 12px;
+    }
+
+    .surface {
+      min-width: 0;
+      border: 1px solid var(--gray-200);
+      border-radius: var(--radius);
+      background: var(--background-100);
+      overflow: hidden;
+    }
+
+    .section-header {
+      min-height: 42px;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 1px solid var(--gray-200);
+    }
+
+    .section-heading {
+      min-width: 0;
+      display: flex;
+      align-items: baseline;
+      gap: 7px;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .section-count {
+      color: var(--gray-600);
+      font-size: 10px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .secondary-button {
+      min-height: 26px;
+      padding: 0 8px;
+      border: 1px solid var(--gray-300);
+      border-radius: var(--radius);
+      background: var(--background-100);
+      color: var(--gray-800);
+      cursor: pointer;
+      font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .secondary-button:hover {
+      border-color: var(--gray-500);
+      background: var(--gray-100);
+    }
+
+    .next-surface {
+      min-height: 62px;
+      display: grid;
+      grid-template-columns: 138px minmax(0, 1fr);
+      border-color: var(--gray-400);
+    }
+
+    .next-header {
+      min-height: 100%;
+      padding: 8px 12px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      border-right: 1px solid var(--gray-200);
+      background: var(--background-200);
+    }
+
+    .next-label {
+      color: var(--gray-800);
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .next-body {
+      min-height: 60px;
+      padding: 9px 12px;
+      display: grid;
+      grid-template-columns: minmax(180px, 0.8fr) minmax(180px, 1.2fr);
+      align-content: center;
+      align-items: center;
+      gap: 3px 14px;
+      border-left: 3px solid var(--gray-1000);
+    }
+
+    .next-body.empty {
+      border-left-color: var(--gray-400);
+    }
+
+    .next-path {
+      margin: 0;
+      color: var(--gray-1000);
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+
+    .next-title {
+      margin: 0;
+      color: var(--gray-900);
+      font-size: 13px;
+      font-weight: 550;
+      line-height: 1.35;
+    }
+
+    .metadata-row {
+      margin-top: 1px;
+      grid-column: 1 / -1;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px 12px;
+      color: var(--gray-700);
+      font-size: 10px;
+    }
+
+    .mono {
+      font-family: var(--mono);
+    }
+
+    .badge {
+      width: fit-content;
+      min-height: 20px;
+      padding: 0 6px;
+      display: inline-flex;
+      align-items: center;
+      align-self: center;
+      border: 1px solid var(--gray-300);
+      border-radius: 999px;
+      background: var(--gray-100);
+      color: var(--gray-800);
+      font-size: 9px;
+      font-weight: 600;
+      text-transform: capitalize;
+      white-space: nowrap;
+    }
+
+    .badge.green,
+    .badge.complete {
+      border-color: var(--green-300);
+      background: var(--green-100);
+      color: var(--green-800);
+    }
+
+    .badge.blue,
+    .badge.claimed,
+    .badge.in_progress {
+      border-color: var(--blue-300);
+      background: var(--blue-100);
+      color: var(--blue-900);
+    }
+
+    .badge.amber,
+    .badge.pending,
+    .badge.planned {
+      border-color: var(--amber-300);
+      background: var(--amber-100);
+      color: var(--amber-800);
+    }
+
+    .badge.red,
+    .badge.blocked {
+      border-color: var(--red-300);
+      background: var(--red-100);
+      color: var(--red-800);
+    }
+
+    .badge.archived {
+      color: var(--gray-700);
+    }
+
+    .queue-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      border-bottom: 1px solid var(--gray-200);
+      background: var(--background-200);
+    }
+
+    .queue-tab {
+      position: relative;
+      min-width: 0;
+      height: 34px;
+      padding: 0 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      border-left: 1px solid var(--gray-200);
+      background: transparent;
+      color: var(--gray-700);
+      cursor: pointer;
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    .queue-tab:first-child {
+      border-left: 0;
+    }
+
+    .queue-tab:hover {
+      color: var(--gray-1000);
+      background: var(--gray-100);
+    }
+
+    .queue-tab[aria-selected="true"] {
+      background: var(--background-100);
+      color: var(--gray-1000);
+      font-weight: 600;
+    }
+
+    .queue-tab[aria-selected="true"]::after {
+      position: absolute;
+      right: 12px;
+      bottom: -1px;
+      left: 12px;
+      height: 2px;
+      background: var(--gray-1000);
+      content: "";
+    }
+
+    .tab-count {
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      display: inline-grid;
+      place-items: center;
+      border: 1px solid var(--gray-300);
+      border-radius: 999px;
+      background: var(--background-100);
+      color: var(--gray-700);
+      font-size: 9px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .queue-list {
+      min-height: 84px;
+    }
+
+    .queue-item {
+      min-width: 0;
+      padding: 8px 11px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 8px;
+      border-top: 1px solid var(--gray-200);
+    }
+
+    .queue-item:first-child {
+      border-top: 0;
+    }
+
+    .queue-item:hover {
+      background: var(--background-200);
+    }
+
+    .queue-item-main {
+      min-width: 0;
+    }
+
+    .queue-path {
+      margin: 0;
+      color: var(--gray-1000);
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+
+    .queue-title {
+      margin: 2px 0 0;
+      color: var(--gray-800);
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+
+    .queue-meta {
+      margin-top: 4px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 9px;
+      color: var(--gray-600);
+      font-size: 10px;
+    }
+
+    .empty-state {
+      min-height: 84px;
+      padding: 18px;
+      display: grid;
+      place-items: center;
+      color: var(--gray-600);
+      text-align: center;
+      font-size: 13px;
+    }
+
+    .initiative-group + .initiative-group {
+      border-top: 1px solid var(--gray-300);
+    }
+
+    .initiative-row {
+      min-width: 0;
+      min-height: 58px;
+      padding: 11px 15px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 14px;
+      background: var(--background-200);
+    }
+
+    .entity-heading {
+      min-width: 0;
+    }
+
+    .entity-name {
+      margin: 0;
+      color: var(--gray-1000);
+      font-size: 12px;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+
+    .entity-path {
+      margin: 2px 0 0;
+      color: var(--gray-600);
+      font-family: var(--mono);
+      font-size: 9px;
+      overflow-wrap: anywhere;
+    }
+
+    .entity-stats {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      color: var(--gray-700);
+      font-size: 10px;
+      white-space: nowrap;
+    }
+
+    .sequence-group {
+      border-top: 1px solid var(--gray-200);
+    }
+
+    .sequence-row {
+      min-width: 0;
+      min-height: 52px;
+      padding: 9px 15px 9px 28px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .revision-label {
+      min-height: 20px;
+      padding: 0 6px;
+      display: inline-flex;
+      align-items: center;
+      border: 1px solid var(--blue-300);
+      border-radius: var(--radius);
+      background: var(--blue-100);
+      color: var(--blue-900);
+      font-family: var(--mono);
+      font-size: 9px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .cycle-collapse {
+      border-top: 1px solid var(--gray-200);
+      background: var(--background-100);
+    }
+
+    #hierarchy {
+      padding: 6px;
+      background: var(--background-200);
+    }
+
+    #hierarchy > .hierarchy-collapse {
+      overflow: hidden;
+      border: 1px solid var(--gray-300);
+      border-radius: 4px;
+    }
+
+    #hierarchy > .hierarchy-collapse + .hierarchy-collapse {
+      margin-top: 8px;
+    }
+
+    .hierarchy-children {
+      padding: 3px 0;
+      background: var(--background-200);
+    }
+
+    .hierarchy-children > .hierarchy-collapse + .level-initiative {
+      margin-top: 4px;
+    }
+
+    .hierarchy-children > .hierarchy-collapse + .level-sequence {
+      margin-top: 3px;
+    }
+
+    .hierarchy-children > .hierarchy-collapse + .level-cycle {
+      margin-top: 2px;
+    }
+
+    .cycle-collapse > summary {
+      min-width: 0;
+      min-height: 42px;
+      padding: 6px 11px 6px 34px;
+      display: grid;
+      grid-template-columns: 16px minmax(0, 1fr) auto auto;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      list-style: none;
+    }
+
+    .cycle-collapse > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .cycle-collapse > summary:hover {
+      background: var(--background-200);
+    }
+
+    .chevron {
+      width: 7px;
+      height: 7px;
+      border-right: 1.5px solid var(--gray-700);
+      border-bottom: 1.5px solid var(--gray-700);
+      transform: rotate(-45deg);
+      transition: transform 160ms ease;
+    }
+
+    .cycle-collapse[open] > summary .chevron {
+      transform: rotate(45deg) translate(-1px, -1px);
+    }
+
+    .hierarchy-collapse.level-project > summary {
+      min-height: 48px;
+      padding-left: 11px;
+      background: var(--background-200);
+    }
+
+    .hierarchy-collapse.level-initiative > summary {
+      min-height: 44px;
+      padding-left: 22px;
+    }
+
+    .hierarchy-collapse.level-sequence > summary {
+      min-height: 42px;
+      padding-left: 34px;
+    }
+
+    .hierarchy-collapse.level-cycle > summary {
+      min-height: 42px;
+      padding-left: 46px;
+    }
+
+    .hierarchy-collapse > .hierarchy-children {
+      border-top: 1px solid var(--gray-200);
+    }
+
+    .hierarchy-collapse > summary .entity-stats {
+      justify-content: flex-end;
+    }
+
+    .coordination-surface {
+      margin-top: 14px;
+    }
+
+    .coordination-run + .coordination-run {
+      border-top: 1px solid var(--gray-200);
+    }
+
+    .coordination-run > summary {
+      min-width: 0;
+      min-height: 48px;
+      padding: 7px 11px;
+      display: grid;
+      grid-template-columns: 16px minmax(0, 1fr) auto auto;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      list-style: none;
+    }
+
+    .coordination-run > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .coordination-run > summary:hover {
+      background: var(--background-200);
+    }
+
+    .coordination-run[open] > summary .chevron {
+      transform: rotate(45deg) translate(-1px, -1px);
+    }
+
+    .run-body {
+      border-top: 1px solid var(--gray-200);
+    }
+
+    .participant-strip {
+      padding: 7px 11px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      border-bottom: 1px solid var(--gray-200);
+      background: var(--background-200);
+    }
+
+    .participant {
+      min-height: 22px;
+      padding: 0 6px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--gray-300);
+      border-radius: var(--radius);
+      background: var(--background-100);
+      color: var(--gray-800);
+      font-size: 10px;
+    }
+
+    .participant strong {
+      color: var(--gray-1000);
+      font-family: var(--mono);
+      font-size: 10px;
+    }
+
+    .handoff-row {
+      min-width: 0;
+      min-height: 52px;
+      padding: 7px 11px 7px 34px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 10px;
+      border-top: 1px solid var(--gray-200);
+    }
+
+    .handoff-row:first-child {
+      border-top: 0;
+    }
+
+    .handoff-route {
+      margin: 4px 0 0;
+      color: var(--gray-600);
+      font-family: var(--mono);
+      font-size: 10px;
+      overflow-wrap: anywhere;
+    }
+
+    .handoff-evidence {
+      margin-top: 6px;
+      color: var(--gray-700);
+      font-size: 10px;
+    }
+
+    .cycle-summary-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--gray-600);
+      font-size: 9px;
+      white-space: nowrap;
+    }
+
+    .tasks-table {
+      border-top: 1px solid var(--gray-200);
+      background: var(--background-100);
+    }
+
+    .task-header,
+    .task-row {
+      min-width: 0;
+      padding: 0 11px 0 54px;
+      display: grid;
+      grid-template-columns: minmax(72px, 0.35fr) minmax(180px, 1.4fr) 94px minmax(110px, 0.55fr);
+      align-items: center;
+      gap: 9px;
+    }
+
+    .task-header {
+      min-height: 26px;
+      border-bottom: 1px solid var(--gray-200);
+      background: var(--background-200);
+      color: var(--gray-600);
+      font-size: 9px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+
+    .task-row {
+      min-height: 40px;
+      border-top: 1px solid var(--gray-200);
+    }
+
+    .task-row:first-of-type {
+      border-top: 0;
+    }
+
+    .task-row:hover {
+      background: var(--background-200);
+    }
+
+    .task-code {
+      min-width: 0;
+      overflow: hidden;
+      color: var(--gray-1000);
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 600;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .task-copy {
+      min-width: 0;
+    }
+
+    .task-title {
+      margin: 0;
+      overflow: hidden;
+      color: var(--gray-900);
+      font-size: 11px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .task-note {
+      margin: 2px 0 0;
+      overflow: hidden;
+      color: var(--red-800);
+      font-size: 10px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .task-evidence {
+      min-width: 0;
+      color: var(--gray-700);
+      font-size: 10px;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+
+    .activity-filter {
+      height: 26px;
+      min-width: 108px;
+      padding: 0 24px 0 7px;
+      border: 1px solid var(--gray-300);
+      border-radius: var(--radius);
+      background: var(--background-100);
+      color: var(--gray-800);
+      cursor: pointer;
+      font-size: 10px;
+    }
+
+    .activity-list {
+      min-height: 84px;
+    }
+
+    .activity-event {
+      border-top: 1px solid var(--gray-200);
+    }
+
+    .activity-event:first-child {
+      border-top: 0;
+    }
+
+    .activity-event > summary {
+      min-width: 0;
+      padding: 8px 10px;
+      display: grid;
+      grid-template-columns: 32px minmax(0, 1fr) auto;
+      align-items: start;
+      gap: 7px;
+      cursor: pointer;
+      list-style: none;
+    }
+
+    .activity-event > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .activity-event > summary:hover {
+      background: var(--background-200);
+    }
+
+    .event-sequence {
+      color: var(--blue-700);
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 600;
+    }
+
+    .event-copy {
+      min-width: 0;
+    }
+
+    .event-kind {
+      margin: 0;
+      color: var(--gray-1000);
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: capitalize;
+    }
+
+    .event-detail {
+      margin: 1px 0 0;
+      overflow: hidden;
+      color: var(--gray-700);
+      font-size: 10px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .event-time {
+      color: var(--gray-600);
+      font-size: 10px;
+      white-space: nowrap;
+    }
+
+    .event-panel {
+      padding: 0 10px 9px 49px;
+      display: grid;
+      gap: 5px;
+      color: var(--gray-700);
+      font-size: 10px;
+    }
+
+    .event-panel-row {
+      min-width: 0;
+      display: grid;
+      grid-template-columns: 58px minmax(0, 1fr);
+      gap: 8px;
+    }
+
+    .event-panel-row strong {
+      color: var(--gray-800);
+      font-weight: 600;
+    }
+
+    .event-panel-row span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .show-more {
+      width: 100%;
+      min-height: 32px;
+      border-top: 1px solid var(--gray-200);
+      background: var(--background-100);
+      color: var(--gray-800);
+      cursor: pointer;
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    .show-more:hover {
+      background: var(--gray-100);
+    }
+
+    .loading-shell {
+      min-height: 260px;
+      display: grid;
+      place-items: center;
+      color: var(--gray-600);
+      font-size: 13px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        scroll-behavior: auto !important;
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+      }
+    }
+
+    @media (max-width: 1180px) {
+      .app-frame {
+        display: block;
+      }
+
+      .workspace-rail {
+        position: static;
+        width: 100%;
+        height: auto;
+        padding: 8px 14px;
+        display: block;
+        border-right: 0;
+        border-bottom: 1px solid var(--gray-200);
+      }
+
+      .rail-heading {
+        padding: 0;
+      }
+
+      .workspace-list {
+        margin-top: 4px;
+        display: flex;
+        flex-direction: row;
+        gap: 6px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: thin;
+      }
+
+      .workspace-group {
+        width: 252px;
+        flex: 0 0 252px;
+      }
+
+      .workspace-button {
+        width: 100%;
+      }
+
+      .project-list {
+        max-height: 98px;
+        overflow-y: auto;
+        scrollbar-width: thin;
+      }
+
+      .rail-footer {
+        display: none;
+      }
+    }
+
+    @media (max-width: 920px) {
+      .content-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .secondary-column {
+        grid-row: auto;
+      }
+
+      .metrics {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+
+      .metric:nth-child(4) {
+        border-left: 0;
+      }
+
+      .metric:nth-child(n + 4) {
+        border-top: 1px solid var(--gray-200);
+      }
+    }
+
+    @media (max-width: 720px) {
+      .topbar-inner {
+        padding: 0 14px;
+      }
+
+      .brand-context {
+        display: none;
+      }
+
+      .workspace-rail {
+        padding-right: 10px;
+        padding-left: 10px;
+      }
+
+      .workspace-button {
+        width: 100%;
+      }
+
+      .workspace-group {
+        width: 238px;
+        flex-basis: 238px;
+      }
+
+      .main-inner {
+        padding: 14px 10px 28px;
+      }
+
+      .page-header {
+        min-height: 0;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+      }
+
+      .page-title {
+        font-size: 20px;
+      }
+
+      .page-meta {
+        width: 100%;
+        justify-content: flex-start;
+      }
+
+      .scope-tabs {
+        order: 3;
+        width: 100%;
+      }
+
+      .metrics {
+        margin-top: 10px;
+      }
+
+      .metric {
+        min-height: 54px;
+        padding: 9px 10px;
+      }
+
+      .metric-value {
+        font-size: 17px;
+      }
+
+      .content-grid {
+        margin-top: 12px;
+        gap: 12px;
+      }
+
+      .primary-column,
+      .secondary-column {
+        gap: 12px;
+      }
+
+      .next-surface {
+        min-height: 0;
+        display: block;
+      }
+
+      .next-header {
+        min-height: 34px;
+        padding: 0 10px;
+        flex-direction: row;
+        justify-content: space-between;
+        border-right: 0;
+        border-bottom: 1px solid var(--gray-200);
+      }
+
+      .next-body {
+        min-height: 68px;
+        padding: 8px 10px;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 2px;
+      }
+
+      .next-title,
+      .metadata-row {
+        grid-column: 1;
+      }
+
+      .sequence-row {
+        padding-left: 20px;
+      }
+
+      .cycle-collapse > summary {
+        padding-left: 24px;
+        grid-template-columns: 16px minmax(0, 1fr) auto;
+      }
+
+      .hierarchy-collapse.level-project > summary {
+        padding-left: 14px;
+        grid-template-columns: 16px minmax(0, 1fr) auto auto;
+      }
+
+      .hierarchy-collapse.level-initiative > summary {
+        padding-left: 20px;
+      }
+
+      .hierarchy-collapse.level-sequence > summary {
+        padding-left: 26px;
+      }
+
+      .hierarchy-collapse.level-cycle > summary {
+        padding-left: 32px;
+      }
+
+      .cycle-summary-meta {
+        grid-column: 2 / -1;
+        white-space: normal;
+      }
+
+      .hierarchy-collapse > summary .entity-stats {
+        grid-column: 2 / -1;
+        justify-content: flex-start;
+      }
+
+      .hierarchy-collapse.level-project > summary .entity-stats {
+        grid-column: auto;
+        justify-content: flex-end;
+      }
+
+      .task-header {
+        display: none;
+      }
+
+      .task-row {
+        min-height: 52px;
+        padding: 7px 10px 7px 36px;
+        grid-template-columns: 54px minmax(0, 1fr) auto;
+        gap: 8px;
+      }
+
+      .task-evidence {
+        grid-column: 2 / -1;
+      }
+
+      .task-title,
+      .task-note {
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+      }
+
+      .task-title {
+        line-height: 1.35;
+      }
+
+      .event-time {
+        display: none;
+      }
+
+      .activity-event > summary {
+        grid-template-columns: 34px minmax(0, 1fr);
+      }
+
+      .event-panel {
+        padding-left: 49px;
+      }
+
+      .coordination-run > summary {
+        grid-template-columns: 16px minmax(0, 1fr) auto;
+      }
+
+      .coordination-run > summary .cycle-summary-meta {
+        grid-column: 2 / -1;
+      }
+
+      .handoff-row {
+        padding-left: 24px;
+      }
+    }
+
+    @media (max-width: 500px) {
+      .connection-badge {
+        padding: 0 8px;
+      }
+
+      .metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .metric:nth-child(odd) {
+        border-left: 0;
+      }
+
+      .metric:nth-child(3) {
+        border-top: 1px solid var(--gray-200);
+      }
+
+      .metric:nth-child(4) {
+        border-left: 1px solid var(--gray-200);
+      }
+
+      .metric:nth-child(n + 5) {
+        border-top: 1px solid var(--gray-200);
+      }
+
+      .section-header {
+        padding: 0 12px;
+      }
+
+      .initiative-row,
+      .sequence-row {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 5px;
+      }
+
+      .entity-stats {
+        white-space: normal;
+      }
+
+      .revision-label {
+        justify-self: start;
+      }
+
+      .cycle-collapse > summary {
+        grid-template-columns: 16px minmax(0, 1fr) auto;
+      }
+
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand" aria-label="Surgeist Coordination">
+        <div class="brand-mark" aria-hidden="true">SG</div>
+        <div class="brand-copy">
+          <span class="brand-name">Surgeist</span>
+          <span class="brand-context">Coordination</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <div id="connectionBadge" class="connection-badge" role="status" aria-live="polite">
+          <span class="connection-dot" aria-hidden="true"></span>
+          <span id="connectionLabel">Connecting</span>
+        </div>
+        <button id="refreshButton" class="icon-button" type="button" aria-label="Refresh coordination data" title="Refresh coordination data">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12a9 9 0 0 1-15.2 6.5L3 16"></path>
+            <path d="M3 21v-5h5"></path>
+            <path d="M3 12A9 9 0 0 1 18.2 5.5L21 8"></path>
+            <path d="M21 3v5h-5"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="app-frame">
+    <aside class="workspace-rail" aria-label="Workspace and project navigation">
+      <div class="rail-heading">
+        <h2 class="rail-title">Workspaces</h2>
+        <span id="projectCount" class="rail-count">0</span>
+      </div>
+      <nav id="projectList" class="workspace-list" aria-label="Workspaces and projects"></nav>
+      <div class="rail-footer">
+        <p class="storage-label">Local Turso</p>
+        <p class="storage-detail">Loopback projection</p>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="main-inner">
+        <section class="page-header" aria-labelledby="pageTitle">
+          <div class="page-heading">
+            <p id="scopeEyebrow" class="eyebrow">Workspace</p>
+            <h1 id="pageTitle" class="page-title">Coordination</h1>
+            <p id="pagePath" class="page-path">Loading projection</p>
+          </div>
+          <div class="page-meta">
+            <div id="scopeTabs" class="scope-tabs" role="tablist" aria-label="Coordination scope">
+              <button id="scopeTabWorkspace" class="scope-tab" type="button" role="tab" aria-selected="true">Workspace</button>
+              <button id="scopeTabProject" class="scope-tab" type="button" role="tab" aria-selected="false">Project</button>
+            </div>
+            <span id="generatedAt">Not loaded</span>
+            <span class="cursor">Cursor <strong id="cursorValue">0</strong></span>
+          </div>
+        </section>
+
+        <section id="scopeMetrics" class="metrics" aria-label="Workspace summary">
+          <div class="metric">
+            <p class="metric-label">Initiatives</p>
+            <p id="metricInitiatives" class="metric-value">0</p>
+          </div>
+          <div class="metric">
+            <p class="metric-label">Sequences</p>
+            <p id="metricSequences" class="metric-value">0</p>
+          </div>
+          <div class="metric">
+            <p class="metric-label">Cycles</p>
+            <p id="metricCycles" class="metric-value">0</p>
+          </div>
+          <div class="metric">
+            <p class="metric-label">Tasks</p>
+            <p id="metricTasks" class="metric-value">0</p>
+          </div>
+          <div class="metric">
+            <p class="metric-label">Ready</p>
+            <p id="metricReady" class="metric-value ready">0</p>
+          </div>
+          <div class="metric">
+            <p class="metric-label">Blocked</p>
+            <p id="metricBlocked" class="metric-value blocked">0</p>
+          </div>
+        </section>
+
+        <div class="content-grid">
+          <div class="primary-column">
+            <section class="surface next-surface" aria-labelledby="nextHeading">
+              <div class="next-header">
+                <span id="nextHeading" class="next-label">Next Eligible Work</span>
+                <span id="nextStatus" class="badge green">Ready</span>
+              </div>
+              <div id="nextWork" class="next-body"></div>
+            </section>
+
+            <section class="surface" aria-labelledby="hierarchyHeading">
+              <div class="section-header">
+                <div class="section-heading">
+                  <h2 id="hierarchyHeading" class="section-title">Execution Plan</h2>
+                  <span id="hierarchyCount" class="section-count">0 tasks</span>
+                </div>
+                <button id="toggleHierarchy" class="secondary-button" type="button">Collapse All</button>
+              </div>
+              <div id="hierarchy"></div>
+            </section>
+          </div>
+
+          <aside class="secondary-column" aria-label="Project activity">
+            <section class="surface" aria-labelledby="queueHeading">
+              <div class="section-header">
+                <div class="section-heading">
+                  <h2 id="queueHeading" class="section-title">Work Queue</h2>
+                </div>
+              </div>
+              <div id="queueTabs" class="queue-tabs" role="tablist" aria-label="Work queue view">
+                <button id="queueTabCurrent" class="queue-tab" type="button" role="tab" data-queue="current" aria-controls="queuePanel" aria-selected="true">
+                  <span>Current</span><span id="currentCount" class="tab-count">0</span>
+                </button>
+                <button id="queueTabReady" class="queue-tab" type="button" role="tab" data-queue="ready" aria-controls="queuePanel" aria-selected="false" tabindex="-1">
+                  <span>Ready</span><span id="readyCount" class="tab-count">0</span>
+                </button>
+                <button id="queueTabBlocked" class="queue-tab" type="button" role="tab" data-queue="blocked" aria-controls="queuePanel" aria-selected="false" tabindex="-1">
+                  <span>Blocked</span><span id="blockedCount" class="tab-count">0</span>
+                </button>
+              </div>
+              <div id="queuePanel" class="queue-list" role="tabpanel" aria-labelledby="queueTabCurrent"></div>
+            </section>
+
+            <section class="surface" aria-labelledby="activityHeading">
+              <div class="section-header">
+                <div class="section-heading">
+                  <h2 id="activityHeading" class="section-title">Activity</h2>
+                  <span id="activityCount" class="section-count">0 events</span>
+                </div>
+                <label class="sr-only" for="activityFilter">Activity type</label>
+                <select id="activityFilter" class="activity-filter">
+                  <option value="all">All Activity</option>
+                  <option value="work">Work Events</option>
+                  <option value="git">Git Events</option>
+                  <option value="structure">Structure</option>
+                </select>
+              </div>
+              <div id="activityList" class="activity-list"></div>
+              <button id="showMoreActivity" class="show-more" type="button" hidden>Show More</button>
+            </section>
+          </aside>
+        </div>
+
+        <section id="coordinationSurface" class="surface coordination-surface" aria-labelledby="coordinationHeading" hidden>
+          <div class="section-header">
+            <div class="section-heading">
+              <h2 id="coordinationHeading" class="section-title">Coordination Runs</h2>
+              <span id="coordinationCount" class="section-count">0 runs</span>
+            </div>
+          </div>
+          <div id="coordinationRuns"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const validQueueViews = new Set(["current", "ready", "blocked"]);
+      const url = new URL(window.location.href);
+      const requestedView = url.searchParams.get("view");
+      const state = {
+        snapshot: null,
+        signature: "",
+        workspaceId: url.searchParams.get("workspace"),
+        projectId: url.searchParams.get("project"),
+        lastProjectByWorkspace: new Map(),
+        queueView: validQueueViews.has(requestedView) ? requestedView : "current",
+        activityFilter: "all",
+        activityLimit: 8,
+        collapsedEntities: new Set(),
+        initializedProjects: new Set(),
+        expandedRuns: new Set(),
+        expandedEvents: new Set(),
+        loading: false
+      };
+
+      const refs = {
+        connectionBadge: document.getElementById("connectionBadge"),
+        connectionLabel: document.getElementById("connectionLabel"),
+        refreshButton: document.getElementById("refreshButton"),
+        projectCount: document.getElementById("projectCount"),
+        projectList: document.getElementById("projectList"),
+        scopeEyebrow: document.getElementById("scopeEyebrow"),
+        scopeTabs: document.getElementById("scopeTabs"),
+        scopeTabWorkspace: document.getElementById("scopeTabWorkspace"),
+        scopeTabProject: document.getElementById("scopeTabProject"),
+        scopeMetrics: document.getElementById("scopeMetrics"),
+        pageTitle: document.getElementById("pageTitle"),
+        pagePath: document.getElementById("pagePath"),
+        generatedAt: document.getElementById("generatedAt"),
+        cursorValue: document.getElementById("cursorValue"),
+        metricInitiatives: document.getElementById("metricInitiatives"),
+        metricSequences: document.getElementById("metricSequences"),
+        metricCycles: document.getElementById("metricCycles"),
+        metricTasks: document.getElementById("metricTasks"),
+        metricReady: document.getElementById("metricReady"),
+        metricBlocked: document.getElementById("metricBlocked"),
+        nextStatus: document.getElementById("nextStatus"),
+        nextWork: document.getElementById("nextWork"),
+        hierarchyCount: document.getElementById("hierarchyCount"),
+        toggleHierarchy: document.getElementById("toggleHierarchy"),
+        hierarchy: document.getElementById("hierarchy"),
+        queueTabs: document.getElementById("queueTabs"),
+        queuePanel: document.getElementById("queuePanel"),
+        currentCount: document.getElementById("currentCount"),
+        readyCount: document.getElementById("readyCount"),
+        blockedCount: document.getElementById("blockedCount"),
+        activityFilter: document.getElementById("activityFilter"),
+        activityCount: document.getElementById("activityCount"),
+        activityList: document.getElementById("activityList"),
+        showMoreActivity: document.getElementById("showMoreActivity"),
+        coordinationSurface: document.getElementById("coordinationSurface"),
+        coordinationCount: document.getElementById("coordinationCount"),
+        coordinationRuns: document.getElementById("coordinationRuns")
+      };
+
+      function node(tag, className, text) {
+        const element = document.createElement(tag);
+        if (className) element.className = className;
+        if (text !== undefined) element.textContent = text;
+        return element;
+      }
+
+      function list(value) {
+        return Array.isArray(value) ? value : [];
+      }
+
+      function isRecord(value) {
+        return value !== null && typeof value === "object" && !Array.isArray(value);
+      }
+
+      function label(value) {
+        return String(value || "unknown").replaceAll("_", " ");
+      }
+
+      function plural(count, singular, multiple) {
+        return count + " " + (count === 1 ? singular : (multiple || singular + "s"));
+      }
+
+      function shortId(value) {
+        const id = String(value || "");
+        return id.length > 13 ? id.slice(0, 8) + "..." + id.slice(-4) : id;
+      }
+
+      function shortSha(value) {
+        return String(value || "").slice(0, 12);
+      }
+
+      function workspaceName(value) {
+        const parts = String(value || "").split(/[\\/]/).filter(Boolean);
+        return parts.at(-1) || String(value || "Workspace");
+      }
+
+      function workspaceParent(value) {
+        const normalized = String(value || "").replace(/[\\/]+$/, "");
+        const index = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+        return index > 0 ? normalized.slice(0, index) : normalized;
+      }
+
+      function workspaceInitials(value) {
+        const words = workspaceName(value).split(/[-_\s]+/).filter(Boolean);
+        return (words.length > 1 ? words[0][0] + words[1][0] : workspaceName(value).slice(0, 2)).toUpperCase();
+      }
+
+      function revealSelectedProject() {
+        const selected = refs.projectList.querySelector('.workspace-button[aria-current="page"]');
+        if (!selected || refs.projectList.scrollWidth <= refs.projectList.clientWidth) return;
+        const listBounds = refs.projectList.getBoundingClientRect();
+        const buttonBounds = selected.getBoundingClientRect();
+        if (buttonBounds.left < listBounds.left) {
+          refs.projectList.scrollLeft -= listBounds.left - buttonBounds.left;
+        } else if (buttonBounds.right > listBounds.right) {
+          refs.projectList.scrollLeft += buttonBounds.right - listBounds.right;
+        }
+      }
+
+      function formatTime(milliseconds) {
+        if (!Number.isFinite(milliseconds)) return "Unknown";
+        return new Intl.DateTimeFormat(undefined, {
+          hour: "numeric",
+          minute: "2-digit",
+          second: "2-digit"
+        }).format(new Date(milliseconds));
+      }
+
+      function projectContexts() {
+        const contexts = [];
+        for (const queue of workspaceQueues()) {
+          for (const project of list(queue.projects)) contexts.push({ queue, project });
+        }
+        return contexts.sort((left, right) =>
+          String(left.queue.workspace_id).localeCompare(String(right.queue.workspace_id)) ||
+          Number(left.project.ordinal || 0) - Number(right.project.ordinal || 0) ||
+          String(left.project.code).localeCompare(String(right.project.code)) ||
+          String(left.project.entity_id).localeCompare(String(right.project.entity_id))
+        );
+      }
+
+      function workspaceQueues() {
+        return list(state.snapshot && state.snapshot.workspaces).slice().sort((left, right) =>
+          String(left.workspace_id).localeCompare(String(right.workspace_id))
+        );
+      }
+
+      function selectedScope() {
+        const contexts = projectContexts();
+        const projectContext = contexts.find((context) => context.project.entity_id === state.projectId);
+        if (projectContext) {
+          return {
+            kind: "project",
+            queue: projectContext.queue,
+            project: projectContext.project,
+            projects: [projectContext.project]
+          };
+        }
+        const queues = workspaceQueues();
+        const queue = queues.find((item) => item.workspace_id === state.workspaceId) || queues[0] || null;
+        if (!queue) return null;
+        return {
+          kind: "workspace",
+          queue,
+          project: null,
+          projects: list(queue.projects).slice().sort((left, right) =>
+            Number(left.ordinal || 0) - Number(right.ordinal || 0) ||
+            String(left.code).localeCompare(String(right.code)) ||
+            String(left.entity_id).localeCompare(String(right.entity_id))
+          )
+        };
+      }
+
+      function selectedQueue(scope = selectedScope()) {
+        if (!scope) return null;
+        const matchesScope = (item) => scope.kind === "workspace" || (item && item.project_id === scope.project.entity_id);
+        const ready = list(scope.queue.ready).filter(matchesScope);
+        return {
+          ...scope.queue,
+          projects: scope.projects,
+          current: list(scope.queue.current).filter(matchesScope),
+          ready,
+          blocked: list(scope.queue.blocked).filter(matchesScope),
+          next: ready[0] || null
+        };
+      }
+
+      function hierarchyCounts(project) {
+        let initiatives = 0;
+        let sequences = 0;
+        let cycles = 0;
+        let tasks = 0;
+        for (const initiative of list(project && project.initiatives)) {
+          initiatives += 1;
+          sequences += list(initiative.sequences).length;
+          for (const sequence of list(initiative.sequences)) {
+            cycles += list(sequence.cycles).length;
+            for (const cycle of list(sequence.cycles)) tasks += list(cycle.tasks).length;
+          }
+        }
+        return { initiatives, sequences, cycles, tasks };
+      }
+
+      function scopeCounts(scope) {
+        return list(scope && scope.projects).reduce((total, project) => {
+          const counts = hierarchyCounts(project);
+          total.initiatives += counts.initiatives;
+          total.sequences += counts.sequences;
+          total.cycles += counts.cycles;
+          total.tasks += counts.tasks;
+          return total;
+        }, { initiatives: 0, sequences: 0, cycles: 0, tasks: 0 });
+      }
+
+      function updateUrl() {
+        const next = new URL(window.location.href);
+        if (state.projectId) {
+          next.searchParams.set("project", state.projectId);
+          next.searchParams.delete("workspace");
+        } else {
+          next.searchParams.delete("project");
+          if (state.workspaceId) next.searchParams.set("workspace", state.workspaceId);
+          else next.searchParams.delete("workspace");
+        }
+        next.searchParams.set("view", state.queueView);
+        window.history.replaceState(null, "", next);
+      }
+
+      function empty(container, text) {
+        container.replaceChildren(node("div", "empty-state", text));
+      }
+
+      function makeBadge(value, variant) {
+        return node("span", "badge " + (variant || String(value || "").toLowerCase()), label(value));
+      }
+
+      function setConnection(mode, text) {
+        refs.connectionBadge.className = "connection-badge" + (mode ? " " + mode : "");
+        refs.connectionLabel.textContent = text;
+      }
+
+      function renderProjects() {
+        const queues = workspaceQueues();
+        const contexts = projectContexts();
+        refs.projectCount.textContent = String(queues.length);
+        if (!queues.length) {
+          state.workspaceId = null;
+          state.projectId = null;
+          empty(refs.projectList, "No workspaces");
+          return;
+        }
+
+        const projectContext = contexts.find((context) => context.project.entity_id === state.projectId);
+        let selectionChanged = false;
+        if (projectContext) {
+          state.workspaceId = projectContext.queue.workspace_id;
+          state.lastProjectByWorkspace.set(state.workspaceId, projectContext.project.entity_id);
+        } else {
+          if (state.projectId) selectionChanged = true;
+          state.projectId = null;
+          if (!queues.some((queue) => queue.workspace_id === state.workspaceId)) {
+            state.workspaceId = queues[0].workspace_id;
+            selectionChanged = true;
+          }
+        }
+        if (selectionChanged) {
+          updateUrl();
+        }
+
+        refs.projectList.replaceChildren(...queues.map((queue) => {
+          const projects = list(queue.projects).slice().sort((left, right) =>
+            Number(left.ordinal || 0) - Number(right.ordinal || 0) ||
+            String(left.code).localeCompare(String(right.code)) ||
+            String(left.entity_id).localeCompare(String(right.entity_id))
+          );
+          const group = node("div", "workspace-group");
+          const workspaceActive = queue.workspace_id === state.workspaceId;
+          group.dataset.active = String(workspaceActive);
+
+          const workspaceButton = node("button", "workspace-button");
+          workspaceButton.type = "button";
+          workspaceButton.dataset.workspaceId = queue.workspace_id;
+          workspaceButton.setAttribute("aria-current", workspaceActive && !state.projectId ? "page" : "false");
+          workspaceButton.title = queue.workspace_id;
+          const workspaceAvatar = node("span", "workspace-avatar", workspaceInitials(queue.workspace_id));
+          workspaceAvatar.setAttribute("aria-hidden", "true");
+          const workspaceIdentity = node("span", "workspace-identity");
+          workspaceIdentity.append(
+            node("span", "workspace-name", workspaceName(queue.workspace_id)),
+            node("span", "workspace-path-short", plural(projects.length, "project"))
+          );
+          const workspaceReady = node("span", "workspace-ready");
+          workspaceReady.append(
+            node("strong", "", String(list(queue.ready).length)),
+            node("span", "", "ready")
+          );
+          workspaceButton.append(workspaceAvatar, workspaceIdentity, workspaceReady);
+          workspaceButton.addEventListener("click", () => {
+            state.workspaceId = queue.workspace_id;
+            state.projectId = null;
+            state.activityLimit = 8;
+            updateUrl();
+            render();
+          });
+
+          const projectList = node("div", "project-list");
+          projectList.setAttribute("aria-label", workspaceName(queue.workspace_id) + " projects");
+          projectList.append(...projects.map((project) => {
+            const button = node("button", "workspace-button project-button");
+            button.type = "button";
+            button.dataset.projectId = project.entity_id;
+            button.setAttribute("aria-current", project.entity_id === state.projectId ? "page" : "false");
+            button.title = project.repository;
+            const avatar = node("span", "workspace-avatar", project.code || "P");
+            avatar.setAttribute("aria-hidden", "true");
+            const identity = node("span", "workspace-identity");
+            identity.append(
+              node("span", "workspace-name", project.title),
+              node("span", "workspace-path-short", workspaceName(project.repository))
+            );
+            const ready = node("span", "workspace-ready");
+            ready.append(
+              node("strong", "", String(list(queue.ready).filter((item) => item.project_id === project.entity_id).length)),
+              node("span", "", "ready")
+            );
+            button.append(avatar, identity, ready);
+            button.addEventListener("click", () => {
+              state.workspaceId = queue.workspace_id;
+              state.projectId = project.entity_id;
+              state.lastProjectByWorkspace.set(queue.workspace_id, project.entity_id);
+              state.activityLimit = 8;
+              updateUrl();
+              render();
+            });
+            return button;
+          }));
+          group.append(workspaceButton, projectList);
+          return group;
+        }));
+        requestAnimationFrame(revealSelectedProject);
+      }
+
+      function renderPageHeader(scope) {
+        const isWorkspace = scope && scope.kind === "workspace";
+        const name = scope
+          ? (isWorkspace ? workspaceName(scope.queue.workspace_id) : scope.project.title)
+          : "Coordination";
+        refs.scopeEyebrow.textContent = isWorkspace ? "Workspace" : "Project";
+        refs.pageTitle.textContent = name;
+        refs.pagePath.textContent = scope
+          ? (isWorkspace
+              ? scope.queue.workspace_id + " · " + plural(scope.projects.length, "project")
+              : scope.project.code + " · " + scope.project.repository + " · workspace " + scope.queue.workspace_id)
+          : "No coordination scope selected";
+        refs.cursorValue.textContent = String(scope ? scope.queue.as_of_sequence : 0);
+        refs.scopeTabWorkspace.setAttribute("aria-selected", String(isWorkspace));
+        refs.scopeTabWorkspace.tabIndex = isWorkspace ? 0 : -1;
+        refs.scopeTabProject.setAttribute("aria-selected", String(Boolean(scope) && !isWorkspace));
+        refs.scopeTabProject.tabIndex = scope && !isWorkspace ? 0 : -1;
+        refs.scopeTabProject.disabled = !scope || scope.projects.length === 0;
+        refs.scopeMetrics.setAttribute("aria-label", isWorkspace ? "Workspace summary" : "Project summary");
+        document.title = scope ? name + " · Surgeist" : "Surgeist Coordination";
+      }
+
+      function renderMetrics(scope, queue) {
+        const counts = scopeCounts(scope);
+        refs.metricInitiatives.textContent = String(counts.initiatives);
+        refs.metricSequences.textContent = String(counts.sequences);
+        refs.metricCycles.textContent = String(counts.cycles);
+        refs.metricTasks.textContent = String(counts.tasks);
+        refs.metricReady.textContent = String(list(queue && queue.ready).length);
+        refs.metricBlocked.textContent = String(list(queue && queue.blocked).length);
+        refs.hierarchyCount.textContent = plural(counts.tasks, "task");
+      }
+
+      function renderNext(queue) {
+        const item = queue && queue.next;
+        refs.nextWork.replaceChildren();
+        if (!isRecord(item)) {
+          refs.nextWork.className = "next-body empty";
+          refs.nextStatus.className = "badge";
+          refs.nextStatus.textContent = list(queue && queue.blocked).length ? "Blocked" : "Clear";
+          refs.nextWork.append(
+            node("p", "next-path", "No eligible task"),
+            node("p", "next-title", list(queue && queue.blocked).length ? "Blocked work requires resolution" : "The ready queue is empty")
+          );
+          return;
+        }
+        refs.nextWork.className = "next-body";
+        refs.nextStatus.className = "badge green";
+        refs.nextStatus.textContent = "Ready";
+        const metadata = node("div", "metadata-row");
+        metadata.append(
+          node("span", "", "Spec " + item.spec_revision),
+          node("span", "", plural(list(item.git_commits).length, "commit")),
+          node("span", "mono", shortId(item.task_id))
+        );
+        refs.nextWork.append(
+          node("p", "next-path", item.path),
+          node("p", "next-title", item.title),
+          metadata
+        );
+      }
+
+      function renderQueue(queue) {
+        const counts = {
+          current: list(queue && queue.current).length,
+          ready: list(queue && queue.ready).length,
+          blocked: list(queue && queue.blocked).length
+        };
+        refs.currentCount.textContent = String(counts.current);
+        refs.readyCount.textContent = String(counts.ready);
+        refs.blockedCount.textContent = String(counts.blocked);
+
+        const tabs = [...refs.queueTabs.querySelectorAll("[role=tab]")];
+        for (const tab of tabs) {
+          const active = tab.dataset.queue === state.queueView;
+          tab.setAttribute("aria-selected", String(active));
+          tab.tabIndex = active ? 0 : -1;
+        }
+        const activeTab = tabs.find((tab) => tab.dataset.queue === state.queueView);
+        refs.queuePanel.setAttribute("aria-labelledby", activeTab ? activeTab.id : "queueTabCurrent");
+
+        const items = list(queue && queue[state.queueView]);
+        if (!items.length) {
+          empty(refs.queuePanel, "No " + state.queueView + " work");
+          return;
+        }
+        refs.queuePanel.replaceChildren(...items.map((item) => {
+          const row = node("div", "queue-item");
+          const body = node("div", "queue-item-main");
+          const metadata = node("div", "queue-meta");
+          metadata.append(
+            node("span", "", "Spec " + item.spec_revision),
+            node("span", "", plural(list(item.git_commits).length, "commit"))
+          );
+          if (item.claimed_by) metadata.append(node("span", "", item.claimed_by));
+          if (item.blocked_reason) metadata.append(node("span", "", item.blocked_reason));
+          body.append(
+            node("p", "queue-path", item.path),
+            node("p", "queue-title", item.title),
+            metadata
+          );
+          row.append(body, makeBadge(item.status));
+          return row;
+        }));
+      }
+
+      function taskRow(task) {
+        const row = node("div", "task-row");
+        const code = node("div", "task-code", task.code);
+        code.title = task.entity_id;
+        const copy = node("div", "task-copy");
+        copy.append(node("p", "task-title", task.title));
+        if (task.blocked_reason) copy.append(node("p", "task-note", task.blocked_reason));
+        const evidence = node(
+          "div",
+          "task-evidence",
+          plural(list(task.depends_on_task_ids).length, "dependency", "dependencies") + " · " + plural(list(task.git_commits).length, "commit")
+        );
+        row.append(code, copy, makeBadge(task.status), evidence);
+        return row;
+      }
+
+      function hierarchyKey(level, entityId) {
+        return String(state.projectId || state.workspaceId || "scope") + ":" + level + ":" + entityId;
+      }
+
+      function initializeHierarchy(project, collapseEntireProject) {
+        const initializationKey = project && hierarchyKey("initialized", project.entity_id);
+        if (!project || state.initializedProjects.has(initializationKey)) return;
+        state.initializedProjects.add(initializationKey);
+        if (collapseEntireProject) {
+          for (const key of hierarchyKeys(project)) state.collapsedEntities.add(key);
+          return;
+        }
+        const initiatives = list(project.initiatives);
+        if (initiatives.length > 3) {
+          for (const initiative of initiatives) {
+            state.collapsedEntities.add(hierarchyKey("initiative", initiative.entity_id));
+          }
+        }
+      }
+
+      function hierarchyDetails(level, entity, marker, metadata, children) {
+        const details = node("details", "cycle-collapse hierarchy-collapse level-" + level);
+        const key = hierarchyKey(level, entity.entity_id);
+        details.open = !state.collapsedEntities.has(key);
+        details.dataset.hierarchyKey = key;
+        const summary = node("summary", "");
+        const chevron = node("span", "chevron");
+        chevron.setAttribute("aria-hidden", "true");
+        const heading = node("div", "entity-heading");
+        heading.append(
+          node("p", "entity-name", entity.code + "  " + entity.title),
+          node("p", "entity-path", entity.path)
+        );
+        summary.append(chevron, heading, marker, metadata);
+        details.append(summary, children);
+        details.addEventListener("toggle", () => {
+          if (details.open) state.collapsedEntities.delete(key);
+          else state.collapsedEntities.add(key);
+          updateHierarchyToggleLabel();
+        });
+        return details;
+      }
+
+      function cycleDetails(cycle) {
+        const metadata = node("div", "cycle-summary-meta");
+        metadata.append(
+          node("span", "", "Spec " + cycle.spec_revision.revision),
+          node("span", "", plural(list(cycle.tasks).length, "task")),
+          node("span", "", plural(list(cycle.git_commits).length, "commit"))
+        );
+        const tasks = node("div", "tasks-table");
+        const header = node("div", "task-header");
+        header.append(
+          node("span", "", "Task"),
+          node("span", "", "Title"),
+          node("span", "", "State"),
+          node("span", "", "Evidence")
+        );
+        tasks.append(header);
+        const rows = list(cycle.tasks).map(taskRow);
+        if (rows.length) tasks.append(...rows);
+        else tasks.append(node("div", "empty-state", "No tasks defined"));
+        return hierarchyDetails("cycle", cycle, makeBadge(cycle.phase), metadata, tasks);
+      }
+
+      function sequenceDetails(sequence) {
+        const metadata = node("div", "cycle-summary-meta");
+        metadata.append(
+          node("span", "", plural(list(sequence.cycles).length, "cycle")),
+          node("span", "", plural(list(sequence.git_commits).length, "commit"))
+        );
+        const children = node("div", "hierarchy-children");
+        const cycles = list(sequence.cycles);
+        if (cycles.length) children.append(...cycles.map(cycleDetails));
+        else children.append(node("div", "empty-state", "No cycles defined"));
+        return hierarchyDetails(
+          "sequence",
+          sequence,
+          node("span", "revision-label", sequence.adopted_spec_revision.revision),
+          metadata,
+          children
+        );
+      }
+
+      function initiativeDetails(initiative) {
+        const metadata = node("div", "entity-stats");
+        metadata.append(
+          node("span", "", plural(list(initiative.sequences).length, "sequence")),
+          node("span", "", plural(list(initiative.git_commits).length, "commit"))
+        );
+        const children = node("div", "hierarchy-children");
+        const sequences = list(initiative.sequences);
+        if (sequences.length) children.append(...sequences.map(sequenceDetails));
+        else children.append(node("div", "empty-state", "No sequences defined"));
+        return hierarchyDetails(
+          "initiative",
+          initiative,
+          node("span", "revision-label", plural(list(initiative.spec_revisions).length, "revision")),
+          metadata,
+          children
+        );
+      }
+
+      function projectDetails(project) {
+        const counts = hierarchyCounts(project);
+        const metadata = node("div", "entity-stats");
+        metadata.append(
+          node("span", "", plural(counts.initiatives, "initiative")),
+          node("span", "", plural(list(project.git_commits).length, "commit"))
+        );
+        const children = node("div", "hierarchy-children");
+        const initiatives = list(project.initiatives);
+        if (initiatives.length) children.append(...initiatives.map(initiativeDetails));
+        else children.append(node("div", "empty-state", "No initiatives recorded"));
+        return hierarchyDetails(
+          "project",
+          project,
+          node("span", "revision-label", plural(list(project.spec_revisions).length, "revision")),
+          metadata,
+          children
+        );
+      }
+
+      function renderHierarchy(scope) {
+        const projects = list(scope && scope.projects);
+        if (!projects.length) {
+          refs.toggleHierarchy.hidden = true;
+          empty(refs.hierarchy, "No projects in this workspace");
+          return;
+        }
+        const collapseProjects = scope.kind === "workspace" && projects.length > 1;
+        for (const project of projects) initializeHierarchy(project, collapseProjects);
+        refs.toggleHierarchy.hidden = false;
+        refs.hierarchy.replaceChildren(...projects.map(projectDetails));
+        updateHierarchyToggleLabel(scope);
+      }
+
+      function hierarchyKeys(project) {
+        if (!project) return [];
+        const keys = [hierarchyKey("project", project.entity_id)];
+        for (const initiative of list(project.initiatives)) {
+          keys.push(hierarchyKey("initiative", initiative.entity_id));
+          for (const sequence of list(initiative.sequences)) {
+            keys.push(hierarchyKey("sequence", sequence.entity_id));
+            for (const cycle of list(sequence.cycles)) {
+              keys.push(hierarchyKey("cycle", cycle.entity_id));
+            }
+          }
+        }
+        return keys;
+      }
+
+      function hierarchyKeysForScope(scope) {
+        return list(scope && scope.projects).flatMap(hierarchyKeys);
+      }
+
+      function updateHierarchyToggleLabel(scope = selectedScope()) {
+        const keys = hierarchyKeysForScope(scope);
+        const allCollapsed = keys.length > 0 && keys.every((key) => state.collapsedEntities.has(key));
+        refs.toggleHierarchy.textContent = allCollapsed ? "Expand All" : "Collapse All";
+      }
+
+      function participantLabel(run, projectId) {
+        const participant = list(run.participants).find((item) => item.project_id === projectId);
+        return participant ? participant.code + " " + participant.title : shortId(projectId);
+      }
+
+      function coordinationRunDetails(run) {
+        const details = node("details", "coordination-run");
+        details.open = state.expandedRuns.has(run.run_id);
+        const summary = node("summary", "");
+        const chevron = node("span", "chevron");
+        chevron.setAttribute("aria-hidden", "true");
+        const heading = node("div", "entity-heading");
+        heading.append(
+          node("p", "entity-name", run.code + "  " + run.title),
+          node("p", "entity-path", label(run.kind) + " · owner " + participantLabel(run, run.owner_project_id))
+        );
+        const metadata = node("div", "cycle-summary-meta");
+        metadata.append(
+          node("span", "", plural(list(run.participants).length, "project")),
+          node("span", "", plural(list(run.handoffs).length, "handoff"))
+        );
+        summary.append(chevron, heading, makeBadge(run.status), metadata);
+
+        const body = node("div", "run-body");
+        const participants = node("div", "participant-strip");
+        for (const participant of list(run.participants)) {
+          const item = node("span", "participant");
+          item.append(
+            node("strong", "", participant.code),
+            node("span", "", participant.title + " · " + participant.role)
+          );
+          item.title = participant.repository;
+          participants.append(item);
+        }
+        body.append(participants);
+        const handoffs = list(run.handoffs);
+        if (handoffs.length) {
+          for (const handoff of handoffs) {
+            const row = node("div", "handoff-row");
+            const copy = node("div", "entity-heading");
+            copy.append(
+              node("p", "entity-name", handoff.code + "  " + handoff.objective),
+              node(
+                "p",
+                "handoff-route",
+                participantLabel(run, handoff.issuer_project_id) + " → " + participantLabel(run, handoff.recipient_project_id)
+              )
+            );
+            const candidates = list(handoff.candidates);
+            if (handoff.blocked_reason) {
+              copy.append(node("p", "task-note", handoff.blocked_reason));
+            } else if (candidates.length) {
+              const latest = candidates.at(-1);
+              copy.append(
+                node(
+                  "p",
+                  "handoff-evidence mono",
+                  shortSha(latest.commit_sha) + " · " + latest.report_uri
+                )
+              );
+            }
+            const status = node("div", "entity-stats");
+            status.append(makeBadge(handoff.status));
+            if (handoff.blocked_reason) status.append(makeBadge("blocked", "blocked"));
+            row.append(copy, status);
+            body.append(row);
+          }
+        } else {
+          body.append(node("div", "empty-state", "No handoffs recorded"));
+        }
+        details.append(summary, body);
+        details.addEventListener("toggle", () => {
+          if (details.open) state.expandedRuns.add(run.run_id);
+          else state.expandedRuns.delete(run.run_id);
+        });
+        return details;
+      }
+
+      function renderCoordination(scope) {
+        const projectIds = new Set(list(scope && scope.projects).map((project) => project.entity_id));
+        const runs = list(state.snapshot && state.snapshot.coordination_runs).filter((run) =>
+          list(run.participants).some((participant) => projectIds.has(participant.project_id))
+        );
+        refs.coordinationSurface.hidden = runs.length === 0;
+        refs.coordinationCount.textContent = plural(runs.length, "run");
+        if (runs.length) refs.coordinationRuns.replaceChildren(...runs.map(coordinationRunDetails));
+        else refs.coordinationRuns.replaceChildren();
+      }
+
+      function eventCategory(event) {
+        if (String(event.kind).startsWith("git_")) return "git";
+        if (String(event.kind).startsWith("task_")) return "work";
+        return "structure";
+      }
+
+      function eventDetail(event) {
+        const payload = isRecord(event.payload) ? event.payload : {};
+        switch (event.kind) {
+          case "project_created": return payload.project && payload.project.entity && payload.project.entity.code;
+          case "initiative_created": return payload.initiative && payload.initiative.code;
+          case "spec_revision_published": return payload.spec_revision && payload.spec_revision.revision;
+          case "sequence_created": return payload.sequence && payload.sequence.code;
+          case "cycle_created": return payload.cycle && payload.cycle.code;
+          case "task_added": return payload.task && payload.task.entity && payload.task.entity.code;
+          case "entity_updated": return payload.current && payload.current.code;
+          case "cycle_rebased": return "Revision " + shortId(payload.spec_revision_id);
+          case "git_commit_recorded": return payload.commit && shortSha(payload.commit.commit_sha);
+          case "task_claimed": return "Lease until " + formatTime(payload.lease_until_ms);
+          case "task_blocked": return payload.note || "Blocked";
+          case "task_completed": return "Completed";
+          case "coordination_run_created": return payload.run && payload.run.code;
+          case "coordination_run_state_changed": return label(payload.current);
+          case "handoff_issued": return payload.handoff && payload.handoff.code;
+          case "candidate_published": return payload.candidate && shortSha(payload.candidate.commit_sha);
+          case "handoff_state_changed": return label(payload.current);
+          case "handoff_blocked": return payload.reason || "Blocked";
+          case "handoff_unblocked": return "Unblocked";
+          default: return shortId(event.subject_id);
+        }
+      }
+
+      function activityEvent(event) {
+        const details = node("details", "activity-event");
+        const key = String(event.event_id || event.sequence);
+        details.open = state.expandedEvents.has(key);
+        const summary = node("summary", "");
+        const body = node("div", "event-copy");
+        body.append(
+          node("p", "event-kind", label(event.kind)),
+          node("p", "event-detail", eventDetail(event) || shortId(event.subject_id))
+        );
+        summary.append(
+          node("span", "event-sequence", "#" + event.sequence),
+          body,
+          node("span", "event-time", formatTime(event.observed_at_ms))
+        );
+        details.append(summary);
+
+        const panel = node("div", "event-panel");
+        const actor = node("div", "event-panel-row");
+        actor.append(node("strong", "", "Actor"), node("span", "", event.actor_id));
+        const subject = node("div", "event-panel-row");
+        subject.append(node("strong", "", "Subject"), node("span", "mono", event.subject_id));
+        const command = node("div", "event-panel-row");
+        command.append(node("strong", "", "Command"), node("span", "mono", event.command_id));
+        panel.append(actor, subject, command);
+        if (event.kind === "git_commit_recorded" && event.payload && event.payload.commit) {
+          const repository = node("div", "event-panel-row");
+          repository.append(node("strong", "", "Repository"), node("span", "mono", event.payload.commit.repository));
+          panel.append(repository);
+        }
+        details.append(panel);
+        details.addEventListener("toggle", () => {
+          if (details.open) state.expandedEvents.add(key);
+          else state.expandedEvents.delete(key);
+        });
+        return details;
+      }
+
+      function addProjectSubjectIds(ids, project) {
+        if (!project) return;
+        ids.add(project.entity_id);
+        for (const revision of list(project.spec_revisions)) ids.add(revision.spec_revision_id);
+        for (const initiative of list(project.initiatives)) {
+          ids.add(initiative.entity_id);
+          for (const revision of list(initiative.spec_revisions)) ids.add(revision.spec_revision_id);
+          for (const sequence of list(initiative.sequences)) {
+            ids.add(sequence.entity_id);
+            for (const cycle of list(sequence.cycles)) {
+              ids.add(cycle.entity_id);
+              for (const task of list(cycle.tasks)) ids.add(task.entity_id);
+            }
+          }
+        }
+      }
+
+      function scopeSubjectIds(scope) {
+        const ids = new Set();
+        const projectIds = new Set();
+        for (const project of list(scope && scope.projects)) {
+          projectIds.add(project.entity_id);
+          addProjectSubjectIds(ids, project);
+        }
+        for (const run of list(state.snapshot && state.snapshot.coordination_runs)) {
+          if (!list(run.participants).some((participant) => projectIds.has(participant.project_id))) continue;
+          ids.add(run.run_id);
+          for (const handoff of list(run.handoffs)) {
+            ids.add(handoff.handoff_id);
+            for (const candidate of list(handoff.candidates)) ids.add(candidate.candidate_id);
+          }
+        }
+        return ids;
+      }
+
+      function renderActivity(scope) {
+        const subjects = scopeSubjectIds(scope);
+        const events = list(state.snapshot && state.snapshot.recent_events)
+          .filter((event) => scope && subjects.has(event.subject_id))
+          .filter((event) => state.activityFilter === "all" || eventCategory(event) === state.activityFilter);
+        refs.activityCount.textContent = plural(events.length, "event");
+        refs.activityFilter.value = state.activityFilter;
+        if (!events.length) {
+          empty(refs.activityList, "No matching activity");
+          refs.showMoreActivity.hidden = true;
+          return;
+        }
+        const visible = events.slice(0, state.activityLimit);
+        refs.activityList.replaceChildren(...visible.map(activityEvent));
+        const remaining = events.length - visible.length;
+        refs.showMoreActivity.hidden = remaining <= 0;
+        refs.showMoreActivity.textContent = remaining > 0 ? "Show " + plural(remaining, "More Event", "More Events") : "Show More";
+      }
+
+      function render() {
+        renderProjects();
+        const scope = selectedScope();
+        const queue = selectedQueue(scope);
+        renderPageHeader(scope);
+        renderMetrics(scope, queue);
+        renderNext(queue);
+        renderQueue(queue);
+        renderHierarchy(scope);
+        renderCoordination(scope);
+        renderActivity(scope);
+      }
+
+      async function refresh(manual = false) {
+        if (state.loading) return;
+        state.loading = true;
+        const showProgress = manual || !state.snapshot;
+        if (showProgress) {
+          refs.refreshButton.disabled = true;
+          refs.refreshButton.classList.add("syncing");
+          setConnection("syncing", "Syncing");
+        }
+        try {
+          const response = await fetch("/api/snapshot", { cache: "no-store" });
+          if (!response.ok) throw new Error("HTTP " + response.status);
+          const snapshot = await response.json();
+          if (!isRecord(snapshot) || !Array.isArray(snapshot.workspaces) || !Array.isArray(snapshot.coordination_runs) || !Array.isArray(snapshot.recent_events)) {
+            throw new Error("Invalid projection response");
+          }
+          const signature = JSON.stringify({
+            workspaces: snapshot.workspaces,
+            coordination_runs: snapshot.coordination_runs,
+            recent_events: snapshot.recent_events
+          });
+          state.snapshot = snapshot;
+          if (signature !== state.signature) {
+            state.signature = signature;
+            render();
+          }
+          refs.generatedAt.textContent = "Updated " + formatTime(snapshot.generated_at_ms);
+          setConnection("", "Local");
+        } catch (error) {
+          setConnection("error", "Disconnected");
+          if (!state.snapshot) {
+            refs.pagePath.textContent = error instanceof Error ? error.message : String(error);
+            empty(refs.projectList, "Unavailable");
+          }
+        } finally {
+          state.loading = false;
+          refs.refreshButton.disabled = false;
+          refs.refreshButton.classList.remove("syncing");
+        }
+      }
+
+      refs.refreshButton.addEventListener("click", () => refresh(true));
+
+      refs.scopeTabWorkspace.addEventListener("click", () => {
+        const scope = selectedScope();
+        if (!scope) return;
+        state.workspaceId = scope.queue.workspace_id;
+        state.projectId = null;
+        state.activityLimit = 8;
+        updateUrl();
+        render();
+      });
+
+      refs.scopeTabProject.addEventListener("click", () => {
+        const scope = selectedScope();
+        if (!scope || !scope.projects.length) return;
+        const remembered = state.lastProjectByWorkspace.get(scope.queue.workspace_id);
+        const project = scope.projects.find((item) => item.entity_id === remembered) || scope.projects[0];
+        state.workspaceId = scope.queue.workspace_id;
+        state.projectId = project.entity_id;
+        state.lastProjectByWorkspace.set(scope.queue.workspace_id, project.entity_id);
+        state.activityLimit = 8;
+        updateUrl();
+        render();
+      });
+
+      for (const tab of refs.queueTabs.querySelectorAll("[role=tab]")) {
+        tab.addEventListener("click", () => {
+          state.queueView = tab.dataset.queue;
+          updateUrl();
+          renderQueue(selectedQueue());
+        });
+        tab.addEventListener("keydown", (event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          const tabs = [...refs.queueTabs.querySelectorAll("[role=tab]")];
+          const index = tabs.indexOf(tab);
+          const offset = event.key === "ArrowRight" ? 1 : -1;
+          tabs[(index + offset + tabs.length) % tabs.length].focus();
+        });
+      }
+
+      refs.toggleHierarchy.addEventListener("click", () => {
+        const scope = selectedScope();
+        const keys = hierarchyKeysForScope(scope);
+        const allCollapsed = keys.length > 0 && keys.every((key) => state.collapsedEntities.has(key));
+        for (const key of keys) {
+          if (allCollapsed) state.collapsedEntities.delete(key);
+          else state.collapsedEntities.add(key);
+        }
+        renderHierarchy(scope);
+      });
+
+      refs.activityFilter.addEventListener("change", () => {
+        state.activityFilter = refs.activityFilter.value;
+        state.activityLimit = 8;
+        renderActivity(selectedScope());
+      });
+
+      refs.showMoreActivity.addEventListener("click", () => {
+        state.activityLimit += 12;
+        renderActivity(selectedScope());
+      });
+
+      window.addEventListener("resize", revealSelectedProject);
+
+      refresh();
+      window.setInterval(() => refresh(), 2000);
+    })();
+  </script>
+</body>
+</html>

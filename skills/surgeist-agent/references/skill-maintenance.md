@@ -81,7 +81,7 @@ Run all applicable checks:
    Surgeist repository, coordination, planning, implementation, debugging, review,
    publication, and integration task;
 3. validate `agents/openai.yaml` and keep its default prompt explicitly invoking
-   `$surgeist-agent`;
+   `$surgeist-agent:surgeist-agent`;
 4. resolve every local path referenced by `SKILL.md` and every first-hop reference;
 5. validate existing bundled resources with already-installed, non-mutating tools;
 6. scan the skill for unresolved placeholders, stale filenames, copied external

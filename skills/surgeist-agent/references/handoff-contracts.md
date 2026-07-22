@@ -16,9 +16,40 @@
 - Use stable repository identities, full Git SHAs, exact commands, and stable handoff IDs. Include an absolute repository path when sender and receiver share a filesystem; otherwise include the authoritative remote URL.
 - Root sends leaf implementation to a coordinator or worker whose assignment names that leaf as its owning repository and grants it write scope inside the immutable coordinator envelope. The execution surface may be a standalone Codex project, another task, or an authorized parent workspace; merely naming a leaf directory never transfers repository ownership.
 - A leaf returns a published candidate; it never changes root pointers or sibling code.
-- Root may coordinate independent leaf directives concurrently. Each leaf still runs its own sequential task/review/landing cycle.
+- Root may coordinate independent leaf directives concurrently. Each leaf still runs its own complete task, review, landing, and publication gate; task-level concurrency is allowed only under the claim, isolation, and dependency rules in `canonical-gate.md`.
 - Root chooses compatibility pins deliberately. A pointer need not follow every later leaf commit, but the selected SHA must remain fetchable and reviewed.
 - If cross-project messaging is unavailable, produce the complete directive/report for the receiving coordinator. Do not cross the repository boundary as a workaround.
+
+### Coordination Plane Recording
+
+Use a coordination run only when work crosses project boundaries. Any participating
+project may own the run; ownership records responsibility for the run and grants no
+root authority over ordinary project work. The owner and every participant must be
+registered in the run's workspace. Root/intercrate coordination therefore
+registers root and all participating leaves as separate projects in one shared
+coordination workspace. Do not create a run for crate-local task scheduling.
+
+The exact directive, candidate, blocker, or promotion contract below remains the
+durable semantic payload. The plane indexes its stable handoff ID, issuer,
+recipient, lifecycle, blocker, report artifact reference, and immutable candidate
+SHA; it does not replace the contract text.
+
+1. Create and activate the run with explicitly ordered participants only after the
+   cross-project scope and ownership are known.
+2. Record a directive with `issue_handoff`, using its stable handoff ID and durable
+   artifact reference. The recipient independently validates the contract before
+   beginning its own project cycle.
+3. Use `set_handoff_blocked` for a genuine reversible blocker without rewriting the
+   handoff lifecycle. Clear it only after the recorded resolution is verified.
+4. After the recipient has published and remotely verified its candidate, record
+   the full commit ID and report artifact with `publish_candidate`.
+5. The receiving coordinator validates the candidate under Section 7 before using
+   `set_handoff_state` to accept, reject, integrate, or supersede it. A projection
+   state never substitutes for candidate fetchability, Git ancestry, review, or
+   command evidence.
+6. Complete the coordination run only when every required handoff has reached its
+   contractually final state. Root integration remains a separate root-owned cycle
+   unless it was already inside the immutable coordinator envelope.
 
 ## 2. Root-To-Crate Work Directive
 
