@@ -1,8 +1,8 @@
 # Surgeist Agent Coordination
 
-`surgeist-agent` is a local MCP coordination server for agents. It records commands as an append-only event ledger, maintains a rebuildable current-state projection, and serves a read-only loopback dashboard.
+`surgeist-agent` is a local MCP coordination server for agents. It records commands as an append-only event ledger, maintains a rebuildable current-state projection, validates authored commit messages, and serves a read-only loopback dashboard.
 
-The server deliberately owns only execution coordination. Plans and specifications remain the semantic authority.
+The ledger deliberately owns only execution coordination; commit-message validation is stateless and read-only. Plans and specifications remain the semantic authority.
 
 ## Plugin Skills
 
@@ -10,12 +10,14 @@ The plugin separates role prompts so a focused task does not load the complete d
 
 | Skill | Scope |
 | --- | --- |
-| `$surgeist-agent:surgeist-agent` | End-to-end coordination, landing, publication, and root integration. |
-| `$surgeist-agent:surgeist-investigation` | Standalone read-only source investigation and diagnosis. |
-| `$surgeist-agent:surgeist-coordination` | MCP hierarchy, queue, check-in/out, Git attribution, handoffs, and dashboard. |
-| `$surgeist-agent:surgeist-worker` | One bounded implementation or fix assignment. |
-| `$surgeist-agent:surgeist-review` | One read-only planning, task, holistic, adjudication, or root review. |
-| `$surgeist-agent:surgeist-rust-modeling` | Focused Rust type, API, state, conversion, and error modeling. |
+| `$surgeist-agent:workflow` | End-to-end coordination, landing, publication, and root integration. |
+| `$surgeist-agent:investigation` | Standalone read-only source investigation and diagnosis. |
+| `$surgeist-agent:coordination` | MCP hierarchy, queue, check-in/out, Git attribution, handoffs, and dashboard. |
+| `$surgeist-agent:worker` | One bounded implementation or fix assignment. |
+| `$surgeist-agent:review` | One read-only planning, task, holistic, adjudication, or root review. |
+| `$surgeist-agent:rust-modeling` | Focused Rust type, API, state, conversion, and error modeling. |
+| `$surgeist-agent:agents-template` | Create or normalize a root or leaf repository `AGENTS.md`. |
+| `$surgeist-agent:git-commits` | Compose and validate standardized Git commit messages. |
 
 Custom worker and reviewer profiles invoke their focused skills directly. Only the coordinator writes to the coordination plane.
 
@@ -66,7 +68,7 @@ Schema v4 contains:
 
 - `coordination_events`: authoritative append-only events and idempotent command records.
 - `coordination_*` projection tables: projects, current hierarchy, revisions, status, dependencies, check-ins, runs, handoffs, and candidates.
-- `coordination_git_commits`: commit-to-entity attributions used to assemble review scopes.
+- `coordination_git_commits`: current commit-to-entity attributions used to assemble review scopes.
 - `coordination_projection_meta`: the last event applied to the projection.
 
 Events and projection changes commit in one Turso transaction. The projection can be rebuilt by replaying the event ledger. The v4 server has no legacy migration path; an older telemetry database must be deleted.
@@ -88,7 +90,9 @@ Every mutation may omit `actor_workspace_id`; it then defaults to the target `wo
 
 ## Git Review Scopes
 
-Coordinators attribute full 40- or 64-character Git object IDs with `record_git_commit`. Each record identifies the project's registered repository and one project, initiative, sequence, cycle, or task. Within one workspace and repository, a Git object ID may be attributed to only one hierarchy entity. Attribution remains append-only: distinct old and rebased object IDs are retained as separate records.
+Coordinators attribute full 40- or 64-character Git object IDs with `record_git_commit`. Each record identifies the project's registered repository and one project, initiative, sequence, cycle, or task. Within one workspace and repository, a Git object ID may have only one current hierarchy attribution.
+
+`supersede_git_commit` corrects an erroneous current attribution in one cursor-guarded transaction. It retires the identified repository and object ID, then optionally installs a corrected object ID and hierarchy target. Omitting the replacement voids the attribution. The event ledger retains the original command, correction, and reason; `get_review_commits` exposes only current attributions. A correction uses a new command ID, and may itself be superseded later.
 
 `get_review_commits` derives the requested review scope from the hierarchy:
 
@@ -104,6 +108,7 @@ Results retain the attributed entity, recording workspace, and ledger sequence f
 
 | Tool | Purpose |
 | --- | --- |
+| `validate_commit_message` | Validate an authored commit message without reading Git or coordination state. |
 | `create_project` | Register an autonomous project and a repository unique within its workspace. |
 | `create_initiative` | Create an ordered initiative under a project. |
 | `publish_spec_revision` | Publish an immutable artifact revision and digest. |
@@ -118,6 +123,7 @@ Results retain the attributed entity, recording workspace, and ledger sequence f
 | `check_out_task` | Return checked-in or blocked work to pending. |
 | `set_task_state` | Complete or block a checked-in task. |
 | `record_git_commit` | Attribute a full Git commit ID to any hierarchy entity. |
+| `supersede_git_commit` | Retire a current Git attribution and optionally replace its SHA or hierarchy target. |
 | `get_review_commits` | Aggregate commits for a task or a recursively inclusive parent scope. |
 | `get_work_queue` | Read hierarchy, current work, ready work, blockers, and next work. |
 | `get_timeline` | Read workspace or subject events in ledger order. |

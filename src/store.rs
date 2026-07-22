@@ -18,12 +18,13 @@ use crate::{
         CoordinationParticipantSnapshot, CoordinationRunDefinition, CoordinationRunSnapshot,
         CoordinationRunStatus, CoordinationRunTransition, CoordinationRunsResult, CyclePhase,
         CycleSnapshot, EntityDefinition, EntityFields, EntityKind, EventPayload, EventRecord,
-        GitCommitSnapshot, HandoffDefinition, HandoffSnapshot, HandoffStatus, HandoffTransition,
-        InitiativeSnapshot, NormalizedCoordinationRunsRequest, NormalizedReviewCommitsRequest,
-        NormalizedTaskInput, NormalizedTimelineRequest, NormalizedWorkQueueRequest,
-        ProjectDefinition, ProjectSnapshot, RecordResult, ReviewCommitsResult, RevisionOwnerKind,
-        SequenceSnapshot, SpecRevisionDefinition, SpecRevisionSnapshot, TaskDefinition,
-        TaskSnapshot, TaskStatus, TaskTransition, WorkQueue,
+        GitCommitAttributionDefinition, GitCommitDefinition, GitCommitSnapshot, HandoffDefinition,
+        HandoffSnapshot, HandoffStatus, HandoffTransition, InitiativeSnapshot,
+        NormalizedCoordinationRunsRequest, NormalizedReviewCommitsRequest, NormalizedTaskInput,
+        NormalizedTimelineRequest, NormalizedWorkQueueRequest, ProjectDefinition, ProjectSnapshot,
+        RecordResult, ReviewCommitsResult, RevisionOwnerKind, SequenceSnapshot,
+        SpecRevisionDefinition, SpecRevisionSnapshot, TaskDefinition, TaskSnapshot, TaskStatus,
+        TaskTransition, WorkQueue,
     },
     workflow::finalize_work_queue,
 };
@@ -1007,6 +1008,63 @@ async fn prepare_payload(
                 commit: commit.clone(),
             })
         }
+        Command::SupersedeGitCommit {
+            commit,
+            replacement,
+            reason,
+            ..
+        } => {
+            let previous = require_git_commit_attribution(connection, workspace_id, commit).await?;
+            if let Some(replacement) = replacement {
+                require_active_entity_hierarchy(
+                    connection,
+                    replacement.entity_kind,
+                    &replacement.entity_id,
+                    workspace_id,
+                )
+                .await?;
+                let project = require_project_for_entity(
+                    connection,
+                    replacement.entity_kind,
+                    &replacement.entity_id,
+                    workspace_id,
+                )
+                .await?;
+                if project.repository != commit.repository {
+                    return Err(StoreError::RepositoryMismatch {
+                        expected: project.repository,
+                        actual: commit.repository.clone(),
+                    });
+                }
+                if previous == *replacement {
+                    return Err(StoreError::InvalidTransition(
+                        "replacement must change the Git SHA or hierarchy target".into(),
+                    ));
+                }
+                if replacement.commit.commit_sha != commit.commit_sha
+                    && scalar_exists(
+                        connection,
+                        "SELECT 1 FROM coordination_git_commits WHERE workspace_id = ? AND repository = ? AND commit_sha = ? LIMIT 1",
+                        vec![
+                            Value::Text(workspace_id.to_owned()),
+                            Value::Text(commit.repository.clone()),
+                            Value::Text(replacement.commit.commit_sha.clone()),
+                        ],
+                    )
+                    .await?
+                {
+                    return Err(StoreError::InvalidTransition(
+                        "replacement Git commit is already attributed in this workspace and repository"
+                            .into(),
+                    ));
+                }
+            }
+            Ok(EventPayload::GitCommitSuperseded {
+                previous,
+                replacement: replacement.clone(),
+                reason: reason.clone(),
+            })
+        }
         Command::CreateCoordinationRun {
             owner_project_id,
             code,
@@ -1763,6 +1821,73 @@ async fn apply_projection(
                 )
                 .await
                 .map_err(StoreError::Backend)?;
+        }
+        EventPayload::GitCommitSuperseded {
+            previous,
+            replacement,
+            ..
+        } => {
+            let deleted = connection
+                .execute(
+                    "DELETE FROM coordination_git_commits WHERE entity_id = ? AND workspace_id = ? AND entity_kind = ? AND repository = ? AND commit_sha = ?",
+                    vec![
+                        Value::Text(previous.entity_id.clone()),
+                        Value::Text(workspace_id.to_owned()),
+                        Value::Text(previous.entity_kind.as_str().to_owned()),
+                        Value::Text(previous.commit.repository.clone()),
+                        Value::Text(previous.commit.commit_sha.clone()),
+                    ],
+                )
+                .await
+                .map_err(StoreError::Backend)?;
+            if deleted != 1 {
+                return Err(StoreError::CorruptProjection(format!(
+                    "superseded Git commit '{}' is not the current attribution in repository '{}'",
+                    previous.commit.commit_sha, previous.commit.repository
+                )));
+            }
+            let previous_table = entity_table(previous.entity_kind);
+            connection
+                .execute(
+                    format!("UPDATE {previous_table} SET last_sequence = ? WHERE entity_id = ?"),
+                    vec![
+                        Value::Integer(sequence),
+                        Value::Text(previous.entity_id.clone()),
+                    ],
+                )
+                .await
+                .map_err(StoreError::Backend)?;
+
+            if let Some(replacement) = replacement {
+                connection
+                    .execute(
+                        "INSERT INTO coordination_git_commits (entity_id, workspace_id, entity_kind, repository, commit_sha, recorded_by_workspace_id, recorded_sequence) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        vec![
+                            Value::Text(replacement.entity_id.clone()),
+                            Value::Text(workspace_id.to_owned()),
+                            Value::Text(replacement.entity_kind.as_str().to_owned()),
+                            Value::Text(replacement.commit.repository.clone()),
+                            Value::Text(replacement.commit.commit_sha.clone()),
+                            Value::Text(actor_workspace_id.to_owned()),
+                            Value::Integer(sequence),
+                        ],
+                    )
+                    .await
+                    .map_err(StoreError::Backend)?;
+                let replacement_table = entity_table(replacement.entity_kind);
+                connection
+                    .execute(
+                        format!(
+                            "UPDATE {replacement_table} SET last_sequence = ? WHERE entity_id = ?"
+                        ),
+                        vec![
+                            Value::Integer(sequence),
+                            Value::Text(replacement.entity_id.clone()),
+                        ],
+                    )
+                    .await
+                    .map_err(StoreError::Backend)?;
+            }
         }
         EventPayload::CoordinationRunCreated {
             owner_project_id,
@@ -2975,6 +3100,42 @@ async fn scalar_exists(
         .await
         .map_err(StoreError::Backend)?;
     Ok(rows.next().await.map_err(StoreError::Backend)?.is_some())
+}
+
+async fn require_git_commit_attribution(
+    connection: &Connection,
+    workspace_id: &str,
+    commit: &GitCommitDefinition,
+) -> Result<GitCommitAttributionDefinition, StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT entity_kind, entity_id FROM coordination_git_commits WHERE workspace_id = ? AND repository = ? AND commit_sha = ? LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_owned()),
+                Value::Text(commit.repository.clone()),
+                Value::Text(commit.commit_sha.clone()),
+            ],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    let Some(row) = rows.next().await.map_err(StoreError::Backend)? else {
+        return Err(StoreError::InvalidTransition(format!(
+            "Git commit '{}' has no current attribution in repository '{}' for this workspace",
+            commit.commit_sha, commit.repository
+        )));
+    };
+    let entity_kind_text = row.get::<String>(0).map_err(StoreError::Backend)?;
+    let entity_kind = EntityKind::parse(&entity_kind_text).ok_or_else(|| {
+        StoreError::CorruptProjection(format!(
+            "Git commit '{}' has unknown entity kind '{entity_kind_text}'",
+            commit.commit_sha
+        ))
+    })?;
+    Ok(GitCommitAttributionDefinition {
+        entity_kind,
+        entity_id: row.get::<String>(1).map_err(StoreError::Backend)?,
+        commit: commit.clone(),
+    })
 }
 
 #[derive(Debug)]
@@ -4336,12 +4497,13 @@ mod tests {
         AdoptSpecRevisionRequest, CheckInNextTaskRequest, CheckOutTaskRequest,
         CoordinationParticipantInput, CoordinationRunTransition, CoordinationRunsRequest,
         CreateCoordinationRunRequest, CreateCycleRequest, CreateInitiativeRequest,
-        CreateProjectRequest, CreateSequenceRequest, EntityKind, HandoffStatus, HandoffTransition,
-        IssueHandoffRequest, PublishCandidateRequest, PublishSpecRevisionRequest,
-        RebaseCycleRequest, RecordGitCommitRequest, ReviewCommitsRequest, RevisionOwnerKind,
-        SetCoordinationRunStateRequest, SetEntityArchivedRequest, SetHandoffStateRequest,
-        SetTaskStateRequest, TaskDefinitionInput, TaskTransition, UpdateEntityRequest,
-        WorkQueueRequest,
+        CreateProjectRequest, CreateSequenceRequest, EntityKind, GitCommitReplacementInput,
+        HandoffStatus, HandoffTransition, IssueHandoffRequest, PublishCandidateRequest,
+        PublishSpecRevisionRequest, RebaseCycleRequest, RecordGitCommitRequest,
+        ReviewCommitsRequest, RevisionOwnerKind, SetCoordinationRunStateRequest,
+        SetEntityArchivedRequest, SetHandoffStateRequest, SetTaskStateRequest,
+        SupersedeGitCommitRequest, TaskDefinitionInput, TaskTransition, TimelineRequest,
+        UpdateEntityRequest, WorkQueueRequest,
     };
 
     use super::*;
@@ -6034,6 +6196,295 @@ mod tests {
         assert!(
             schema_duplicate.is_err(),
             "schema must reject duplicate attribution"
+        );
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the scenario proves correction, movement, retirement, idempotency, and replay as one attribution lifecycle"
+    )]
+    async fn git_commit_supersession_replaces_moves_and_retires_current_attribution() {
+        let store = TelemetryStore::open_memory().await.expect("store");
+        let workspace = "/repo-correct-attribution";
+        let fixture = create_hierarchy_fixture(&store, workspace).await;
+        let wrong_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let corrected_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        let recorded = store
+            .execute(
+                &RecordGitCommitRequest {
+                    command_id: "cmd-record-wrong-sha".into(),
+                    workspace_id: workspace.into(),
+                    actor_workspace_id: None,
+                    expected_workspace_sequence: fixture.cursor,
+                    entity_kind: EntityKind::Task,
+                    entity_id: fixture.task_id.clone(),
+                    repository: workspace.into(),
+                    commit_sha: wrong_sha.into(),
+                }
+                .normalize()
+                .expect("record command"),
+            )
+            .await
+            .expect("record wrong attribution");
+        let corrected_request = SupersedeGitCommitRequest {
+            command_id: "cmd-correct-sha".into(),
+            workspace_id: workspace.into(),
+            actor_workspace_id: Some("/coordinator-crate".into()),
+            expected_workspace_sequence: recorded.workspace_sequence,
+            repository: workspace.into(),
+            commit_sha: wrong_sha.into(),
+            replacement: Some(GitCommitReplacementInput {
+                entity_kind: EntityKind::Task,
+                entity_id: fixture.task_id.clone(),
+                commit_sha: corrected_sha.into(),
+            }),
+            reason: "The agent reported the pre-commit object ID".into(),
+        };
+        let corrected = store
+            .execute(
+                &corrected_request
+                    .clone()
+                    .normalize()
+                    .expect("correction command"),
+            )
+            .await
+            .expect("correct attribution");
+        assert!(matches!(
+            &corrected.event.payload,
+            EventPayload::GitCommitSuperseded {
+                previous,
+                replacement: Some(replacement),
+                reason,
+            } if previous.entity_kind == EntityKind::Task
+                && previous.entity_id == fixture.task_id
+                && previous.commit.commit_sha == wrong_sha
+                && replacement.entity_kind == EntityKind::Task
+                && replacement.entity_id == fixture.task_id
+                && replacement.commit.commit_sha == corrected_sha
+                && reason == "The agent reported the pre-commit object ID"
+        ));
+
+        let replayed = store
+            .execute(
+                &corrected_request
+                    .normalize()
+                    .expect("replayed correction command"),
+            )
+            .await
+            .expect("replay correction");
+        assert_eq!(replayed.event.event_id, corrected.event.event_id);
+        assert_eq!(replayed.workspace_sequence, corrected.workspace_sequence);
+
+        let task_review = store
+            .review_commits(
+                &ReviewCommitsRequest {
+                    workspace_id: workspace.into(),
+                    entity_kind: EntityKind::Task,
+                    entity_id: fixture.task_id.clone(),
+                }
+                .normalize()
+                .expect("task review request"),
+            )
+            .await
+            .expect("task review");
+        assert_eq!(task_review.commits.len(), 1);
+        assert_eq!(task_review.commits[0].commit_sha, corrected_sha);
+        assert_eq!(
+            task_review.commits[0].recorded_by_workspace_id,
+            "/coordinator-crate"
+        );
+
+        let moved = store
+            .execute(
+                &SupersedeGitCommitRequest {
+                    command_id: "cmd-move-corrected-sha".into(),
+                    workspace_id: workspace.into(),
+                    actor_workspace_id: None,
+                    expected_workspace_sequence: corrected.workspace_sequence,
+                    repository: workspace.into(),
+                    commit_sha: corrected_sha.into(),
+                    replacement: Some(GitCommitReplacementInput {
+                        entity_kind: EntityKind::Cycle,
+                        entity_id: fixture.cycle_id.clone(),
+                        commit_sha: corrected_sha.into(),
+                    }),
+                    reason: "The commit belongs to the cycle integration span".into(),
+                }
+                .normalize()
+                .expect("move command"),
+            )
+            .await
+            .expect("move attribution");
+
+        let connection = store.database.connect().expect("connection");
+        connection
+            .execute(
+                "UPDATE coordination_projection_meta SET last_sequence = 0 WHERE singleton = 1",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("invalidate projection cursor");
+        drop(connection);
+        rebuild_projection_if_needed(&store.database)
+            .await
+            .expect("rebuild projection");
+
+        let task_review = store
+            .review_commits(
+                &ReviewCommitsRequest {
+                    workspace_id: workspace.into(),
+                    entity_kind: EntityKind::Task,
+                    entity_id: fixture.task_id.clone(),
+                }
+                .normalize()
+                .expect("task review request"),
+            )
+            .await
+            .expect("task review");
+        assert!(task_review.commits.is_empty());
+        let cycle_review = store
+            .review_commits(
+                &ReviewCommitsRequest {
+                    workspace_id: workspace.into(),
+                    entity_kind: EntityKind::Cycle,
+                    entity_id: fixture.cycle_id.clone(),
+                }
+                .normalize()
+                .expect("cycle review request"),
+            )
+            .await
+            .expect("cycle review");
+        assert_eq!(cycle_review.commits.len(), 1);
+        assert_eq!(cycle_review.commits[0].commit_sha, corrected_sha);
+        assert_eq!(
+            cycle_review.commits[0].attributed_entity_kind,
+            EntityKind::Cycle
+        );
+
+        let retired = store
+            .execute(
+                &SupersedeGitCommitRequest {
+                    command_id: "cmd-retire-corrected-sha".into(),
+                    workspace_id: workspace.into(),
+                    actor_workspace_id: None,
+                    expected_workspace_sequence: moved.workspace_sequence,
+                    repository: workspace.into(),
+                    commit_sha: corrected_sha.into(),
+                    replacement: None,
+                    reason: "The commit is outside the reviewed cycle range".into(),
+                }
+                .normalize()
+                .expect("retire command"),
+            )
+            .await
+            .expect("retire attribution");
+        let cycle_review = store
+            .review_commits(
+                &ReviewCommitsRequest {
+                    workspace_id: workspace.into(),
+                    entity_kind: EntityKind::Cycle,
+                    entity_id: fixture.cycle_id,
+                }
+                .normalize()
+                .expect("cycle review request"),
+            )
+            .await
+            .expect("cycle review");
+        assert!(cycle_review.commits.is_empty());
+
+        let timeline = store
+            .timeline(
+                &TimelineRequest {
+                    workspace_id: workspace.into(),
+                    subject_id: None,
+                    limit: Some(100),
+                }
+                .normalize()
+                .expect("timeline request"),
+            )
+            .await
+            .expect("timeline");
+        let corrections = timeline
+            .iter()
+            .filter(|event| matches!(&event.payload, EventPayload::GitCommitSuperseded { .. }))
+            .count();
+        assert_eq!(corrections, 3);
+        assert_eq!(
+            retired.workspace_sequence,
+            timeline.last().expect("last event").sequence
+        );
+    }
+
+    #[tokio::test]
+    async fn git_commit_supersession_rejects_missing_and_noop_attributions() {
+        let store = TelemetryStore::open_memory().await.expect("store");
+        let workspace = "/repo-reject-correction";
+        let fixture = create_hierarchy_fixture(&store, workspace).await;
+        let sha = "cccccccccccccccccccccccccccccccccccccccc";
+
+        let missing = store
+            .execute(
+                &SupersedeGitCommitRequest {
+                    command_id: "cmd-correct-missing-sha".into(),
+                    workspace_id: workspace.into(),
+                    actor_workspace_id: None,
+                    expected_workspace_sequence: fixture.cursor,
+                    repository: workspace.into(),
+                    commit_sha: sha.into(),
+                    replacement: None,
+                    reason: "Remove bad attribution".into(),
+                }
+                .normalize()
+                .expect("missing correction command"),
+            )
+            .await
+            .expect_err("missing attribution");
+        assert!(
+            matches!(missing, StoreError::InvalidTransition(message) if message.contains("no current attribution"))
+        );
+
+        let recorded = store
+            .execute(
+                &RecordGitCommitRequest {
+                    command_id: "cmd-record-before-noop".into(),
+                    workspace_id: workspace.into(),
+                    actor_workspace_id: None,
+                    expected_workspace_sequence: fixture.cursor,
+                    entity_kind: EntityKind::Task,
+                    entity_id: fixture.task_id.clone(),
+                    repository: workspace.into(),
+                    commit_sha: sha.into(),
+                }
+                .normalize()
+                .expect("record command"),
+            )
+            .await
+            .expect("record attribution");
+        let noop = store
+            .execute(
+                &SupersedeGitCommitRequest {
+                    command_id: "cmd-noop-correction".into(),
+                    workspace_id: workspace.into(),
+                    actor_workspace_id: None,
+                    expected_workspace_sequence: recorded.workspace_sequence,
+                    repository: workspace.into(),
+                    commit_sha: sha.into(),
+                    replacement: Some(GitCommitReplacementInput {
+                        entity_kind: EntityKind::Task,
+                        entity_id: fixture.task_id,
+                        commit_sha: sha.into(),
+                    }),
+                    reason: "No actual change".into(),
+                }
+                .normalize()
+                .expect("no-op correction command"),
+            )
+            .await
+            .expect_err("no-op attribution correction");
+        assert!(
+            matches!(noop, StoreError::InvalidTransition(message) if message.contains("must change"))
         );
     }
 

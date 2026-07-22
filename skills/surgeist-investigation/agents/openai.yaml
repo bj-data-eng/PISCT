@@ -1,4 +1,0 @@
-interface:
-  display_name: "Surgeist Investigation"
-  short_description: "Investigate Surgeist code read-only"
-  default_prompt: "Use $surgeist-agent:surgeist-investigation to investigate this Surgeist question read-only."

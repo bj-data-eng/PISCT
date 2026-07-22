@@ -1,0 +1,4 @@
+interface:
+  display_name: "Git Commits"
+  short_description: "Standardize Surgeist Git commit messages"
+  default_prompt: "Use $surgeist-agent:git-commits to compose and validate the commit message for this change."

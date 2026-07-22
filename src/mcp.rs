@@ -11,6 +11,9 @@ use rmcp::{
 };
 use serde_json::json;
 
+use crate::commit_message::{
+    CommitMessageValidationResult, ValidateCommitMessageRequest, validate_commit_message,
+};
 use crate::model::{
     AddTaskRequest, AdoptSpecRevisionRequest, CheckInNextTaskRequest, CheckOutTaskRequest, Command,
     CoordinationRunsRequest, CoordinationRunsResult, CreateCoordinationRunRequest,
@@ -18,8 +21,9 @@ use crate::model::{
     DashboardInfo, IssueHandoffRequest, PublishCandidateRequest, PublishSpecRevisionRequest,
     RebaseCycleRequest, RecordGitCommitRequest, RecordResult, ReviewCommitsRequest,
     ReviewCommitsResult, SetCoordinationRunStateRequest, SetEntityArchivedRequest,
-    SetHandoffBlockedRequest, SetHandoffStateRequest, SetTaskStateRequest, TimelineRequest,
-    TimelineResult, UpdateEntityRequest, WorkQueue, WorkQueueRequest,
+    SetHandoffBlockedRequest, SetHandoffStateRequest, SetTaskStateRequest,
+    SupersedeGitCommitRequest, TimelineRequest, TimelineResult, UpdateEntityRequest, WorkQueue,
+    WorkQueueRequest,
 };
 use crate::store::TelemetryStore;
 
@@ -52,6 +56,23 @@ impl TelemetryService {
             dashboard,
             tool_router,
         }
+    }
+
+    #[tool(
+        name = "validate_commit_message",
+        description = "Deterministically validate an authored Surgeist commit message, including subject structure, allowed trailers, breaking-change pairing, and revert requirements; this read-only check does not inspect Git or mutate coordination state.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn validate_commit_message(
+        &self,
+        Parameters(request): Parameters<ValidateCommitMessageRequest>,
+    ) -> Json<CommitMessageValidationResult> {
+        Json(validate_commit_message(&request.message))
     }
 
     #[tool(
@@ -307,6 +328,24 @@ impl TelemetryService {
     }
 
     #[tool(
+        name = "supersede_git_commit",
+        description = "Retire one current Git attribution and optionally replace it with a corrected SHA and hierarchy target while preserving immutable audit history.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn supersede_git_commit(
+        &self,
+        Parameters(request): Parameters<SupersedeGitCommitRequest>,
+    ) -> Result<Json<RecordResult>, String> {
+        self.record(request.normalize().map_err(|error| error.to_string())?)
+            .await
+    }
+
+    #[tool(
         name = "get_review_commits",
         description = "Return commits for one hierarchy entity; parent scopes recursively include commits attributed to all descendants.",
         annotations(
@@ -547,7 +586,7 @@ impl ServerHandler for TelemetryService {
                 .with_description("Local Turso coordination ledger and work projection"),
         )
         .with_instructions(
-            "Model autonomous work as project -> initiative -> sequence -> cycle -> task. Workspace is one self-contained storage and concurrency partition; project is the top semantic and review scope. Publish immutable specification revisions, bind sequences and cycles to an exact revision owned by their initiative or containing project, and attribute completed Git commits to the narrowest owning entity with record_git_commit. Read get_work_queue before mutation and pass its as_of_sequence as expected_workspace_sequence; command_id idempotency is scoped to that one workspace. Use coordination runs only for explicit cross-project work, with the owner and every participant registered in the run workspace; register root and participating leaves in one shared workspace for root/intercrate coordination. Any project may own a run and no root authority is implied. Plans and specifications remain the semantic authority.",
+            "Model autonomous work as project -> initiative -> sequence -> cycle -> task. Workspace is one self-contained storage and concurrency partition; project is the top semantic and review scope. Validate authored commit messages with validate_commit_message before creation and after Git readback. Publish immutable specification revisions, bind sequences and cycles to an exact revision owned by their initiative or containing project, and attribute completed Git commits to the narrowest owning entity with record_git_commit. Correct an erroneous current attribution with supersede_git_commit; audit history remains immutable while review projections expose only its optional replacement. Read get_work_queue before mutation and pass its as_of_sequence as expected_workspace_sequence; command_id idempotency is scoped to that one workspace. Use coordination runs only for explicit cross-project work, with the owner and every participant registered in the run workspace; register root and participating leaves in one shared workspace for root/intercrate coordination. Any project may own a run and no root authority is implied. Plans and specifications remain the semantic authority.",
         )
     }
 
@@ -803,8 +842,73 @@ mod tests {
         let annotations = check_out.attr.annotations.as_ref().expect("annotations");
         assert_eq!(annotations.read_only_hint, Some(false));
         assert_eq!(annotations.idempotent_hint, Some(true));
+
+        let supersede = service
+            .tool_router
+            .map
+            .get("supersede_git_commit")
+            .expect("supersede_git_commit route");
+        let annotations = supersede.attr.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(false));
+        assert_eq!(annotations.idempotent_hint, Some(true));
+        let properties = supersede
+            .attr
+            .input_schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .expect("supersession properties");
+        assert!(properties.contains_key("replacement"));
+        assert!(properties.contains_key("reason"));
+
         assert!(!service.tool_router.map.contains_key("claim_next_task"));
         assert!(!service.tool_router.map.contains_key("recover_task"));
+    }
+
+    #[tokio::test]
+    async fn commit_message_validation_is_read_only_and_returns_typed_errors() {
+        let service = TelemetryService::new(
+            TelemetryStore::open_memory().await.expect("store"),
+            DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        );
+        let route = service
+            .tool_router
+            .map
+            .get("validate_commit_message")
+            .expect("validate_commit_message route");
+        let annotations = route.attr.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(true));
+        assert_eq!(annotations.destructive_hint, Some(false));
+        assert_eq!(annotations.idempotent_hint, Some(true));
+        assert_eq!(annotations.open_world_hint, Some(false));
+        let properties = route
+            .attr
+            .input_schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .expect("validation properties");
+        assert_eq!(properties.len(), 1);
+        assert!(properties.contains_key("message"));
+        let required = route
+            .attr
+            .input_schema
+            .get("required")
+            .and_then(serde_json::Value::as_array)
+            .expect("required validation fields");
+        assert_eq!(required, &[serde_json::Value::String("message".into())]);
+
+        let invalid = service
+            .validate_commit_message(Parameters(ValidateCommitMessageRequest {
+                message: "feat(api)!: remove legacy parser".into(),
+            }))
+            .await;
+        assert!(!invalid.0.valid);
+        assert!(invalid.0.errors.iter().any(|error| {
+            error.code == crate::commit_message::CommitMessageViolationCode::BreakingChangeMismatch
+        }));
     }
 
     #[tokio::test]

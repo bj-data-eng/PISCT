@@ -2619,6 +2619,14 @@
           case "entity_updated": return payload.current && payload.current.code;
           case "cycle_rebased": return "Revision " + shortId(payload.spec_revision_id);
           case "git_commit_recorded": return payload.commit && shortSha(payload.commit.commit_sha);
+          case "git_commit_superseded": {
+            const previous = payload.previous && payload.previous.commit;
+            const replacement = payload.replacement && payload.replacement.commit;
+            if (!previous) return "Attribution corrected";
+            return replacement
+              ? shortSha(previous.commit_sha) + " -> " + shortSha(replacement.commit_sha)
+              : shortSha(previous.commit_sha) + " retired";
+          }
           case "task_checked_in": return "Checked in";
           case "task_checked_out": return payload.note || "Checked out";
           case "task_blocked": return payload.note || "Blocked";
@@ -2663,6 +2671,31 @@
           const repository = node("div", "event-panel-row");
           repository.append(node("strong", "", "Repository"), node("span", "mono", event.payload.commit.repository));
           panel.append(repository);
+        }
+        if (event.kind === "git_commit_superseded" && event.payload && event.payload.previous) {
+          const previous = event.payload.previous;
+          const replacement = event.payload.replacement;
+          const repository = node("div", "event-panel-row");
+          repository.append(node("strong", "", "Repository"), node("span", "mono", previous.commit.repository));
+          const oldAttribution = node("div", "event-panel-row");
+          oldAttribution.append(
+            node("strong", "", "Previous"),
+            node("span", "mono", label(previous.entity_kind) + " " + shortId(previous.entity_id) + " @ " + shortSha(previous.commit.commit_sha))
+          );
+          const newAttribution = node("div", "event-panel-row");
+          newAttribution.append(
+            node("strong", "", "Replacement"),
+            node(
+              "span",
+              "mono",
+              replacement
+                ? label(replacement.entity_kind) + " " + shortId(replacement.entity_id) + " @ " + shortSha(replacement.commit.commit_sha)
+                : "Retired"
+            )
+          );
+          const reason = node("div", "event-panel-row");
+          reason.append(node("strong", "", "Reason"), node("span", "", event.payload.reason));
+          panel.append(repository, oldAttribution, newAttribution, reason);
         }
         details.append(panel);
         details.addEventListener("toggle", () => {

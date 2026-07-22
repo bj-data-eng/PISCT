@@ -191,6 +191,25 @@ pub struct RecordGitCommitRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct SupersedeGitCommitRequest {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub actor_workspace_id: Option<String>,
+    pub expected_workspace_sequence: i64,
+    pub repository: String,
+    pub commit_sha: String,
+    pub replacement: Option<GitCommitReplacementInput>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct GitCommitReplacementInput {
+    pub entity_kind: EntityKind,
+    pub entity_id: String,
+    pub commit_sha: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct WorkQueueRequest {
     pub workspace_id: String,
     pub project_id: Option<String>,
@@ -576,6 +595,13 @@ pub struct GitCommitDefinition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitCommitAttributionDefinition {
+    pub entity_kind: EntityKind,
+    pub entity_id: String,
+    pub commit: GitCommitDefinition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventPayload {
     ProjectCreated {
@@ -652,6 +678,11 @@ pub enum EventPayload {
         entity_id: String,
         commit: GitCommitDefinition,
     },
+    GitCommitSuperseded {
+        previous: GitCommitAttributionDefinition,
+        replacement: Option<GitCommitAttributionDefinition>,
+        reason: String,
+    },
     CoordinationRunCreated {
         owner_project_id: String,
         run: CoordinationRunDefinition,
@@ -713,6 +744,7 @@ impl EventPayload {
                 TaskStatus::CheckedIn => EventKind::TaskCheckedIn,
             },
             Self::GitCommitRecorded { .. } => EventKind::GitCommitRecorded,
+            Self::GitCommitSuperseded { .. } => EventKind::GitCommitSuperseded,
             Self::CoordinationRunCreated { .. } => EventKind::CoordinationRunCreated,
             Self::CoordinationRunStateChanged { .. } => EventKind::CoordinationRunStateChanged,
             Self::HandoffIssued { .. } => EventKind::HandoffIssued,
@@ -740,6 +772,7 @@ impl EventPayload {
             Self::EntityUpdated { entity_id, .. }
             | Self::EntityArchiveChanged { entity_id, .. }
             | Self::GitCommitRecorded { entity_id, .. } => entity_id,
+            Self::GitCommitSuperseded { previous, .. } => &previous.entity_id,
             Self::SequenceSpecRevisionAdopted { sequence_id, .. } => sequence_id,
             Self::CycleRebased { cycle_id, .. } => cycle_id,
             Self::TaskCheckedIn { task_id, .. }
@@ -774,6 +807,7 @@ pub enum EventKind {
     TaskBlocked,
     TaskCompleted,
     GitCommitRecorded,
+    GitCommitSuperseded,
     CoordinationRunCreated,
     CoordinationRunStateChanged,
     HandoffIssued,
@@ -803,6 +837,7 @@ impl EventKind {
             Self::TaskBlocked => "task_blocked",
             Self::TaskCompleted => "task_completed",
             Self::GitCommitRecorded => "git_commit_recorded",
+            Self::GitCommitSuperseded => "git_commit_superseded",
             Self::CoordinationRunCreated => "coordination_run_created",
             Self::CoordinationRunStateChanged => "coordination_run_state_changed",
             Self::HandoffIssued => "handoff_issued",
@@ -1181,6 +1216,12 @@ pub(crate) enum Command {
         entity_id: String,
         commit: GitCommitDefinition,
     },
+    SupersedeGitCommit {
+        header: CommandHeader,
+        commit: GitCommitDefinition,
+        replacement: Option<GitCommitAttributionDefinition>,
+        reason: String,
+    },
     CreateCoordinationRun {
         header: CommandHeader,
         owner_project_id: String,
@@ -1244,6 +1285,7 @@ impl Command {
             | Self::CheckOutTask { header, .. }
             | Self::SetTaskState { header, .. }
             | Self::RecordGitCommit { header, .. }
+            | Self::SupersedeGitCommit { header, .. }
             | Self::CreateCoordinationRun { header, .. }
             | Self::SetCoordinationRunState { header, .. }
             | Self::IssueHandoff { header, .. }
@@ -1681,6 +1723,44 @@ impl RecordGitCommitRequest {
                 repository: self.repository,
                 commit_sha,
             },
+        })
+    }
+}
+
+impl SupersedeGitCommitRequest {
+    pub(crate) fn normalize(self) -> Result<Command, ModelError> {
+        validate_text("repository", &self.repository, MAX_WORKSPACE_BYTES)?;
+        validate_text("reason", &self.reason, MAX_TEXT_BYTES)?;
+        let commit_sha = normalize_git_sha("commit_sha", &self.commit_sha)?;
+        let replacement = self
+            .replacement
+            .map(|replacement| {
+                Ok(GitCommitAttributionDefinition {
+                    entity_kind: replacement.entity_kind,
+                    entity_id: parse_entity_id("replacement.entity_id", &replacement.entity_id)?,
+                    commit: GitCommitDefinition {
+                        repository: self.repository.clone(),
+                        commit_sha: normalize_git_sha(
+                            "replacement.commit_sha",
+                            &replacement.commit_sha,
+                        )?,
+                    },
+                })
+            })
+            .transpose()?;
+        Ok(Command::SupersedeGitCommit {
+            header: normalize_header(
+                self.command_id,
+                self.workspace_id,
+                self.actor_workspace_id,
+                self.expected_workspace_sequence,
+            )?,
+            commit: GitCommitDefinition {
+                repository: self.repository,
+                commit_sha,
+            },
+            replacement,
+            reason: self.reason,
         })
     }
 }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "AGENTS.md Template"
+  short_description: "Create standard Surgeist repository guides"
+  default_prompt: "Use $surgeist-agent:agents-template to create or normalize the AGENTS.md for this repository."
