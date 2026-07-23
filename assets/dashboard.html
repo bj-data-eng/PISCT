@@ -1885,7 +1885,7 @@
         snapshot: null,
         signature: "",
         workspaceId: url.searchParams.get("workspace"),
-        projectId: url.searchParams.get("project"),
+        projectPath: url.searchParams.get("project"),
         lastProjectByWorkspace: new Map(),
         queueView: validQueueViews.has(requestedView) ? requestedView : "current",
         activityFilter: "all",
@@ -2015,7 +2015,7 @@
           String(left.queue.workspace_id).localeCompare(String(right.queue.workspace_id)) ||
           Number(left.project.ordinal || 0) - Number(right.project.ordinal || 0) ||
           String(left.project.code).localeCompare(String(right.project.code)) ||
-          String(left.project.entity_id).localeCompare(String(right.project.entity_id))
+          String(left.project.path).localeCompare(String(right.project.path))
         );
       }
 
@@ -2027,7 +2027,7 @@
 
       function selectedScope() {
         const contexts = projectContexts();
-        const projectContext = contexts.find((context) => context.project.entity_id === state.projectId);
+        const projectContext = contexts.find((context) => context.project.path === state.projectPath);
         if (projectContext) {
           return {
             kind: "project",
@@ -2046,14 +2046,14 @@
           projects: list(queue.projects).slice().sort((left, right) =>
             Number(left.ordinal || 0) - Number(right.ordinal || 0) ||
             String(left.code).localeCompare(String(right.code)) ||
-            String(left.entity_id).localeCompare(String(right.entity_id))
+            String(left.path).localeCompare(String(right.path))
           )
         };
       }
 
       function selectedQueue(scope = selectedScope()) {
         if (!scope) return null;
-        const matchesScope = (item) => scope.kind === "workspace" || (item && item.project_id === scope.project.entity_id);
+        const matchesScope = (item) => scope.kind === "workspace" || (item && item.project_path === scope.project.path);
         const ready = list(scope.queue.ready).filter(matchesScope);
         return {
           ...scope.queue,
@@ -2094,8 +2094,8 @@
 
       function updateUrl() {
         const next = new URL(window.location.href);
-        if (state.projectId) {
-          next.searchParams.set("project", state.projectId);
+        if (state.projectPath) {
+          next.searchParams.set("project", state.projectPath);
           next.searchParams.delete("workspace");
         } else {
           next.searchParams.delete("project");
@@ -2125,19 +2125,19 @@
         refs.projectCount.textContent = String(queues.length);
         if (!queues.length) {
           state.workspaceId = null;
-          state.projectId = null;
+          state.projectPath = null;
           empty(refs.projectList, "No workspaces");
           return;
         }
 
-        const projectContext = contexts.find((context) => context.project.entity_id === state.projectId);
+        const projectContext = contexts.find((context) => context.project.path === state.projectPath);
         let selectionChanged = false;
         if (projectContext) {
           state.workspaceId = projectContext.queue.workspace_id;
-          state.lastProjectByWorkspace.set(state.workspaceId, projectContext.project.entity_id);
+          state.lastProjectByWorkspace.set(state.workspaceId, projectContext.project.path);
         } else {
-          if (state.projectId) selectionChanged = true;
-          state.projectId = null;
+          if (state.projectPath) selectionChanged = true;
+          state.projectPath = null;
           if (!queues.some((queue) => queue.workspace_id === state.workspaceId)) {
             state.workspaceId = queues[0].workspace_id;
             selectionChanged = true;
@@ -2151,7 +2151,7 @@
           const projects = list(queue.projects).slice().sort((left, right) =>
             Number(left.ordinal || 0) - Number(right.ordinal || 0) ||
             String(left.code).localeCompare(String(right.code)) ||
-            String(left.entity_id).localeCompare(String(right.entity_id))
+            String(left.path).localeCompare(String(right.path))
           );
           const group = node("div", "workspace-group");
           const workspaceActive = queue.workspace_id === state.workspaceId;
@@ -2160,7 +2160,7 @@
           const workspaceButton = node("button", "workspace-button");
           workspaceButton.type = "button";
           workspaceButton.dataset.workspaceId = queue.workspace_id;
-          workspaceButton.setAttribute("aria-current", workspaceActive && !state.projectId ? "page" : "false");
+          workspaceButton.setAttribute("aria-current", workspaceActive && !state.projectPath ? "page" : "false");
           workspaceButton.title = queue.workspace_id;
           const workspaceAvatar = node("span", "workspace-avatar", workspaceInitials(queue.workspace_id));
           workspaceAvatar.setAttribute("aria-hidden", "true");
@@ -2177,7 +2177,7 @@
           workspaceButton.append(workspaceAvatar, workspaceIdentity, workspaceReady);
           workspaceButton.addEventListener("click", () => {
             state.workspaceId = queue.workspace_id;
-            state.projectId = null;
+            state.projectPath = null;
             state.activityLimit = 8;
             updateUrl();
             render();
@@ -2188,8 +2188,8 @@
           projectList.append(...projects.map((project) => {
             const button = node("button", "workspace-button project-button");
             button.type = "button";
-            button.dataset.projectId = project.entity_id;
-            button.setAttribute("aria-current", project.entity_id === state.projectId ? "page" : "false");
+            button.dataset.projectPath = project.path;
+            button.setAttribute("aria-current", project.path === state.projectPath ? "page" : "false");
             button.title = project.repository;
             const avatar = node("span", "workspace-avatar", project.code || "P");
             avatar.setAttribute("aria-hidden", "true");
@@ -2200,14 +2200,14 @@
             );
             const ready = node("span", "workspace-ready");
             ready.append(
-              node("strong", "", String(list(queue.ready).filter((item) => item.project_id === project.entity_id).length)),
+              node("strong", "", String(list(queue.ready).filter((item) => item.project_path === project.path).length)),
               node("span", "", "ready")
             );
             button.append(avatar, identity, ready);
             button.addEventListener("click", () => {
               state.workspaceId = queue.workspace_id;
-              state.projectId = project.entity_id;
-              state.lastProjectByWorkspace.set(queue.workspace_id, project.entity_id);
+              state.projectPath = project.path;
+              state.lastProjectByWorkspace.set(queue.workspace_id, project.path);
               state.activityLimit = 8;
               updateUrl();
               render();
@@ -2272,8 +2272,8 @@
         const metadata = node("div", "metadata-row");
         metadata.append(
           node("span", "", "Spec " + item.spec_revision),
-          node("span", "", plural(list(item.git_commits).length, "commit")),
-          node("span", "mono", shortId(item.task_id))
+          node("span", "", plural(list(item.direct_git_commits).length, "commit")),
+          node("span", "mono", item.spec_revision_path)
         );
         refs.nextWork.append(
           node("p", "next-path", item.path),
@@ -2312,7 +2312,7 @@
           const metadata = node("div", "queue-meta");
           metadata.append(
             node("span", "", "Spec " + item.spec_revision),
-            node("span", "", plural(list(item.git_commits).length, "commit"))
+            node("span", "", plural(list(item.direct_git_commits).length, "commit"))
           );
           if (item.checked_in_by_workspace_id) {
             const domain = node("span", "", "Domain " + workspaceName(item.checked_in_by_workspace_id));
@@ -2333,13 +2333,13 @@
       function taskRow(task) {
         const row = node("div", "task-row");
         const code = node("div", "task-code", task.code);
-        code.title = task.entity_id;
+        code.title = task.path;
         const copy = node("div", "task-copy");
         copy.append(node("p", "task-title", task.title));
         if (task.blocked_reason) copy.append(node("p", "task-note", task.blocked_reason));
         const evidenceParts = [
-          plural(list(task.depends_on_task_ids).length, "dependency", "dependencies"),
-          plural(list(task.git_commits).length, "commit")
+          plural(list(task.depends_on).length, "dependency", "dependencies"),
+          plural(list(task.direct_git_commits).length, "commit")
         ];
         if (task.checked_in_by_workspace_id) {
           evidenceParts.push("domain " + workspaceName(task.checked_in_by_workspace_id));
@@ -2350,12 +2350,12 @@
         return row;
       }
 
-      function hierarchyKey(level, entityId) {
-        return String(state.projectId || state.workspaceId || "scope") + ":" + level + ":" + entityId;
+      function hierarchyKey(level, entityPath) {
+        return String(state.projectPath || state.workspaceId || "scope") + ":" + level + ":" + entityPath;
       }
 
       function initializeHierarchy(project, collapseEntireProject) {
-        const initializationKey = project && hierarchyKey("initialized", project.entity_id);
+        const initializationKey = project && hierarchyKey("initialized", project.path);
         if (!project || state.initializedProjects.has(initializationKey)) return;
         state.initializedProjects.add(initializationKey);
         if (collapseEntireProject) {
@@ -2365,14 +2365,14 @@
         const initiatives = list(project.initiatives);
         if (initiatives.length > 3) {
           for (const initiative of initiatives) {
-            state.collapsedEntities.add(hierarchyKey("initiative", initiative.entity_id));
+            state.collapsedEntities.add(hierarchyKey("initiative", initiative.path));
           }
         }
       }
 
       function hierarchyDetails(level, entity, marker, metadata, children) {
         const details = node("details", "cycle-collapse hierarchy-collapse level-" + level);
-        const key = hierarchyKey(level, entity.entity_id);
+        const key = hierarchyKey(level, entity.path);
         details.open = !state.collapsedEntities.has(key);
         details.dataset.hierarchyKey = key;
         const summary = node("summary", "");
@@ -2398,7 +2398,7 @@
         metadata.append(
           node("span", "", "Spec " + cycle.spec_revision.revision),
           node("span", "", plural(list(cycle.tasks).length, "task")),
-          node("span", "", plural(list(cycle.git_commits).length, "commit"))
+          node("span", "", plural(list(cycle.direct_git_commits).length, "commit"))
         );
         const tasks = node("div", "tasks-table");
         const header = node("div", "task-header");
@@ -2419,7 +2419,7 @@
         const metadata = node("div", "cycle-summary-meta");
         metadata.append(
           node("span", "", plural(list(sequence.cycles).length, "cycle")),
-          node("span", "", plural(list(sequence.git_commits).length, "commit"))
+          node("span", "", plural(list(sequence.direct_git_commits).length, "commit"))
         );
         const children = node("div", "hierarchy-children");
         const cycles = list(sequence.cycles);
@@ -2438,7 +2438,7 @@
         const metadata = node("div", "entity-stats");
         metadata.append(
           node("span", "", plural(list(initiative.sequences).length, "sequence")),
-          node("span", "", plural(list(initiative.git_commits).length, "commit"))
+          node("span", "", plural(list(initiative.direct_git_commits).length, "commit"))
         );
         const children = node("div", "hierarchy-children");
         const sequences = list(initiative.sequences);
@@ -2458,7 +2458,7 @@
         const metadata = node("div", "entity-stats");
         metadata.append(
           node("span", "", plural(counts.initiatives, "initiative")),
-          node("span", "", plural(list(project.git_commits).length, "commit"))
+          node("span", "", plural(list(project.direct_git_commits).length, "commit"))
         );
         const children = node("div", "hierarchy-children");
         const initiatives = list(project.initiatives);
@@ -2489,13 +2489,13 @@
 
       function hierarchyKeys(project) {
         if (!project) return [];
-        const keys = [hierarchyKey("project", project.entity_id)];
+        const keys = [hierarchyKey("project", project.path)];
         for (const initiative of list(project.initiatives)) {
-          keys.push(hierarchyKey("initiative", initiative.entity_id));
+          keys.push(hierarchyKey("initiative", initiative.path));
           for (const sequence of list(initiative.sequences)) {
-            keys.push(hierarchyKey("sequence", sequence.entity_id));
+            keys.push(hierarchyKey("sequence", sequence.path));
             for (const cycle of list(sequence.cycles)) {
-              keys.push(hierarchyKey("cycle", cycle.entity_id));
+              keys.push(hierarchyKey("cycle", cycle.path));
             }
           }
         }
@@ -2512,9 +2512,9 @@
         refs.toggleHierarchy.textContent = allCollapsed ? "Expand All" : "Collapse All";
       }
 
-      function participantLabel(run, projectId) {
-        const participant = list(run.participants).find((item) => item.project_id === projectId);
-        return participant ? participant.code + " " + participant.title : shortId(projectId);
+      function participantLabel(run, projectPath) {
+        const participant = list(run.participants).find((item) => item.project_path === projectPath);
+        return participant ? participant.code + " " + participant.title : projectPath;
       }
 
       function coordinationRunDetails(run) {
@@ -2526,7 +2526,7 @@
         const heading = node("div", "entity-heading");
         heading.append(
           node("p", "entity-name", run.code + "  " + run.title),
-          node("p", "entity-path", label(run.kind) + " · owner " + participantLabel(run, run.owner_project_id))
+          node("p", "entity-path", label(run.kind) + " · owner " + participantLabel(run, run.owner_project_path))
         );
         const metadata = node("div", "cycle-summary-meta");
         metadata.append(
@@ -2557,7 +2557,7 @@
               node(
                 "p",
                 "handoff-route",
-                participantLabel(run, handoff.issuer_project_id) + " → " + participantLabel(run, handoff.recipient_project_id)
+                participantLabel(run, handoff.issuer_project_path) + " → " + participantLabel(run, handoff.recipient_project_path)
               )
             );
             const candidates = list(handoff.candidates);
@@ -2591,9 +2591,9 @@
       }
 
       function renderCoordination(scope) {
-        const projectIds = new Set(list(scope && scope.projects).map((project) => project.entity_id));
+        const projectPaths = new Set(list(scope && scope.projects).map((project) => project.path));
         const runs = list(state.snapshot && state.snapshot.coordination_runs).filter((run) =>
-          list(run.participants).some((participant) => projectIds.has(participant.project_id))
+          list(run.participants).some((participant) => projectPaths.has(participant.project_path))
         );
         refs.coordinationSurface.hidden = runs.length === 0;
         refs.coordinationCount.textContent = plural(runs.length, "run");
@@ -2608,37 +2608,16 @@
       }
 
       function eventDetail(event) {
-        const payload = isRecord(event.payload) ? event.payload : {};
         switch (event.kind) {
-          case "project_created": return payload.project && payload.project.entity && payload.project.entity.code;
-          case "initiative_created": return payload.initiative && payload.initiative.code;
-          case "spec_revision_published": return payload.spec_revision && payload.spec_revision.revision;
-          case "sequence_created": return payload.sequence && payload.sequence.code;
-          case "cycle_created": return payload.cycle && payload.cycle.code;
-          case "task_added": return payload.task && payload.task.entity && payload.task.entity.code;
-          case "entity_updated": return payload.current && payload.current.code;
-          case "cycle_rebased": return "Revision " + shortId(payload.spec_revision_id);
-          case "git_commit_recorded": return payload.commit && shortSha(payload.commit.commit_sha);
-          case "git_commit_superseded": {
-            const previous = payload.previous && payload.previous.commit;
-            const replacement = payload.replacement && payload.replacement.commit;
-            if (!previous) return "Attribution corrected";
-            return replacement
-              ? shortSha(previous.commit_sha) + " -> " + shortSha(replacement.commit_sha)
-              : shortSha(previous.commit_sha) + " retired";
-          }
           case "task_checked_in": return "Checked in";
-          case "task_checked_out": return payload.note || "Checked out";
-          case "task_blocked": return payload.note || "Blocked";
+          case "task_checked_out": return "Checked out";
+          case "task_blocked": return "Blocked";
           case "task_completed": return "Completed";
-          case "coordination_run_created": return payload.run && payload.run.code;
-          case "coordination_run_state_changed": return label(payload.current);
-          case "handoff_issued": return payload.handoff && payload.handoff.code;
-          case "candidate_published": return payload.candidate && shortSha(payload.candidate.commit_sha);
-          case "handoff_state_changed": return label(payload.current);
-          case "handoff_blocked": return payload.reason || "Blocked";
+          case "git_commit_recorded": return "Commit attributed";
+          case "git_commit_superseded": return "Attribution corrected";
+          case "handoff_blocked": return "Blocked";
           case "handoff_unblocked": return "Unblocked";
-          default: return shortId(event.subject_id);
+          default: return event.subject;
         }
       }
 
@@ -2650,7 +2629,7 @@
         const body = node("div", "event-copy");
         body.append(
           node("p", "event-kind", label(event.kind)),
-          node("p", "event-detail", eventDetail(event) || shortId(event.subject_id))
+          node("p", "event-detail", eventDetail(event) || event.subject)
         );
         summary.append(
           node("span", "event-sequence", "#" + event.sequence),
@@ -2663,40 +2642,10 @@
         const actor = node("div", "event-panel-row");
         actor.append(node("strong", "", "Actor workspace"), node("span", "", event.actor_workspace_id));
         const subject = node("div", "event-panel-row");
-        subject.append(node("strong", "", "Subject"), node("span", "mono", event.subject_id));
+        subject.append(node("strong", "", "Subject"), node("span", "mono", event.subject));
         const command = node("div", "event-panel-row");
         command.append(node("strong", "", "Command"), node("span", "mono", event.command_id));
         panel.append(actor, subject, command);
-        if (event.kind === "git_commit_recorded" && event.payload && event.payload.commit) {
-          const repository = node("div", "event-panel-row");
-          repository.append(node("strong", "", "Repository"), node("span", "mono", event.payload.commit.repository));
-          panel.append(repository);
-        }
-        if (event.kind === "git_commit_superseded" && event.payload && event.payload.previous) {
-          const previous = event.payload.previous;
-          const replacement = event.payload.replacement;
-          const repository = node("div", "event-panel-row");
-          repository.append(node("strong", "", "Repository"), node("span", "mono", previous.commit.repository));
-          const oldAttribution = node("div", "event-panel-row");
-          oldAttribution.append(
-            node("strong", "", "Previous"),
-            node("span", "mono", label(previous.entity_kind) + " " + shortId(previous.entity_id) + " @ " + shortSha(previous.commit.commit_sha))
-          );
-          const newAttribution = node("div", "event-panel-row");
-          newAttribution.append(
-            node("strong", "", "Replacement"),
-            node(
-              "span",
-              "mono",
-              replacement
-                ? label(replacement.entity_kind) + " " + shortId(replacement.entity_id) + " @ " + shortSha(replacement.commit.commit_sha)
-                : "Retired"
-            )
-          );
-          const reason = node("div", "event-panel-row");
-          reason.append(node("strong", "", "Reason"), node("span", "", event.payload.reason));
-          panel.append(repository, oldAttribution, newAttribution, reason);
-        }
         details.append(panel);
         details.addEventListener("toggle", () => {
           if (details.open) state.expandedEvents.add(key);
@@ -2705,45 +2654,45 @@
         return details;
       }
 
-      function addProjectSubjectIds(ids, project) {
+      function addProjectSubjectPaths(paths, project) {
         if (!project) return;
-        ids.add(project.entity_id);
-        for (const revision of list(project.spec_revisions)) ids.add(revision.spec_revision_id);
+        paths.add(project.path);
+        for (const revision of list(project.spec_revisions)) paths.add(revision.path);
         for (const initiative of list(project.initiatives)) {
-          ids.add(initiative.entity_id);
-          for (const revision of list(initiative.spec_revisions)) ids.add(revision.spec_revision_id);
+          paths.add(initiative.path);
+          for (const revision of list(initiative.spec_revisions)) paths.add(revision.path);
           for (const sequence of list(initiative.sequences)) {
-            ids.add(sequence.entity_id);
+            paths.add(sequence.path);
             for (const cycle of list(sequence.cycles)) {
-              ids.add(cycle.entity_id);
-              for (const task of list(cycle.tasks)) ids.add(task.entity_id);
+              paths.add(cycle.path);
+              for (const task of list(cycle.tasks)) paths.add(task.path);
             }
           }
         }
       }
 
-      function scopeSubjectIds(scope) {
-        const ids = new Set();
-        const projectIds = new Set();
+      function scopeSubjects(scope) {
+        const subjects = new Set();
+        const projectPaths = new Set();
         for (const project of list(scope && scope.projects)) {
-          projectIds.add(project.entity_id);
-          addProjectSubjectIds(ids, project);
+          projectPaths.add(project.path);
+          addProjectSubjectPaths(subjects, project);
         }
         for (const run of list(state.snapshot && state.snapshot.coordination_runs)) {
-          if (!list(run.participants).some((participant) => projectIds.has(participant.project_id))) continue;
-          ids.add(run.run_id);
+          if (!list(run.participants).some((participant) => projectPaths.has(participant.project_path))) continue;
+          subjects.add(run.run_id);
           for (const handoff of list(run.handoffs)) {
-            ids.add(handoff.handoff_id);
-            for (const candidate of list(handoff.candidates)) ids.add(candidate.candidate_id);
+            subjects.add(handoff.handoff_id);
+            for (const candidate of list(handoff.candidates)) subjects.add(candidate.candidate_id);
           }
         }
-        return ids;
+        return subjects;
       }
 
       function renderActivity(scope) {
-        const subjects = scopeSubjectIds(scope);
+        const subjects = scopeSubjects(scope);
         const events = list(state.snapshot && state.snapshot.recent_events)
-          .filter((event) => scope && subjects.has(event.subject_id))
+          .filter((event) => scope && subjects.has(event.subject))
           .filter((event) => state.activityFilter === "all" || eventCategory(event) === state.activityFilter);
         refs.activityCount.textContent = plural(events.length, "event");
         refs.activityFilter.value = state.activityFilter;
@@ -2819,7 +2768,7 @@
         const scope = selectedScope();
         if (!scope) return;
         state.workspaceId = scope.queue.workspace_id;
-        state.projectId = null;
+        state.projectPath = null;
         state.activityLimit = 8;
         updateUrl();
         render();
@@ -2829,10 +2778,10 @@
         const scope = selectedScope();
         if (!scope || !scope.projects.length) return;
         const remembered = state.lastProjectByWorkspace.get(scope.queue.workspace_id);
-        const project = scope.projects.find((item) => item.entity_id === remembered) || scope.projects[0];
+        const project = scope.projects.find((item) => item.path === remembered) || scope.projects[0];
         state.workspaceId = scope.queue.workspace_id;
-        state.projectId = project.entity_id;
-        state.lastProjectByWorkspace.set(scope.queue.workspace_id, project.entity_id);
+        state.projectPath = project.path;
+        state.lastProjectByWorkspace.set(scope.queue.workspace_id, project.path);
         state.activityLimit = 8;
         updateUrl();
         render();

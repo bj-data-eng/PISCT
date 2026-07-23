@@ -70,7 +70,7 @@ Return only:
 
 ```text
 SURGEIST_TASK_RESULT
-task_id: <assigned hierarchy task>
+task_path: <complete canonical hierarchy task path>
 status: IMPLEMENTED | BLOCKED
 repository: <absolute path>
 assignment_base_sha: <full SHA>

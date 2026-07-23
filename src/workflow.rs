@@ -25,18 +25,17 @@ pub(crate) fn finalize_work_queue(mut queue: WorkQueue) -> WorkQueue {
                         }
 
                         let item = WorkItemSnapshot {
-                            task_id: task.entity_id.clone(),
                             path: task.path.clone(),
                             title: task.title.clone(),
                             status: task.status,
-                            project_id: project.entity_id.clone(),
-                            initiative_id: initiative.entity_id.clone(),
-                            sequence_id: sequence.entity_id.clone(),
-                            cycle_id: cycle.entity_id.clone(),
-                            spec_revision_id: cycle.spec_revision.spec_revision_id.clone(),
+                            project_path: project.path.clone(),
+                            initiative_path: initiative.path.clone(),
+                            sequence_path: sequence.path.clone(),
+                            cycle_path: cycle.path.clone(),
+                            spec_revision_path: cycle.spec_revision.path.clone(),
                             spec_revision: cycle.spec_revision.revision.clone(),
                             artifact_uri: cycle.spec_revision.artifact_uri.clone(),
-                            git_commits: task.git_commits.clone(),
+                            direct_git_commits: task.direct_git_commits.clone(),
                             checked_in_by_workspace_id: task.checked_in_by_workspace_id.clone(),
                             blocked_reason: task.blocked_reason.clone(),
                         };
@@ -101,10 +100,12 @@ mod tests {
 
     fn revision() -> SpecRevisionSnapshot {
         SpecRevisionSnapshot {
+            path: "P01/I01/V01".into(),
             spec_revision_id: "revision-id".into(),
             owner_kind: RevisionOwnerKind::Initiative,
+            owner_path: "P01/I01".into(),
             owner_id: "initiative-id".into(),
-            revision: "R01".into(),
+            revision: "V01".into(),
             artifact_uri: "plans/specs/I01.md".into(),
             artifact_digest: format!("sha256:{}", "a".repeat(64)),
             published_sequence: 2,
@@ -121,9 +122,9 @@ mod tests {
             status,
             checked_in_by_workspace_id: None,
             blocked_reason: None,
-            depends_on_task_ids: Vec::new(),
+            depends_on: Vec::new(),
             dependencies_satisfied: true,
-            git_commits: Vec::new(),
+            direct_git_commits: Vec::new(),
             archived: false,
             last_sequence: 4,
         }
@@ -141,7 +142,7 @@ mod tests {
                 repository: "/repo".into(),
                 path: "P01".into(),
                 spec_revisions: Vec::new(),
-                git_commits: Vec::new(),
+                direct_git_commits: Vec::new(),
                 initiatives: vec![InitiativeSnapshot {
                     entity_id: "initiative-id".into(),
                     code: "I01".into(),
@@ -149,7 +150,7 @@ mod tests {
                     title: "Initiative".into(),
                     path: "P01/I01".into(),
                     spec_revisions: vec![revision()],
-                    git_commits: Vec::new(),
+                    direct_git_commits: Vec::new(),
                     sequences: vec![SequenceSnapshot {
                         entity_id: "sequence-id".into(),
                         code: "S01".into(),
@@ -157,7 +158,7 @@ mod tests {
                         title: "Sequence".into(),
                         path: "P01/I01/S01".into(),
                         adopted_spec_revision: revision(),
-                        git_commits: Vec::new(),
+                        direct_git_commits: Vec::new(),
                         cycles: vec![CycleSnapshot {
                             entity_id: "cycle-id".into(),
                             code: "C01".into(),
@@ -166,7 +167,7 @@ mod tests {
                             path: "P01/I01/S01/C01".into(),
                             phase: CyclePhase::Planned,
                             spec_revision: revision(),
-                            git_commits: Vec::new(),
+                            direct_git_commits: Vec::new(),
                             tasks,
                             archived: false,
                             last_sequence: 4,

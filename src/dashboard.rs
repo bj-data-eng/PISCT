@@ -186,8 +186,12 @@ async fn serve_connection(
 
 async fn dashboard_snapshot(store: &TelemetryStore) -> Result<DashboardSnapshot, StoreError> {
     let mut workspaces = Vec::new();
-    for workspace_id in store.workspaces(100).await? {
-        workspaces.push(store.work_queue_for_workspace(&workspace_id).await?);
+    for workspace in store.workspace_summaries(100).await? {
+        workspaces.push(
+            store
+                .work_queue_for_workspace(&workspace.workspace_id)
+                .await?,
+        );
     }
 
     Ok(DashboardSnapshot {

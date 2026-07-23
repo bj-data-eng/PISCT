@@ -1,6 +1,6 @@
 ---
 name: coordination
-description: "Use for Surgeist coordination-plane work only: hierarchy and queue reads, coordinator check-in or check-out, specification revisions, Git attribution, timelines, handoffs, workspaces, projects, and the local dashboard. Do not load the full delivery workflow for a status or telemetry operation."
+description: "Use for live Surgeist coordination-plane work: workspace discovery, hierarchy and queue reads, coordinator check-in or check-out, specification revisions, Git attribution, timelines, handoffs, projects, and the local dashboard. Use history-import for retrospective bulk migration; do not load the full delivery workflow for a status or telemetry operation."
 ---
 
 # Surgeist Coordination Plane
@@ -41,9 +41,19 @@ Workspace -> Project -> Initiative -> Sequence -> Cycle -> Task
   until a root-owned integration cycle begins.
 - Every initiative has at least one sequence entity, including a one-cycle
   initiative with no separate sequence document.
-- Server UUIDv7 values are stable identity. Human codes, titles, and ordinals
-  may change.
-- Derived order is `(project, initiative, sequence, cycle, task)` ordinal order.
+- Address hierarchy entities only by their complete canonical path:
+  `P01`, `P01/I01`, `P01/I01/S01`, `P01/I01/S01/C01`, or
+  `P01/I01/S01/C01/T01`. Never ask for, carry, or expose internal hierarchy
+  UUIDs.
+- Address immutable specification revisions only by a terminal version path:
+  `P01/V01` or `P01/I01/V01`. Do not use `@`, a separate revision selector,
+  or a partial code.
+- Each numeric code is its ordinal. Use at least two digits, preserve canonical
+  leading zeroes, and allow gaps. Derived order is
+  `(project, initiative, sequence, cycle, task)` numeric path order.
+- `update_entity` may move an entity only to an unused path of the same kind
+  under the same parent. The new path changes its code and order without
+  renumbering siblings or replacing its lifecycle history.
 - `workspace_id` names the target partition. `actor_workspace_id` names the
   stable source crate/workspace domain performing the coordinator write and
   defaults to `workspace_id` when omitted.
@@ -51,25 +61,54 @@ Workspace -> Project -> Initiative -> Sequence -> Cycle -> Task
   supplying its own source `actor_workspace_id`. Never use a transient worker,
   task, thread, or session as an actor.
 
+## Read The Projection
+
+Use `list_workspaces` to discover exact workspace IDs and compact project
+metadata. Use `get_workspace_cursor` when an already-decided mechanical write
+sequence needs only the current compare-and-swap cursor. Use a scoped
+`get_work_queue` before any scheduling, eligibility, dependency, recovery,
+revision, archival, or review-gate decision.
+
+`list_workspaces` is bounded and omission does not prove absence. Before
+initializing an intended new workspace, call `get_workspace_cursor` for that
+exact ID. Only `unknown_workspace` proves it is new; its first `create_project`
+uses cursor `0`.
+
+Queue hierarchy nodes expose only commits attributed directly to that node.
+`current`, `ready`, `blocked`, and `next` are derived views; `next` is the first
+eligible task in deterministic path order, not a separate assignment or
+recommendation.
+
 ## Mutation Protocol
 
-For every mutation:
+For every semantic decision and mutation sequence:
 
-1. Read a fresh `get_work_queue` projection and use its `as_of_sequence` as
-   `expected_workspace_sequence`.
+1. Read the smallest projection that proves the intended transition is legal.
+   Use its `as_of_sequence` as `expected_workspace_sequence`.
 2. Use one unique `command_id` for one intended command. Reuse it only for a
    byte-identical retry after an uncertain transport result.
 3. On a stale cursor, reread the projection, revalidate scope and legality, and
    issue the revised command with a new `command_id`.
-4. Reread the projection after the mutation and verify the intended state before
-   spawning work, reviewing, or advancing a gate.
+4. Reread the affected projection and verify the intended state before any
+   dependent decision, spawn, review, or gate transition.
 
 Do not infer mutable state from a mutation response. The response records an
-immutable event and cursor; the projection is the current view.
+immutable event and cursor; the projection is the current view. A sequence of
+already-decided, independent mechanical writes may advance with each returned
+cursor or `get_workspace_cursor`, then perform one scoped projection verification
+before a dependent decision. Never use the compact cursor endpoint to skip a
+state-dependent legality check.
+
+Expected failures are visible MCP tool errors with `code`, `message`,
+`retryable`, and `details`. Retry only after applying the recovery implied by a
+retryable error, such as rereading a stale cursor. Hierarchy errors identify
+canonical paths, not internal identities. Treat a protocol error as an internal
+server failure and stop with its exact evidence.
 
 ## Register Work
 
-Reuse matching entities by stable identity. Register new work in this order:
+Reuse matching canonical paths from the current projection. Register new work
+in this order:
 
 1. `create_project` and `create_initiative` when absent.
 2. `publish_spec_revision` after the specification or normalized one-task brief
@@ -78,9 +117,16 @@ Reuse matching entities by stable identity. Register new work in this order:
 4. `create_cycle` with ordered tasks and every dependency after the current
    cycle contract is accepted.
 
+Every task dependency is a complete task path in the same cycle. A dependency
+from another cycle is invalid in both live writes and history imports.
+
 Use `adopt_spec_revision` to change a sequence default and `rebase_cycle` to
 retarget an incomplete cycle. Neither operation recreates cycle or task identity.
 Completed cycles retain the revision they executed.
+
+For retrospective bulk hierarchy and attribution migration, use
+`$surgeist-agent:history-import`. Do not approximate a backfill with synthetic
+live task transitions or hundreds of individual attribution writes.
 
 ## Check-In And Check-Out
 

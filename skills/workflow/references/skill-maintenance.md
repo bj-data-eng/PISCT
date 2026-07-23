@@ -31,9 +31,9 @@ For a behavioral change, write a compact acceptance matrix with:
 Keep one canonical owner for each rule. The main `workflow` skill routes the
 complete delivery workflow and states coordinator iron rules. Focused skills own
 standalone investigation, coordination-plane operations, worker execution,
-read-only review, Rust modeling, repository-guide authoring, and Git commit
-messages. References contain shared detailed procedures and rubrics. Do not
-duplicate a complete procedure across them.
+retrospective history import, read-only review, Rust modeling, repository-guide
+authoring, and Git commit messages. References contain shared detailed
+procedures and rubrics. Do not duplicate a complete procedure across them.
 
 ## 3. Baseline Evidence
 
@@ -87,8 +87,9 @@ Run all applicable checks:
    `description` there;
 2. confirm each skill name matches its directory and that descriptions are
    mutually scoped: the main skill triggers complete delivery and integration,
-   while investigation, coordination, worker, review, modeling,
-   repository-guide, and Git-commit tasks trigger their focused skills;
+   while investigation, live coordination, history import, worker, review,
+   modeling, repository-guide, and Git-commit tasks trigger their focused
+   skills;
 3. validate every `agents/openai.yaml` and require its default prompt to invoke
    that directory's fully qualified `$surgeist-agent:<skill>` name;
 4. confirm every custom worker and reviewer profile invokes its focused skill;

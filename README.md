@@ -12,7 +12,8 @@ The plugin separates role prompts so a focused task does not load the complete d
 | --- | --- |
 | `$surgeist-agent:workflow` | End-to-end coordination, landing, publication, and root integration. |
 | `$surgeist-agent:investigation` | Standalone read-only source investigation and diagnosis. |
-| `$surgeist-agent:coordination` | MCP hierarchy, queue, check-in/out, Git attribution, handoffs, and dashboard. |
+| `$surgeist-agent:coordination` | Live MCP hierarchy, queue, check-in/out, Git attribution, handoffs, and dashboard. |
+| `$surgeist-agent:history-import` | Retrospective atomic hierarchy and Git-attribution migration. |
 | `$surgeist-agent:worker` | One bounded implementation or fix assignment. |
 | `$surgeist-agent:review` | One read-only planning, task, holistic, adjudication, or root review. |
 | `$surgeist-agent:rust-modeling` | Focused Rust type, API, state, conversion, and error modeling. |
@@ -34,15 +35,25 @@ Workspace (storage and concurrency partition)
                 └── Task
 ```
 
-Each entity has an immutable server-generated UUIDv7, a human code, and an explicit ordinal within its parent. The canonical task order is the tuple:
+Every MCP hierarchy interaction uses one canonical path:
+
+```text
+P01
+P01/I01
+P01/I01/S01
+P01/I01/S01/C01
+P01/I01/S01/C01/T01
+```
+
+The numeric suffix of each code is its ordinal. Codes use at least two digits, leading zeroes are canonical, gaps are valid, and each component must be unique within its parent. The canonical task order is the tuple:
 
 ```text
 (project ordinal, initiative ordinal, sequence ordinal, cycle ordinal, task ordinal)
 ```
 
-Human paths such as `P01/I01/S02/C03/T04` are derived from current codes. Renaming or reordering an entity does not change its identity.
+Changing an entity's path is limited to an unused path under the same parent and hierarchy kind. Its new numeric code determines its order without renumbering siblings. The server retains lifecycle identity internally; hierarchy UUIDs are never part of the MCP contract.
 
-Specifications are immutable revisions owned by either a project or an initiative. A sequence adopts one exact revision owned by its own initiative or by its containing project, and every cycle records the revision it currently targets. `create_sequence`, `adopt_spec_revision`, and `rebase_cycle` all enforce this same ownership rule; revisions from sibling initiatives or other projects are rejected. Publishing a new revision does not recreate execution entities. `adopt_spec_revision` changes the sequence default; `rebase_cycle` updates an incomplete cycle while retaining its cycle and task identities. Completed cycles keep the revision they executed against.
+Specifications are immutable revisions owned by either a project or an initiative. Revision paths append a terminal version component: `P01/V01` or `P01/I01/V01`. A sequence adopts one exact revision owned by its own initiative or by its containing project, and every cycle records the revision it currently targets. `create_sequence`, `adopt_spec_revision`, and `rebase_cycle` all enforce this same ownership rule; revisions from sibling initiatives or other projects are rejected. Publishing a new revision does not recreate execution entities. `adopt_spec_revision` changes the sequence default; `rebase_cycle` updates an incomplete cycle while retaining its cycle and tasks. Completed cycles keep the revision they executed against.
 
 ## Cross-Project Coordination
 
@@ -64,24 +75,25 @@ The default database path is:
 
 Set `SURGEIST_TELEMETRY_DB` to select another local file.
 
-Schema v4 contains:
+Schema v6 contains:
 
 - `coordination_events`: authoritative append-only events and idempotent command records.
-- `coordination_*` projection tables: projects, current hierarchy, revisions, status, dependencies, check-ins, runs, handoffs, and candidates.
+- `coordination_*` projection tables: projects, current hierarchy, revisions, status, acyclic task dependencies, check-ins, runs, handoffs, and candidates.
 - `coordination_git_commits`: current commit-to-entity attributions used to assemble review scopes.
 - `coordination_projection_meta`: the last event applied to the projection.
 
-Events and projection changes commit in one Turso transaction. The projection can be rebuilt by replaying the event ledger. The v4 server has no legacy migration path; an older telemetry database must be deleted.
+Events and projection changes commit in one Turso transaction. A repository-history import likewise commits as one event and one complete projection transaction. The projection can be rebuilt by replaying the event ledger without consulting Git.
 
 ## Concurrency
 
-Every mutation includes `expected_workspace_sequence`, obtained from `get_work_queue.as_of_sequence`. A stale command is rejected with the current sequence instead of applying a decision against outdated state. Within one workspace, reusing the same `command_id` with identical input returns the original event and its original workspace cursor; different input is rejected. The same `command_id` may be used independently in another workspace. Mutation responses contain only that immutable event and cursor, so retries remain identical after later state changes.
+Every mutation includes `expected_workspace_sequence`. Use `get_workspace_cursor` for mechanical writes whose order was already decided against one validated projection; read `get_work_queue` again before scheduling, eligibility, dependency, recovery, or review-gate decisions. A stale command is rejected with the current sequence instead of applying a decision against outdated state. Within one workspace, reusing the same `command_id` with identical input returns the original event and its original workspace cursor; different input is rejected. The same `command_id` may be used independently in another workspace. Mutation responses contain only that immutable event and cursor, so retries remain identical after later state changes.
 
 `check_in_next_task` checks in the first eligible task atomically. Eligibility requires:
 
 - Active project, initiative, sequence, cycle, and task.
 - Pending state.
 - Every declared dependency completed.
+- Every declared dependency is another task in the same cycle.
 - Deterministic hierarchy order.
 
 Check-in has no timer or transient worker owner. It records the stable workspace domain coordinating the work and remains current until the coordinator completes, blocks, or checks out the task. Blocking retains the recorded check-in domain. Completion clears it. `check_out_task` returns checked-in or blocked work to pending and clears its occupancy and blocker without deleting history.
@@ -104,6 +116,14 @@ Coordinators attribute full 40- or 64-character Git object IDs with `record_git_
 
 Results retain the attributed entity, recording workspace, and ledger sequence for provenance and deterministic ordering. Git itself remains authoritative for commit topology and diff construction.
 
+`get_work_queue` uses `direct_git_commits` at every hierarchy level and never duplicates descendant attributions into ancestors. `get_review_commits` uses `recursive_git_commits` for the explicitly inclusive review scope.
+
+## Repository History Import
+
+`preview_repository_history_import` validates one ordered, path-only hierarchy-and-attribution manifest without writing. A create operation omits `current_path`; match and update operations provide the existing `current_path` plus the desired `path`. Preview checks those action preconditions, revision ownership, same-cycle task dependencies, and full commit objects with one local batched Git query per repository. It returns a cursor-bound SHA-256 digest and a complete deterministic effect plan expressed only in canonical paths.
+
+`apply_repository_history_import` accepts the original manifest, preview cursor, and digest. It resolves and verifies the manifest again inside the write transaction, emits one `repository_history_imported` event, and applies the complete projection atomically. Imported task state is limited to `pending` or `completed`; the import never fabricates check-in, check-out, blocker, or completion events. Git is not consulted during ledger replay.
+
 ## MCP Tools
 
 | Tool | Purpose |
@@ -115,7 +135,7 @@ Results retain the attributed entity, recording workspace, and ledger sequence f
 | `create_sequence` | Create a sequence bound to an exact specification revision. |
 | `create_cycle` | Create a cycle, optionally with ordered tasks and dependencies. |
 | `add_task` | Add a task to an incomplete cycle. |
-| `update_entity` | Rename, retitle, or reorder an entity without changing its UUIDv7. |
+| `update_entity` | Move an entity to an unused same-parent canonical path, retitle it, or both. |
 | `set_entity_archived` | Archive or restore an entity while retaining history. |
 | `adopt_spec_revision` | Change the revision a sequence adopts for future planning. |
 | `rebase_cycle` | Rebind an incomplete cycle without recreating it. |
@@ -126,6 +146,10 @@ Results retain the attributed entity, recording workspace, and ledger sequence f
 | `supersede_git_commit` | Retire a current Git attribution and optionally replace its SHA or hierarchy target. |
 | `get_review_commits` | Aggregate commits for a task or a recursively inclusive parent scope. |
 | `get_work_queue` | Read hierarchy, current work, ready work, blockers, and next work. |
+| `list_workspaces` | Discover workspace IDs, cursors, and compact project metadata. |
+| `get_workspace_cursor` | Read one workspace cursor without loading hierarchy data. |
+| `preview_repository_history_import` | Validate and resolve a complete history manifest without writes. |
+| `apply_repository_history_import` | Apply an exact preview atomically as one event. |
 | `get_timeline` | Read workspace or subject events in ledger order. |
 | `create_coordination_run` | Create an optional run whose owner and participants share one workspace. |
 | `set_coordination_run_state` | Advance an explicit run state. |
@@ -146,7 +170,7 @@ create_sequence
 create_cycle
 ```
 
-Each mutation response contains the immutable event, including its subject UUIDv7, actor workspace, and workspace cursor. Check-in and check-out responses intentionally do not embed a mutable task snapshot. Coordinators read a fresh queue after every mutation:
+Each mutation response contains the immutable event, actor workspace, and workspace cursor. Hierarchy and revision events expose a canonical subject path; coordination runs, handoffs, and candidates retain their own opaque IDs. Check-in and check-out responses intentionally do not embed a mutable task snapshot. Expected domain failures are visible tool results with stable `code`, `message`, `retryable`, and `details` fields; protocol errors are reserved for internal failures. Coordinators read a fresh scoped queue before and after every state-dependent decision:
 
 ```text
 get_work_queue → check_in_next_task → get_work_queue → set_task_state/check_out_task → get_work_queue

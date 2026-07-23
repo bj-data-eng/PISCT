@@ -1,35 +1,85 @@
 use rmcp::{
     ErrorData, Json, RoleServer, ServerHandler,
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
+    handler::server::{router::tool::ToolRouter, tool::IntoCallToolResult, wrapper::Parameters},
     model::{
-        ExtensionCapabilities, Implementation, ListResourcesResult, Meta, PaginatedRequestParams,
-        ReadResourceRequestParams, ReadResourceResult, Resource, ResourceContents,
-        ServerCapabilities, ServerInfo,
+        CallToolResult, ExtensionCapabilities, Implementation, ListResourcesResult, Meta,
+        PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResult, Resource,
+        ResourceContents, ServerCapabilities, ServerInfo,
     },
     service::RequestContext,
     tool, tool_handler, tool_router,
 };
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{Value as JsonValue, json};
 
 use crate::commit_message::{
     CommitMessageValidationResult, ValidateCommitMessageRequest, validate_commit_message,
+};
+use crate::history_import::{
+    ApplyRepositoryHistoryImportRequest, ImportIssue, PreviewRepositoryHistoryImportRequest,
+    RepositoryHistoryImportPreviewResult, RepositoryHistoryImportResult,
 };
 use crate::model::{
     AddTaskRequest, AdoptSpecRevisionRequest, CheckInNextTaskRequest, CheckOutTaskRequest, Command,
     CoordinationRunsRequest, CoordinationRunsResult, CreateCoordinationRunRequest,
     CreateCycleRequest, CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,
-    DashboardInfo, IssueHandoffRequest, PublishCandidateRequest, PublishSpecRevisionRequest,
-    RebaseCycleRequest, RecordGitCommitRequest, RecordResult, ReviewCommitsRequest,
-    ReviewCommitsResult, SetCoordinationRunStateRequest, SetEntityArchivedRequest,
-    SetHandoffBlockedRequest, SetHandoffStateRequest, SetTaskStateRequest,
-    SupersedeGitCommitRequest, TimelineRequest, TimelineResult, UpdateEntityRequest, WorkQueue,
-    WorkQueueRequest,
+    DashboardInfo, EventPayload, IssueHandoffRequest, ListWorkspacesRequest,
+    PublishCandidateRequest, PublishSpecRevisionRequest, RebaseCycleRequest,
+    RecordGitCommitRequest, RecordResult, ReviewCommitsRequest, ReviewCommitsResult,
+    SetCoordinationRunStateRequest, SetEntityArchivedRequest, SetHandoffBlockedRequest,
+    SetHandoffStateRequest, SetTaskStateRequest, SupersedeGitCommitRequest, TimelineRequest,
+    TimelineResult, UpdateEntityRequest, WorkQueue, WorkQueueRequest, WorkspaceCursor,
+    WorkspaceCursorRequest, WorkspaceList,
 };
+use crate::store::StoreError;
 use crate::store::TelemetryStore;
 
 const WIDGET_URI: &str = "ui://surgeist/dashboard-launcher.html";
 const WIDGET_MIME_TYPE: &str = "text/html;profile=mcp-app";
 const WIDGET_HTML: &str = include_str!("../assets/widget.html");
+
+#[derive(Debug, Serialize)]
+struct ToolFailure {
+    code: &'static str,
+    message: String,
+    retryable: bool,
+    details: JsonValue,
+}
+
+#[derive(Debug)]
+enum ToolHandlerError {
+    Domain(ToolFailure),
+    Protocol(ErrorData),
+}
+
+impl IntoCallToolResult for ToolHandlerError {
+    fn into_call_tool_result(self) -> Result<CallToolResult, ErrorData> {
+        match self {
+            Self::Domain(failure) => serde_json::to_value(failure)
+                .map(CallToolResult::structured_error)
+                .map_err(|error| {
+                    ErrorData::internal_error(
+                        format!("failed to serialize a tool failure: {error}"),
+                        None,
+                    )
+                }),
+            Self::Protocol(error) => Err(error),
+        }
+    }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the owned error signature allows direct use as a map_err callback"
+)]
+fn invalid_input(error: impl ToString) -> ToolHandlerError {
+    ToolHandlerError::Domain(ToolFailure {
+        code: "invalid_input",
+        message: error.to_string(),
+        retryable: false,
+        details: json!({}),
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct TelemetryService {
@@ -88,14 +138,14 @@ impl TelemetryService {
     async fn create_project(
         &self,
         Parameters(request): Parameters<CreateProjectRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
     #[tool(
         name = "create_initiative",
-        description = "Create an ordered initiative under an autonomous project with a stable UUIDv7.",
+        description = "Create an initiative at a canonical path such as P01/I01; the numeric code determines its deterministic order.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -106,8 +156,8 @@ impl TelemetryService {
     async fn create_initiative(
         &self,
         Parameters(request): Parameters<CreateInitiativeRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -124,9 +174,88 @@ impl TelemetryService {
     async fn publish_spec_revision(
         &self,
         Parameters(request): Parameters<PublishSpecRevisionRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
+    }
+
+    #[tool(
+        name = "preview_repository_history_import",
+        description = "Resolve and validate a complete repository-history manifest, including local Git objects, without writing any state.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn preview_repository_history_import(
+        &self,
+        Parameters(request): Parameters<PreviewRepositoryHistoryImportRequest>,
+    ) -> Result<Json<RepositoryHistoryImportPreviewResult>, ToolHandlerError> {
+        let request = request.normalize().map_err(invalid_input)?;
+        let preview = self
+            .store
+            .preview_repository_history_import(&request)
+            .await
+            .map_err(store_error)?;
+        if !preview.applicable {
+            return Err(repository_history_import_rejected(&preview.issues));
+        }
+        let Some(preview_digest) = preview.preview_digest else {
+            return Err(ToolHandlerError::Protocol(ErrorData::internal_error(
+                "applicable repository history preview omitted its digest",
+                None,
+            )));
+        };
+        let Some(plan) = preview.plan else {
+            return Err(ToolHandlerError::Protocol(ErrorData::internal_error(
+                "applicable repository history preview omitted its plan",
+                None,
+            )));
+        };
+        Ok(Json(RepositoryHistoryImportPreviewResult {
+            workspace_id: preview.workspace_id,
+            based_on_workspace_sequence: preview.based_on_workspace_sequence,
+            preview_digest,
+            plan,
+            effects: preview.effects,
+        }))
+    }
+
+    #[tool(
+        name = "apply_repository_history_import",
+        description = "Atomically apply an exactly previewed repository-history manifest as one ledger event and one projection transaction.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn apply_repository_history_import(
+        &self,
+        Parameters(request): Parameters<ApplyRepositoryHistoryImportRequest>,
+    ) -> Result<Json<RepositoryHistoryImportResult>, ToolHandlerError> {
+        let command = request.normalize().map_err(invalid_input)?;
+        let result = self.store.execute(&command).await.map_err(store_error)?;
+        let EventPayload::RepositoryHistoryImported {
+            preview_digest,
+            import,
+            ..
+        } = &result.event.payload
+        else {
+            return Err(ToolHandlerError::Protocol(ErrorData::internal_error(
+                "repository history import returned an unexpected event",
+                None,
+            )));
+        };
+        Ok(Json(RepositoryHistoryImportResult {
+            event: result.event.clone(),
+            workspace_sequence: result.workspace_sequence,
+            preview_digest: preview_digest.clone(),
+            effects: import.effects.clone(),
+        }))
     }
 
     #[tool(
@@ -142,14 +271,14 @@ impl TelemetryService {
     async fn create_sequence(
         &self,
         Parameters(request): Parameters<CreateSequenceRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
     #[tool(
         name = "create_cycle",
-        description = "Create an ordered cycle under a sequence, optionally with its ordered task definitions.",
+        description = "Create a cycle and optional tasks at canonical paths; every task dependency must name a task path in that same cycle.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -160,14 +289,14 @@ impl TelemetryService {
     async fn create_cycle(
         &self,
         Parameters(request): Parameters<CreateCycleRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
     #[tool(
         name = "add_task",
-        description = "Add an ordered task and explicit dependencies to an existing cycle.",
+        description = "Add a task at a canonical path and dependencies named by canonical task paths in that same cycle.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -178,14 +307,14 @@ impl TelemetryService {
     async fn add_task(
         &self,
         Parameters(request): Parameters<AddTaskRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
     #[tool(
         name = "update_entity",
-        description = "Rename, retitle, or deterministically reorder a project, initiative, sequence, cycle, or task without changing its identity.",
+        description = "Move an entity to an unused canonical path under the same parent, retitle it, or both; the new numeric code determines order and gaps are valid.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -196,8 +325,8 @@ impl TelemetryService {
     async fn update_entity(
         &self,
         Parameters(request): Parameters<UpdateEntityRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -214,8 +343,8 @@ impl TelemetryService {
     async fn set_entity_archived(
         &self,
         Parameters(request): Parameters<SetEntityArchivedRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -232,8 +361,8 @@ impl TelemetryService {
     async fn adopt_spec_revision(
         &self,
         Parameters(request): Parameters<AdoptSpecRevisionRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -250,8 +379,8 @@ impl TelemetryService {
     async fn rebase_cycle(
         &self,
         Parameters(request): Parameters<RebaseCycleRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -268,8 +397,8 @@ impl TelemetryService {
     async fn check_in_next_task(
         &self,
         Parameters(request): Parameters<CheckInNextTaskRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -286,8 +415,8 @@ impl TelemetryService {
     async fn check_out_task(
         &self,
         Parameters(request): Parameters<CheckOutTaskRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -304,8 +433,8 @@ impl TelemetryService {
     async fn set_task_state(
         &self,
         Parameters(request): Parameters<SetTaskStateRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -322,8 +451,8 @@ impl TelemetryService {
     async fn record_git_commit(
         &self,
         Parameters(request): Parameters<RecordGitCommitRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -340,8 +469,8 @@ impl TelemetryService {
     async fn supersede_git_commit(
         &self,
         Parameters(request): Parameters<SupersedeGitCommitRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -358,13 +487,13 @@ impl TelemetryService {
     async fn get_review_commits(
         &self,
         Parameters(request): Parameters<ReviewCommitsRequest>,
-    ) -> Result<Json<ReviewCommitsResult>, String> {
-        let request = request.normalize().map_err(|error| error.to_string())?;
+    ) -> Result<Json<ReviewCommitsResult>, ToolHandlerError> {
+        let request = request.normalize().map_err(invalid_input)?;
         self.store
             .review_commits(&request)
             .await
             .map(Json)
-            .map_err(|error| error.to_string())
+            .map_err(store_error)
     }
 
     #[tool(
@@ -380,18 +509,62 @@ impl TelemetryService {
     async fn get_work_queue(
         &self,
         Parameters(request): Parameters<WorkQueueRequest>,
-    ) -> Result<Json<WorkQueue>, String> {
-        let request = request.normalize().map_err(|error| error.to_string())?;
+    ) -> Result<Json<WorkQueue>, ToolHandlerError> {
+        let request = request.normalize().map_err(invalid_input)?;
         self.store
             .work_queue(&request)
             .await
             .map(Json)
-            .map_err(|error| error.to_string())
+            .map_err(store_error)
+    }
+
+    #[tool(
+        name = "list_workspaces",
+        description = "List recently active workspace IDs, cursors, and compact project metadata without loading hierarchy payloads.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn list_workspaces(
+        &self,
+        Parameters(request): Parameters<ListWorkspacesRequest>,
+    ) -> Result<Json<WorkspaceList>, ToolHandlerError> {
+        let request = request.normalize();
+        self.store
+            .workspace_summaries(request.limit())
+            .await
+            .map(|workspaces| Json(WorkspaceList { workspaces }))
+            .map_err(store_error)
+    }
+
+    #[tool(
+        name = "get_workspace_cursor",
+        description = "Read one workspace's current ledger cursor without loading its hierarchy or work queue.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn get_workspace_cursor(
+        &self,
+        Parameters(request): Parameters<WorkspaceCursorRequest>,
+    ) -> Result<Json<WorkspaceCursor>, ToolHandlerError> {
+        let request = request.normalize().map_err(invalid_input)?;
+        self.store
+            .workspace_cursor(request.workspace_id())
+            .await
+            .map(Json)
+            .map_err(store_error)
     }
 
     #[tool(
         name = "get_timeline",
-        description = "Read append-only coordination events in ledger order, optionally for one subject UUIDv7.",
+        description = "Read append-only coordination events in ledger order, optionally for one canonical hierarchy or specification-revision path.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -402,13 +575,9 @@ impl TelemetryService {
     async fn get_timeline(
         &self,
         Parameters(request): Parameters<TimelineRequest>,
-    ) -> Result<Json<TimelineResult>, String> {
-        let request = request.normalize().map_err(|error| error.to_string())?;
-        let events = self
-            .store
-            .timeline(&request)
-            .await
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Json<TimelineResult>, ToolHandlerError> {
+        let request = request.normalize().map_err(invalid_input)?;
+        let events = self.store.timeline(&request).await.map_err(store_error)?;
         Ok(Json(TimelineResult { events }))
     }
 
@@ -425,8 +594,8 @@ impl TelemetryService {
     async fn create_coordination_run(
         &self,
         Parameters(request): Parameters<CreateCoordinationRunRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -443,8 +612,8 @@ impl TelemetryService {
     async fn set_coordination_run_state(
         &self,
         Parameters(request): Parameters<SetCoordinationRunStateRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -461,8 +630,8 @@ impl TelemetryService {
     async fn issue_handoff(
         &self,
         Parameters(request): Parameters<IssueHandoffRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -479,8 +648,8 @@ impl TelemetryService {
     async fn publish_candidate(
         &self,
         Parameters(request): Parameters<PublishCandidateRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -497,8 +666,8 @@ impl TelemetryService {
     async fn set_handoff_state(
         &self,
         Parameters(request): Parameters<SetHandoffStateRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -515,8 +684,8 @@ impl TelemetryService {
     async fn set_handoff_blocked(
         &self,
         Parameters(request): Parameters<SetHandoffBlockedRequest>,
-    ) -> Result<Json<RecordResult>, String> {
-        self.record(request.normalize().map_err(|error| error.to_string())?)
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
@@ -533,13 +702,13 @@ impl TelemetryService {
     async fn get_coordination_runs(
         &self,
         Parameters(request): Parameters<CoordinationRunsRequest>,
-    ) -> Result<Json<CoordinationRunsResult>, String> {
-        let request = request.normalize().map_err(|error| error.to_string())?;
+    ) -> Result<Json<CoordinationRunsResult>, ToolHandlerError> {
+        let request = request.normalize().map_err(invalid_input)?;
         self.store
             .coordination_runs(&request)
             .await
             .map(Json)
-            .map_err(|error| error.to_string())
+            .map_err(store_error)
     }
 
     #[tool(
@@ -556,13 +725,217 @@ impl TelemetryService {
         Json(self.dashboard.clone())
     }
 
-    async fn record(&self, command: Command) -> Result<Json<RecordResult>, String> {
+    async fn record(&self, command: Command) -> Result<Json<RecordResult>, ToolHandlerError> {
         self.store
             .execute(&command)
             .await
             .map(Json)
-            .map_err(|error| error.to_string())
+            .map_err(store_error)
     }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one exhaustive boundary mapping keeps every public error code stable"
+)]
+fn store_error(error: StoreError) -> ToolHandlerError {
+    match error {
+        StoreError::RepositoryHistoryImportRejected(issues) => {
+            repository_history_import_rejected(&issues)
+        }
+        StoreError::PreviewDigestMismatch { supplied, resolved } => domain_error(
+            "preview_digest_mismatch",
+            "repository history preview no longer matches the supplied digest",
+            true,
+            json!({ "supplied": supplied, "resolved": resolved }),
+        ),
+        StoreError::StaleWorkspace {
+            workspace_id,
+            expected,
+            actual,
+        } => domain_error(
+            "stale_workspace_cursor",
+            format!(
+                "workspace '{workspace_id}' changed: expected sequence {expected}, current sequence is {actual}"
+            ),
+            true,
+            json!({
+                "workspace_id": workspace_id,
+                "expected": expected,
+                "actual": actual,
+            }),
+        ),
+        StoreError::UnknownWorkspace(workspace_id) => domain_error(
+            "unknown_workspace",
+            format!("workspace '{workspace_id}' was not found"),
+            false,
+            json!({ "workspace_id": workspace_id }),
+        ),
+        StoreError::IdempotencyConflict { command_id } => domain_error(
+            "idempotency_conflict",
+            format!("command_id '{command_id}' was already used for a different command"),
+            false,
+            json!({ "command_id": command_id }),
+        ),
+        StoreError::EntityPathNotFound { entity_kind, path } => domain_error(
+            "entity_path_not_found",
+            format!("{} path '{path}' was not found", entity_kind.as_str()),
+            false,
+            json!({ "entity_kind": entity_kind, "path": path }),
+        ),
+        StoreError::RevisionPathNotFound(path) => domain_error(
+            "revision_path_not_found",
+            format!("specification revision path '{path}' was not found"),
+            false,
+            json!({ "revision_path": path }),
+        ),
+        StoreError::NotFound { entity_kind, .. } => domain_error(
+            "entity_not_found",
+            format!("{} was not found in this workspace", entity_kind.as_str()),
+            false,
+            json!({ "entity_kind": entity_kind }),
+        ),
+        StoreError::SpecRevisionNotFound { .. } => domain_error(
+            "revision_not_found",
+            "specification revision was not found for its owner",
+            false,
+            json!({}),
+        ),
+        StoreError::DuplicateCode { code, .. } => domain_error(
+            "duplicate_path",
+            format!("path component '{code}' already exists under its parent"),
+            false,
+            json!({ "code": code }),
+        ),
+        StoreError::DuplicateOrdinal { ordinal, .. } => domain_error(
+            "duplicate_ordinal",
+            format!("ordinal {ordinal} already exists under this parent"),
+            false,
+            json!({ "ordinal": ordinal }),
+        ),
+        StoreError::DuplicateRevision { revision, .. } => domain_error(
+            "duplicate_revision",
+            format!("revision '{revision}' already exists for its owner"),
+            false,
+            json!({ "revision": revision }),
+        ),
+        StoreError::DuplicateRepository(repository) => domain_error(
+            "duplicate_repository",
+            format!("repository '{repository}' is already registered in this workspace"),
+            false,
+            json!({ "repository": repository }),
+        ),
+        StoreError::RepositoryMismatch { expected, actual } => domain_error(
+            "repository_mismatch",
+            format!("repository '{actual}' does not match registered repository '{expected}'"),
+            false,
+            json!({ "expected": expected, "actual": actual }),
+        ),
+        StoreError::CoordinationRunNotFound(run_id) => domain_error(
+            "coordination_run_not_found",
+            format!("coordination run '{run_id}' was not found"),
+            false,
+            json!({ "run_id": run_id }),
+        ),
+        StoreError::HandoffNotFound(handoff_id) => domain_error(
+            "handoff_not_found",
+            format!("handoff '{handoff_id}' was not found"),
+            false,
+            json!({ "handoff_id": handoff_id }),
+        ),
+        StoreError::InvalidHierarchyDependency {
+            path,
+            dependency_path,
+            reason,
+        } => {
+            let message = format!("path '{path}' {reason}");
+            domain_error(
+                "invalid_dependency",
+                message,
+                false,
+                json!({
+                    "path": path,
+                    "dependency_path": dependency_path,
+                }),
+            )
+        }
+        StoreError::InvalidHierarchyTransition { path, reason } => {
+            let message = format!("path '{path}' {reason}");
+            domain_error(
+                "invalid_transition",
+                message,
+                false,
+                json!({ "path": path }),
+            )
+        }
+        StoreError::InvalidHierarchyFilter { path, reason } => {
+            let message = format!("path '{path}' {reason}");
+            domain_error("invalid_filter", message, false, json!({ "path": path }))
+        }
+        StoreError::InvalidTransition(message) => {
+            domain_error("invalid_transition", message, false, json!({}))
+        }
+        StoreError::InvalidFilter(message) => {
+            domain_error("invalid_filter", message, false, json!({}))
+        }
+        StoreError::ArchivedHierarchyEntity { entity_kind, path } => domain_error(
+            "archived_entity",
+            format!("{} path '{path}' is archived", entity_kind.as_str()),
+            false,
+            json!({ "entity_kind": entity_kind, "path": path }),
+        ),
+        StoreError::ArchivedEntity { entity_kind, .. } => domain_error(
+            "archived_entity",
+            format!("{} is archived", entity_kind.as_str()),
+            false,
+            json!({ "entity_kind": entity_kind }),
+        ),
+        StoreError::NoReadyTask => domain_error(
+            "no_ready_task",
+            "no eligible task is ready to check in",
+            true,
+            json!({}),
+        ),
+        StoreError::WriteContention { attempts } => domain_error(
+            "write_contention",
+            format!("local Turso write remained busy after {attempts} attempts"),
+            true,
+            json!({ "attempts": attempts }),
+        ),
+        internal => {
+            eprintln!("surgeist-agent internal telemetry failure: {internal}");
+            ToolHandlerError::Protocol(ErrorData::internal_error(
+                "local telemetry operation failed",
+                Some(json!({ "code": "internal_failure" })),
+            ))
+        }
+    }
+}
+
+fn repository_history_import_rejected(issues: &[ImportIssue]) -> ToolHandlerError {
+    domain_error(
+        "repository_history_import_rejected",
+        format!(
+            "repository history import was rejected with {} issue(s)",
+            issues.len()
+        ),
+        false,
+        json!({ "issues": issues }),
+    )
+}
+
+fn domain_error(
+    code: &'static str,
+    message: impl Into<String>,
+    retryable: bool,
+    details: JsonValue,
+) -> ToolHandlerError {
+    ToolHandlerError::Domain(ToolFailure {
+        code,
+        message: message.into(),
+        retryable,
+        details,
+    })
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -586,7 +959,7 @@ impl ServerHandler for TelemetryService {
                 .with_description("Local Turso coordination ledger and work projection"),
         )
         .with_instructions(
-            "Model autonomous work as project -> initiative -> sequence -> cycle -> task. Workspace is one self-contained storage and concurrency partition; project is the top semantic and review scope. Validate authored commit messages with validate_commit_message before creation and after Git readback. Publish immutable specification revisions, bind sequences and cycles to an exact revision owned by their initiative or containing project, and attribute completed Git commits to the narrowest owning entity with record_git_commit. Correct an erroneous current attribution with supersede_git_commit; audit history remains immutable while review projections expose only its optional replacement. Read get_work_queue before mutation and pass its as_of_sequence as expected_workspace_sequence; command_id idempotency is scoped to that one workspace. Use coordination runs only for explicit cross-project work, with the owner and every participant registered in the run workspace; register root and participating leaves in one shared workspace for root/intercrate coordination. Any project may own a run and no root authority is implied. Plans and specifications remain the semantic authority.",
+            "Model autonomous work as project -> initiative -> sequence -> cycle -> task. Address every hierarchy object only by its canonical path: P01, P01/I01, P01/I01/S01, P01/I01/S01/C01, or P01/I01/S01/C01/T01. Address immutable specification revisions by a terminal V segment: P01/V01 or P01/I01/V01. Numeric codes determine deterministic order; gaps are valid. Workspace is one self-contained storage and concurrency partition; project is the top semantic and review scope. Discover explicit workspace IDs with list_workspaces. Read get_work_queue before scheduling, dependency, recovery, or review-gate decisions; use get_workspace_cursor only for already-decided mechanical write sequences. Preview a retrospective hierarchy and Git attribution manifest with preview_repository_history_import, then apply that exact cursor-bound digest atomically with apply_repository_history_import. Validate authored commit messages with validate_commit_message before creation and after Git readback. Publish immutable specification revisions, bind sequences and cycles to an exact revision owned by their initiative or containing project, and attribute completed Git commits to the narrowest owning entity with record_git_commit. Queue responses contain direct_git_commits; get_review_commits returns recursive_git_commits for the requested review scope. Correct an erroneous current attribution with supersede_git_commit; audit history remains immutable while review projections expose only its optional replacement. Domain failures return structured code, message, retryable, and details fields; protocol errors indicate internal failure. command_id idempotency is scoped to one workspace. Use coordination runs only for explicit cross-project work, with the owner and every participant registered in the run workspace. Any project may own a run and no root authority is implied. Plans and specifications remain the semantic authority.",
         )
     }
 
@@ -657,13 +1030,47 @@ impl TelemetryService {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use crate::history_import::{AuthoredRepositoryHistoryImport, IMPORT_FORMAT_VERSION};
     use crate::model::{
         CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,
-        PublishSpecRevisionRequest, RevisionOwnerKind, SetTaskStateRequest, TaskDefinitionInput,
-        TaskTransition,
+        PublishSpecRevisionRequest, SetTaskStateRequest, TaskDefinitionInput, TaskTransition,
     };
 
     use super::*;
+
+    fn visible_failure(error: ToolHandlerError) -> serde_json::Value {
+        let result = error
+            .into_call_tool_result()
+            .expect("domain failure must remain a tool result");
+        assert_eq!(result.is_error, Some(true));
+        result.structured_content.expect("structured failure")
+    }
+
+    fn schema_object_properties(
+        object: &serde_json::Map<String, serde_json::Value>,
+        output: &mut BTreeSet<String>,
+    ) {
+        if let Some(serde_json::Value::Object(properties)) = object.get("properties") {
+            output.extend(properties.keys().cloned());
+        }
+        for value in object.values() {
+            schema_properties(value, output);
+        }
+    }
+
+    fn schema_properties(value: &serde_json::Value, output: &mut BTreeSet<String>) {
+        match value {
+            serde_json::Value::Object(object) => schema_object_properties(object, output),
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    schema_properties(value, output);
+                }
+            }
+            _ => {}
+        }
+    }
 
     async fn create_cycle_with_task(
         service: &TelemetryService,
@@ -677,13 +1084,10 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: sequence.workspace_sequence,
-                    sequence_id: sequence.event.subject_id,
-                    code: "C01".into(),
-                    ordinal: 1,
+                    path: "P01/I01/S01/C01".into(),
                     title: "Cycle".into(),
                     tasks: vec![TaskDefinitionInput {
-                        code: "T01".into(),
-                        ordinal: 1,
+                        path: "P01/I01/S01/C01/T01".into(),
                         title: "Task".into(),
                         depends_on: Vec::new(),
                     }],
@@ -712,8 +1116,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P01".into(),
                     title: "Project".into(),
                     repository: workspace.into(),
                 }
@@ -730,9 +1133,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: project.workspace_sequence,
-                    project_id: project.event.subject_id,
-                    code: "I01".into(),
-                    ordinal: 1,
+                    path: "P01/I01".into(),
                     title: "Initiative".into(),
                 }
                 .normalize()
@@ -748,9 +1149,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: initiative.workspace_sequence,
-                    owner_kind: RevisionOwnerKind::Initiative,
-                    owner_id: initiative.event.subject_id.clone(),
-                    revision: "R01".into(),
+                    revision_path: "P01/I01/V01".into(),
                     artifact_uri: "plans/specs/I01.md".into(),
                     artifact_digest: format!("sha256:{}", "a".repeat(64)),
                 }
@@ -767,10 +1166,8 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
-                    initiative_id: initiative.event.subject_id,
-                    spec_revision_id: revision.event.subject_id,
-                    code: "S01".into(),
-                    ordinal: 1,
+                    path: "P01/I01/S01".into(),
+                    spec_revision_path: "P01/I01/V01".into(),
                     title: "Sequence".into(),
                 }
                 .normalize()
@@ -780,15 +1177,15 @@ mod tests {
             .expect("sequence")
             .0;
         let cycle = create_cycle_with_task(&service, workspace, sequence).await;
-        let task_id = service
+        let task_path = service
             .store
             .work_queue_for_workspace(workspace)
             .await
             .expect("queue")
             .ready[0]
-            .task_id
+            .path
             .clone();
-        (service, task_id, cycle.workspace_sequence)
+        (service, task_path, cycle.workspace_sequence)
     }
 
     fn check_in_request(workspace: &str, cursor: i64, command_id: &str) -> CheckInNextTaskRequest {
@@ -797,10 +1194,7 @@ mod tests {
             workspace_id: workspace.into(),
             actor_workspace_id: None,
             expected_workspace_sequence: cursor,
-            project_id: None,
-            initiative_id: None,
-            sequence_id: None,
-            cycle_id: None,
+            scope: None,
         }
     }
 
@@ -912,9 +1306,261 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_import_and_workspace_routes_expose_precise_annotations() {
+        let service = TelemetryService::new(
+            TelemetryStore::open_memory().await.expect("store"),
+            DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        );
+
+        let preview = service
+            .tool_router
+            .map
+            .get("preview_repository_history_import")
+            .expect("preview route");
+        let annotations = preview.attr.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(true));
+        assert_eq!(annotations.destructive_hint, Some(false));
+        let schema_text =
+            serde_json::to_string(preview.attr.input_schema.as_ref()).expect("serialize schema");
+        for value in [
+            "create",
+            "match",
+            "update",
+            "current_path",
+            "path",
+            "revision_path",
+        ] {
+            assert!(schema_text.contains(value), "schema omitted {value}");
+        }
+        let output = preview
+            .attr
+            .output_schema
+            .as_ref()
+            .expect("preview output schema");
+        let properties = output
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .expect("preview output properties");
+        assert!(!properties.contains_key("applicable"));
+        assert!(!properties.contains_key("issues"));
+        let required = output
+            .get("required")
+            .and_then(serde_json::Value::as_array)
+            .expect("required preview output fields");
+        for field in ["preview_digest", "plan"] {
+            assert!(
+                required.contains(&serde_json::Value::String(field.into())),
+                "preview output did not require {field}"
+            );
+        }
+
+        let apply = service
+            .tool_router
+            .map
+            .get("apply_repository_history_import")
+            .expect("apply route");
+        let annotations = apply.attr.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(false));
+        assert_eq!(annotations.destructive_hint, Some(true));
+        assert_eq!(annotations.idempotent_hint, Some(true));
+
+        for name in ["list_workspaces", "get_workspace_cursor"] {
+            let route = service.tool_router.map.get(name).expect("workspace route");
+            let annotations = route.attr.annotations.as_ref().expect("annotations");
+            assert_eq!(annotations.read_only_hint, Some(true));
+            assert_eq!(annotations.destructive_hint, Some(false));
+        }
+    }
+
+    #[tokio::test]
+    async fn domain_failures_are_visible_structured_tool_results() {
+        let service = TelemetryService::new(
+            TelemetryStore::open_memory().await.expect("store"),
+            DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        );
+        let route = service
+            .tool_router
+            .map
+            .get("create_project")
+            .expect("create_project route");
+        assert!(route.attr.output_schema.is_some());
+
+        let Err(invalid) = service
+            .create_project(Parameters(CreateProjectRequest {
+                command_id: "cmd-invalid-path".into(),
+                workspace_id: "/mcp-errors".into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: 0,
+                path: "P1".into(),
+                title: "Invalid".into(),
+                repository: "/mcp-errors".into(),
+            }))
+            .await
+        else {
+            panic!("invalid path was accepted");
+        };
+        let invalid = visible_failure(invalid);
+        assert_eq!(invalid["code"], "invalid_input");
+        assert_eq!(invalid["retryable"], false);
+
+        service
+            .create_project(Parameters(CreateProjectRequest {
+                command_id: "cmd-project".into(),
+                workspace_id: "/mcp-errors".into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: 0,
+                path: "P01".into(),
+                title: "Project".into(),
+                repository: "/mcp-errors".into(),
+            }))
+            .await
+            .expect("project");
+        let Err(stale) = service
+            .create_project(Parameters(CreateProjectRequest {
+                command_id: "cmd-stale".into(),
+                workspace_id: "/mcp-errors".into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: 0,
+                path: "P02".into(),
+                title: "Stale".into(),
+                repository: "/mcp-errors-two".into(),
+            }))
+            .await
+        else {
+            panic!("stale cursor was accepted");
+        };
+        let stale = visible_failure(stale);
+        assert_eq!(stale["code"], "stale_workspace_cursor");
+        assert_eq!(stale["retryable"], true);
+        assert_eq!(stale["details"]["actual"], 1);
+
+        let Err(preview) = service
+            .preview_repository_history_import(Parameters(PreviewRepositoryHistoryImportRequest {
+                workspace_id: "/missing-import-workspace".into(),
+                manifest: AuthoredRepositoryHistoryImport {
+                    format_version: IMPORT_FORMAT_VERSION,
+                    projects: Vec::new(),
+                    git_commits: Vec::new(),
+                },
+            }))
+            .await
+        else {
+            panic!("rejected preview was returned as success");
+        };
+        let preview = visible_failure(preview);
+        assert_eq!(preview["code"], "repository_history_import_rejected");
+        assert_eq!(preview["retryable"], false);
+        assert_eq!(preview["details"]["issues"][0]["code"], "unknown_workspace");
+
+        let protocol = store_error(StoreError::CorruptProjection("injected".into()))
+            .into_call_tool_result()
+            .expect_err("corruption must remain a protocol error");
+        let protocol = serde_json::to_value(protocol).expect("serialize protocol error");
+        assert_eq!(protocol["data"]["code"], "internal_failure");
+        assert!(
+            !protocol.to_string().contains("injected"),
+            "protocol failure exposed an internal diagnostic"
+        );
+    }
+
+    #[tokio::test]
+    async fn hierarchy_failures_report_paths_without_internal_ids() {
+        let workspace = "/mcp-path-error";
+        let (service, task_path, cursor) = service_with_task(workspace).await;
+        let task_queue = service
+            .store
+            .work_queue_for_workspace(workspace)
+            .await
+            .expect("task queue");
+        let task_id = task_queue.projects[0].initiatives[0].sequences[0].cycles[0].tasks[0]
+            .entity_id
+            .clone();
+        let Err(transition) = service
+            .check_out_task(Parameters(CheckOutTaskRequest {
+                command_id: "cmd-pending-check-out".into(),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: cursor,
+                task_path: task_path.clone(),
+                note: None,
+            }))
+            .await
+        else {
+            panic!("pending task was checked out");
+        };
+        let transition = visible_failure(transition);
+        assert_eq!(transition["code"], "invalid_transition");
+        assert_eq!(transition["details"]["path"], task_path);
+        assert!(
+            transition["message"]
+                .as_str()
+                .expect("transition message")
+                .contains(&task_path)
+        );
+        assert!(
+            !serde_json::to_string(&transition)
+                .expect("serialize transition")
+                .contains(&task_id),
+            "visible hierarchy failure leaked its internal entity ID"
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_schemas_expose_only_paths_for_hierarchy_references() {
+        let service = TelemetryService::new(
+            TelemetryStore::open_memory().await.expect("store"),
+            DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        );
+        let forbidden = [
+            "entity_id",
+            "project_id",
+            "initiative_id",
+            "sequence_id",
+            "cycle_id",
+            "task_id",
+            "spec_revision_id",
+            "owner_id",
+            "owner_project_id",
+            "issuer_project_id",
+            "recipient_project_id",
+            "attributed_entity_id",
+            "depends_on_task_ids",
+            "subject_id",
+            "payload",
+            "selector",
+        ];
+        for route in service.tool_router.map.values() {
+            let mut properties = BTreeSet::new();
+            schema_object_properties(route.attr.input_schema.as_ref(), &mut properties);
+            if let Some(schema) = route.attr.output_schema.as_ref() {
+                schema_object_properties(schema.as_ref(), &mut properties);
+            }
+            for field in forbidden {
+                assert!(
+                    !properties.contains(field),
+                    "tool '{}' exposes hierarchy UUID field '{field}'",
+                    route.attr.name
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn check_in_response_replays_identically_after_completion() {
         let workspace = "/mcp-check-in-complete";
-        let (service, task_id, cursor) = service_with_task(workspace).await;
+        let (service, task_path, cursor) = service_with_task(workspace).await;
         let request = check_in_request(workspace, cursor, "cmd-check-in-replay-complete");
         let first = service
             .check_in_next_task(Parameters(request.clone()))
@@ -926,7 +1572,7 @@ mod tests {
                 workspace_id: workspace.into(),
                 actor_workspace_id: None,
                 expected_workspace_sequence: first.0.workspace_sequence,
-                task_id,
+                task_path,
                 transition: TaskTransition::Complete,
                 note: None,
             }))
@@ -943,7 +1589,7 @@ mod tests {
     #[tokio::test]
     async fn check_in_response_replays_identically_after_checkout() {
         let workspace = "/mcp-check-out";
-        let (service, task_id, cursor) = service_with_task(workspace).await;
+        let (service, task_path, cursor) = service_with_task(workspace).await;
         let request = check_in_request(workspace, cursor, "cmd-check-in-replay-check-out");
         let first = service
             .check_in_next_task(Parameters(request.clone()))
@@ -955,7 +1601,7 @@ mod tests {
                 workspace_id: workspace.into(),
                 actor_workspace_id: None,
                 expected_workspace_sequence: first.0.workspace_sequence,
-                task_id,
+                task_path,
                 note: None,
             }))
             .await

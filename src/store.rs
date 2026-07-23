@@ -13,6 +13,13 @@ use turso::{
 use uuid::Uuid;
 
 use crate::{
+    history_import::{
+        ImportIssue, NormalizedPreviewRepositoryHistoryImportRequest,
+        RepositoryHistoryImportPreview,
+    },
+    history_import_store::{
+        apply_repository_history_import_projection, resolve_repository_history_import,
+    },
     model::{
         CandidateDefinition, CandidateSnapshot, Command, CoordinationParticipantDefinition,
         CoordinationParticipantSnapshot, CoordinationRunDefinition, CoordinationRunSnapshot,
@@ -24,8 +31,9 @@ use crate::{
         NormalizedTimelineRequest, NormalizedWorkQueueRequest, ProjectDefinition, ProjectSnapshot,
         RecordResult, ReviewCommitsResult, RevisionOwnerKind, SequenceSnapshot,
         SpecRevisionDefinition, SpecRevisionSnapshot, TaskDefinition, TaskSnapshot, TaskStatus,
-        TaskTransition, WorkQueue,
+        TaskTransition, WorkQueue, WorkspaceCursor, WorkspaceSummary,
     },
+    reference::{EntityPath, RevisionPath, SubjectPath},
     workflow::finalize_work_queue,
 };
 
@@ -43,6 +51,7 @@ CREATE TABLE IF NOT EXISTS coordination_events (
     workspace_id TEXT NOT NULL,
     actor_workspace_id TEXT NOT NULL,
     subject_id TEXT NOT NULL,
+    subject TEXT NOT NULL,
     kind TEXT NOT NULL,
     payload_json TEXT NOT NULL,
     UNIQUE (workspace_id, command_id)
@@ -142,6 +151,57 @@ CREATE TABLE IF NOT EXISTS coordination_task_dependencies (
     depends_on_task_id TEXT NOT NULL,
     PRIMARY KEY (task_id, depends_on_task_id)
 );
+CREATE TABLE IF NOT EXISTS coordination_task_dependency_closure (
+    task_id TEXT NOT NULL,
+    depends_on_task_id TEXT NOT NULL,
+    PRIMARY KEY (task_id, depends_on_task_id)
+);
+CREATE TRIGGER IF NOT EXISTS coordination_task_dependencies_same_cycle
+BEFORE INSERT ON coordination_task_dependencies
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM coordination_tasks task
+    JOIN coordination_tasks dependency
+      ON dependency.entity_id = NEW.depends_on_task_id
+    WHERE task.entity_id = NEW.task_id
+      AND task.workspace_id = dependency.workspace_id
+      AND task.cycle_id = dependency.cycle_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'task dependencies must reference an existing task in the same workspace and cycle');
+END;
+CREATE TRIGGER IF NOT EXISTS coordination_task_dependencies_acyclic
+BEFORE INSERT ON coordination_task_dependencies
+WHEN NEW.task_id = NEW.depends_on_task_id
+  OR EXISTS (
+      SELECT 1
+      FROM coordination_task_dependency_closure
+      WHERE task_id = NEW.depends_on_task_id
+        AND depends_on_task_id = NEW.task_id
+  )
+BEGIN
+    SELECT RAISE(ABORT, 'task dependencies must form an acyclic graph');
+END;
+CREATE TRIGGER IF NOT EXISTS coordination_task_dependencies_close
+AFTER INSERT ON coordination_task_dependencies
+BEGIN
+    INSERT OR IGNORE INTO coordination_task_dependency_closure (task_id, depends_on_task_id)
+    SELECT upstream.task_id, downstream.depends_on_task_id
+    FROM (
+        SELECT NEW.task_id AS task_id
+        UNION
+        SELECT task_id
+        FROM coordination_task_dependency_closure
+        WHERE depends_on_task_id = NEW.task_id
+    ) upstream
+    CROSS JOIN (
+        SELECT NEW.depends_on_task_id AS depends_on_task_id
+        UNION
+        SELECT depends_on_task_id
+        FROM coordination_task_dependency_closure
+        WHERE task_id = NEW.depends_on_task_id
+    ) downstream;
+END;
 CREATE TABLE IF NOT EXISTS coordination_git_commits (
     entity_id TEXT NOT NULL,
     workspace_id TEXT NOT NULL,
@@ -211,10 +271,10 @@ CREATE TABLE IF NOT EXISTS coordination_projection_meta (
     last_sequence INTEGER NOT NULL
 );
 INSERT OR IGNORE INTO coordination_projection_meta (singleton, last_sequence) VALUES (1, 0);
-INSERT OR REPLACE INTO telemetry_meta (key, value) VALUES ('schema_version', '4');
+INSERT OR REPLACE INTO telemetry_meta (key, value) VALUES ('schema_version', '6');
 ";
 
-const EVENT_COLUMNS: &str = "sequence, event_id, command_id, observed_at_ms, workspace_id, actor_workspace_id, subject_id, kind, payload_json, command_json";
+const EVENT_COLUMNS: &str = "sequence, event_id, command_id, observed_at_ms, workspace_id, actor_workspace_id, subject_id, subject, kind, payload_json, command_json";
 const MAX_WRITE_ATTEMPTS: u32 = 8;
 
 #[derive(Clone)]
@@ -287,10 +347,10 @@ impl TelemetryStore {
                 .map_err(StoreError::Backend)?;
             if let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
                 let found = row.get::<String>(0).map_err(StoreError::Backend)?;
-                if found != "4" {
+                if found != "6" {
                     return Err(StoreError::UnsupportedSchema {
                         found,
-                        expected: "4",
+                        expected: "6",
                     });
                 }
             }
@@ -367,11 +427,12 @@ impl TelemetryStore {
 
         let observed_at_ms = now_ms()?;
         let payload = prepare_payload(&transaction, command).await?;
+        let subject = public_event_subject(&transaction, command, &payload).await?;
         let payload_json = serde_json::to_string(&payload).map_err(StoreError::Serialize)?;
         let event_id = Uuid::now_v7().to_string();
         transaction
             .execute(
-                "INSERT INTO coordination_events (event_id, command_id, command_json, observed_at_ms, workspace_id, actor_workspace_id, subject_id, kind, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO coordination_events (event_id, command_id, command_json, observed_at_ms, workspace_id, actor_workspace_id, subject_id, subject, kind, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 vec![
                     Value::Text(event_id.clone()),
                     Value::Text(header.command_id().to_owned()),
@@ -380,6 +441,7 @@ impl TelemetryStore {
                     Value::Text(header.workspace_id().to_owned()),
                     Value::Text(header.actor_workspace_id().to_owned()),
                     Value::Text(payload.subject_id().to_owned()),
+                    Value::Text(subject.clone()),
                     Value::Text(payload.kind().as_str().to_owned()),
                     Value::Text(payload_json),
                 ],
@@ -405,6 +467,7 @@ impl TelemetryStore {
                 observed_at_ms,
                 workspace_id: header.workspace_id().to_owned(),
                 actor_workspace_id: header.actor_workspace_id().to_owned(),
+                subject,
                 subject_id: payload.subject_id().to_owned(),
                 kind: payload.kind(),
                 payload,
@@ -420,19 +483,38 @@ impl TelemetryStore {
         build_work_queue(
             &self.database,
             request.workspace_id(),
-            request.project_id(),
-            request.initiative_id(),
-            request.sequence_id(),
+            request.scope(),
             request.include_archived(),
         )
         .await
+    }
+
+    pub(crate) async fn preview_repository_history_import(
+        &self,
+        request: &NormalizedPreviewRepositoryHistoryImportRequest,
+    ) -> Result<RepositoryHistoryImportPreview, StoreError> {
+        let mut connection = self.database.connect().map_err(StoreError::Backend)?;
+        let transaction = connection
+            .transaction()
+            .await
+            .map_err(StoreError::Backend)?;
+        let workspace_sequence = workspace_sequence_on(&transaction, &request.workspace_id).await?;
+        let preview = resolve_repository_history_import(
+            &transaction,
+            &request.workspace_id,
+            workspace_sequence,
+            &request.manifest,
+        )
+        .await?;
+        transaction.commit().await.map_err(StoreError::Backend)?;
+        Ok(preview)
     }
 
     pub(crate) async fn work_queue_for_workspace(
         &self,
         workspace_id: &str,
     ) -> Result<WorkQueue, StoreError> {
-        build_work_queue(&self.database, workspace_id, None, None, None, false).await
+        build_work_queue(&self.database, workspace_id, None, false).await
     }
 
     pub(crate) async fn coordination_runs(
@@ -442,7 +524,7 @@ impl TelemetryStore {
         build_coordination_runs(
             &self.database,
             request.workspace_id(),
-            request.owner_project_id(),
+            request.owner_project_path(),
             request.include_terminal(),
         )
         .await
@@ -465,14 +547,26 @@ impl TelemetryStore {
         &self,
         request: &NormalizedTimelineRequest,
     ) -> Result<Vec<EventRecord>, StoreError> {
-        let connection = self.database.connect().map_err(StoreError::Backend)?;
-        read_timeline_on(
-            &connection,
+        let mut connection = self.database.connect().map_err(StoreError::Backend)?;
+        let transaction = connection
+            .transaction()
+            .await
+            .map_err(StoreError::Backend)?;
+        let subject_id = match request.subject_path() {
+            Some(path) => {
+                Some(resolve_subject_path(&transaction, request.workspace_id(), path).await?)
+            }
+            None => None,
+        };
+        let events = read_timeline_on(
+            &transaction,
             request.workspace_id(),
-            request.subject_id(),
+            subject_id.as_deref(),
             request.limit(),
         )
-        .await
+        .await?;
+        transaction.commit().await.map_err(StoreError::Backend)?;
+        Ok(events)
     }
 
     pub(crate) async fn review_commits(
@@ -484,11 +578,14 @@ impl TelemetryStore {
             .transaction()
             .await
             .map_err(StoreError::Backend)?;
+        let target =
+            resolve_entity_path(&transaction, request.workspace_id(), request.target_path())
+                .await?;
         let result = build_review_commits(
             &transaction,
             request.workspace_id(),
-            request.entity_kind(),
-            request.entity_id(),
+            request.target_path().kind(),
+            &target.entity_id,
         )
         .await?;
         transaction.commit().await.map_err(StoreError::Backend)?;
@@ -516,21 +613,151 @@ impl TelemetryStore {
         Ok(events)
     }
 
-    pub(crate) async fn workspaces(&self, limit: u32) -> Result<Vec<String>, StoreError> {
+    pub(crate) async fn workspace_summaries(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<WorkspaceSummary>, StoreError> {
         let connection = self.database.connect().map_err(StoreError::Backend)?;
         let mut rows = connection
             .query(
-                "SELECT workspace_id, MAX(sequence) AS last_sequence FROM coordination_events GROUP BY workspace_id ORDER BY last_sequence DESC LIMIT ?",
+                "SELECT workspace_id, MAX(sequence) AS last_sequence FROM coordination_events GROUP BY workspace_id ORDER BY last_sequence DESC, workspace_id LIMIT ?",
                 vec![Value::Integer(i64::from(limit))],
             )
             .await
             .map_err(StoreError::Backend)?;
-        let mut workspaces = Vec::new();
+        let mut identities = Vec::new();
         while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
-            workspaces.push(row.get::<String>(0).map_err(StoreError::Backend)?);
+            identities.push((
+                row.get::<String>(0).map_err(StoreError::Backend)?,
+                row.get::<i64>(1).map_err(StoreError::Backend)?,
+            ));
+        }
+        drop(rows);
+
+        let mut workspaces = Vec::with_capacity(identities.len());
+        for (workspace_id, as_of_sequence) in identities {
+            let mut project_rows = connection
+                .query(
+                    "SELECT code FROM coordination_projects WHERE workspace_id = ? ORDER BY ordinal, code",
+                    vec![Value::Text(workspace_id.clone())],
+                )
+                .await
+                .map_err(StoreError::Backend)?;
+            let mut project_paths = Vec::new();
+            while let Some(row) = project_rows.next().await.map_err(StoreError::Backend)? {
+                project_paths.push(row.get::<String>(0).map_err(StoreError::Backend)?);
+            }
+            let project_count = u32::try_from(project_paths.len()).unwrap_or(u32::MAX);
+            workspaces.push(WorkspaceSummary {
+                workspace_id,
+                as_of_sequence,
+                project_count,
+                project_paths,
+            });
         }
         Ok(workspaces)
     }
+
+    pub(crate) async fn workspace_cursor(
+        &self,
+        workspace_id: &str,
+    ) -> Result<WorkspaceCursor, StoreError> {
+        let connection = self.database.connect().map_err(StoreError::Backend)?;
+        if !scalar_exists(
+            &connection,
+            "SELECT 1 FROM coordination_events WHERE workspace_id = ? LIMIT 1",
+            vec![Value::Text(workspace_id.to_owned())],
+        )
+        .await?
+        {
+            return Err(StoreError::UnknownWorkspace(workspace_id.to_owned()));
+        }
+        Ok(WorkspaceCursor {
+            workspace_id: workspace_id.to_owned(),
+            as_of_sequence: workspace_sequence_on(&connection, workspace_id).await?,
+        })
+    }
+}
+
+async fn public_event_subject(
+    connection: &Connection,
+    command: &Command,
+    payload: &EventPayload,
+) -> Result<String, StoreError> {
+    let workspace_id = command.header().workspace_id();
+    let subject = match command {
+        Command::CreateProject { path, .. }
+        | Command::CreateInitiative { path, .. }
+        | Command::CreateSequence { path, .. }
+        | Command::CreateCycle { path, .. }
+        | Command::SetEntityArchived { path, .. } => path.as_str().to_owned(),
+        Command::PublishSpecRevision { revision_path, .. } => revision_path.as_str().to_owned(),
+        Command::ApplyRepositoryHistoryImport { .. } => workspace_id.to_owned(),
+        Command::AddTask { task, .. } => task.path.as_str().to_owned(),
+        Command::UpdateEntity { path, new_path, .. } => new_path
+            .as_ref()
+            .map_or_else(|| path.as_str(), EntityPath::as_str)
+            .to_owned(),
+        Command::AdoptSpecRevision { sequence_path, .. } => sequence_path.as_str().to_owned(),
+        Command::RebaseCycle { cycle_path, .. } => cycle_path.as_str().to_owned(),
+        Command::CheckOutTask { task_path, .. } | Command::SetTaskState { task_path, .. } => {
+            task_path.as_str().to_owned()
+        }
+        Command::RecordGitCommit { target_path, .. } => target_path.as_str().to_owned(),
+        Command::CheckInNextTask { .. } => {
+            let EventPayload::TaskCheckedIn { task_id } = payload else {
+                return Err(StoreError::CorruptProjection(
+                    "check-in command produced an unexpected event payload".into(),
+                ));
+            };
+            let entity =
+                require_entity(connection, EntityKind::Task, task_id, workspace_id).await?;
+            entity_path(connection, workspace_id, EntityKind::Task, &entity).await?
+        }
+        Command::SupersedeGitCommit { .. } => {
+            let EventPayload::GitCommitSuperseded { previous, .. } = payload else {
+                return Err(StoreError::CorruptProjection(
+                    "Git supersession command produced an unexpected event payload".into(),
+                ));
+            };
+            let entity = require_entity(
+                connection,
+                previous.entity_kind,
+                &previous.entity_id,
+                workspace_id,
+            )
+            .await?;
+            entity_path(connection, workspace_id, previous.entity_kind, &entity).await?
+        }
+        Command::CreateCoordinationRun { .. } => {
+            let EventPayload::CoordinationRunCreated { run, .. } = payload else {
+                return Err(StoreError::CorruptProjection(
+                    "coordination-run command produced an unexpected event payload".into(),
+                ));
+            };
+            run.run_id.clone()
+        }
+        Command::SetCoordinationRunState { run_id, .. } => run_id.clone(),
+        Command::IssueHandoff { .. } => {
+            let EventPayload::HandoffIssued { handoff, .. } = payload else {
+                return Err(StoreError::CorruptProjection(
+                    "handoff command produced an unexpected event payload".into(),
+                ));
+            };
+            handoff.handoff_id.clone()
+        }
+        Command::PublishCandidate { .. } => {
+            let EventPayload::CandidatePublished { candidate, .. } = payload else {
+                return Err(StoreError::CorruptProjection(
+                    "candidate command produced an unexpected event payload".into(),
+                ));
+            };
+            candidate.candidate_id.clone()
+        }
+        Command::SetHandoffState { handoff_id, .. }
+        | Command::SetHandoffBlocked { handoff_id, .. } => handoff_id.clone(),
+    };
+    Ok(subject)
 }
 
 #[expect(
@@ -544,19 +771,20 @@ async fn prepare_payload(
     let workspace_id = command.header().workspace_id();
     match command {
         Command::CreateProject {
-            code,
-            ordinal,
+            path,
             title,
             repository,
             ..
         } => {
+            let code = path.code();
+            let ordinal = path.ordinal();
             ensure_unique_entity(
                 connection,
                 "coordination_projects",
                 "workspace_id",
                 workspace_id,
                 code,
-                *ordinal,
+                ordinal,
             )
             .await?;
             if scalar_exists(
@@ -573,103 +801,127 @@ async fn prepare_payload(
             }
             Ok(EventPayload::ProjectCreated {
                 project: ProjectDefinition {
-                    entity: new_entity(code, *ordinal, title),
+                    entity: new_entity(code, ordinal, title),
                     repository: repository.clone(),
                 },
             })
         }
-        Command::CreateInitiative {
-            project_id,
-            code,
-            ordinal,
-            title,
-            ..
-        } => {
-            let project =
-                require_entity(connection, EntityKind::Project, project_id, workspace_id).await?;
-            ensure_active(&project)?;
+        Command::CreateInitiative { path, title, .. } => {
+            let project_path = path.parent().expect("initiative path has a project parent");
+            let project = resolve_entity_path(connection, workspace_id, &project_path).await?;
+            ensure_active(&project).map_err(|error| error.with_hierarchy_path(&project_path))?;
+            let code = path.code();
+            let ordinal = path.ordinal();
             ensure_unique_entity(
                 connection,
                 "coordination_initiatives",
                 "project_id",
-                project_id,
+                &project.entity_id,
                 code,
-                *ordinal,
+                ordinal,
             )
             .await?;
             Ok(EventPayload::InitiativeCreated {
-                project_id: project_id.clone(),
-                initiative: new_entity(code, *ordinal, title),
+                project_id: project.entity_id,
+                initiative: new_entity(code, ordinal, title),
             })
         }
         Command::PublishSpecRevision {
-            owner_kind,
-            owner_id,
-            revision,
+            revision_path,
             artifact_uri,
             artifact_digest,
             ..
         } => {
-            let owner = require_entity(
-                connection,
-                match owner_kind {
-                    RevisionOwnerKind::Project => EntityKind::Project,
-                    RevisionOwnerKind::Initiative => EntityKind::Initiative,
-                },
-                owner_id,
-                workspace_id,
-            )
-            .await?;
-            ensure_active(&owner)?;
+            let owner_kind = revision_path.owner_kind();
+            let owner_path = revision_path.owner();
+            let owner = resolve_entity_path(connection, workspace_id, &owner_path).await?;
+            ensure_active(&owner).map_err(|error| error.with_hierarchy_path(&owner_path))?;
             let project_id = match owner_kind {
-                RevisionOwnerKind::Project => owner_id.clone(),
+                RevisionOwnerKind::Project => owner.entity_id.clone(),
                 RevisionOwnerKind::Initiative => owner.parent_id.clone(),
             };
             let project =
                 require_entity(connection, EntityKind::Project, &project_id, workspace_id).await?;
-            ensure_active(&project)?;
+            ensure_active(&project).map_err(|error| error.with_hierarchy_path(&owner_path))?;
+            let revision = revision_path.revision();
             if scalar_exists(
                 connection,
                 "SELECT 1 FROM coordination_spec_revisions WHERE owner_id = ? AND revision = ? LIMIT 1",
                 vec![
-                    Value::Text(owner_id.clone()),
-                    Value::Text(revision.clone()),
+                    Value::Text(owner.entity_id.clone()),
+                    Value::Text(revision.to_owned()),
                 ],
             )
             .await?
             {
                 return Err(StoreError::DuplicateRevision {
-                    owner_id: owner_id.clone(),
-                    revision: revision.clone(),
+                    owner_id: owner.entity_id.clone(),
+                    revision: revision.to_owned(),
                 });
             }
             Ok(EventPayload::SpecRevisionPublished {
-                owner_kind: *owner_kind,
-                owner_id: owner_id.clone(),
+                owner_kind,
+                owner_id: owner.entity_id,
                 spec_revision: SpecRevisionDefinition {
                     spec_revision_id: Uuid::now_v7().to_string(),
-                    revision: revision.clone(),
+                    revision: revision.to_owned(),
                     artifact_uri: artifact_uri.clone(),
                     artifact_digest: artifact_digest.clone(),
                 },
             })
         }
+        Command::ApplyRepositoryHistoryImport {
+            header,
+            preview_digest,
+            manifest,
+        } => {
+            let workspace_sequence =
+                workspace_sequence_on(connection, header.workspace_id()).await?;
+            let preview = resolve_repository_history_import(
+                connection,
+                header.workspace_id(),
+                workspace_sequence,
+                manifest,
+            )
+            .await?;
+            if !preview.applicable {
+                return Err(StoreError::RepositoryHistoryImportRejected(preview.issues));
+            }
+            let resolved_digest = preview.preview_digest.ok_or_else(|| {
+                StoreError::CorruptProjection(
+                    "applicable import preview did not contain a digest".into(),
+                )
+            })?;
+            if *preview_digest != resolved_digest {
+                return Err(StoreError::PreviewDigestMismatch {
+                    supplied: preview_digest.clone(),
+                    resolved: resolved_digest,
+                });
+            }
+            let import = preview.resolved.ok_or_else(|| {
+                StoreError::CorruptProjection(
+                    "applicable import preview did not contain a resolved plan".into(),
+                )
+            })?;
+            Ok(EventPayload::RepositoryHistoryImported {
+                workspace_id: header.workspace_id().to_owned(),
+                preview_digest: preview_digest.clone(),
+                import,
+            })
+        }
         Command::CreateSequence {
-            initiative_id,
-            spec_revision_id,
-            code,
-            ordinal,
+            path,
+            spec_revision_path,
             title,
             ..
         } => {
-            let initiative = require_entity(
-                connection,
-                EntityKind::Initiative,
-                initiative_id,
-                workspace_id,
-            )
-            .await?;
-            ensure_active(&initiative)?;
+            let initiative_path = path
+                .parent()
+                .expect("sequence path has an initiative parent");
+            let initiative =
+                resolve_entity_path(connection, workspace_id, &initiative_path).await?;
+            ensure_active(&initiative)
+                .map_err(|error| error.with_hierarchy_path(&initiative_path))?;
             let project = require_entity(
                 connection,
                 EntityKind::Project,
@@ -677,81 +929,96 @@ async fn prepare_payload(
                 workspace_id,
             )
             .await?;
-            ensure_active(&project)?;
+            ensure_active(&project).map_err(|error| error.with_hierarchy_path(&initiative_path))?;
+            let spec_revision_id =
+                resolve_revision_path(connection, workspace_id, spec_revision_path).await?;
             require_sequence_spec_revision(
                 connection,
-                spec_revision_id,
+                &spec_revision_id,
                 &project.entity_id,
-                initiative_id,
+                &initiative.entity_id,
                 workspace_id,
             )
             .await?;
+            let code = path.code();
+            let ordinal = path.ordinal();
             ensure_unique_entity(
                 connection,
                 "coordination_sequences",
                 "initiative_id",
-                initiative_id,
+                &initiative.entity_id,
                 code,
-                *ordinal,
+                ordinal,
             )
             .await?;
             Ok(EventPayload::SequenceCreated {
-                initiative_id: initiative_id.clone(),
-                spec_revision_id: spec_revision_id.clone(),
-                sequence: new_entity(code, *ordinal, title),
+                initiative_id: initiative.entity_id,
+                spec_revision_id,
+                sequence: new_entity(code, ordinal, title),
             })
         }
         Command::CreateCycle {
-            sequence_id,
-            code,
-            ordinal,
-            title,
-            tasks,
-            ..
+            path, title, tasks, ..
         } => {
-            let context = require_sequence_context(connection, sequence_id, workspace_id).await?;
+            let sequence_path = path.parent().expect("cycle path has a sequence parent");
+            let sequence = resolve_entity_path(connection, workspace_id, &sequence_path).await?;
+            let context =
+                require_sequence_context(connection, &sequence.entity_id, workspace_id).await?;
             if let Some(archived) = context.archived_entity {
-                return Err(archived.into_error());
+                return Err(archived.into_error().with_hierarchy_path(&sequence_path));
             }
+            let code = path.code();
+            let ordinal = path.ordinal();
             ensure_unique_entity(
                 connection,
                 "coordination_cycles",
                 "sequence_id",
-                sequence_id,
+                &sequence.entity_id,
                 code,
-                *ordinal,
+                ordinal,
             )
             .await?;
-            let task_definitions = resolve_new_tasks(connection, workspace_id, tasks).await?;
+            let cycle = new_entity(code, ordinal, title);
+            let task_definitions =
+                resolve_new_tasks(connection, workspace_id, &cycle.entity_id, tasks).await?;
             Ok(EventPayload::CycleCreated {
                 initiative_id: context.initiative_id,
-                sequence_id: sequence_id.clone(),
+                sequence_id: sequence.entity_id,
                 spec_revision_id: context.spec_revision_id,
-                cycle: new_entity(code, *ordinal, title),
+                cycle,
                 tasks: task_definitions,
             })
         }
-        Command::AddTask { cycle_id, task, .. } => {
+        Command::AddTask { task, .. } => {
+            let cycle_path = task.path.parent().expect("task path has a cycle parent");
+            let cycle = resolve_entity_path(connection, workspace_id, &cycle_path).await?;
+            let cycle_id = &cycle.entity_id;
             let context = require_cycle_context(connection, cycle_id, workspace_id).await?;
             if let Some(archived) = context.archived_entity {
-                return Err(archived.into_error());
+                return Err(archived.into_error().with_hierarchy_path(&cycle_path));
             }
             ensure_unique_entity(
                 connection,
                 "coordination_tasks",
                 "cycle_id",
                 cycle_id,
-                &task.code,
-                task.ordinal,
+                task.path.code(),
+                task.path.ordinal(),
             )
             .await?;
             if cycle_is_complete(connection, cycle_id).await? {
-                return Err(StoreError::InvalidTransition(
-                    "completed cycles cannot receive additional tasks".into(),
+                return Err(StoreError::invalid_hierarchy_transition(
+                    &cycle_path,
+                    "is complete and cannot receive additional tasks",
                 ));
             }
-            let mut resolved =
-                resolve_new_tasks(connection, workspace_id, std::slice::from_ref(task)).await?;
+            let mut resolved = resolve_new_tasks(
+                connection,
+                workspace_id,
+                cycle_id,
+                std::slice::from_ref(task),
+            )
+            .await?;
             Ok(EventPayload::TaskAdded {
                 initiative_id: context.initiative_id,
                 sequence_id: context.sequence_id,
@@ -762,19 +1029,25 @@ async fn prepare_payload(
             })
         }
         Command::UpdateEntity {
-            entity_kind,
-            entity_id,
-            code,
-            ordinal,
+            path,
+            new_path,
             title,
             ..
         } => {
-            let entity =
-                require_active_entity_hierarchy(connection, *entity_kind, entity_id, workspace_id)
-                    .await?;
+            let entity = resolve_entity_path(connection, workspace_id, path).await?;
+            ensure_active(&entity).map_err(|error| error.with_hierarchy_path(path))?;
+            ensure_active_ancestors(connection, &entity, workspace_id)
+                .await
+                .map_err(|error| error.with_hierarchy_path(path))?;
+            let entity_kind = path.kind();
+            let entity_id = &entity.entity_id;
             let current = EntityFields {
-                code: code.clone().unwrap_or_else(|| entity.code.clone()),
-                ordinal: ordinal.unwrap_or(entity.ordinal),
+                code: new_path
+                    .as_ref()
+                    .map_or_else(|| entity.code.clone(), |path| path.code().to_owned()),
+                ordinal: new_path
+                    .as_ref()
+                    .map_or(entity.ordinal, EntityPath::ordinal),
                 title: title.clone().unwrap_or_else(|| entity.title.clone()),
             };
             let previous = EntityFields {
@@ -783,20 +1056,21 @@ async fn prepare_payload(
                 title: entity.title,
             };
             if previous == current {
-                return Err(StoreError::InvalidTransition(
-                    "entity update does not change current state".into(),
+                return Err(StoreError::invalid_hierarchy_transition(
+                    path,
+                    "update does not change current state",
                 ));
             }
             ensure_unique_code_for_update(
                 connection,
-                *entity_kind,
+                entity_kind,
                 &entity.parent_id,
                 entity_id,
                 &current.code,
             )
             .await?;
             Ok(EventPayload::EntityUpdated {
-                entity_kind: *entity_kind,
+                entity_kind,
                 entity_id: entity_id.clone(),
                 parent_id: Some(entity.parent_id),
                 previous,
@@ -804,117 +1078,134 @@ async fn prepare_payload(
             })
         }
         Command::SetEntityArchived {
-            entity_kind,
-            entity_id,
+            path,
             archived,
             reason,
             ..
         } => {
             // Restoration is the only hierarchy mutation allowed to load an archived target.
             // Its ancestors must already be active, so restoration proceeds parent-first.
-            let entity = require_entity(connection, *entity_kind, entity_id, workspace_id).await?;
+            let entity = resolve_entity_path(connection, workspace_id, path).await?;
+            let entity_kind = path.kind();
+            let entity_id = &entity.entity_id;
             if entity.archived == *archived {
-                return Err(StoreError::InvalidTransition(format!(
-                    "{} '{entity_id}' is already {}",
-                    entity_kind.as_str(),
-                    if *archived { "archived" } else { "active" }
-                )));
+                return Err(StoreError::invalid_hierarchy_transition(
+                    path,
+                    format!(
+                        "is already {}",
+                        if *archived { "archived" } else { "active" }
+                    ),
+                ));
             }
-            ensure_active_ancestors(connection, &entity, workspace_id).await?;
+            ensure_active_ancestors(connection, &entity, workspace_id)
+                .await
+                .map_err(|error| error.with_hierarchy_path(path))?;
             Ok(EventPayload::EntityArchiveChanged {
-                entity_kind: *entity_kind,
+                entity_kind,
                 entity_id: entity_id.clone(),
                 archived: *archived,
                 reason: reason.clone(),
             })
         }
         Command::AdoptSpecRevision {
-            sequence_id,
-            spec_revision_id,
+            sequence_path,
+            spec_revision_path,
             ..
         } => {
+            let sequence = resolve_entity_path(connection, workspace_id, sequence_path).await?;
+            let sequence_id = &sequence.entity_id;
+            let spec_revision_id =
+                resolve_revision_path(connection, workspace_id, spec_revision_path).await?;
             let context = require_sequence_context(connection, sequence_id, workspace_id).await?;
             if let Some(archived) = context.archived_entity {
-                return Err(archived.into_error());
+                return Err(archived.into_error().with_hierarchy_path(sequence_path));
             }
             require_sequence_spec_revision(
                 connection,
-                spec_revision_id,
+                &spec_revision_id,
                 &context.project_id,
                 &context.initiative_id,
                 workspace_id,
             )
             .await?;
-            if context.spec_revision_id == *spec_revision_id {
-                return Err(StoreError::InvalidTransition(
-                    "sequence already adopts that specification revision".into(),
+            if context.spec_revision_id == spec_revision_id {
+                return Err(StoreError::invalid_hierarchy_transition(
+                    sequence_path,
+                    format!(
+                        "already adopts specification revision '{}'",
+                        spec_revision_path.as_str()
+                    ),
                 ));
             }
             Ok(EventPayload::SequenceSpecRevisionAdopted {
                 sequence_id: sequence_id.clone(),
                 previous_spec_revision_id: context.spec_revision_id,
-                spec_revision_id: spec_revision_id.clone(),
+                spec_revision_id,
             })
         }
         Command::RebaseCycle {
-            cycle_id,
-            spec_revision_id,
+            cycle_path,
+            spec_revision_path,
             reason,
             ..
         } => {
+            let cycle = resolve_entity_path(connection, workspace_id, cycle_path).await?;
+            let cycle_id = &cycle.entity_id;
+            let spec_revision_id =
+                resolve_revision_path(connection, workspace_id, spec_revision_path).await?;
             let context = require_cycle_context(connection, cycle_id, workspace_id).await?;
             if let Some(archived) = context.archived_entity {
-                return Err(archived.into_error());
+                return Err(archived.into_error().with_hierarchy_path(cycle_path));
             }
             require_sequence_spec_revision(
                 connection,
-                spec_revision_id,
+                &spec_revision_id,
                 &context.project_id,
                 &context.initiative_id,
                 workspace_id,
             )
             .await?;
-            if context.spec_revision_id == *spec_revision_id {
-                return Err(StoreError::InvalidTransition(
-                    "cycle already uses that specification revision".into(),
+            if context.spec_revision_id == spec_revision_id {
+                return Err(StoreError::invalid_hierarchy_transition(
+                    cycle_path,
+                    format!(
+                        "already uses specification revision '{}'",
+                        spec_revision_path.as_str()
+                    ),
                 ));
             }
             if cycle_is_complete(connection, cycle_id).await? {
-                return Err(StoreError::InvalidTransition(
-                    "completed cycles retain the specification revision they executed against"
-                        .into(),
+                return Err(StoreError::invalid_hierarchy_transition(
+                    cycle_path,
+                    "is complete and retains the specification revision it executed against",
                 ));
             }
             Ok(EventPayload::CycleRebased {
                 cycle_id: cycle_id.clone(),
                 previous_spec_revision_id: context.spec_revision_id,
-                spec_revision_id: spec_revision_id.clone(),
+                spec_revision_id,
                 reason: reason.clone(),
             })
         }
-        Command::CheckInNextTask {
-            project_id,
-            initiative_id,
-            sequence_id,
-            cycle_id,
-            ..
-        } => {
+        Command::CheckInNextTask { scope, .. } => {
+            let ids = resolve_scope_ids(connection, workspace_id, scope.as_ref()).await?;
             validate_check_in_filters(
                 connection,
                 workspace_id,
-                project_id.as_deref(),
-                initiative_id.as_deref(),
-                sequence_id.as_deref(),
-                cycle_id.as_deref(),
+                scope.as_ref(),
+                ids.project.as_deref(),
+                ids.initiative.as_deref(),
+                ids.sequence.as_deref(),
+                ids.cycle.as_deref(),
             )
             .await?;
             let candidate = select_ready_task(
                 connection,
                 workspace_id,
-                project_id.as_deref(),
-                initiative_id.as_deref(),
-                sequence_id.as_deref(),
-                cycle_id.as_deref(),
+                ids.project.as_deref(),
+                ids.initiative.as_deref(),
+                ids.sequence.as_deref(),
+                ids.cycle.as_deref(),
             )
             .await?
             .ok_or(StoreError::NoReadyTask)?;
@@ -922,15 +1213,20 @@ async fn prepare_payload(
                 task_id: candidate.task_id,
             })
         }
-        Command::CheckOutTask { task_id, note, .. } => {
+        Command::CheckOutTask {
+            task_path, note, ..
+        } => {
+            let task_entity = resolve_entity_path(connection, workspace_id, task_path).await?;
+            let task_id = &task_entity.entity_id;
             let task = require_task_state(connection, task_id, workspace_id).await?;
             if let Some(archived) = task.archived_entity {
-                return Err(archived.into_error());
+                return Err(archived.into_error().with_hierarchy_path(task_path));
             }
             if !matches!(task.status, TaskStatus::CheckedIn | TaskStatus::Blocked) {
-                return Err(StoreError::InvalidTransition(format!(
-                    "task '{task_id}' must be checked in or blocked to be checked out"
-                )));
+                return Err(StoreError::invalid_hierarchy_transition(
+                    task_path,
+                    "must be checked in or blocked before it can be checked out",
+                ));
             }
             Ok(EventPayload::TaskCheckedOut {
                 task_id: task_id.clone(),
@@ -944,22 +1240,24 @@ async fn prepare_payload(
             })
         }
         Command::SetTaskState {
-            task_id,
+            task_path,
             transition,
             note,
             ..
         } => {
+            let task_entity = resolve_entity_path(connection, workspace_id, task_path).await?;
+            let task_id = &task_entity.entity_id;
             let task = require_task_state(connection, task_id, workspace_id).await?;
             if let Some(archived) = task.archived_entity {
-                return Err(archived.into_error());
+                return Err(archived.into_error().with_hierarchy_path(task_path));
             }
             let current = match transition {
                 TaskTransition::Complete => {
-                    require_checked_in(&task)?;
+                    require_checked_in(&task, task_path)?;
                     TaskStatus::Completed
                 }
                 TaskTransition::Block => {
-                    require_checked_in(&task)?;
+                    require_checked_in(&task, task_path)?;
                     TaskStatus::Blocked
                 }
             };
@@ -971,15 +1269,18 @@ async fn prepare_payload(
             })
         }
         Command::RecordGitCommit {
-            entity_kind,
-            entity_id,
+            target_path,
             commit,
             ..
         } => {
-            require_active_entity_hierarchy(connection, *entity_kind, entity_id, workspace_id)
-                .await?;
+            let entity = resolve_entity_path(connection, workspace_id, target_path).await?;
+            let entity_kind = target_path.kind();
+            let entity_id = &entity.entity_id;
+            require_active_entity_hierarchy(connection, entity_kind, entity_id, workspace_id)
+                .await
+                .map_err(|error| error.with_hierarchy_path(target_path))?;
             let project =
-                require_project_for_entity(connection, *entity_kind, entity_id, workspace_id)
+                require_project_for_entity(connection, entity_kind, entity_id, workspace_id)
                     .await?;
             if project.repository != commit.repository {
                 return Err(StoreError::RepositoryMismatch {
@@ -998,12 +1299,16 @@ async fn prepare_payload(
             )
             .await?
             {
-                return Err(StoreError::InvalidTransition(
-                    "Git commit is already attributed in this workspace and repository".into(),
+                return Err(StoreError::invalid_hierarchy_transition(
+                    target_path,
+                    format!(
+                        "already has Git commit '{}' attributed in repository '{}'",
+                        commit.commit_sha, commit.repository
+                    ),
                 ));
             }
             Ok(EventPayload::GitCommitRecorded {
-                entity_kind: *entity_kind,
+                entity_kind,
                 entity_id: entity_id.clone(),
                 commit: commit.clone(),
             })
@@ -1015,18 +1320,23 @@ async fn prepare_payload(
             ..
         } => {
             let previous = require_git_commit_attribution(connection, workspace_id, commit).await?;
-            if let Some(replacement) = replacement {
+            let resolved_replacement = if let Some(replacement) = replacement {
+                let replacement_path = replacement.target_path.clone();
+                let entity =
+                    resolve_entity_path(connection, workspace_id, &replacement_path).await?;
+                let entity_kind = replacement_path.kind();
                 require_active_entity_hierarchy(
                     connection,
-                    replacement.entity_kind,
-                    &replacement.entity_id,
+                    entity_kind,
+                    &entity.entity_id,
                     workspace_id,
                 )
-                .await?;
+                .await
+                .map_err(|error| error.with_hierarchy_path(&replacement_path))?;
                 let project = require_project_for_entity(
                     connection,
-                    replacement.entity_kind,
-                    &replacement.entity_id,
+                    entity_kind,
+                    &entity.entity_id,
                     workspace_id,
                 )
                 .await?;
@@ -1036,9 +1346,15 @@ async fn prepare_payload(
                         actual: commit.repository.clone(),
                     });
                 }
-                if previous == *replacement {
-                    return Err(StoreError::InvalidTransition(
-                        "replacement must change the Git SHA or hierarchy target".into(),
+                let replacement = GitCommitAttributionDefinition {
+                    entity_kind,
+                    entity_id: entity.entity_id,
+                    commit: replacement.commit.clone(),
+                };
+                if previous == replacement {
+                    return Err(StoreError::invalid_hierarchy_transition(
+                        &replacement_path,
+                        "replacement must change the Git SHA or hierarchy target",
                     ));
                 }
                 if replacement.commit.commit_sha != commit.commit_sha
@@ -1053,20 +1369,26 @@ async fn prepare_payload(
                     )
                     .await?
                 {
-                    return Err(StoreError::InvalidTransition(
-                        "replacement Git commit is already attributed in this workspace and repository"
-                            .into(),
+                    return Err(StoreError::invalid_hierarchy_transition(
+                        &replacement_path,
+                        format!(
+                            "already has replacement Git commit '{}' attributed in repository '{}'",
+                            replacement.commit.commit_sha, replacement.commit.repository
+                        ),
                     ));
                 }
-            }
+                Some(replacement)
+            } else {
+                None
+            };
             Ok(EventPayload::GitCommitSuperseded {
                 previous,
-                replacement: replacement.clone(),
+                replacement: resolved_replacement,
                 reason: reason.clone(),
             })
         }
         Command::CreateCoordinationRun {
-            owner_project_id,
+            owner_project_path,
             code,
             ordinal,
             title,
@@ -1074,11 +1396,14 @@ async fn prepare_payload(
             participants,
             ..
         } => {
+            let owner_entity =
+                resolve_entity_path(connection, workspace_id, owner_project_path).await?;
+            let owner_project_id = &owner_entity.entity_id;
             let owner = require_project(connection, owner_project_id, workspace_id).await?;
             if owner.archived {
-                return Err(StoreError::ArchivedEntity {
+                return Err(StoreError::ArchivedHierarchyEntity {
                     entity_kind: EntityKind::Project,
-                    entity_id: owner_project_id.clone(),
+                    path: owner_project_path.as_str().to_owned(),
                 });
             }
             ensure_unique_entity(
@@ -1092,16 +1417,20 @@ async fn prepare_payload(
             .await?;
             let mut definitions = Vec::with_capacity(participants.len());
             for participant in participants {
+                let participant_entity =
+                    resolve_entity_path(connection, workspace_id, &participant.project_path)
+                        .await?;
                 let project =
-                    require_project(connection, &participant.project_id, workspace_id).await?;
+                    require_project(connection, &participant_entity.entity_id, workspace_id)
+                        .await?;
                 if project.archived {
-                    return Err(StoreError::ArchivedEntity {
+                    return Err(StoreError::ArchivedHierarchyEntity {
                         entity_kind: EntityKind::Project,
-                        entity_id: participant.project_id.clone(),
+                        path: participant.project_path.as_str().to_owned(),
                     });
                 }
                 definitions.push(CoordinationParticipantDefinition {
-                    project_id: participant.project_id.clone(),
+                    project_id: participant_entity.entity_id,
                     ordinal: participant.ordinal,
                     role: participant.role.clone(),
                 });
@@ -1166,8 +1495,8 @@ async fn prepare_payload(
         }
         Command::IssueHandoff {
             run_id,
-            issuer_project_id,
-            recipient_project_id,
+            issuer_project_path,
+            recipient_project_path,
             code,
             ordinal,
             objective,
@@ -1179,7 +1508,18 @@ async fn prepare_payload(
                     "handoffs can be issued only while their coordination run is active".into(),
                 ));
             }
-            for project_id in [issuer_project_id, recipient_project_id] {
+            let issuer_project_id =
+                resolve_entity_path(connection, workspace_id, issuer_project_path)
+                    .await?
+                    .entity_id;
+            let recipient_project_id =
+                resolve_entity_path(connection, workspace_id, recipient_project_path)
+                    .await?
+                    .entity_id;
+            for (project_path, project_id) in [
+                (issuer_project_path, &issuer_project_id),
+                (recipient_project_path, &recipient_project_id),
+            ] {
                 if !scalar_exists(
                     connection,
                     "SELECT 1 FROM coordination_run_participants WHERE run_id = ? AND project_id = ? LIMIT 1",
@@ -1187,9 +1527,10 @@ async fn prepare_payload(
                 )
                 .await?
                 {
-                    return Err(StoreError::InvalidFilter(format!(
-                        "project '{project_id}' is not a participant in coordination run '{run_id}'"
-                    )));
+                    return Err(StoreError::invalid_hierarchy_filter(
+                        project_path,
+                        format!("is not a participant in coordination run '{run_id}'"),
+                    ));
                 }
             }
             ensure_unique_entity(
@@ -1208,8 +1549,8 @@ async fn prepare_payload(
                     code: code.clone(),
                     ordinal: *ordinal,
                     objective: objective.clone(),
-                    issuer_project_id: issuer_project_id.clone(),
-                    recipient_project_id: recipient_project_id.clone(),
+                    issuer_project_id,
+                    recipient_project_id,
                 },
             })
         }
@@ -1377,43 +1718,44 @@ fn new_entity(code: &str, ordinal: u32, title: &str) -> EntityDefinition {
 async fn resolve_new_tasks(
     connection: &Connection,
     workspace_id: &str,
+    cycle_id: &str,
     tasks: &[NormalizedTaskInput],
 ) -> Result<Vec<TaskDefinition>, StoreError> {
     let ids = tasks
         .iter()
-        .map(|task| (task.code.clone(), Uuid::now_v7().to_string()))
+        .map(|task| (task.path.as_str().to_owned(), Uuid::now_v7().to_string()))
         .collect::<HashMap<_, _>>();
     let mut definitions = Vec::with_capacity(tasks.len());
 
     for task in tasks {
         let entity_id = ids
-            .get(&task.code)
+            .get(task.path.as_str())
             .expect("every normalized task has a generated identity")
             .clone();
         let mut dependencies = Vec::with_capacity(task.depends_on.len());
         let mut seen = HashSet::with_capacity(task.depends_on.len());
         for authored in &task.depends_on {
-            let dependency_id = if let Some(local_id) = ids.get(authored) {
+            let dependency_id = if let Some(local_id) = ids.get(authored.as_str()) {
                 local_id.clone()
             } else {
-                let parsed = Uuid::parse_str(authored).map_err(|_| {
-                    StoreError::InvalidDependency(format!(
-                        "dependency '{authored}' is neither a task code in this cycle nor a task UUIDv7"
-                    ))
-                })?;
-                if parsed.get_version_num() != 7 {
-                    return Err(StoreError::InvalidDependency(format!(
-                        "dependency '{authored}' is not a UUIDv7"
-                    )));
-                }
-                require_task_dependency(connection, authored, workspace_id).await?;
-                parsed.to_string()
+                let dependency = resolve_entity_path(connection, workspace_id, authored).await?;
+                require_task_dependency(
+                    connection,
+                    &dependency.entity_id,
+                    cycle_id,
+                    workspace_id,
+                    &task.path,
+                    authored,
+                )
+                .await?;
+                dependency.entity_id
             };
             if dependency_id == entity_id {
-                return Err(StoreError::InvalidDependency(format!(
-                    "task '{}' depends on itself",
-                    task.code
-                )));
+                return Err(StoreError::invalid_hierarchy_dependency(
+                    &task.path,
+                    Some(authored),
+                    "cannot depend on itself",
+                ));
             }
             if seen.insert(dependency_id.clone()) {
                 dependencies.push(dependency_id);
@@ -1422,40 +1764,52 @@ async fn resolve_new_tasks(
         definitions.push(TaskDefinition {
             entity: EntityDefinition {
                 entity_id,
-                code: task.code.clone(),
-                ordinal: task.ordinal,
+                code: task.path.code().to_owned(),
+                ordinal: task.path.ordinal(),
                 title: task.title.clone(),
             },
             depends_on_task_ids: dependencies,
         });
     }
-    ensure_acyclic_dependencies(&definitions)?;
+    ensure_acyclic_dependencies(&definitions, tasks)?;
     Ok(definitions)
 }
 
-fn ensure_acyclic_dependencies(tasks: &[TaskDefinition]) -> Result<(), StoreError> {
-    let local_ids = tasks
+fn ensure_acyclic_dependencies(
+    definitions: &[TaskDefinition],
+    authored_tasks: &[NormalizedTaskInput],
+) -> Result<(), StoreError> {
+    let local_ids = definitions
         .iter()
         .map(|task| task.entity.entity_id.as_str())
         .collect::<HashSet<_>>();
-    let mut indegree = tasks
-        .iter()
-        .map(|task| (task.entity.entity_id.as_str(), 0_usize))
-        .collect::<HashMap<_, _>>();
-    let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
+    let edges = definitions.iter().flat_map(|task| {
+        task.depends_on_task_ids
+            .iter()
+            .filter(|dependency| local_ids.contains(dependency.as_str()))
+            .map(|dependency| (task.entity.entity_id.as_str(), dependency.as_str()))
+    });
+    if dependency_graph_has_cycle(edges) {
+        let cycle_path = authored_tasks
+            .first()
+            .and_then(|task| task.path.parent())
+            .expect("a dependency cycle contains at least one task");
+        return Err(StoreError::invalid_hierarchy_dependency(
+            &cycle_path,
+            None,
+            "contains a cyclic task dependency graph",
+        ));
+    }
+    Ok(())
+}
 
-    for task in tasks {
-        for dependency in &task.depends_on_task_ids {
-            if local_ids.contains(dependency.as_str()) {
-                *indegree
-                    .get_mut(task.entity.entity_id.as_str())
-                    .expect("every local task has an indegree") += 1;
-                dependents
-                    .entry(dependency)
-                    .or_default()
-                    .push(&task.entity.entity_id);
-            }
-        }
+fn dependency_graph_has_cycle<'a>(edges: impl IntoIterator<Item = (&'a str, &'a str)>) -> bool {
+    let mut indegree = HashMap::<&str, usize>::new();
+    let mut dependents = HashMap::<&str, Vec<&str>>::new();
+    for (task_id, dependency_id) in edges {
+        *indegree.entry(task_id).or_default() += 1;
+        indegree.entry(dependency_id).or_default();
+        dependents.entry(dependency_id).or_default().push(task_id);
     }
 
     let mut ready = indegree
@@ -1468,19 +1822,14 @@ fn ensure_acyclic_dependencies(tasks: &[TaskDefinition]) -> Result<(), StoreErro
         for dependent in dependents.get(task_id).into_iter().flatten() {
             let degree = indegree
                 .get_mut(dependent)
-                .expect("every dependent is a local task");
+                .expect("every dependent is present in the graph");
             *degree -= 1;
             if *degree == 0 {
                 ready.push(dependent);
             }
         }
     }
-    if visited != tasks.len() {
-        return Err(StoreError::InvalidDependency(
-            "task dependencies must form an acyclic graph".into(),
-        ));
-    }
-    Ok(())
+    visited != indegree.len()
 }
 
 #[expect(
@@ -1564,6 +1913,16 @@ async fn apply_projection(
                 .await
                 .map_err(StoreError::Backend)?;
         }
+        EventPayload::RepositoryHistoryImported { import, .. } => {
+            apply_repository_history_import_projection(
+                connection,
+                workspace_id,
+                actor_workspace_id,
+                import,
+                sequence,
+            )
+            .await?;
+        }
         EventPayload::SequenceCreated {
             initiative_id,
             spec_revision_id,
@@ -1624,20 +1983,18 @@ async fn apply_projection(
                 )
                 .await
                 .map_err(StoreError::Backend)?;
+            let location = TaskLocation {
+                workspace: workspace_id,
+                project: &project_id,
+                initiative: initiative_id,
+                sequence: sequence_id,
+                cycle: &cycle.entity_id,
+            };
             for task in tasks {
-                insert_task(
-                    connection,
-                    TaskLocation {
-                        workspace: workspace_id,
-                        project: &project_id,
-                        initiative: initiative_id,
-                        sequence: sequence_id,
-                        cycle: &cycle.entity_id,
-                    },
-                    task,
-                    sequence,
-                )
-                .await?;
+                insert_task_row(connection, &location, task, sequence).await?;
+            }
+            for task in tasks {
+                insert_task_dependencies(connection, task).await?;
             }
         }
         EventPayload::TaskAdded {
@@ -1652,37 +2009,24 @@ async fn apply_projection(
                 vec![Value::Text(cycle_id.clone())],
             )
             .await?;
-            insert_task(
-                connection,
-                TaskLocation {
-                    workspace: workspace_id,
-                    project: &project_id,
-                    initiative: initiative_id,
-                    sequence: sequence_id,
-                    cycle: cycle_id,
-                },
-                task,
-                sequence,
-            )
-            .await?;
+            let location = TaskLocation {
+                workspace: workspace_id,
+                project: &project_id,
+                initiative: initiative_id,
+                sequence: sequence_id,
+                cycle: cycle_id,
+            };
+            insert_task_row(connection, &location, task, sequence).await?;
+            insert_task_dependencies(connection, task).await?;
         }
         EventPayload::EntityUpdated {
             entity_kind,
             entity_id,
-            parent_id,
-            previous,
+            parent_id: _,
+            previous: _,
             current,
         } => {
-            apply_entity_update(
-                connection,
-                *entity_kind,
-                entity_id,
-                parent_id.as_deref().unwrap_or(workspace_id),
-                previous,
-                current,
-                sequence,
-            )
-            .await?;
+            apply_entity_update(connection, *entity_kind, entity_id, current, sequence).await?;
         }
         EventPayload::EntityArchiveChanged {
             entity_kind,
@@ -2077,9 +2421,9 @@ struct TaskLocation<'a> {
     cycle: &'a str,
 }
 
-async fn insert_task(
+async fn insert_task_row(
     connection: &Connection,
-    location: TaskLocation<'_>,
+    location: &TaskLocation<'_>,
     task: &TaskDefinition,
     sequence: i64,
 ) -> Result<(), StoreError> {
@@ -2101,6 +2445,13 @@ async fn insert_task(
         )
         .await
         .map_err(StoreError::Backend)?;
+    Ok(())
+}
+
+async fn insert_task_dependencies(
+    connection: &Connection,
+    task: &TaskDefinition,
+) -> Result<(), StoreError> {
     for dependency_id in &task.depends_on_task_ids {
         connection
             .execute(
@@ -2120,48 +2471,10 @@ async fn apply_entity_update(
     connection: &Connection,
     kind: EntityKind,
     entity_id: &str,
-    parent_id: &str,
-    previous: &EntityFields,
     current: &EntityFields,
     sequence: i64,
 ) -> Result<(), StoreError> {
     let table = entity_table(kind);
-    let scope_column = entity_scope_column(kind);
-    if previous.ordinal < current.ordinal {
-        let sql = format!(
-            "UPDATE {table} SET ordinal = ordinal - 1, last_sequence = ? WHERE {scope_column} = ? AND entity_id <> ? AND ordinal > ? AND ordinal <= ?"
-        );
-        connection
-            .execute(
-                sql,
-                vec![
-                    Value::Integer(sequence),
-                    Value::Text(parent_id.to_owned()),
-                    Value::Text(entity_id.to_owned()),
-                    Value::Integer(i64::from(previous.ordinal)),
-                    Value::Integer(i64::from(current.ordinal)),
-                ],
-            )
-            .await
-            .map_err(StoreError::Backend)?;
-    } else if previous.ordinal > current.ordinal {
-        let sql = format!(
-            "UPDATE {table} SET ordinal = ordinal + 1, last_sequence = ? WHERE {scope_column} = ? AND entity_id <> ? AND ordinal >= ? AND ordinal < ?"
-        );
-        connection
-            .execute(
-                sql,
-                vec![
-                    Value::Integer(sequence),
-                    Value::Text(parent_id.to_owned()),
-                    Value::Text(entity_id.to_owned()),
-                    Value::Integer(i64::from(current.ordinal)),
-                    Value::Integer(i64::from(previous.ordinal)),
-                ],
-            )
-            .await
-            .map_err(StoreError::Backend)?;
-    }
     let sql = format!(
         "UPDATE {table} SET code = ?, ordinal = ?, title = ?, last_sequence = ? WHERE entity_id = ?"
     );
@@ -2199,6 +2512,7 @@ async fn rebuild_projection_if_needed(database: &Database) -> Result<(), StoreEr
         Vec::new(),
     )
     .await?;
+    audit_dependency_projection(&transaction).await?;
     if event_sequence == projection_sequence {
         transaction.commit().await.map_err(StoreError::Backend)?;
         return Ok(());
@@ -2211,6 +2525,7 @@ async fn rebuild_projection_if_needed(database: &Database) -> Result<(), StoreEr
              DELETE FROM coordination_run_participants;
              DELETE FROM coordination_runs;
              DELETE FROM coordination_git_commits;
+             DELETE FROM coordination_task_dependency_closure;
              DELETE FROM coordination_task_dependencies;
              DELETE FROM coordination_tasks;
              DELETE FROM coordination_cycles;
@@ -2243,7 +2558,104 @@ async fn rebuild_projection_if_needed(database: &Database) -> Result<(), StoreEr
         )
         .await?;
     }
+    audit_dependency_projection(&transaction).await?;
     transaction.commit().await.map_err(StoreError::Backend)?;
+    Ok(())
+}
+
+async fn audit_dependency_projection(connection: &Connection) -> Result<(), StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT d.task_id, d.depends_on_task_id
+             FROM coordination_task_dependencies d
+             LEFT JOIN coordination_tasks task ON task.entity_id = d.task_id
+             LEFT JOIN coordination_tasks dependency ON dependency.entity_id = d.depends_on_task_id
+             WHERE task.entity_id IS NULL
+                OR dependency.entity_id IS NULL
+                OR task.workspace_id <> dependency.workspace_id
+                OR task.cycle_id <> dependency.cycle_id
+             LIMIT 1",
+            Vec::<Value>::new(),
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    if rows.next().await.map_err(StoreError::Backend)?.is_some() {
+        return Err(StoreError::CorruptProjection(
+            "task dependency crosses a workspace or cycle boundary".into(),
+        ));
+    }
+    drop(rows);
+
+    let mut rows = connection
+        .query(
+            "SELECT task_id, depends_on_task_id
+             FROM coordination_task_dependencies
+             ORDER BY task_id, depends_on_task_id",
+            Vec::<Value>::new(),
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    let mut edges = Vec::new();
+    while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
+        edges.push((
+            row.get::<String>(0).map_err(StoreError::Backend)?,
+            row.get::<String>(1).map_err(StoreError::Backend)?,
+        ));
+    }
+    if dependency_graph_has_cycle(
+        edges
+            .iter()
+            .map(|(task_id, dependency_id)| (task_id.as_str(), dependency_id.as_str())),
+    ) {
+        return Err(StoreError::CorruptProjection(
+            "task dependency graph contains a cycle".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn rebuild_dependency_closure(connection: &Connection) -> Result<(), StoreError> {
+    connection
+        .execute_batch(
+            "DELETE FROM coordination_task_dependency_closure;
+             INSERT INTO coordination_task_dependency_closure (task_id, depends_on_task_id)
+             SELECT task_id, depends_on_task_id
+             FROM coordination_task_dependencies;",
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+
+    loop {
+        let inserted = connection
+            .execute(
+                "INSERT OR IGNORE INTO coordination_task_dependency_closure (task_id, depends_on_task_id)
+                 SELECT path.task_id, edge.depends_on_task_id
+                 FROM coordination_task_dependency_closure path
+                 JOIN coordination_task_dependencies edge
+                   ON edge.task_id = path.depends_on_task_id",
+                Vec::<Value>::new(),
+            )
+            .await
+            .map_err(StoreError::Backend)?;
+        if inserted == 0 {
+            break;
+        }
+    }
+
+    if scalar_exists(
+        connection,
+        "SELECT 1
+         FROM coordination_task_dependency_closure
+         WHERE task_id = depends_on_task_id
+         LIMIT 1",
+        Vec::new(),
+    )
+    .await?
+    {
+        return Err(StoreError::CorruptProjection(
+            "task dependency graph contains a cycle".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -2254,9 +2666,7 @@ async fn rebuild_projection_if_needed(database: &Database) -> Result<(), StoreEr
 async fn build_work_queue(
     database: &Database,
     workspace_id: &str,
-    project_filter: Option<&str>,
-    initiative_filter: Option<&str>,
-    sequence_filter: Option<&str>,
+    scope: Option<&EntityPath>,
     include_archived: bool,
 ) -> Result<WorkQueue, StoreError> {
     let mut connection = database.connect().map_err(StoreError::Backend)?;
@@ -2265,37 +2675,11 @@ async fn build_work_queue(
         .await
         .map_err(StoreError::Backend)?;
     let as_of_sequence = workspace_sequence_on(&transaction, workspace_id).await?;
-
-    if let Some(project_id) = project_filter {
-        require_entity(&transaction, EntityKind::Project, project_id, workspace_id).await?;
-    }
-    if let Some(initiative_id) = initiative_filter {
-        let initiative = require_entity(
-            &transaction,
-            EntityKind::Initiative,
-            initiative_id,
-            workspace_id,
-        )
-        .await?;
-        if project_filter.is_some_and(|id| id != initiative.parent_id) {
-            return Err(StoreError::InvalidFilter(
-                "initiative_id does not belong to project_id".into(),
-            ));
-        }
-    }
-    if let Some(sequence_id) = sequence_filter {
-        let context = require_sequence_context(&transaction, sequence_id, workspace_id).await?;
-        if project_filter.is_some_and(|id| id != context.project_id) {
-            return Err(StoreError::InvalidFilter(
-                "sequence_id does not belong to project_id".into(),
-            ));
-        }
-        if initiative_filter.is_some_and(|id| id != context.initiative_id) {
-            return Err(StoreError::InvalidFilter(
-                "sequence_id does not belong to initiative_id".into(),
-            ));
-        }
-    }
+    let filters = resolve_scope_ids(&transaction, workspace_id, scope).await?;
+    let project_filter = filters.project.as_deref();
+    let initiative_filter = filters.initiative.as_deref();
+    let sequence_filter = filters.sequence.as_deref();
+    let cycle_filter = filters.cycle.as_deref();
 
     let revisions = load_revisions(&transaction, workspace_id).await?;
     let mut git_commits = load_git_commits(&transaction, workspace_id).await?;
@@ -2381,13 +2765,25 @@ async fn build_work_queue(
                     .remove(&sequence.entity_id)
                     .unwrap_or_default()
                 {
-                    if !include_archived && cycle.archived {
+                    if cycle_filter.is_some_and(|filter| filter != cycle.entity_id)
+                        || (!include_archived && cycle.archived)
+                    {
                         continue;
                     }
                     let cycle_revision = revision_snapshot(&revisions, &cycle.spec_revision_id)?;
                     let cycle_path = format!("{sequence_path}/{}", cycle.code);
                     let mut task_snapshots = Vec::new();
-                    for task in tasks_by_cycle.remove(&cycle.entity_id).unwrap_or_default() {
+                    let cycle_tasks = tasks_by_cycle.remove(&cycle.entity_id).unwrap_or_default();
+                    let task_paths = cycle_tasks
+                        .iter()
+                        .map(|task| {
+                            (
+                                task.entity_id.clone(),
+                                format!("{cycle_path}/{}", task.code),
+                            )
+                        })
+                        .collect::<HashMap<_, _>>();
+                    for task in cycle_tasks {
                         if !include_archived && task.archived {
                             continue;
                         }
@@ -2395,6 +2791,17 @@ async fn build_work_queue(
                             .get(&task.entity_id)
                             .cloned()
                             .unwrap_or_default();
+                        let dependency_paths = dependency_ids
+                            .iter()
+                            .map(|dependency_id| {
+                                task_paths.get(dependency_id).cloned().ok_or_else(|| {
+                                    StoreError::CorruptProjection(format!(
+                                        "task '{}' references dependency '{dependency_id}' outside its cycle",
+                                        task.entity_id
+                                    ))
+                                })
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
                         let mut dependencies_satisfied = true;
                         for dependency_id in &dependency_ids {
                             let Some(status) = statuses.get(dependency_id) else {
@@ -2416,19 +2823,15 @@ async fn build_work_queue(
                             status: task.status,
                             checked_in_by_workspace_id: task.checked_in_by_workspace_id,
                             blocked_reason: task.blocked_reason,
-                            depends_on_task_ids: dependency_ids,
+                            depends_on: dependency_paths,
                             dependencies_satisfied,
-                            git_commits: task_git_commits,
+                            direct_git_commits: task_git_commits,
                             archived: task.archived,
                             last_sequence: task.last_sequence,
                         });
                     }
-                    let mut cycle_git_commits =
+                    let cycle_git_commits =
                         git_commits.remove(&cycle.entity_id).unwrap_or_default();
-                    for task in &task_snapshots {
-                        cycle_git_commits.extend(task.git_commits.iter().cloned());
-                    }
-                    sort_git_commits(&mut cycle_git_commits);
                     cycle_snapshots.push(CycleSnapshot {
                         entity_id: cycle.entity_id,
                         code: cycle.code,
@@ -2437,18 +2840,14 @@ async fn build_work_queue(
                         path: cycle_path,
                         phase: CyclePhase::Planned,
                         spec_revision: cycle_revision,
-                        git_commits: cycle_git_commits,
+                        direct_git_commits: cycle_git_commits,
                         tasks: task_snapshots,
                         archived: cycle.archived,
                         last_sequence: cycle.last_sequence,
                     });
                 }
-                let mut sequence_git_commits =
+                let sequence_git_commits =
                     git_commits.remove(&sequence.entity_id).unwrap_or_default();
-                for cycle in &cycle_snapshots {
-                    sequence_git_commits.extend(cycle.git_commits.iter().cloned());
-                }
-                sort_git_commits(&mut sequence_git_commits);
                 sequence_snapshots.push(SequenceSnapshot {
                     entity_id: sequence.entity_id,
                     code: sequence.code,
@@ -2456,19 +2855,15 @@ async fn build_work_queue(
                     title: sequence.title,
                     path: sequence_path,
                     adopted_spec_revision: sequence_revision,
-                    git_commits: sequence_git_commits,
+                    direct_git_commits: sequence_git_commits,
                     cycles: cycle_snapshots,
                     archived: sequence.archived,
                     last_sequence: sequence.last_sequence,
                 });
             }
-            let mut initiative_git_commits = git_commits
+            let initiative_git_commits = git_commits
                 .remove(&initiative.entity_id)
                 .unwrap_or_default();
-            for sequence in &sequence_snapshots {
-                initiative_git_commits.extend(sequence.git_commits.iter().cloned());
-            }
-            sort_git_commits(&mut initiative_git_commits);
             initiative_snapshots.push(InitiativeSnapshot {
                 entity_id: initiative.entity_id.clone(),
                 code: initiative.code.clone(),
@@ -2478,17 +2873,13 @@ async fn build_work_queue(
                 spec_revisions: revisions_by_owner
                     .remove(&initiative.entity_id)
                     .unwrap_or_default(),
-                git_commits: initiative_git_commits,
+                direct_git_commits: initiative_git_commits,
                 sequences: sequence_snapshots,
                 archived: initiative.archived,
                 last_sequence: initiative.last_sequence,
             });
         }
-        let mut project_git_commits = git_commits.remove(&project.entity_id).unwrap_or_default();
-        for initiative in &initiative_snapshots {
-            project_git_commits.extend(initiative.git_commits.iter().cloned());
-        }
-        sort_git_commits(&mut project_git_commits);
+        let project_git_commits = git_commits.remove(&project.entity_id).unwrap_or_default();
         projects.push(ProjectSnapshot {
             entity_id: project.entity_id.clone(),
             code: project.code,
@@ -2499,7 +2890,7 @@ async fn build_work_queue(
             spec_revisions: revisions_by_owner
                 .remove(&project.entity_id)
                 .unwrap_or_default(),
-            git_commits: project_git_commits,
+            direct_git_commits: project_git_commits,
             initiatives: initiative_snapshots,
             archived: project.archived,
             last_sequence: project.last_sequence,
@@ -2518,10 +2909,14 @@ async fn build_work_queue(
     }))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one transaction assembles the run, participant, handoff, and candidate projection"
+)]
 async fn build_coordination_runs(
     database: &Database,
     workspace_filter: Option<&str>,
-    owner_project_filter: Option<&str>,
+    owner_project_path: Option<&EntityPath>,
     include_terminal: bool,
 ) -> Result<CoordinationRunsResult, StoreError> {
     let mut connection = database.connect().map_err(StoreError::Backend)?;
@@ -2535,8 +2930,21 @@ async fn build_coordination_runs(
         Vec::new(),
     )
     .await?;
+    let owner_project_filter = match (workspace_filter, owner_project_path) {
+        (Some(workspace_id), Some(path)) => Some(
+            resolve_entity_path(&transaction, workspace_id, path)
+                .await?
+                .entity_id,
+        ),
+        (None, Some(_)) => {
+            return Err(StoreError::InvalidFilter(
+                "workspace_id is required with owner_project_path".into(),
+            ));
+        }
+        (_, None) => None,
+    };
     let mut sql = String::from(
-        "SELECT r.run_id, r.workspace_id, r.owner_project_id, r.code, r.ordinal, r.title, r.kind, r.status, COALESCE(r.note, ''), r.last_sequence FROM coordination_runs r JOIN coordination_projects p ON p.entity_id = r.owner_project_id AND p.workspace_id = r.workspace_id WHERE 1 = 1",
+        "SELECT r.run_id, r.workspace_id, p.code, r.code, r.ordinal, r.title, r.kind, r.status, COALESCE(r.note, ''), r.last_sequence FROM coordination_runs r JOIN coordination_projects p ON p.entity_id = r.owner_project_id AND p.workspace_id = r.workspace_id WHERE 1 = 1",
     );
     let mut parameters = Vec::new();
     if let Some(workspace_id) = workspace_filter {
@@ -2545,7 +2953,7 @@ async fn build_coordination_runs(
     }
     if let Some(project_id) = owner_project_filter {
         sql.push_str(" AND r.owner_project_id = ?");
-        parameters.push(Value::Text(project_id.to_owned()));
+        parameters.push(Value::Text(project_id));
     }
     if !include_terminal {
         sql.push_str(" AND r.status NOT IN ('completed', 'superseded')");
@@ -2586,7 +2994,7 @@ async fn build_coordination_runs(
     for (
         run_id,
         workspace_id,
-        owner_project_id,
+        owner_project_path,
         code,
         ordinal,
         title,
@@ -2602,7 +3010,7 @@ async fn build_coordination_runs(
         runs.push(CoordinationRunSnapshot {
             run_id,
             workspace_id,
-            owner_project_id,
+            owner_project_path,
             code,
             ordinal,
             title,
@@ -2639,7 +3047,7 @@ async fn load_coordination_participants(
     let mut participants = Vec::new();
     while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
         participants.push(CoordinationParticipantSnapshot {
-            project_id: row.get::<String>(0).map_err(StoreError::Backend)?,
+            project_path: row.get::<String>(2).map_err(StoreError::Backend)?,
             workspace_id: row.get::<String>(1).map_err(StoreError::Backend)?,
             code: row.get::<String>(2).map_err(StoreError::Backend)?,
             title: row.get::<String>(3).map_err(StoreError::Backend)?,
@@ -2658,7 +3066,7 @@ async fn load_handoffs(
 ) -> Result<Vec<HandoffSnapshot>, StoreError> {
     let mut rows = connection
         .query(
-            "SELECT h.handoff_id, h.workspace_id, h.code, h.ordinal, h.objective, h.issuer_project_id, h.recipient_project_id, h.status, COALESCE(h.blocked_reason, ''), h.last_sequence FROM coordination_handoffs h JOIN coordination_runs r ON r.run_id = h.run_id AND r.workspace_id = h.workspace_id JOIN coordination_projects issuer ON issuer.entity_id = h.issuer_project_id AND issuer.workspace_id = h.workspace_id JOIN coordination_projects recipient ON recipient.entity_id = h.recipient_project_id AND recipient.workspace_id = h.workspace_id WHERE h.run_id = ? AND h.workspace_id = ? ORDER BY h.ordinal, h.code, h.handoff_id",
+            "SELECT h.handoff_id, h.workspace_id, h.code, h.ordinal, h.objective, issuer.code, recipient.code, h.status, COALESCE(h.blocked_reason, ''), h.last_sequence FROM coordination_handoffs h JOIN coordination_runs r ON r.run_id = h.run_id AND r.workspace_id = h.workspace_id JOIN coordination_projects issuer ON issuer.entity_id = h.issuer_project_id AND issuer.workspace_id = h.workspace_id JOIN coordination_projects recipient ON recipient.entity_id = h.recipient_project_id AND recipient.workspace_id = h.workspace_id WHERE h.run_id = ? AND h.workspace_id = ? ORDER BY h.ordinal, h.code, h.handoff_id",
             vec![
                 Value::Text(run_id.to_owned()),
                 Value::Text(workspace_id.to_owned()),
@@ -2695,8 +3103,8 @@ async fn load_handoffs(
         code,
         ordinal,
         objective,
-        issuer_project_id,
-        recipient_project_id,
+        issuer_project_path,
+        recipient_project_path,
         status,
         blocked_reason,
         last_sequence,
@@ -2709,8 +3117,8 @@ async fn load_handoffs(
             code,
             ordinal,
             objective,
-            issuer_project_id,
-            recipient_project_id,
+            issuer_project_path,
+            recipient_project_path,
             status,
             blocked_reason,
             candidates,
@@ -2727,7 +3135,7 @@ async fn load_candidates(
 ) -> Result<Vec<CandidateSnapshot>, StoreError> {
     let mut rows = connection
         .query(
-            "SELECT c.candidate_id, c.project_id, c.repository, c.commit_sha, c.report_uri, c.report_digest, c.published_sequence FROM coordination_candidates c JOIN coordination_handoffs h ON h.handoff_id = c.handoff_id AND h.workspace_id = c.workspace_id JOIN coordination_projects p ON p.entity_id = c.project_id AND p.workspace_id = c.workspace_id WHERE c.handoff_id = ? AND c.workspace_id = ? ORDER BY c.published_sequence, c.candidate_id",
+            "SELECT c.candidate_id, p.code, c.repository, c.commit_sha, c.report_uri, c.report_digest, c.published_sequence FROM coordination_candidates c JOIN coordination_handoffs h ON h.handoff_id = c.handoff_id AND h.workspace_id = c.workspace_id JOIN coordination_projects p ON p.entity_id = c.project_id AND p.workspace_id = c.workspace_id WHERE c.handoff_id = ? AND c.workspace_id = ? ORDER BY c.published_sequence, c.candidate_id",
             vec![
                 Value::Text(handoff_id.to_owned()),
                 Value::Text(workspace_id.to_owned()),
@@ -2739,7 +3147,7 @@ async fn load_candidates(
     while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
         candidates.push(CandidateSnapshot {
             candidate_id: row.get::<String>(0).map_err(StoreError::Backend)?,
-            project_id: row.get::<String>(1).map_err(StoreError::Backend)?,
+            project_path: row.get::<String>(1).map_err(StoreError::Backend)?,
             repository: row.get::<String>(2).map_err(StoreError::Backend)?,
             commit_sha: row.get::<String>(3).map_err(StoreError::Backend)?,
             report_uri: row.get::<String>(4).map_err(StoreError::Backend)?,
@@ -2824,15 +3232,16 @@ async fn build_review_commits(
     while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
         commits.push(decode_git_commit(&row)?);
     }
+    drop(rows);
+    populate_git_commit_paths(connection, workspace_id, &mut commits).await?;
     Ok(ReviewCommitsResult {
         workspace_id: workspace_id.to_owned(),
         as_of_sequence,
         entity_kind,
-        entity_id: entity_id.to_owned(),
         code: entity.code,
         title: entity.title,
         path,
-        commits,
+        recursive_git_commits: commits,
     })
 }
 
@@ -2986,8 +3395,8 @@ struct StoredEvent {
 
 fn decode_stored_event(row: &turso::Row) -> Result<StoredEvent, StoreError> {
     let sequence = row.get::<i64>(0).map_err(StoreError::Backend)?;
-    let stored_kind = row.get::<String>(7).map_err(StoreError::Backend)?;
-    let payload_json = row.get::<String>(8).map_err(StoreError::Backend)?;
+    let stored_kind = row.get::<String>(8).map_err(StoreError::Backend)?;
+    let payload_json = row.get::<String>(9).map_err(StoreError::Backend)?;
     let payload: EventPayload =
         serde_json::from_str(&payload_json).map_err(|error| StoreError::CorruptRecord {
             sequence,
@@ -3011,11 +3420,12 @@ fn decode_stored_event(row: &turso::Row) -> Result<StoredEvent, StoreError> {
             observed_at_ms: row.get::<i64>(3).map_err(StoreError::Backend)?,
             workspace_id: row.get::<String>(4).map_err(StoreError::Backend)?,
             actor_workspace_id: row.get::<String>(5).map_err(StoreError::Backend)?,
+            subject: row.get::<String>(7).map_err(StoreError::Backend)?,
             subject_id: row.get::<String>(6).map_err(StoreError::Backend)?,
             kind,
             payload,
         },
-        command_json: row.get::<String>(9).map_err(StoreError::Backend)?,
+        command_json: row.get::<String>(10).map_err(StoreError::Backend)?,
     })
 }
 
@@ -3398,6 +3808,131 @@ struct EntityState {
     archived: bool,
 }
 
+async fn resolve_entity_path(
+    connection: &Connection,
+    workspace_id: &str,
+    path: &EntityPath,
+) -> Result<EntityState, StoreError> {
+    let kinds = [
+        EntityKind::Project,
+        EntityKind::Initiative,
+        EntityKind::Sequence,
+        EntityKind::Cycle,
+        EntityKind::Task,
+    ];
+    let mut scope_id = workspace_id.to_owned();
+    let mut entity_id = None;
+    for (kind, code) in kinds.into_iter().zip(path.components()) {
+        let sql = format!(
+            "SELECT entity_id FROM {} WHERE {} = ? AND code = ? LIMIT 1",
+            entity_table(kind),
+            entity_scope_column(kind)
+        );
+        let mut rows = connection
+            .query(
+                sql,
+                vec![Value::Text(scope_id), Value::Text(code.to_owned())],
+            )
+            .await
+            .map_err(StoreError::Backend)?;
+        let id = rows
+            .next()
+            .await
+            .map_err(StoreError::Backend)?
+            .ok_or_else(|| StoreError::EntityPathNotFound {
+                entity_kind: path.kind(),
+                path: path.as_str().to_owned(),
+            })?
+            .get::<String>(0)
+            .map_err(StoreError::Backend)?;
+        entity_id = Some(id.clone());
+        scope_id = id;
+        if kind == path.kind() {
+            break;
+        }
+    }
+    require_entity(
+        connection,
+        path.kind(),
+        entity_id
+            .as_deref()
+            .expect("validated path contains at least one component"),
+        workspace_id,
+    )
+    .await
+}
+
+async fn resolve_revision_path(
+    connection: &Connection,
+    workspace_id: &str,
+    path: &RevisionPath,
+) -> Result<String, StoreError> {
+    let owner = resolve_entity_path(connection, workspace_id, &path.owner()).await?;
+    let mut rows = connection
+        .query(
+            "SELECT spec_revision_id FROM coordination_spec_revisions WHERE workspace_id = ? AND owner_id = ? AND owner_kind = ? AND revision = ? LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_owned()),
+                Value::Text(owner.entity_id),
+                Value::Text(path.owner_kind().as_str().to_owned()),
+                Value::Text(path.revision().to_owned()),
+            ],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    rows.next()
+        .await
+        .map_err(StoreError::Backend)?
+        .ok_or_else(|| StoreError::RevisionPathNotFound(path.as_str().to_owned()))?
+        .get::<String>(0)
+        .map_err(StoreError::Backend)
+}
+
+async fn resolve_subject_path(
+    connection: &Connection,
+    workspace_id: &str,
+    path: &SubjectPath,
+) -> Result<String, StoreError> {
+    match path {
+        SubjectPath::Entity(path) => Ok(resolve_entity_path(connection, workspace_id, path)
+            .await?
+            .entity_id),
+        SubjectPath::Revision(path) => resolve_revision_path(connection, workspace_id, path).await,
+    }
+}
+
+#[derive(Default)]
+struct ScopeIds {
+    project: Option<String>,
+    initiative: Option<String>,
+    sequence: Option<String>,
+    cycle: Option<String>,
+}
+
+async fn resolve_scope_ids(
+    connection: &Connection,
+    workspace_id: &str,
+    scope: Option<&EntityPath>,
+) -> Result<ScopeIds, StoreError> {
+    let Some(scope) = scope else {
+        return Ok(ScopeIds::default());
+    };
+    let entity = resolve_entity_path(connection, workspace_id, scope).await?;
+    let mut ids = ScopeIds::default();
+    match scope.kind() {
+        EntityKind::Project => ids.project = Some(entity.entity_id),
+        EntityKind::Initiative => ids.initiative = Some(entity.entity_id),
+        EntityKind::Sequence => ids.sequence = Some(entity.entity_id),
+        EntityKind::Cycle => ids.cycle = Some(entity.entity_id),
+        EntityKind::Task => {
+            return Err(StoreError::InvalidFilter(
+                "task paths cannot be used as hierarchy scopes".into(),
+            ));
+        }
+    }
+    Ok(ids)
+}
+
 async fn require_entity(
     connection: &Connection,
     kind: EntityKind,
@@ -3698,13 +4233,17 @@ async fn cycle_is_complete(connection: &Connection, cycle_id: &str) -> Result<bo
 async fn require_task_dependency(
     connection: &Connection,
     task_id: &str,
+    cycle_id: &str,
     workspace_id: &str,
+    dependent_path: &EntityPath,
+    dependency_path: &EntityPath,
 ) -> Result<(), StoreError> {
     if scalar_exists(
         connection,
-        "SELECT 1 FROM coordination_tasks WHERE entity_id = ? AND workspace_id = ? LIMIT 1",
+        "SELECT 1 FROM coordination_tasks WHERE entity_id = ? AND cycle_id = ? AND workspace_id = ? LIMIT 1",
         vec![
             Value::Text(task_id.to_owned()),
+            Value::Text(cycle_id.to_owned()),
             Value::Text(workspace_id.to_owned()),
         ],
     )
@@ -3712,9 +4251,11 @@ async fn require_task_dependency(
     {
         Ok(())
     } else {
-        Err(StoreError::InvalidDependency(format!(
-            "task dependency '{task_id}' does not exist in this workspace"
-        )))
+        Err(StoreError::invalid_hierarchy_dependency(
+            dependent_path,
+            Some(dependency_path),
+            "requires every dependency to belong to the same cycle",
+        ))
     }
 }
 
@@ -3789,10 +4330,11 @@ async fn require_task_state(
     })
 }
 
-fn require_checked_in(task: &TaskStateRow) -> Result<(), StoreError> {
+fn require_checked_in(task: &TaskStateRow, task_path: &EntityPath) -> Result<(), StoreError> {
     if task.status != TaskStatus::CheckedIn {
-        return Err(StoreError::InvalidTransition(
-            "task must be checked in before it can be completed or blocked".into(),
+        return Err(StoreError::invalid_hierarchy_transition(
+            task_path,
+            "must be checked in before it can be completed or blocked",
         ));
     }
     Ok(())
@@ -3801,15 +4343,22 @@ fn require_checked_in(task: &TaskStateRow) -> Result<(), StoreError> {
 async fn validate_check_in_filters(
     connection: &Connection,
     workspace_id: &str,
+    scope: Option<&EntityPath>,
     project_id: Option<&str>,
     initiative_id: Option<&str>,
     sequence_id: Option<&str>,
     cycle_id: Option<&str>,
 ) -> Result<(), StoreError> {
+    let scope = (project_id.is_some()
+        || initiative_id.is_some()
+        || sequence_id.is_some()
+        || cycle_id.is_some())
+    .then(|| scope.expect("resolved check-in filters require a canonical scope"));
     if let Some(project_id) = project_id {
         let project =
             require_entity(connection, EntityKind::Project, project_id, workspace_id).await?;
-        ensure_active(&project)?;
+        ensure_active(&project)
+            .map_err(|error| error.with_hierarchy_path(scope.expect("project scope")))?;
     }
     if let Some(initiative_id) = initiative_id {
         let initiative = require_active_entity_hierarchy(
@@ -3818,37 +4367,42 @@ async fn validate_check_in_filters(
             initiative_id,
             workspace_id,
         )
-        .await?;
+        .await
+        .map_err(|error| error.with_hierarchy_path(scope.expect("initiative scope")))?;
         if project_id.is_some_and(|id| id != initiative.parent_id) {
-            return Err(StoreError::InvalidFilter(
-                "initiative_id does not belong to project_id".into(),
+            return Err(StoreError::CorruptProjection(
+                "resolved initiative scope does not belong to its project path".into(),
             ));
         }
     }
     if let Some(sequence_id) = sequence_id {
         let sequence = require_sequence_context(connection, sequence_id, workspace_id).await?;
         if let Some(archived) = sequence.archived_entity {
-            return Err(archived.into_error());
+            return Err(archived
+                .into_error()
+                .with_hierarchy_path(scope.expect("sequence scope")));
         }
         if project_id.is_some_and(|id| id != sequence.project_id)
             || initiative_id.is_some_and(|id| id != sequence.initiative_id)
         {
-            return Err(StoreError::InvalidFilter(
-                "sequence_id does not belong to the requested hierarchy".into(),
+            return Err(StoreError::CorruptProjection(
+                "resolved sequence scope does not belong to its canonical path".into(),
             ));
         }
     }
     if let Some(cycle_id) = cycle_id {
         let cycle = require_cycle_context(connection, cycle_id, workspace_id).await?;
         if let Some(archived) = cycle.archived_entity {
-            return Err(archived.into_error());
+            return Err(archived
+                .into_error()
+                .with_hierarchy_path(scope.expect("cycle scope")));
         }
         if project_id.is_some_and(|id| id != cycle.project_id)
             || initiative_id.is_some_and(|id| id != cycle.initiative_id)
             || sequence_id.is_some_and(|id| id != cycle.sequence_id)
         {
-            return Err(StoreError::InvalidFilter(
-                "cycle_id does not belong to the requested hierarchy".into(),
+            return Err(StoreError::CorruptProjection(
+                "resolved cycle scope does not belong to its canonical path".into(),
             ));
         }
     }
@@ -3940,7 +4494,43 @@ async fn load_git_commits(
             .or_default()
             .push(commit);
     }
+    drop(rows);
+    for values in commits.values_mut() {
+        populate_git_commit_paths(connection, workspace_id, values).await?;
+    }
     Ok(commits)
+}
+
+async fn populate_git_commit_paths(
+    connection: &Connection,
+    workspace_id: &str,
+    commits: &mut [GitCommitSnapshot],
+) -> Result<(), StoreError> {
+    let mut paths = HashMap::new();
+    for commit in commits {
+        let key = commit.attributed_entity_id.clone();
+        if let Some(path) = paths.get(&key) {
+            commit.attributed_entity_path.clone_from(path);
+            continue;
+        }
+        let entity = require_entity(
+            connection,
+            commit.attributed_entity_kind,
+            &key,
+            workspace_id,
+        )
+        .await?;
+        let path = entity_path(
+            connection,
+            workspace_id,
+            commit.attributed_entity_kind,
+            &entity,
+        )
+        .await?;
+        commit.attributed_entity_path.clone_from(&path);
+        paths.insert(key, path);
+    }
+    Ok(())
 }
 
 fn decode_git_commit(row: &turso::Row) -> Result<GitCommitSnapshot, StoreError> {
@@ -3954,20 +4544,11 @@ fn decode_git_commit(row: &turso::Row) -> Result<GitCommitSnapshot, StoreError> 
         repository: row.get::<String>(0).map_err(StoreError::Backend)?,
         commit_sha: row.get::<String>(1).map_err(StoreError::Backend)?,
         attributed_entity_kind,
+        attributed_entity_path: String::new(),
         attributed_entity_id: row.get::<String>(3).map_err(StoreError::Backend)?,
         recorded_by_workspace_id: row.get::<String>(4).map_err(StoreError::Backend)?,
         recorded_sequence: row.get::<i64>(5).map_err(StoreError::Backend)?,
     })
-}
-
-fn sort_git_commits(commits: &mut [GitCommitSnapshot]) {
-    commits.sort_by(|left, right| {
-        left.recorded_sequence
-            .cmp(&right.recorded_sequence)
-            .then_with(|| left.repository.cmp(&right.repository))
-            .then_with(|| left.commit_sha.cmp(&right.commit_sha))
-            .then_with(|| left.attributed_entity_id.cmp(&right.attributed_entity_id))
-    });
 }
 
 async fn load_revisions(
@@ -3981,7 +4562,7 @@ async fn load_revisions(
         )
         .await
         .map_err(StoreError::Backend)?;
-    let mut revisions = HashMap::new();
+    let mut raw_revisions = Vec::new();
     while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
         let spec_revision_id = row.get::<String>(0).map_err(StoreError::Backend)?;
         let owner_kind_text = row.get::<String>(1).map_err(StoreError::Backend)?;
@@ -3990,17 +4571,47 @@ async fn load_revisions(
                 "specification revision '{spec_revision_id}' has unknown owner kind '{owner_kind_text}'"
             ))
         })?;
+        raw_revisions.push((
+            spec_revision_id,
+            owner_kind,
+            row.get::<String>(2).map_err(StoreError::Backend)?,
+            row.get::<String>(3).map_err(StoreError::Backend)?,
+            row.get::<String>(4).map_err(StoreError::Backend)?,
+            row.get::<String>(5).map_err(StoreError::Backend)?,
+            row.get::<i64>(6).map_err(StoreError::Backend)?,
+        ));
+    }
+    drop(rows);
+    let mut revisions = HashMap::new();
+    for (
+        spec_revision_id,
+        owner_kind,
+        owner_id,
+        revision,
+        artifact_uri,
+        artifact_digest,
+        published_sequence,
+    ) in raw_revisions
+    {
+        let entity_kind = match owner_kind {
+            RevisionOwnerKind::Project => EntityKind::Project,
+            RevisionOwnerKind::Initiative => EntityKind::Initiative,
+        };
+        let owner = require_entity(connection, entity_kind, &owner_id, workspace_id).await?;
+        let owner_path = entity_path(connection, workspace_id, entity_kind, &owner).await?;
         revisions.insert(
             spec_revision_id.clone(),
             RevisionRow {
                 snapshot: SpecRevisionSnapshot {
-                    spec_revision_id,
+                    path: format!("{owner_path}/{revision}"),
                     owner_kind,
-                    owner_id: row.get::<String>(2).map_err(StoreError::Backend)?,
-                    revision: row.get::<String>(3).map_err(StoreError::Backend)?,
-                    artifact_uri: row.get::<String>(4).map_err(StoreError::Backend)?,
-                    artifact_digest: row.get::<String>(5).map_err(StoreError::Backend)?,
-                    published_sequence: row.get::<i64>(6).map_err(StoreError::Backend)?,
+                    owner_path,
+                    revision,
+                    artifact_uri,
+                    artifact_digest,
+                    published_sequence,
+                    spec_revision_id,
+                    owner_id,
                 },
             },
         );
@@ -4336,10 +4947,21 @@ pub enum StoreError {
         expected: i64,
         actual: i64,
     },
+    UnknownWorkspace(String),
+    RepositoryHistoryImportRejected(Vec<ImportIssue>),
+    PreviewDigestMismatch {
+        supplied: String,
+        resolved: String,
+    },
     NotFound {
         entity_kind: EntityKind,
         entity_id: String,
     },
+    EntityPathNotFound {
+        entity_kind: EntityKind,
+        path: String,
+    },
+    RevisionPathNotFound(String),
     SpecRevisionNotFound {
         spec_revision_id: String,
         owner_id: String,
@@ -4363,9 +4985,25 @@ pub enum StoreError {
     },
     CoordinationRunNotFound(String),
     HandoffNotFound(String),
-    InvalidDependency(String),
+    InvalidHierarchyDependency {
+        path: String,
+        dependency_path: Option<String>,
+        reason: String,
+    },
+    InvalidHierarchyTransition {
+        path: String,
+        reason: String,
+    },
+    InvalidHierarchyFilter {
+        path: String,
+        reason: String,
+    },
     InvalidTransition(String),
     InvalidFilter(String),
+    ArchivedHierarchyEntity {
+        entity_kind: EntityKind,
+        path: String,
+    },
     ArchivedEntity {
         entity_kind: EntityKind,
         entity_id: String,
@@ -4378,7 +5016,53 @@ pub enum StoreError {
     ClockOverflow,
 }
 
+impl StoreError {
+    fn invalid_hierarchy_dependency(
+        path: &EntityPath,
+        dependency_path: Option<&EntityPath>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self::InvalidHierarchyDependency {
+            path: path.as_str().to_owned(),
+            dependency_path: dependency_path.map(|path| path.as_str().to_owned()),
+            reason: reason.into(),
+        }
+    }
+
+    fn invalid_hierarchy_transition(path: &EntityPath, reason: impl Into<String>) -> Self {
+        Self::InvalidHierarchyTransition {
+            path: path.as_str().to_owned(),
+            reason: reason.into(),
+        }
+    }
+
+    fn invalid_hierarchy_filter(path: &EntityPath, reason: impl Into<String>) -> Self {
+        Self::InvalidHierarchyFilter {
+            path: path.as_str().to_owned(),
+            reason: reason.into(),
+        }
+    }
+
+    fn with_hierarchy_path(self, context: &EntityPath) -> Self {
+        match self {
+            Self::ArchivedEntity { entity_kind, .. } => Self::ArchivedHierarchyEntity {
+                entity_kind,
+                path: context
+                    .ancestor_or_self(entity_kind)
+                    .expect("archived entity belongs to the addressed hierarchy")
+                    .as_str()
+                    .to_owned(),
+            },
+            other => other,
+        }
+    }
+}
+
 impl fmt::Display for StoreError {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "each typed storage failure has one explicit user-facing diagnostic"
+    )]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidPath(path) => write!(
@@ -4418,6 +5102,18 @@ impl fmt::Display for StoreError {
                 formatter,
                 "workspace '{workspace_id}' changed: expected sequence {expected}, current sequence is {actual}"
             ),
+            Self::UnknownWorkspace(workspace_id) => {
+                write!(formatter, "workspace '{workspace_id}' was not found")
+            }
+            Self::RepositoryHistoryImportRejected(issues) => write!(
+                formatter,
+                "repository history import was rejected with {} issue(s)",
+                issues.len()
+            ),
+            Self::PreviewDigestMismatch { supplied, resolved } => write!(
+                formatter,
+                "repository history preview digest changed: supplied '{supplied}', resolved '{resolved}'"
+            ),
             Self::NotFound {
                 entity_kind,
                 entity_id,
@@ -4426,6 +5122,17 @@ impl fmt::Display for StoreError {
                 "{} '{entity_id}' was not found in this workspace",
                 entity_kind.as_str()
             ),
+            Self::EntityPathNotFound { entity_kind, path } => write!(
+                formatter,
+                "{} path '{path}' was not found in this workspace",
+                entity_kind.as_str()
+            ),
+            Self::RevisionPathNotFound(path) => {
+                write!(
+                    formatter,
+                    "specification revision path '{path}' was not found"
+                )
+            }
             Self::SpecRevisionNotFound {
                 spec_revision_id,
                 owner_id,
@@ -4458,9 +5165,31 @@ impl fmt::Display for StoreError {
             Self::HandoffNotFound(handoff_id) => {
                 write!(formatter, "handoff '{handoff_id}' was not found")
             }
-            Self::InvalidDependency(reason)
-            | Self::InvalidTransition(reason)
-            | Self::InvalidFilter(reason) => formatter.write_str(reason),
+            Self::InvalidHierarchyDependency {
+                path,
+                dependency_path,
+                reason,
+            } => {
+                write!(formatter, "path '{path}' {reason}")?;
+                if let Some(dependency_path) = dependency_path {
+                    write!(formatter, " (dependency path '{dependency_path}')")?;
+                }
+                Ok(())
+            }
+            Self::InvalidHierarchyTransition { path, reason }
+            | Self::InvalidHierarchyFilter { path, reason } => {
+                write!(formatter, "path '{path}' {reason}")
+            }
+            Self::InvalidTransition(reason) | Self::InvalidFilter(reason) => {
+                formatter.write_str(reason)
+            }
+            Self::ArchivedHierarchyEntity { entity_kind, path } => {
+                write!(
+                    formatter,
+                    "{} path '{path}' is archived",
+                    entity_kind.as_str()
+                )
+            }
             Self::ArchivedEntity {
                 entity_kind,
                 entity_id,
@@ -4520,8 +5249,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P01".into(),
                     title: "Agent telemetry".into(),
                     repository: workspace.into(),
                 }
@@ -4530,7 +5258,6 @@ mod tests {
             )
             .await
             .expect("project");
-        let project_id = project.event.subject_id;
         let initiative = store
             .execute(
                 &CreateInitiativeRequest {
@@ -4538,9 +5265,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: project.workspace_sequence,
-                    project_id,
-                    code: "I01".into(),
-                    ordinal: 1,
+                    path: "P01/I01".into(),
                     title: "Telemetry".into(),
                 }
                 .normalize()
@@ -4548,7 +5273,6 @@ mod tests {
             )
             .await
             .expect("initiative");
-        let initiative_id = initiative.event.subject_id;
         let revision = store
             .execute(
                 &PublishSpecRevisionRequest {
@@ -4556,9 +5280,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: initiative.workspace_sequence,
-                    owner_kind: RevisionOwnerKind::Initiative,
-                    owner_id: initiative_id.clone(),
-                    revision: "R01".into(),
+                    revision_path: "P01/I01/V01".into(),
                     artifact_uri: "plans/specs/I01.md".into(),
                     artifact_digest: digest("a"),
                 }
@@ -4567,18 +5289,15 @@ mod tests {
             )
             .await
             .expect("revision");
-        let revision_id = revision.event.subject_id;
-        let sequence = store
+        store
             .execute(
                 &CreateSequenceRequest {
                     command_id: "cmd-sequence".into(),
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
-                    initiative_id: initiative_id.clone(),
-                    spec_revision_id: revision_id.clone(),
-                    code: "S01".into(),
-                    ordinal: 1,
+                    path: "P01/I01/S01".into(),
+                    spec_revision_path: "P01/I01/V01".into(),
                     title: "First sequence".into(),
                 }
                 .normalize()
@@ -4586,7 +5305,7 @@ mod tests {
             )
             .await
             .expect("sequence");
-        (initiative_id, revision_id, sequence.event.subject_id)
+        ("P01/I01".into(), "P01/I01/V01".into(), "P01/I01/S01".into())
     }
 
     async fn create_cycle(store: &TelemetryStore, workspace: &str, sequence_id: &str, cursor: i64) {
@@ -4597,22 +5316,18 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: cursor,
-                    sequence_id: sequence_id.into(),
-                    code: "C01".into(),
-                    ordinal: 1,
+                    path: format!("{sequence_id}/C01"),
                     title: "First cycle".into(),
                     tasks: vec![
                         TaskDefinitionInput {
-                            code: "T01".into(),
-                            ordinal: 1,
+                            path: format!("{sequence_id}/C01/T01"),
                             title: "Model".into(),
                             depends_on: Vec::new(),
                         },
                         TaskDefinitionInput {
-                            code: "T02".into(),
-                            ordinal: 2,
+                            path: format!("{sequence_id}/C01/T02"),
                             title: "Expose".into(),
-                            depends_on: vec!["T01".into()],
+                            depends_on: vec![format!("{sequence_id}/C01/T01")],
                         },
                     ],
                 }
@@ -4640,7 +5355,7 @@ mod tests {
             .sequences[0]
             .cycles[0]
             .tasks[0]
-            .entity_id
+            .path
             .clone()
     }
 
@@ -4669,11 +5384,11 @@ mod tests {
         let project = &queue.projects[0];
         let cycle = &project.initiatives[0].sequences[0].cycles[0];
         HierarchyFixture {
-            project_id: project.entity_id.clone(),
+            project_id: project.path.clone(),
             initiative_id,
             sequence_id,
-            cycle_id: cycle.entity_id.clone(),
-            task_id: cycle.tasks[0].entity_id.clone(),
+            cycle_id: cycle.path.clone(),
+            task_id: cycle.tasks[0].path.clone(),
             cursor: queue.as_of_sequence,
         }
     }
@@ -4682,7 +5397,7 @@ mod tests {
         store: &TelemetryStore,
         workspace: &str,
         cursor: i64,
-        entity_kind: EntityKind,
+        _entity_kind: EntityKind,
         entity_id: &str,
         archived: bool,
         command_id: &str,
@@ -4694,8 +5409,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: cursor,
-                    entity_kind,
-                    entity_id: entity_id.into(),
+                    path: entity_id.into(),
                     archived,
                     reason: if archived {
                         "Pause hierarchy work".into()
@@ -4727,10 +5441,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: Some(actor_workspace_id.into()),
                     expected_workspace_sequence: cursor,
-                    project_id: None,
-                    initiative_id: None,
-                    sequence_id: None,
-                    cycle_id: None,
+                    scope: None,
                 }
                 .normalize()
                 .expect("check-in command"),
@@ -4751,7 +5462,7 @@ mod tests {
             workspace_id: workspace.into(),
             actor_workspace_id: Some(actor_workspace_id.into()),
             expected_workspace_sequence: cursor,
-            task_id: task_id.into(),
+            task_path: task_id.into(),
             note: Some("Coordinator returned the task to pending work".into()),
         }
         .normalize()
@@ -4774,9 +5485,7 @@ mod tests {
             .work_queue(
                 &WorkQueueRequest {
                     workspace_id: workspace.into(),
-                    project_id: None,
-                    initiative_id: None,
-                    sequence_id: None,
+                    scope: None,
                     include_archived: None,
                 }
                 .normalize()
@@ -4800,8 +5509,7 @@ mod tests {
                     workspace_id: "/workspace-command-a".into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P01".into(),
                     title: "Project A".into(),
                     repository: "/repository-command-a".into(),
                 }
@@ -4817,8 +5525,7 @@ mod tests {
                     workspace_id: "/workspace-command-b".into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P01".into(),
                     title: "Project B".into(),
                     repository: "/repository-command-b".into(),
                 }
@@ -4859,8 +5566,7 @@ mod tests {
             workspace_id: "/repo-idempotent".into(),
             actor_workspace_id: None,
             expected_workspace_sequence: 0,
-            code: "P01".into(),
-            ordinal: 1,
+            path: "P01".into(),
             title: "Project".into(),
             repository: "/repo-idempotent".into(),
         }
@@ -4875,8 +5581,7 @@ mod tests {
                     workspace_id: "/repo-idempotent".into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: first.workspace_sequence,
-                    code: "P02".into(),
-                    ordinal: 2,
+                    path: "P02".into(),
                     title: "Later project".into(),
                     repository: "/repo-idempotent-later".into(),
                 }
@@ -4903,8 +5608,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P01".into(),
                     title: "Original project".into(),
                     repository: "/original-project".into(),
                 }
@@ -4918,8 +5622,7 @@ mod tests {
             workspace_id: workspace.into(),
             actor_workspace_id: None,
             expected_workspace_sequence: first.workspace_sequence,
-            code: "P02".into(),
-            ordinal: 2,
+            path: "P02".into(),
             title: "Different project".into(),
             repository: "/different-project".into(),
         }
@@ -4944,8 +5647,7 @@ mod tests {
                     workspace_id: "/repo-stale".into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P01".into(),
                     title: "Project".into(),
                     repository: "/repo-stale".into(),
                 }
@@ -4954,7 +5656,6 @@ mod tests {
             )
             .await
             .expect("project");
-        let project_id = project.event.subject_id;
         let first = store
             .execute(
                 &CreateInitiativeRequest {
@@ -4962,9 +5663,7 @@ mod tests {
                     workspace_id: "/repo-stale".into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: project.workspace_sequence,
-                    project_id: project_id.clone(),
-                    code: "I01".into(),
-                    ordinal: 1,
+                    path: "P01/I01".into(),
                     title: "First".into(),
                 }
                 .normalize()
@@ -4979,9 +5678,7 @@ mod tests {
                     workspace_id: "/repo-stale".into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: first.workspace_sequence,
-                    project_id: project_id.clone(),
-                    code: "I02".into(),
-                    ordinal: 2,
+                    path: "P01/I02".into(),
                     title: "Second".into(),
                 }
                 .normalize()
@@ -4996,9 +5693,7 @@ mod tests {
                     workspace_id: "/repo-stale".into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: first.workspace_sequence,
-                    project_id,
-                    code: "I03".into(),
-                    ordinal: 3,
+                    path: "P01/I03".into(),
                     title: "Third".into(),
                 }
                 .normalize()
@@ -5027,22 +5722,18 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: cursor,
-                    sequence_id,
-                    code: "C01".into(),
-                    ordinal: 1,
+                    path: format!("{sequence_id}/C01"),
                     title: "Cycle".into(),
                     tasks: vec![
                         TaskDefinitionInput {
-                            code: "T01".into(),
-                            ordinal: 1,
+                            path: format!("{sequence_id}/C01/T01"),
                             title: "One".into(),
-                            depends_on: vec!["T02".into()],
+                            depends_on: vec![format!("{sequence_id}/C01/T02")],
                         },
                         TaskDefinitionInput {
-                            code: "T02".into(),
-                            ordinal: 2,
+                            path: format!("{sequence_id}/C01/T02"),
                             title: "Two".into(),
-                            depends_on: vec!["T01".into()],
+                            depends_on: vec![format!("{sequence_id}/C01/T01")],
                         },
                     ],
                 }
@@ -5052,11 +5743,186 @@ mod tests {
             .await
             .expect_err("dependency cycle");
 
-        assert!(matches!(error, StoreError::InvalidDependency(_)));
+        assert!(matches!(
+            error,
+            StoreError::InvalidHierarchyDependency { path, .. }
+                if path == format!("{sequence_id}/C01")
+        ));
     }
 
     #[tokio::test]
-    async fn entity_reorder_updates_the_deterministic_path_order() {
+    async fn create_cycle_allows_forward_same_cycle_dependency() {
+        let store = TelemetryStore::open_memory().await.expect("store");
+        let workspace = "/repo-forward-dependency";
+        let (_, _, sequence_path) = create_fixture(&store, workspace).await;
+        let cursor = store
+            .work_queue_for_workspace(workspace)
+            .await
+            .expect("queue")
+            .as_of_sequence;
+        store
+            .execute(
+                &CreateCycleRequest {
+                    command_id: "cmd-forward-dependency".into(),
+                    workspace_id: workspace.into(),
+                    actor_workspace_id: None,
+                    expected_workspace_sequence: cursor,
+                    path: format!("{sequence_path}/C01"),
+                    title: "Forward dependency".into(),
+                    tasks: vec![
+                        TaskDefinitionInput {
+                            path: format!("{sequence_path}/C01/T01"),
+                            title: "Depends on later task".into(),
+                            depends_on: vec![format!("{sequence_path}/C01/T02")],
+                        },
+                        TaskDefinitionInput {
+                            path: format!("{sequence_path}/C01/T02"),
+                            title: "Prerequisite".into(),
+                            depends_on: Vec::new(),
+                        },
+                    ],
+                }
+                .normalize()
+                .expect("cycle command"),
+            )
+            .await
+            .expect("cycle");
+
+        let queue = store
+            .work_queue_for_workspace(workspace)
+            .await
+            .expect("queue");
+        let tasks = &queue.projects[0].initiatives[0].sequences[0].cycles[0].tasks;
+        assert_eq!(tasks[0].depends_on, ["P01/I01/S01/C01/T02"]);
+        assert_eq!(queue.next.expect("next task").path, "P01/I01/S01/C01/T02");
+    }
+
+    #[tokio::test]
+    async fn dependency_schema_and_audit_reject_cross_cycle_edges() {
+        let store = TelemetryStore::open_memory().await.expect("store");
+        let workspace = "/repo-dependency-boundary";
+        let (_, _, sequence_path) = create_fixture(&store, workspace).await;
+        let cursor = store
+            .work_queue_for_workspace(workspace)
+            .await
+            .expect("queue")
+            .as_of_sequence;
+        create_cycle(&store, workspace, &sequence_path, cursor).await;
+        let cursor = store
+            .work_queue_for_workspace(workspace)
+            .await
+            .expect("queue")
+            .as_of_sequence;
+        store
+            .execute(
+                &CreateCycleRequest {
+                    command_id: "cmd-second-cycle".into(),
+                    workspace_id: workspace.into(),
+                    actor_workspace_id: None,
+                    expected_workspace_sequence: cursor,
+                    path: format!("{sequence_path}/C02"),
+                    title: "Second cycle".into(),
+                    tasks: vec![TaskDefinitionInput {
+                        path: format!("{sequence_path}/C02/T01"),
+                        title: "Second-cycle task".into(),
+                        depends_on: Vec::new(),
+                    }],
+                }
+                .normalize()
+                .expect("second cycle command"),
+            )
+            .await
+            .expect("second cycle");
+        let queue = store
+            .work_queue_for_workspace(workspace)
+            .await
+            .expect("queue");
+        let source = queue.projects[0].initiatives[0].sequences[0].cycles[0].tasks[0]
+            .entity_id
+            .clone();
+        let dependency = queue.projects[0].initiatives[0].sequences[0].cycles[1].tasks[0]
+            .entity_id
+            .clone();
+        let connection = store.database.connect().expect("connection");
+        let rejected = connection
+            .execute(
+                "INSERT INTO coordination_task_dependencies (task_id, depends_on_task_id) VALUES (?, ?)",
+                vec![Value::Text(source.clone()), Value::Text(dependency.clone())],
+            )
+            .await;
+        assert!(rejected.is_err(), "schema accepted a cross-cycle edge");
+
+        connection
+            .execute_batch("DROP TRIGGER coordination_task_dependencies_same_cycle;")
+            .await
+            .expect("drop trigger for corruption probe");
+        connection
+            .execute(
+                "INSERT INTO coordination_task_dependencies (task_id, depends_on_task_id) VALUES (?, ?)",
+                vec![Value::Text(source), Value::Text(dependency)],
+            )
+            .await
+            .expect("inject raw projection corruption");
+        assert!(matches!(
+            audit_dependency_projection(&connection).await,
+            Err(StoreError::CorruptProjection(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn dependency_schema_and_audit_reject_same_cycle_cycles() {
+        let store = TelemetryStore::open_memory().await.expect("store");
+        let workspace = "/repo-dependency-cycle";
+        let (_, _, sequence_path) = create_fixture(&store, workspace).await;
+        let cursor = store
+            .work_queue_for_workspace(workspace)
+            .await
+            .expect("queue")
+            .as_of_sequence;
+        create_cycle(&store, workspace, &sequence_path, cursor).await;
+        let queue = store
+            .work_queue_for_workspace(workspace)
+            .await
+            .expect("queue");
+        let tasks = &queue.projects[0].initiatives[0].sequences[0].cycles[0].tasks;
+        let source = tasks[0].entity_id.clone();
+        let dependency = tasks[1].entity_id.clone();
+        let connection = store.database.connect().expect("connection");
+
+        let rejected = connection
+            .execute(
+                "INSERT INTO coordination_task_dependencies (task_id, depends_on_task_id) VALUES (?, ?)",
+                vec![
+                    Value::Text(source.clone()),
+                    Value::Text(dependency.clone()),
+                ],
+            )
+            .await;
+        assert!(
+            rejected.is_err(),
+            "schema accepted a same-cycle dependency graph cycle"
+        );
+
+        connection
+            .execute_batch("DROP TRIGGER coordination_task_dependencies_acyclic;")
+            .await
+            .expect("drop trigger for corruption probe");
+        connection
+            .execute(
+                "INSERT INTO coordination_task_dependencies (task_id, depends_on_task_id) VALUES (?, ?)",
+                vec![Value::Text(source), Value::Text(dependency)],
+            )
+            .await
+            .expect("inject cyclic dependency corruption");
+        assert!(matches!(
+            audit_dependency_projection(&connection).await,
+            Err(StoreError::CorruptProjection(message))
+                if message == "task dependency graph contains a cycle"
+        ));
+    }
+
+    #[tokio::test]
+    async fn entity_path_change_preserves_code_ordinal_invariants() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-reorder";
         let project = store
@@ -5066,8 +5932,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P01".into(),
                     title: "Project".into(),
                     repository: workspace.into(),
                 }
@@ -5076,7 +5941,6 @@ mod tests {
             )
             .await
             .expect("project");
-        let project_id = project.event.subject_id;
         let first = store
             .execute(
                 &CreateInitiativeRequest {
@@ -5084,9 +5948,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: project.workspace_sequence,
-                    project_id: project_id.clone(),
-                    code: "I01".into(),
-                    ordinal: 1,
+                    path: "P01/I01".into(),
                     title: "First".into(),
                 }
                 .normalize()
@@ -5101,9 +5963,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: first.workspace_sequence,
-                    project_id,
-                    code: "I02".into(),
-                    ordinal: 2,
+                    path: "P01/I02".into(),
                     title: "Second".into(),
                 }
                 .normalize()
@@ -5118,10 +5978,8 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: second.workspace_sequence,
-                    entity_kind: EntityKind::Initiative,
-                    entity_id: second.event.subject_id,
-                    code: None,
-                    ordinal: Some(1),
+                    path: "P01/I01".into(),
+                    new_path: Some("P01/I03".into()),
                     title: None,
                 }
                 .normalize()
@@ -5135,14 +5993,18 @@ mod tests {
             .await
             .expect("queue");
         assert_eq!(queue.projects[0].initiatives[0].code, "I02");
-        assert_eq!(queue.projects[0].initiatives[1].ordinal, 2);
+        assert_eq!(queue.projects[0].initiatives[0].path, "P01/I02");
+        assert_eq!(queue.projects[0].initiatives[0].ordinal, 2);
+        assert_eq!(queue.projects[0].initiatives[1].code, "I03");
+        assert_eq!(queue.projects[0].initiatives[1].path, "P01/I03");
+        assert_eq!(queue.projects[0].initiatives[1].ordinal, 3);
     }
 
     #[tokio::test]
     async fn rebase_keeps_cycle_identity() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-rebase";
-        let (initiative_id, _, sequence_id) = create_fixture(&store, workspace).await;
+        let (_, _, sequence_id) = create_fixture(&store, workspace).await;
         let cursor = store
             .work_queue_for_workspace(workspace)
             .await
@@ -5163,9 +6025,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: before.as_of_sequence,
-                    owner_kind: RevisionOwnerKind::Initiative,
-                    owner_id: initiative_id,
-                    revision: "R02".into(),
+                    revision_path: "P01/I01/V02".into(),
                     artifact_uri: "plans/specs/I01.md".into(),
                     artifact_digest: digest("b"),
                 }
@@ -5181,8 +6041,8 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
-                    cycle_id: cycle_id.clone(),
-                    spec_revision_id: revision.event.subject_id,
+                    cycle_path: "P01/I01/S01/C01".into(),
+                    spec_revision_path: "P01/I01/V02".into(),
                     reason: "Requirements changed".into(),
                 }
                 .normalize()
@@ -5197,19 +6057,18 @@ mod tests {
             .expect("queue");
         let cycle = &after.projects[0].initiatives[0].sequences[0].cycles[0];
         assert_eq!(cycle.entity_id, cycle_id);
-        assert_eq!(cycle.spec_revision.revision, "R02");
+        assert_eq!(cycle.spec_revision.revision, "V02");
     }
 
     #[tokio::test]
     async fn sequence_can_be_created_with_a_same_project_project_revision() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-create-sequence-project-revision";
-        let (initiative_id, _, _) = create_fixture(&store, workspace).await;
+        create_fixture(&store, workspace).await;
         let queue = store
             .work_queue_for_workspace(workspace)
             .await
             .expect("queue");
-        let project_id = queue.projects[0].entity_id.clone();
         let revision = store
             .execute(
                 &PublishSpecRevisionRequest {
@@ -5217,9 +6076,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
-                    owner_kind: RevisionOwnerKind::Project,
-                    owner_id: project_id.clone(),
-                    revision: "R01".into(),
+                    revision_path: "P01/V01".into(),
                     artifact_uri: "plans/specs/P01.md".into(),
                     artifact_digest: digest("b"),
                 }
@@ -5236,10 +6093,8 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
-                    initiative_id,
-                    spec_revision_id: revision.event.subject_id,
-                    code: "S02".into(),
-                    ordinal: 2,
+                    path: "P01/I01/S02".into(),
+                    spec_revision_path: "P01/V01".into(),
                     title: "Project sequence".into(),
                 }
                 .normalize()
@@ -5254,7 +6109,7 @@ mod tests {
             .expect("queue");
         let adopted_revision = &after.projects[0].initiatives[0].sequences[1].adopted_spec_revision;
         assert_eq!(adopted_revision.owner_kind, RevisionOwnerKind::Project);
-        assert_eq!(adopted_revision.owner_id, project_id);
+        assert_eq!(adopted_revision.owner_path, "P01");
     }
 
     #[tokio::test]
@@ -5266,7 +6121,6 @@ mod tests {
             .work_queue_for_workspace(workspace)
             .await
             .expect("queue");
-        let project_id = queue.projects[0].entity_id.clone();
         let revision = store
             .execute(
                 &PublishSpecRevisionRequest {
@@ -5274,9 +6128,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
-                    owner_kind: RevisionOwnerKind::Project,
-                    owner_id: project_id.clone(),
-                    revision: "R01".into(),
+                    revision_path: "P01/V01".into(),
                     artifact_uri: "plans/specs/P01.md".into(),
                     artifact_digest: digest("b"),
                 }
@@ -5293,8 +6145,8 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
-                    sequence_id,
-                    spec_revision_id: revision.event.subject_id,
+                    sequence_path: sequence_id,
+                    spec_revision_path: "P01/V01".into(),
                 }
                 .normalize()
                 .expect("adopt command"),
@@ -5308,7 +6160,7 @@ mod tests {
             .expect("queue");
         let adopted_revision = &after.projects[0].initiatives[0].sequences[0].adopted_spec_revision;
         assert_eq!(adopted_revision.owner_kind, RevisionOwnerKind::Project);
-        assert_eq!(adopted_revision.owner_id, project_id);
+        assert_eq!(adopted_revision.owner_path, "P01");
     }
 
     #[tokio::test]
@@ -5326,7 +6178,6 @@ mod tests {
             .work_queue_for_workspace(workspace)
             .await
             .expect("queue");
-        let project_id = queue.projects[0].entity_id.clone();
         let cycle_id = queue.projects[0].initiatives[0].sequences[0].cycles[0]
             .entity_id
             .clone();
@@ -5337,9 +6188,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
-                    owner_kind: RevisionOwnerKind::Project,
-                    owner_id: project_id.clone(),
-                    revision: "R01".into(),
+                    revision_path: "P01/V01".into(),
                     artifact_uri: "plans/specs/P01.md".into(),
                     artifact_digest: digest("b"),
                 }
@@ -5356,8 +6205,8 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
-                    cycle_id: cycle_id.clone(),
-                    spec_revision_id: revision.event.subject_id,
+                    cycle_path: "P01/I01/S01/C01".into(),
+                    spec_revision_path: "P01/V01".into(),
                     reason: "Project requirements changed".into(),
                 }
                 .normalize()
@@ -5373,14 +6222,14 @@ mod tests {
         let cycle = &after.projects[0].initiatives[0].sequences[0].cycles[0];
         assert_eq!(cycle.entity_id, cycle_id);
         assert_eq!(cycle.spec_revision.owner_kind, RevisionOwnerKind::Project);
-        assert_eq!(cycle.spec_revision.owner_id, project_id);
+        assert_eq!(cycle.spec_revision.owner_path, "P01");
     }
 
     #[tokio::test]
     async fn sequence_rejects_a_project_revision_owned_by_another_project() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-reject-other-project-revision";
-        let (initiative_id, _, sequence_id) = create_fixture(&store, workspace).await;
+        let (_, _, sequence_id) = create_fixture(&store, workspace).await;
         let queue = store
             .work_queue_for_workspace(workspace)
             .await
@@ -5392,8 +6241,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
-                    code: "P02".into(),
-                    ordinal: 2,
+                    path: "P02".into(),
                     title: "Other project".into(),
                     repository: "/other-project".into(),
                 }
@@ -5409,9 +6257,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: other_project.workspace_sequence,
-                    owner_kind: RevisionOwnerKind::Project,
-                    owner_id: other_project.event.subject_id,
-                    revision: "R01".into(),
+                    revision_path: "P02/V01".into(),
                     artifact_uri: "plans/specs/P02.md".into(),
                     artifact_digest: digest("b"),
                 }
@@ -5428,8 +6274,8 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
-                    sequence_id,
-                    spec_revision_id: revision.event.subject_id.clone(),
+                    sequence_path: sequence_id,
+                    spec_revision_path: "P02/V01".into(),
                 }
                 .normalize()
                 .expect("adopt command"),
@@ -5437,20 +6283,14 @@ mod tests {
             .await
             .expect_err("revision from another project");
 
-        assert!(matches!(
-            error,
-            StoreError::SpecRevisionNotFound {
-                spec_revision_id,
-                owner_id,
-            } if spec_revision_id == revision.event.subject_id && owner_id == initiative_id
-        ));
+        assert!(matches!(error, StoreError::SpecRevisionNotFound { .. }));
     }
 
     #[tokio::test]
     async fn sequence_rejects_a_revision_owned_by_a_sibling_initiative() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-reject-sibling-initiative-revision";
-        let (initiative_id, _, sequence_id) = create_fixture(&store, workspace).await;
+        let (_, _, sequence_id) = create_fixture(&store, workspace).await;
         let queue = store
             .work_queue_for_workspace(workspace)
             .await
@@ -5462,9 +6302,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
-                    project_id: queue.projects[0].entity_id.clone(),
-                    code: "I02".into(),
-                    ordinal: 2,
+                    path: "P01/I02".into(),
                     title: "Sibling initiative".into(),
                 }
                 .normalize()
@@ -5479,9 +6317,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: sibling.workspace_sequence,
-                    owner_kind: RevisionOwnerKind::Initiative,
-                    owner_id: sibling.event.subject_id,
-                    revision: "R01".into(),
+                    revision_path: "P01/I02/V01".into(),
                     artifact_uri: "plans/specs/I02.md".into(),
                     artifact_digest: digest("b"),
                 }
@@ -5498,8 +6334,8 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
-                    sequence_id,
-                    spec_revision_id: revision.event.subject_id.clone(),
+                    sequence_path: sequence_id,
+                    spec_revision_path: "P01/I02/V01".into(),
                 }
                 .normalize()
                 .expect("adopt command"),
@@ -5507,20 +6343,14 @@ mod tests {
             .await
             .expect_err("revision from sibling initiative");
 
-        assert!(matches!(
-            error,
-            StoreError::SpecRevisionNotFound {
-                spec_revision_id,
-                owner_id,
-            } if spec_revision_id == revision.event.subject_id && owner_id == initiative_id
-        ));
+        assert!(matches!(error, StoreError::SpecRevisionNotFound { .. }));
     }
 
     #[tokio::test]
     async fn archived_sequence_cannot_adopt_a_spec_revision() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-adopt-archived-sequence";
-        let (initiative_id, _, sequence_id) = create_fixture(&store, workspace).await;
+        let (_, _, sequence_id) = create_fixture(&store, workspace).await;
         let queue = store
             .work_queue_for_workspace(workspace)
             .await
@@ -5532,9 +6362,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
-                    owner_kind: RevisionOwnerKind::Initiative,
-                    owner_id: initiative_id,
-                    revision: "R02".into(),
+                    revision_path: "P01/I01/V02".into(),
                     artifact_uri: "plans/specs/I01.md".into(),
                     artifact_digest: digest("b"),
                 }
@@ -5550,8 +6378,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
-                    entity_kind: EntityKind::Sequence,
-                    entity_id: sequence_id.clone(),
+                    path: sequence_id.clone(),
                     archived: true,
                     reason: "Sequence paused".into(),
                 }
@@ -5568,8 +6395,8 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
-                    sequence_id: sequence_id.clone(),
-                    spec_revision_id: revision.event.subject_id,
+                    sequence_path: sequence_id.clone(),
+                    spec_revision_path: "P01/I01/V02".into(),
                 }
                 .normalize()
                 .expect("adopt command"),
@@ -5579,10 +6406,10 @@ mod tests {
 
         assert!(matches!(
             error,
-            StoreError::ArchivedEntity {
+            StoreError::ArchivedHierarchyEntity {
                 entity_kind: EntityKind::Sequence,
-                entity_id,
-            } if entity_id == sequence_id
+                path,
+            } if path == sequence_id
         ));
     }
 
@@ -5590,7 +6417,7 @@ mod tests {
     async fn archived_cycle_cannot_rebase_to_a_spec_revision() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-rebase-archived-cycle";
-        let (initiative_id, _, sequence_id) = create_fixture(&store, workspace).await;
+        let (_, _, sequence_id) = create_fixture(&store, workspace).await;
         let cursor = store
             .work_queue_for_workspace(workspace)
             .await
@@ -5601,9 +6428,6 @@ mod tests {
             .work_queue_for_workspace(workspace)
             .await
             .expect("queue");
-        let cycle_id = queue.projects[0].initiatives[0].sequences[0].cycles[0]
-            .entity_id
-            .clone();
         let revision = store
             .execute(
                 &PublishSpecRevisionRequest {
@@ -5611,9 +6435,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
-                    owner_kind: RevisionOwnerKind::Initiative,
-                    owner_id: initiative_id,
-                    revision: "R02".into(),
+                    revision_path: "P01/I01/V02".into(),
                     artifact_uri: "plans/specs/I01.md".into(),
                     artifact_digest: digest("b"),
                 }
@@ -5629,8 +6451,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: revision.workspace_sequence,
-                    entity_kind: EntityKind::Cycle,
-                    entity_id: cycle_id.clone(),
+                    path: "P01/I01/S01/C01".into(),
                     archived: true,
                     reason: "Cycle paused".into(),
                 }
@@ -5647,8 +6468,8 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
-                    cycle_id: cycle_id.clone(),
-                    spec_revision_id: revision.event.subject_id,
+                    cycle_path: "P01/I01/S01/C01".into(),
+                    spec_revision_path: "P01/I01/V02".into(),
                     reason: "Requirements changed".into(),
                 }
                 .normalize()
@@ -5659,15 +6480,15 @@ mod tests {
 
         assert!(matches!(
             error,
-            StoreError::ArchivedEntity {
+            StoreError::ArchivedHierarchyEntity {
                 entity_kind: EntityKind::Cycle,
-                entity_id,
-            } if entity_id == cycle_id
+                path,
+            } if path == "P01/I01/S01/C01"
         ));
     }
 
     #[tokio::test]
-    async fn archived_target_cannot_be_updated_and_diagnostic_names_its_kind_and_uuid() {
+    async fn archived_target_cannot_be_updated_and_diagnostic_names_its_kind_and_path() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-update-archived-target";
         let fixture = create_hierarchy_fixture(&store, workspace).await;
@@ -5690,10 +6511,8 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
-                    entity_kind: EntityKind::Task,
-                    entity_id: fixture.task_id.clone(),
-                    code: None,
-                    ordinal: None,
+                    path: fixture.task_id.clone(),
+                    new_path: None,
                     title: Some("Updated title".into()),
                 }
                 .normalize()
@@ -5704,10 +6523,10 @@ mod tests {
 
         assert!(matches!(
             error,
-            StoreError::ArchivedEntity {
+            StoreError::ArchivedHierarchyEntity {
                 entity_kind: EntityKind::Task,
-                entity_id,
-            } if entity_id == fixture.task_id
+                path,
+            } if path == fixture.task_id
         ));
     }
 
@@ -5735,10 +6554,8 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
-                    entity_kind: EntityKind::Task,
-                    entity_id: fixture.task_id,
-                    code: None,
-                    ordinal: None,
+                    path: fixture.task_id,
+                    new_path: None,
                     title: Some("Updated title".into()),
                 }
                 .normalize()
@@ -5749,10 +6566,10 @@ mod tests {
 
         assert!(matches!(
             error,
-            StoreError::ArchivedEntity {
+            StoreError::ArchivedHierarchyEntity {
                 entity_kind: EntityKind::Sequence,
-                entity_id,
-            } if entity_id == fixture.sequence_id
+                path,
+            } if path == fixture.sequence_id
         ));
     }
 
@@ -5780,8 +6597,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
-                    entity_kind: EntityKind::Task,
-                    entity_id: fixture.task_id.clone(),
+                    target_path: fixture.task_id.clone(),
                     repository: workspace.into(),
                     commit_sha: "3333333333333333333333333333333333333333".into(),
                 }
@@ -5793,10 +6609,10 @@ mod tests {
 
         assert!(matches!(
             error,
-            StoreError::ArchivedEntity {
+            StoreError::ArchivedHierarchyEntity {
                 entity_kind: EntityKind::Task,
-                entity_id,
-            } if entity_id == fixture.task_id
+                path,
+            } if path == fixture.task_id
         ));
     }
 
@@ -5824,8 +6640,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
-                    entity_kind: EntityKind::Task,
-                    entity_id: fixture.task_id,
+                    target_path: fixture.task_id,
                     repository: workspace.into(),
                     commit_sha: "4444444444444444444444444444444444444444".into(),
                 }
@@ -5837,10 +6652,10 @@ mod tests {
 
         assert!(matches!(
             error,
-            StoreError::ArchivedEntity {
+            StoreError::ArchivedHierarchyEntity {
                 entity_kind: EntityKind::Cycle,
-                entity_id,
-            } if entity_id == fixture.cycle_id
+                path,
+            } if path == fixture.cycle_id
         ));
     }
 
@@ -5885,10 +6700,10 @@ mod tests {
         .expect_err("restore child beneath archived ancestor");
         assert!(matches!(
             error,
-            StoreError::ArchivedEntity {
+            StoreError::ArchivedHierarchyEntity {
                 entity_kind: EntityKind::Sequence,
-                entity_id,
-            } if entity_id == fixture.sequence_id
+                path,
+            } if path == fixture.sequence_id
         ));
 
         let sequence_restored = set_archived(
@@ -5939,10 +6754,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: archived.workspace_sequence,
-                    project_id: None,
-                    initiative_id: Some(fixture.initiative_id),
-                    sequence_id: None,
-                    cycle_id: None,
+                    scope: Some(fixture.initiative_id),
                 }
                 .normalize()
                 .expect("check-in command"),
@@ -5952,10 +6764,10 @@ mod tests {
 
         assert!(matches!(
             error,
-            StoreError::ArchivedEntity {
+            StoreError::ArchivedHierarchyEntity {
                 entity_kind: EntityKind::Project,
-                entity_id,
-            } if entity_id == fixture.project_id
+                path,
+            } if path == fixture.project_id
         ));
     }
 
@@ -5971,8 +6783,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: fixture.cursor,
-                    entity_kind: EntityKind::Task,
-                    entity_id: fixture.task_id.clone(),
+                    target_path: fixture.task_id.clone(),
                     repository: workspace.into(),
                     commit_sha: "5555555555555555555555555555555555555555".into(),
                 }
@@ -5997,17 +6808,16 @@ mod tests {
             .review_commits(
                 &ReviewCommitsRequest {
                     workspace_id: workspace.into(),
-                    entity_kind: EntityKind::Task,
-                    entity_id: fixture.task_id,
+                    target_path: fixture.task_id,
                 }
                 .normalize()
                 .expect("review request"),
             )
             .await
             .expect("historical review commits");
-        assert_eq!(review.commits.len(), 1);
+        assert_eq!(review.recursive_git_commits.len(), 1);
         assert_eq!(
-            review.commits[0].commit_sha,
+            review.recursive_git_commits[0].commit_sha,
             "5555555555555555555555555555555555555555"
         );
     }
@@ -6027,10 +6837,10 @@ mod tests {
             .work_queue_for_workspace(workspace)
             .await
             .expect("queue");
-        let project_id = queue.projects[0].entity_id.clone();
+        let project_id = queue.projects[0].path.clone();
         let cycle = &queue.projects[0].initiatives[0].sequences[0].cycles[0];
-        let cycle_id = cycle.entity_id.clone();
-        let task_id = cycle.tasks[0].entity_id.clone();
+        let cycle_id = cycle.path.clone();
+        let task_id = cycle.tasks[0].path.clone();
 
         let task_commit = store
             .execute(
@@ -6039,8 +6849,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
-                    entity_kind: EntityKind::Task,
-                    entity_id: task_id.clone(),
+                    target_path: task_id.clone(),
                     repository: workspace.into(),
                     commit_sha: "1111111111111111111111111111111111111111".into(),
                 }
@@ -6056,8 +6865,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: task_commit.workspace_sequence,
-                    entity_kind: EntityKind::Cycle,
-                    entity_id: cycle_id.clone(),
+                    target_path: cycle_id.clone(),
                     repository: workspace.into(),
                     commit_sha: "2222222222222222222222222222222222222222".into(),
                 }
@@ -6067,26 +6875,25 @@ mod tests {
             .await
             .expect("cycle commit");
 
-        for (entity_kind, entity_id, expected) in [
-            (EntityKind::Task, task_id, 1),
-            (EntityKind::Cycle, cycle_id, 2),
-            (EntityKind::Sequence, sequence_id, 2),
-            (EntityKind::Initiative, initiative_id, 2),
-            (EntityKind::Project, project_id, 2),
+        for (target_path, expected) in [
+            (task_id, 1),
+            (cycle_id, 2),
+            (sequence_id, 2),
+            (initiative_id, 2),
+            (project_id, 2),
         ] {
             let review = store
                 .review_commits(
                     &ReviewCommitsRequest {
                         workspace_id: workspace.into(),
-                        entity_kind,
-                        entity_id,
+                        target_path,
                     }
                     .normalize()
                     .expect("review request"),
                 )
                 .await
                 .expect("review commits");
-            assert_eq!(review.commits.len(), expected);
+            assert_eq!(review.recursive_git_commits.len(), expected);
         }
 
         let queue = store
@@ -6097,11 +6904,11 @@ mod tests {
         let initiative = &project.initiatives[0];
         let sequence = &initiative.sequences[0];
         let cycle = &sequence.cycles[0];
-        assert_eq!(project.git_commits.len(), 2);
-        assert_eq!(initiative.git_commits.len(), 2);
-        assert_eq!(sequence.git_commits.len(), 2);
-        assert_eq!(cycle.git_commits.len(), 2);
-        assert_eq!(cycle.tasks[0].git_commits.len(), 1);
+        assert!(project.direct_git_commits.is_empty());
+        assert!(initiative.direct_git_commits.is_empty());
+        assert!(sequence.direct_git_commits.is_empty());
+        assert_eq!(cycle.direct_git_commits.len(), 1);
+        assert_eq!(cycle.tasks[0].direct_git_commits.len(), 1);
     }
 
     #[tokio::test]
@@ -6120,8 +6927,9 @@ mod tests {
             .await
             .expect("queue");
         let cycle = &queue.projects[0].initiatives[0].sequences[0].cycles[0];
-        let cycle_id = cycle.entity_id.clone();
-        let task_id = cycle.tasks[0].entity_id.clone();
+        let cycle_internal_id = cycle.entity_id.clone();
+        let cycle_id = cycle.path.clone();
+        let task_id = cycle.tasks[0].path.clone();
         let shared_sha = "1111111111111111111111111111111111111111";
 
         let task_commit = store
@@ -6131,8 +6939,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
-                    entity_kind: EntityKind::Task,
-                    entity_id: task_id,
+                    target_path: task_id,
                     repository: workspace.into(),
                     commit_sha: shared_sha.into(),
                 }
@@ -6148,8 +6955,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: task_commit.workspace_sequence,
-                    entity_kind: EntityKind::Cycle,
-                    entity_id: cycle_id.clone(),
+                    target_path: cycle_id.clone(),
                     repository: workspace.into(),
                     commit_sha: shared_sha.into(),
                 }
@@ -6158,7 +6964,10 @@ mod tests {
             )
             .await
             .expect_err("duplicate attribution");
-        assert!(matches!(error, StoreError::InvalidTransition(_)));
+        assert!(matches!(
+            error,
+            StoreError::InvalidHierarchyTransition { path, .. } if path == cycle_id
+        ));
 
         store
             .execute(
@@ -6167,8 +6976,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: task_commit.workspace_sequence,
-                    entity_kind: EntityKind::Cycle,
-                    entity_id: cycle_id.clone(),
+                    target_path: cycle_id,
                     repository: workspace.into(),
                     commit_sha: "2222222222222222222222222222222222222222".into(),
                 }
@@ -6183,7 +6991,7 @@ mod tests {
             .execute(
                 "INSERT INTO coordination_git_commits (entity_id, workspace_id, entity_kind, repository, commit_sha, recorded_by_workspace_id, recorded_sequence) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 vec![
-                    Value::Text(cycle_id),
+                    Value::Text(cycle_internal_id),
                     Value::Text(workspace.into()),
                     Value::Text("cycle".into()),
                     Value::Text(workspace.into()),
@@ -6218,8 +7026,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: fixture.cursor,
-                    entity_kind: EntityKind::Task,
-                    entity_id: fixture.task_id.clone(),
+                    target_path: fixture.task_id.clone(),
                     repository: workspace.into(),
                     commit_sha: wrong_sha.into(),
                 }
@@ -6236,8 +7043,7 @@ mod tests {
             repository: workspace.into(),
             commit_sha: wrong_sha.into(),
             replacement: Some(GitCommitReplacementInput {
-                entity_kind: EntityKind::Task,
-                entity_id: fixture.task_id.clone(),
+                target_path: fixture.task_id.clone(),
                 commit_sha: corrected_sha.into(),
             }),
             reason: "The agent reported the pre-commit object ID".into(),
@@ -6258,10 +7064,8 @@ mod tests {
                 replacement: Some(replacement),
                 reason,
             } if previous.entity_kind == EntityKind::Task
-                && previous.entity_id == fixture.task_id
                 && previous.commit.commit_sha == wrong_sha
                 && replacement.entity_kind == EntityKind::Task
-                && replacement.entity_id == fixture.task_id
                 && replacement.commit.commit_sha == corrected_sha
                 && reason == "The agent reported the pre-commit object ID"
         ));
@@ -6281,18 +7085,20 @@ mod tests {
             .review_commits(
                 &ReviewCommitsRequest {
                     workspace_id: workspace.into(),
-                    entity_kind: EntityKind::Task,
-                    entity_id: fixture.task_id.clone(),
+                    target_path: fixture.task_id.clone(),
                 }
                 .normalize()
                 .expect("task review request"),
             )
             .await
             .expect("task review");
-        assert_eq!(task_review.commits.len(), 1);
-        assert_eq!(task_review.commits[0].commit_sha, corrected_sha);
+        assert_eq!(task_review.recursive_git_commits.len(), 1);
         assert_eq!(
-            task_review.commits[0].recorded_by_workspace_id,
+            task_review.recursive_git_commits[0].commit_sha,
+            corrected_sha
+        );
+        assert_eq!(
+            task_review.recursive_git_commits[0].recorded_by_workspace_id,
             "/coordinator-crate"
         );
 
@@ -6306,8 +7112,7 @@ mod tests {
                     repository: workspace.into(),
                     commit_sha: corrected_sha.into(),
                     replacement: Some(GitCommitReplacementInput {
-                        entity_kind: EntityKind::Cycle,
-                        entity_id: fixture.cycle_id.clone(),
+                        target_path: fixture.cycle_id.clone(),
                         commit_sha: corrected_sha.into(),
                     }),
                     reason: "The commit belongs to the cycle integration span".into(),
@@ -6335,31 +7140,32 @@ mod tests {
             .review_commits(
                 &ReviewCommitsRequest {
                     workspace_id: workspace.into(),
-                    entity_kind: EntityKind::Task,
-                    entity_id: fixture.task_id.clone(),
+                    target_path: fixture.task_id.clone(),
                 }
                 .normalize()
                 .expect("task review request"),
             )
             .await
             .expect("task review");
-        assert!(task_review.commits.is_empty());
+        assert!(task_review.recursive_git_commits.is_empty());
         let cycle_review = store
             .review_commits(
                 &ReviewCommitsRequest {
                     workspace_id: workspace.into(),
-                    entity_kind: EntityKind::Cycle,
-                    entity_id: fixture.cycle_id.clone(),
+                    target_path: fixture.cycle_id.clone(),
                 }
                 .normalize()
                 .expect("cycle review request"),
             )
             .await
             .expect("cycle review");
-        assert_eq!(cycle_review.commits.len(), 1);
-        assert_eq!(cycle_review.commits[0].commit_sha, corrected_sha);
+        assert_eq!(cycle_review.recursive_git_commits.len(), 1);
         assert_eq!(
-            cycle_review.commits[0].attributed_entity_kind,
+            cycle_review.recursive_git_commits[0].commit_sha,
+            corrected_sha
+        );
+        assert_eq!(
+            cycle_review.recursive_git_commits[0].attributed_entity_kind,
             EntityKind::Cycle
         );
 
@@ -6384,21 +7190,20 @@ mod tests {
             .review_commits(
                 &ReviewCommitsRequest {
                     workspace_id: workspace.into(),
-                    entity_kind: EntityKind::Cycle,
-                    entity_id: fixture.cycle_id,
+                    target_path: fixture.cycle_id,
                 }
                 .normalize()
                 .expect("cycle review request"),
             )
             .await
             .expect("cycle review");
-        assert!(cycle_review.commits.is_empty());
+        assert!(cycle_review.recursive_git_commits.is_empty());
 
         let timeline = store
             .timeline(
                 &TimelineRequest {
                     workspace_id: workspace.into(),
-                    subject_id: None,
+                    subject_path: None,
                     limit: Some(100),
                 }
                 .normalize()
@@ -6452,8 +7257,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: fixture.cursor,
-                    entity_kind: EntityKind::Task,
-                    entity_id: fixture.task_id.clone(),
+                    target_path: fixture.task_id.clone(),
                     repository: workspace.into(),
                     commit_sha: sha.into(),
                 }
@@ -6472,8 +7276,7 @@ mod tests {
                     repository: workspace.into(),
                     commit_sha: sha.into(),
                     replacement: Some(GitCommitReplacementInput {
-                        entity_kind: EntityKind::Task,
-                        entity_id: fixture.task_id,
+                        target_path: fixture.task_id,
                         commit_sha: sha.into(),
                     }),
                     reason: "No actual change".into(),
@@ -6483,9 +7286,11 @@ mod tests {
             )
             .await
             .expect_err("no-op attribution correction");
-        assert!(
-            matches!(noop, StoreError::InvalidTransition(message) if message.contains("must change"))
-        );
+        assert!(matches!(
+            noop,
+            StoreError::InvalidHierarchyTransition { path, reason }
+                if path == "P01/I01/S01/C01/T01" && reason.contains("must change")
+        ));
     }
 
     #[tokio::test]
@@ -6503,8 +7308,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P01".into(),
                     title: "Project A".into(),
                     repository: "/repo-a".into(),
                 }
@@ -6513,7 +7317,7 @@ mod tests {
             )
             .await
             .expect("project A");
-        let owner_id = project_a.event.subject_id.clone();
+        let owner_id = "P01".to_owned();
         let project_b = store
             .execute(
                 &CreateProjectRequest {
@@ -6521,8 +7325,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: project_a.workspace_sequence,
-                    code: "P02".into(),
-                    ordinal: 2,
+                    path: "P02".into(),
                     title: "Project B".into(),
                     repository: "/repo-b".into(),
                 }
@@ -6531,7 +7334,7 @@ mod tests {
             )
             .await
             .expect("project B");
-        let producer_id = project_b.event.subject_id.clone();
+        let producer_id = "P02".to_owned();
 
         let run = store
             .execute(
@@ -6540,19 +7343,19 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: project_b.workspace_sequence,
-                    owner_project_id: owner_id.clone(),
+                    owner_project_path: owner_id.clone(),
                     code: "R01".into(),
                     ordinal: 1,
                     title: "Joint optimization".into(),
                     kind: "intercrate_optimization".into(),
                     participants: vec![
                         CoordinationParticipantInput {
-                            project_id: producer_id.clone(),
+                            project_path: producer_id.clone(),
                             ordinal: 2,
                             role: "producer".into(),
                         },
                         CoordinationParticipantInput {
-                            project_id: owner_id.clone(),
+                            project_path: owner_id.clone(),
                             ordinal: 1,
                             role: "owner".into(),
                         },
@@ -6563,7 +7366,7 @@ mod tests {
             )
             .await
             .expect("run");
-        let run_id = run.event.subject_id.clone();
+        let run_id = run.event.subject.clone();
         let active = store
             .execute(
                 &SetCoordinationRunStateRequest {
@@ -6588,8 +7391,8 @@ mod tests {
                     actor_workspace_id: None,
                     expected_workspace_sequence: active.workspace_sequence,
                     run_id: run_id.clone(),
-                    issuer_project_id: owner_id,
-                    recipient_project_id: producer_id.clone(),
+                    issuer_project_path: owner_id,
+                    recipient_project_path: producer_id.clone(),
                     code: "H01".into(),
                     ordinal: 1,
                     objective: "Publish the optimized crate candidate".into(),
@@ -6599,7 +7402,7 @@ mod tests {
             )
             .await
             .expect("handoff");
-        let handoff_id = handoff.event.subject_id.clone();
+        let handoff_id = handoff.event.subject.clone();
         let candidate = store
             .execute(
                 &PublishCandidateRequest {
@@ -6655,7 +7458,7 @@ mod tests {
             .coordination_runs(
                 &CoordinationRunsRequest {
                     workspace_id: Some(workspace.into()),
-                    owner_project_id: None,
+                    owner_project_path: None,
                     include_terminal: Some(true),
                 }
                 .normalize()
@@ -6671,7 +7474,7 @@ mod tests {
         );
         assert_eq!(projection.runs[0].handoffs[0].candidates.len(), 1);
         assert_eq!(
-            projection.runs[0].handoffs[0].candidates[0].project_id,
+            projection.runs[0].handoffs[0].candidates[0].project_path,
             producer_id
         );
     }
@@ -6692,8 +7495,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P01".into(),
                     title: "Projection owner".into(),
                     repository: "/projection-owner".into(),
                 }
@@ -6709,8 +7511,7 @@ mod tests {
                     workspace_id: foreign_workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P01".into(),
                     title: "Foreign projection project".into(),
                     repository: "/projection-foreign".into(),
                 }
@@ -6827,7 +7628,7 @@ mod tests {
             .coordination_runs(
                 &CoordinationRunsRequest {
                     workspace_id: Some(workspace.into()),
-                    owner_project_id: None,
+                    owner_project_path: None,
                     include_terminal: Some(true),
                 }
                 .normalize()
@@ -6838,7 +7639,7 @@ mod tests {
         assert_eq!(scoped.runs.len(), 1);
         assert_eq!(scoped.runs[0].run_id, run_id);
         assert_eq!(scoped.runs[0].participants.len(), 1);
-        assert_eq!(scoped.runs[0].participants[0].project_id, owner_project_id);
+        assert_eq!(scoped.runs[0].participants[0].project_path, "P01");
         assert_eq!(scoped.runs[0].handoffs.len(), 1);
         assert_eq!(scoped.runs[0].handoffs[0].handoff_id, handoff_id);
         assert_eq!(scoped.runs[0].handoffs[0].candidates.len(), 1);
@@ -6863,8 +7664,7 @@ mod tests {
                     workspace_id: owner_workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P01".into(),
                     title: "Owner".into(),
                     repository: "/owner-repository".into(),
                 }
@@ -6873,15 +7673,14 @@ mod tests {
             )
             .await
             .expect("owner project");
-        let foreign = store
+        store
             .execute(
                 &CreateProjectRequest {
                     command_id: "cmd-foreign-project".into(),
                     workspace_id: "/foreign-workspace".into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P02".into(),
                     title: "Foreign".into(),
                     repository: "/foreign-repository".into(),
                 }
@@ -6898,19 +7697,19 @@ mod tests {
                     workspace_id: owner_workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: owner.workspace_sequence,
-                    owner_project_id: owner.event.subject_id.clone(),
+                    owner_project_path: "P01".into(),
                     code: "R01".into(),
                     ordinal: 1,
                     title: "Invalid cross-workspace run".into(),
                     kind: "intercrate".into(),
                     participants: vec![
                         CoordinationParticipantInput {
-                            project_id: owner.event.subject_id,
+                            project_path: "P01".into(),
                             ordinal: 1,
                             role: "owner".into(),
                         },
                         CoordinationParticipantInput {
-                            project_id: foreign.event.subject_id.clone(),
+                            project_path: "P02".into(),
                             ordinal: 2,
                             role: "foreign".into(),
                         },
@@ -6924,17 +7723,17 @@ mod tests {
 
         assert!(matches!(
             error,
-            StoreError::NotFound {
+            StoreError::EntityPathNotFound {
                 entity_kind: EntityKind::Project,
-                entity_id,
-            } if entity_id == foreign.event.subject_id
+                path,
+            } if path == "P02"
         ));
         assert!(
             store
                 .coordination_runs(
                     &CoordinationRunsRequest {
                         workspace_id: Some(owner_workspace.into()),
-                        owner_project_id: None,
+                        owner_project_path: None,
                         include_terminal: Some(true),
                     }
                     .normalize()
@@ -6962,8 +7761,7 @@ mod tests {
                         workspace_id: workspace.into(),
                         actor_workspace_id: None,
                         expected_workspace_sequence: 0,
-                        code: "P01".into(),
-                        ordinal: 1,
+                        path: "P01".into(),
                         title: "Independent registration".into(),
                         repository: repository.into(),
                     }
@@ -6996,8 +7794,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: 0,
-                    code: "P01".into(),
-                    ordinal: 1,
+                    path: "P01".into(),
                     title: "First".into(),
                     repository: repository.into(),
                 }
@@ -7014,8 +7811,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: project.workspace_sequence,
-                    code: "P02".into(),
-                    ordinal: 2,
+                    path: "P02".into(),
                     title: "Duplicate".into(),
                     repository: repository.into(),
                 }
@@ -7048,7 +7844,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn projection_rebuild_replays_v4_events() {
+    async fn projection_rebuild_replays_current_events() {
         let root = std::env::temp_dir().join(format!("surgeist-replay-{}", Uuid::now_v7()));
         let database_path = root.join("telemetry.db");
         let workspace = "/repo-replay";
@@ -7117,8 +7913,7 @@ mod tests {
                             workspace_id: format!("/repo-{index}"),
                             actor_workspace_id: None,
                             expected_workspace_sequence: 0,
-                            code: "P01".into(),
-                            ordinal: 1,
+                            path: "P01".into(),
                             title: "Project".into(),
                             repository: format!("/repo-{index}"),
                         }
@@ -7156,10 +7951,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: queue.as_of_sequence,
-                    project_id: None,
-                    initiative_id: None,
-                    sequence_id: None,
-                    cycle_id: None,
+                    scope: None,
                 }
                 .normalize()
                 .expect("check-in command"),
@@ -7171,7 +7963,7 @@ mod tests {
             .work_queue_for_workspace(workspace)
             .await
             .expect("queue");
-        assert_eq!(check_in.event.subject_id, after.current[0].task_id);
+        assert_eq!(check_in.event.subject, after.current[0].path);
         assert_eq!(after.current[0].status, TaskStatus::CheckedIn);
         assert_eq!(
             after.current[0].checked_in_by_workspace_id.as_deref(),
@@ -7198,7 +7990,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: cursor,
-                    task_id,
+                    task_path: task_id,
                     transition: TaskTransition::Block,
                     note: Some("Waiting for evidence".into()),
                 }
@@ -7208,7 +8000,11 @@ mod tests {
             .await
             .expect_err("pending task block");
 
-        assert!(matches!(error, StoreError::InvalidTransition(_)));
+        assert!(matches!(
+            error,
+            StoreError::InvalidHierarchyTransition { path, .. }
+                if path == "P01/I01/S01/C01/T01"
+        ));
     }
 
     #[tokio::test]
@@ -7231,7 +8027,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: Some("/target-workspace".into()),
                     expected_workspace_sequence: check_in.workspace_sequence,
-                    task_id,
+                    task_path: task_id,
                     transition: TaskTransition::Block,
                     note: Some("Waiting for root evidence".into()),
                 }
@@ -7272,7 +8068,7 @@ mod tests {
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
                     expected_workspace_sequence: check_in.workspace_sequence,
-                    task_id: task_id.clone(),
+                    task_path: task_id.clone(),
                     transition: TaskTransition::Block,
                     note: Some("Waiting for evidence".into()),
                 }
@@ -7309,5 +8105,28 @@ mod tests {
         assert_eq!(queue.ready[0].status, TaskStatus::Pending);
         assert_eq!(queue.ready[0].checked_in_by_workspace_id, None);
         assert_eq!(queue.ready[0].blocked_reason, None);
+    }
+
+    #[tokio::test]
+    async fn workspace_reads_are_compact_and_reject_unknown_ids() {
+        let store = TelemetryStore::open_memory().await.expect("store");
+        create_fixture(&store, "/workspace-discovery").await;
+
+        let summaries = store.workspace_summaries(10).await.expect("summaries");
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].workspace_id, "/workspace-discovery");
+        assert_eq!(summaries[0].project_count, 1);
+        assert_eq!(summaries[0].project_paths, ["P01"]);
+
+        let cursor = store
+            .workspace_cursor("/workspace-discovery")
+            .await
+            .expect("cursor");
+        assert_eq!(cursor.workspace_id, "/workspace-discovery");
+        assert!(cursor.as_of_sequence > 0);
+        assert!(matches!(
+            store.workspace_cursor("/missing").await,
+            Err(StoreError::UnknownWorkspace(workspace)) if workspace == "/missing"
+        ));
     }
 }

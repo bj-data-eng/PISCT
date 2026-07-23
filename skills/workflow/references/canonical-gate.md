@@ -113,9 +113,52 @@ Otherwise persist the planning pipeline.
 
 Normalize every planning artifact the same way. Compute its reviewed revision exactly as defined above and record that revision with the review verdict. Planning reviews are task-local evidence; do not persist review transcripts or handoff chatter as planning documents.
 
-### 3.1 Specification
+### 3.1 Artifact Identity And Names
 
-Write the specification first at `<design-owning-repo>/plans/specs/<initiative>.md`. A single-crate initiative is designed in that crate repo. A cross-crate initiative is designed in the root coordination repo; do not copy an authoritative spec into leaf repos.
+The coordination path is the planning identity. Flatten its components with
+hyphens for the filename and append one stable lowercase ASCII kebab-case slug:
+
+```text
+plans/specs/P01-<project-slug>-index.md               # optional project index
+plans/specs/P01-I01-<initiative-slug>.md              # initiative specification
+plans/sequences/P01-I01-S01-<sequence-slug>.md        # implementation sequence
+plans/cycles/P01-I01-S01-C01-<cycle-slug>.md          # current cycle plan
+```
+
+Do not add a date, repository name, revision, status, or another identifier to
+these basenames. The code path determines identity and sort order; the slug is
+only a stable human-readable label chosen when the artifact is created. Do not
+rename an artifact merely because its title changes.
+
+A project index is permitted only for a large review-derived project that must
+partition shared findings or acceptance across multiple initiatives. It maps the
+project boundary and initiative roster; it does not contain initiative design or
+executable work. Without that condition, initiative specifications are
+top-level planning artifacts and no project index exists.
+
+Every initiative has at least one telemetry sequence. A one-cycle,
+single-repository initiative may omit the sequence document, but still uses
+`S01` in telemetry and in its cycle-plan filename. Task IDs such as `T01` are
+ordered headings inside the cycle plan and telemetry paths, not separate plan
+files. Do not create alternate planning directories, free-form planning files,
+or per-task plan files.
+
+Revisions do not create versioned filenames. Normalize and hash a project index
+or initiative specification, publish `P01/V01` or `P01/I01/V01` and later
+immutable specification revisions against that stable artifact lineage, then
+bind sequences and cycles to the exact revision path. A semantic specification
+edit advances `V`. Sequence and cycle-plan reviews retain their stable filename
+and use the reviewed path/digest identity from Section 1; a status-only
+cycle-plan transition uses its normalized-status rule and does not change that
+semantic revision.
+
+### 3.2 Specification
+
+Write the specification first at
+`<design-owning-repo>/plans/specs/Pnn-Inn-<initiative-slug>.md` using the exact
+canonical project and initiative codes. A single-crate initiative is designed in
+that crate repo. A cross-crate initiative is designed in the root coordination
+repo; do not copy an authoritative spec into leaf repos.
 
 The specification settles the initiative before executable planning. It contains only the material sections applicable to the work:
 
@@ -126,21 +169,30 @@ The specification settles the initiative before executable planning. It contains
 - docs/examples, MSRV, dependency, generated-artifact, root-integration, and migration implications;
 - stable section identifiers and finite initiative acceptance criteria.
 
-The specification owns decisions, not execution. Exclude task ordering, commit choreography, copied workflow gates, review templates, execution logs, contingency catalogs, and broad future roadmaps. There is no minimum length. About 1,000–1,200 physical lines is normal for a genuinely detailed initiative; 3,000 physical lines is a hard ceiling, never a target. If a coherent spec cannot fit, split it automatically into a short initiative index and bounded specs along a durable ownership, phase, or API boundary. Never split merely to evade the ceiling, and never create a reference chain deeper than index to spec section.
+The specification owns decisions, not execution. Exclude task ordering, commit choreography, copied workflow gates, review templates, execution logs, contingency catalogs, and broad future roadmaps. There is no minimum length. About 1,000–1,200 physical lines is normal for a genuinely detailed initiative; 3,000 physical lines is a hard ceiling, never a target. If a coherent desired state cannot fit, partition the project into bounded initiatives along a durable ownership, phase, or API boundary and use the optional project index to map them. Never split one initiative into an unmodeled chain of spec files merely to evade the ceiling.
 
 Obtain a separate clean specification review from a newly spawned `surgeist-planning-reviewer` before writing the implementation sequence or cycle plan.
 
-### 3.2 Implementation Sequence
+### 3.3 Implementation Sequence
 
-After the specification is clean, write `<design-owning-repo>/plans/sequences/<initiative>.md` when the initiative requires more than one cycle or crosses repository boundaries. Only a one-cycle, single-repository initiative skips this artifact and proceeds directly from specification to cycle plan.
+After the specification is clean, write
+`<design-owning-repo>/plans/sequences/Pnn-Inn-Snn-<sequence-slug>.md` when the
+initiative requires more than one cycle or crosses repository boundaries. Only
+a one-cycle, single-repository initiative skips this artifact and proceeds
+directly from specification to cycle plan while retaining its required `S01`
+telemetry entity.
 
 For each ordered cycle, record a stable cycle ID, owning repository, bounded outcome, exact specification sections, prerequisites, entry state, exit evidence, and cross-repository or root handoff. The sequence expresses dependency order only. It contains no task steps, code outline, test outline, exact commands, commit plan, review template, execution status, or detailed future-cycle plan.
 
 An implementation sequence is at most 400 physical lines. If the ordered initiative cannot fit, split the initiative at a durable phase boundary and give each phase its own specification and sequence instead of expanding the document. Obtain a separate clean sequence review from a newly spawned `surgeist-planning-reviewer` before writing the first cycle plan.
 
-### 3.3 Current Cycle Plan
+### 3.4 Current Cycle Plan
 
-Write only the next ready cycle at `<cycle-owning-repo>/plans/cycles/<initiative>-<cycle-id>-<outcome>.md`. Use the cycle ID from the sequence; for a one-cycle initiative use `C01`. A cycle plan is a finite executable bridge from the reviewed desired state to code and has exactly this shape:
+Write only the next ready cycle at
+`<cycle-owning-repo>/plans/cycles/Pnn-Inn-Snn-Cnn-<cycle-slug>.md`. Use the
+sequence and cycle codes from the coordination path; a one-cycle initiative uses
+`S01/C01`. A cycle plan is a finite executable bridge from the reviewed desired
+state to code and has exactly this shape:
 
 1. **Header:** title, cycle ID, owning repository, status (`draft`, `reviewed`, `in_progress`, `complete`, or `superseded`), cycle base, exact reviewed specification path/revision and section IDs, exact reviewed sequence path/revision and entry when present, and bounded outcome.
 2. **Boundary:** explicit non-goals plus only the current-state evidence, assumptions, constraints, ownership, and resolved decisions needed for this cycle.
@@ -159,7 +211,7 @@ Any non-status-only change to a reviewed planning artifact creates a new semanti
 Mirror that revision transition without replacing execution identities. Publish the
 new immutable revision, use `adopt_spec_revision` to change the sequence default for
 future work, and use `rebase_cycle` only for an affected incomplete cycle after its
-required planning re-review. Rebase retains the cycle and task UUIDv7 identities;
+required planning re-review. Rebase retains the cycle and task lifecycle history;
 it does not create replacement tasks or erase their history. Never rebase a
 completed cycle. Projection rebasing records the new target and never weakens the
 transitive invalidation and re-review rules above.
@@ -174,7 +226,7 @@ The coordinator owns enforcement of the user-defined envelope, sequencing,
 evidence, and Git integration. It may not expand that envelope and does not
 implement code.
 
-Every assignment in this gate is a new zero-history spawn with a unique task identity and `fork_turns="none"`. This applies to specification, sequence, and cycle-plan reviewers; workers; fixes; task reviewers; re-reviews; adjudicators; holistic reviewers; and root-integration reviewers. Never reactivate a completed identity with a follow-up task or reuse it for another assignment. A message may steer only its current running assignment; interrupt only active work that must stop. Idle agents need no manual cleanup.
+Every assignment in this gate is a new zero-history spawn with `fork_context: false` and a newly returned agent identity. This applies to specification, sequence, and cycle-plan reviewers; workers; fixes; task reviewers; re-reviews; adjudicators; holistic reviewers; and root-integration reviewers. Never reactivate a completed identity with a follow-up task or reuse it for another assignment. A message may steer only its current running assignment; interrupt only active work that must stop. Close completed agents after consuming their result.
 
 The coordinator may expand or replace a worker or reviewer assignment when concrete
 evidence shows more task-local inspection or work is necessary, but only inside the

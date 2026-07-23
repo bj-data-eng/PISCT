@@ -73,7 +73,7 @@ coordinator_envelope: <fixed user-defined/discussed goal, repositories, delivera
 objective: <observable outcome>
 source_specification: <absolute path, reviewed revision, and exact section IDs; or none only for an eligible one-task brief>
 source_sequence: <absolute path, reviewed revision, and exact cycle entry; or none only for an eligible one-task brief>
-requested_cycle_id: <stable sequence cycle ID or C01>
+requested_cycle_path: <complete canonical hierarchy cycle path>
 crate_cycle_plan_required: <yes, or no only for an eligible one-task brief>
 expected_leaf_base: <full SHA or current remote main>
 root_compatibility_pins: <relevant crate=SHA entries>
@@ -117,7 +117,7 @@ Workers return this to their own coordinator:
 
 ```text
 SURGEIST_TASK_RESULT
-task_id: <cycle-plan task or brief id>
+task_path: <complete canonical hierarchy task path, or brief id>
 brief_sha256: <digest when using a one-task brief; otherwise not applicable>
 status: IMPLEMENTED | BLOCKED
 repository: <absolute path>

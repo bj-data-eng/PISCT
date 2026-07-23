@@ -37,6 +37,7 @@
       "Use $surgeist-agent:workflow to coordinate a cross-repository integration.",
       "Use $surgeist-agent:coordination to show the current work queue and check in the next eligible task.",
       "Use $surgeist-agent:coordination to attribute or correct this commit and retrieve the review commits for its cycle.",
+      "Use $surgeist-agent:history-import to preview and atomically import retrospective repository history.",
       "Use $surgeist-agent:rust-modeling to design this Rust API or domain state.",
       "Use $surgeist-agent:agents-template to create or normalize the AGENTS.md for this repository.",
       "Use $surgeist-agent:git-commits to compose and validate the commit message for this change."

@@ -4,6 +4,12 @@ use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::history_import::{
+    ApplyRepositoryHistoryImportRequest, ResolvedRepositoryHistoryImport, validate_preview_digest,
+    validate_workspace_id,
+};
+use crate::reference::{EntityPath, RevisionPath, SubjectPath};
+
 const MAX_IDENTIFIER_BYTES: usize = 160;
 const MAX_WORKSPACE_BYTES: usize = 1_024;
 const MAX_TEXT_BYTES: usize = 4_096;
@@ -17,8 +23,8 @@ pub struct CreateProjectRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub code: String,
-    pub ordinal: u32,
+    /// Canonical project path, for example `P01`.
+    pub path: String,
     pub title: String,
     pub repository: String,
 }
@@ -29,9 +35,8 @@ pub struct CreateInitiativeRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub project_id: String,
-    pub code: String,
-    pub ordinal: u32,
+    /// Canonical initiative path, for example `P01/I01`.
+    pub path: String,
     pub title: String,
 }
 
@@ -41,9 +46,8 @@ pub struct PublishSpecRevisionRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub owner_kind: RevisionOwnerKind,
-    pub owner_id: String,
-    pub revision: String,
+    /// Canonical terminal revision path, for example `P01/V01` or `P01/I01/V01`.
+    pub revision_path: String,
     pub artifact_uri: String,
     pub artifact_digest: String,
 }
@@ -54,10 +58,9 @@ pub struct CreateSequenceRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub initiative_id: String,
-    pub spec_revision_id: String,
-    pub code: String,
-    pub ordinal: u32,
+    /// Canonical sequence path, for example `P01/I01/S01`.
+    pub path: String,
+    pub spec_revision_path: String,
     pub title: String,
 }
 
@@ -67,9 +70,8 @@ pub struct CreateCycleRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub sequence_id: String,
-    pub code: String,
-    pub ordinal: u32,
+    /// Canonical cycle path, for example `P01/I01/S01/C01`.
+    pub path: String,
     pub title: String,
     #[serde(default)]
     pub tasks: Vec<TaskDefinitionInput>,
@@ -81,9 +83,8 @@ pub struct AddTaskRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub cycle_id: String,
-    pub code: String,
-    pub ordinal: u32,
+    /// Canonical task path, for example `P01/I01/S01/C01/T01`.
+    pub path: String,
     pub title: String,
     #[serde(default)]
     pub depends_on: Vec<String>,
@@ -91,10 +92,10 @@ pub struct AddTaskRequest {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TaskDefinitionInput {
-    pub code: String,
-    pub ordinal: u32,
+    /// Complete canonical task path beneath the cycle being created.
+    pub path: String,
     pub title: String,
-    /// A dependency may be another task code in this cycle request or an existing task `UUIDv7`.
+    /// Complete canonical paths of dependencies in the same cycle.
     #[serde(default)]
     pub depends_on: Vec<String>,
 }
@@ -105,10 +106,9 @@ pub struct UpdateEntityRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub entity_kind: EntityKind,
-    pub entity_id: String,
-    pub code: Option<String>,
-    pub ordinal: Option<u32>,
+    pub path: String,
+    /// Replacement canonical path with the same parent and hierarchy kind.
+    pub new_path: Option<String>,
     pub title: Option<String>,
 }
 
@@ -118,8 +118,7 @@ pub struct SetEntityArchivedRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub entity_kind: EntityKind,
-    pub entity_id: String,
+    pub path: String,
     pub archived: bool,
     pub reason: String,
 }
@@ -130,8 +129,8 @@ pub struct AdoptSpecRevisionRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub sequence_id: String,
-    pub spec_revision_id: String,
+    pub sequence_path: String,
+    pub spec_revision_path: String,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -140,8 +139,8 @@ pub struct RebaseCycleRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub cycle_id: String,
-    pub spec_revision_id: String,
+    pub cycle_path: String,
+    pub spec_revision_path: String,
     pub reason: String,
 }
 
@@ -151,10 +150,8 @@ pub struct CheckInNextTaskRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub project_id: Option<String>,
-    pub initiative_id: Option<String>,
-    pub sequence_id: Option<String>,
-    pub cycle_id: Option<String>,
+    /// Optional project, initiative, sequence, or cycle path limiting selection.
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -163,7 +160,7 @@ pub struct CheckOutTaskRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub task_id: String,
+    pub task_path: String,
     pub note: Option<String>,
 }
 
@@ -173,7 +170,7 @@ pub struct SetTaskStateRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub task_id: String,
+    pub task_path: String,
     pub transition: TaskTransition,
     pub note: Option<String>,
 }
@@ -184,8 +181,7 @@ pub struct RecordGitCommitRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub entity_kind: EntityKind,
-    pub entity_id: String,
+    pub target_path: String,
     pub repository: String,
     pub commit_sha: String,
 }
@@ -204,37 +200,47 @@ pub struct SupersedeGitCommitRequest {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct GitCommitReplacementInput {
-    pub entity_kind: EntityKind,
-    pub entity_id: String,
+    pub target_path: String,
     pub commit_sha: String,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct WorkQueueRequest {
     pub workspace_id: String,
-    pub project_id: Option<String>,
-    pub initiative_id: Option<String>,
-    pub sequence_id: Option<String>,
+    /// Optional project, initiative, sequence, or cycle path limiting the response.
+    pub scope: Option<String>,
     pub include_archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ListWorkspacesRequest {
+    /// Maximum number of most recently active workspaces to return.
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct WorkspaceCursorRequest {
+    /// Exact workspace whose current ledger cursor is requested.
+    pub workspace_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TimelineRequest {
     pub workspace_id: String,
-    pub subject_id: Option<String>,
+    /// Optional hierarchy or specification-revision path.
+    pub subject_path: Option<String>,
     pub limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ReviewCommitsRequest {
     pub workspace_id: String,
-    pub entity_kind: EntityKind,
-    pub entity_id: String,
+    pub target_path: String,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CoordinationParticipantInput {
-    pub project_id: String,
+    pub project_path: String,
     pub ordinal: u32,
     pub role: String,
 }
@@ -245,7 +251,7 @@ pub struct CreateCoordinationRunRequest {
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
-    pub owner_project_id: String,
+    pub owner_project_path: String,
     pub code: String,
     pub ordinal: u32,
     pub title: String,
@@ -260,8 +266,8 @@ pub struct IssueHandoffRequest {
     pub actor_workspace_id: Option<String>,
     pub expected_workspace_sequence: i64,
     pub run_id: String,
-    pub issuer_project_id: String,
-    pub recipient_project_id: String,
+    pub issuer_project_path: String,
+    pub recipient_project_path: String,
     pub code: String,
     pub ordinal: u32,
     pub objective: String,
@@ -316,7 +322,7 @@ pub struct SetCoordinationRunStateRequest {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CoordinationRunsRequest {
     pub workspace_id: Option<String>,
-    pub owner_project_id: Option<String>,
+    pub owner_project_path: Option<String>,
     pub include_terminal: Option<bool>,
 }
 
@@ -518,7 +524,7 @@ pub enum TaskTransition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct EntityDefinition {
+pub(crate) struct EntityDefinition {
     pub entity_id: String,
     pub code: String,
     pub ordinal: u32,
@@ -526,20 +532,20 @@ pub struct EntityDefinition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct ProjectDefinition {
+pub(crate) struct ProjectDefinition {
     pub entity: EntityDefinition,
     pub repository: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct CoordinationParticipantDefinition {
+pub(crate) struct CoordinationParticipantDefinition {
     pub project_id: String,
     pub ordinal: u32,
     pub role: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct CoordinationRunDefinition {
+pub(crate) struct CoordinationRunDefinition {
     pub run_id: String,
     pub code: String,
     pub ordinal: u32,
@@ -548,7 +554,7 @@ pub struct CoordinationRunDefinition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct HandoffDefinition {
+pub(crate) struct HandoffDefinition {
     pub handoff_id: String,
     pub code: String,
     pub ordinal: u32,
@@ -558,7 +564,7 @@ pub struct HandoffDefinition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct CandidateDefinition {
+pub(crate) struct CandidateDefinition {
     pub candidate_id: String,
     pub project_id: String,
     pub repository: String,
@@ -568,7 +574,7 @@ pub struct CandidateDefinition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct SpecRevisionDefinition {
+pub(crate) struct SpecRevisionDefinition {
     pub spec_revision_id: String,
     pub revision: String,
     pub artifact_uri: String,
@@ -576,26 +582,26 @@ pub struct SpecRevisionDefinition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct TaskDefinition {
+pub(crate) struct TaskDefinition {
     pub entity: EntityDefinition,
     pub depends_on_task_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct EntityFields {
+pub(crate) struct EntityFields {
     pub code: String,
     pub ordinal: u32,
     pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct GitCommitDefinition {
+pub(crate) struct GitCommitDefinition {
     pub repository: String,
     pub commit_sha: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct GitCommitAttributionDefinition {
+pub(crate) struct GitCommitAttributionDefinition {
     pub entity_kind: EntityKind,
     pub entity_id: String,
     pub commit: GitCommitDefinition,
@@ -603,7 +609,7 @@ pub struct GitCommitAttributionDefinition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum EventPayload {
+pub(crate) enum EventPayload {
     ProjectCreated {
         project: ProjectDefinition,
     },
@@ -615,6 +621,12 @@ pub enum EventPayload {
         owner_kind: RevisionOwnerKind,
         owner_id: String,
         spec_revision: SpecRevisionDefinition,
+    },
+    RepositoryHistoryImported {
+        workspace_id: String,
+        preview_digest: String,
+        #[schemars(skip)]
+        import: ResolvedRepositoryHistoryImport,
     },
     SequenceCreated {
         initiative_id: String,
@@ -722,6 +734,7 @@ impl EventPayload {
             Self::ProjectCreated { .. } => EventKind::ProjectCreated,
             Self::InitiativeCreated { .. } => EventKind::InitiativeCreated,
             Self::SpecRevisionPublished { .. } => EventKind::SpecRevisionPublished,
+            Self::RepositoryHistoryImported { .. } => EventKind::RepositoryHistoryImported,
             Self::SequenceCreated { .. } => EventKind::SequenceCreated,
             Self::CycleCreated { .. } => EventKind::CycleCreated,
             Self::TaskAdded { .. } => EventKind::TaskAdded,
@@ -761,11 +774,12 @@ impl EventPayload {
     }
 
     #[must_use]
-    pub fn subject_id(&self) -> &str {
+    pub(crate) fn subject_id(&self) -> &str {
         match self {
             Self::ProjectCreated { project } => &project.entity.entity_id,
             Self::InitiativeCreated { initiative, .. } => &initiative.entity_id,
             Self::SpecRevisionPublished { spec_revision, .. } => &spec_revision.spec_revision_id,
+            Self::RepositoryHistoryImported { workspace_id, .. } => workspace_id,
             Self::SequenceCreated { sequence, .. } => &sequence.entity_id,
             Self::CycleCreated { cycle, .. } => &cycle.entity_id,
             Self::TaskAdded { task, .. } => &task.entity.entity_id,
@@ -794,6 +808,7 @@ pub enum EventKind {
     ProjectCreated,
     InitiativeCreated,
     SpecRevisionPublished,
+    RepositoryHistoryImported,
     SequenceCreated,
     CycleCreated,
     TaskAdded,
@@ -824,6 +839,7 @@ impl EventKind {
             Self::ProjectCreated => "project_created",
             Self::InitiativeCreated => "initiative_created",
             Self::SpecRevisionPublished => "spec_revision_published",
+            Self::RepositoryHistoryImported => "repository_history_imported",
             Self::SequenceCreated => "sequence_created",
             Self::CycleCreated => "cycle_created",
             Self::TaskAdded => "task_added",
@@ -849,7 +865,7 @@ impl EventKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct EventRecord {
     pub sequence: i64,
     pub event_id: String,
@@ -857,31 +873,43 @@ pub struct EventRecord {
     pub observed_at_ms: i64,
     pub workspace_id: String,
     pub actor_workspace_id: String,
-    pub subject_id: String,
+    /// Canonical hierarchy or revision path; non-hierarchy coordination objects use their own ID.
+    pub subject: String,
     pub kind: EventKind,
-    pub payload: EventPayload,
+    #[serde(skip_serializing)]
+    #[schemars(skip)]
+    pub(crate) subject_id: String,
+    #[serde(skip_serializing)]
+    #[schemars(skip)]
+    pub(crate) payload: EventPayload,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct RecordResult {
     pub event: EventRecord,
     pub workspace_sequence: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct TimelineResult {
     pub events: Vec<EventRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SpecRevisionSnapshot {
-    pub spec_revision_id: String,
+    pub path: String,
     pub owner_kind: RevisionOwnerKind,
-    pub owner_id: String,
+    pub owner_path: String,
     pub revision: String,
     pub artifact_uri: String,
     pub artifact_digest: String,
     pub published_sequence: i64,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) spec_revision_id: String,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) owner_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -889,14 +917,16 @@ pub struct GitCommitSnapshot {
     pub repository: String,
     pub commit_sha: String,
     pub attributed_entity_kind: EntityKind,
-    pub attributed_entity_id: String,
+    pub attributed_entity_path: String,
     pub recorded_by_workspace_id: String,
     pub recorded_sequence: i64,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) attributed_entity_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TaskSnapshot {
-    pub entity_id: String,
     pub code: String,
     pub ordinal: u32,
     pub title: String,
@@ -904,11 +934,15 @@ pub struct TaskSnapshot {
     pub status: TaskStatus,
     pub checked_in_by_workspace_id: Option<String>,
     pub blocked_reason: Option<String>,
-    pub depends_on_task_ids: Vec<String>,
+    pub depends_on: Vec<String>,
     pub dependencies_satisfied: bool,
-    pub git_commits: Vec<GitCommitSnapshot>,
+    /// Git commits attributed directly to this task.
+    pub direct_git_commits: Vec<GitCommitSnapshot>,
     pub archived: bool,
     pub last_sequence: i64,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) entity_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -923,76 +957,88 @@ pub enum CyclePhase {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CycleSnapshot {
-    pub entity_id: String,
     pub code: String,
     pub ordinal: u32,
     pub title: String,
     pub path: String,
     pub phase: CyclePhase,
     pub spec_revision: SpecRevisionSnapshot,
-    pub git_commits: Vec<GitCommitSnapshot>,
+    /// Git commits attributed directly to this cycle; descendants are excluded.
+    pub direct_git_commits: Vec<GitCommitSnapshot>,
     pub tasks: Vec<TaskSnapshot>,
     pub archived: bool,
     pub last_sequence: i64,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) entity_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SequenceSnapshot {
-    pub entity_id: String,
     pub code: String,
     pub ordinal: u32,
     pub title: String,
     pub path: String,
     pub adopted_spec_revision: SpecRevisionSnapshot,
-    pub git_commits: Vec<GitCommitSnapshot>,
+    /// Git commits attributed directly to this sequence; descendants are excluded.
+    pub direct_git_commits: Vec<GitCommitSnapshot>,
     pub cycles: Vec<CycleSnapshot>,
     pub archived: bool,
     pub last_sequence: i64,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) entity_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct InitiativeSnapshot {
-    pub entity_id: String,
     pub code: String,
     pub ordinal: u32,
     pub title: String,
     pub path: String,
     pub spec_revisions: Vec<SpecRevisionSnapshot>,
-    pub git_commits: Vec<GitCommitSnapshot>,
+    /// Git commits attributed directly to this initiative; descendants are excluded.
+    pub direct_git_commits: Vec<GitCommitSnapshot>,
     pub sequences: Vec<SequenceSnapshot>,
     pub archived: bool,
     pub last_sequence: i64,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) entity_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectSnapshot {
-    pub entity_id: String,
     pub code: String,
     pub ordinal: u32,
     pub title: String,
     pub repository: String,
     pub path: String,
     pub spec_revisions: Vec<SpecRevisionSnapshot>,
-    pub git_commits: Vec<GitCommitSnapshot>,
+    /// Git commits attributed directly to this project; descendants are excluded.
+    pub direct_git_commits: Vec<GitCommitSnapshot>,
     pub initiatives: Vec<InitiativeSnapshot>,
     pub archived: bool,
     pub last_sequence: i64,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) entity_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkItemSnapshot {
-    pub task_id: String,
     pub path: String,
     pub title: String,
     pub status: TaskStatus,
-    pub project_id: String,
-    pub initiative_id: String,
-    pub sequence_id: String,
-    pub cycle_id: String,
-    pub spec_revision_id: String,
+    pub project_path: String,
+    pub initiative_path: String,
+    pub sequence_path: String,
+    pub cycle_path: String,
+    pub spec_revision_path: String,
     pub spec_revision: String,
     pub artifact_uri: String,
-    pub git_commits: Vec<GitCommitSnapshot>,
+    /// Git commits attributed directly to the represented task.
+    pub direct_git_commits: Vec<GitCommitSnapshot>,
     pub checked_in_by_workspace_id: Option<String>,
     pub blocked_reason: Option<String>,
 }
@@ -1010,7 +1056,7 @@ pub struct WorkQueue {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CoordinationParticipantSnapshot {
-    pub project_id: String,
+    pub project_path: String,
     pub workspace_id: String,
     pub code: String,
     pub title: String,
@@ -1022,7 +1068,7 @@ pub struct CoordinationParticipantSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CandidateSnapshot {
     pub candidate_id: String,
-    pub project_id: String,
+    pub project_path: String,
     pub repository: String,
     pub commit_sha: String,
     pub report_uri: String,
@@ -1037,8 +1083,8 @@ pub struct HandoffSnapshot {
     pub code: String,
     pub ordinal: u32,
     pub objective: String,
-    pub issuer_project_id: String,
-    pub recipient_project_id: String,
+    pub issuer_project_path: String,
+    pub recipient_project_path: String,
     pub status: HandoffStatus,
     pub blocked_reason: Option<String>,
     pub candidates: Vec<CandidateSnapshot>,
@@ -1049,7 +1095,7 @@ pub struct HandoffSnapshot {
 pub struct CoordinationRunSnapshot {
     pub run_id: String,
     pub workspace_id: String,
-    pub owner_project_id: String,
+    pub owner_project_path: String,
     pub code: String,
     pub ordinal: u32,
     pub title: String,
@@ -1072,11 +1118,30 @@ pub struct ReviewCommitsResult {
     pub workspace_id: String,
     pub as_of_sequence: i64,
     pub entity_kind: EntityKind,
-    pub entity_id: String,
     pub code: String,
     pub title: String,
     pub path: String,
-    pub commits: Vec<GitCommitSnapshot>,
+    /// Direct attributions for this entity and every descendant in its review scope.
+    pub recursive_git_commits: Vec<GitCommitSnapshot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceSummary {
+    pub workspace_id: String,
+    pub as_of_sequence: i64,
+    pub project_count: u32,
+    pub project_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceList {
+    pub workspaces: Vec<WorkspaceSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceCursor {
+    pub workspace_id: String,
+    pub as_of_sequence: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1086,7 +1151,7 @@ pub struct DashboardInfo {
     pub local_only: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct DashboardSnapshot {
     pub generated_at_ms: i64,
     pub workspaces: Vec<WorkQueue>,
@@ -1125,106 +1190,94 @@ impl CommandHeader {
 pub(crate) enum Command {
     CreateProject {
         header: CommandHeader,
-        code: String,
-        ordinal: u32,
+        path: EntityPath,
         title: String,
         repository: String,
     },
     CreateInitiative {
         header: CommandHeader,
-        project_id: String,
-        code: String,
-        ordinal: u32,
+        path: EntityPath,
         title: String,
     },
     PublishSpecRevision {
         header: CommandHeader,
-        owner_kind: RevisionOwnerKind,
-        owner_id: String,
-        revision: String,
+        revision_path: RevisionPath,
         artifact_uri: String,
         artifact_digest: String,
     },
+    ApplyRepositoryHistoryImport {
+        header: CommandHeader,
+        preview_digest: String,
+        manifest: crate::history_import::AuthoredRepositoryHistoryImport,
+    },
     CreateSequence {
         header: CommandHeader,
-        initiative_id: String,
-        spec_revision_id: String,
-        code: String,
-        ordinal: u32,
+        path: EntityPath,
+        spec_revision_path: RevisionPath,
         title: String,
     },
     CreateCycle {
         header: CommandHeader,
-        sequence_id: String,
-        code: String,
-        ordinal: u32,
+        path: EntityPath,
         title: String,
         tasks: Vec<NormalizedTaskInput>,
     },
     AddTask {
         header: CommandHeader,
-        cycle_id: String,
         task: NormalizedTaskInput,
     },
     UpdateEntity {
         header: CommandHeader,
-        entity_kind: EntityKind,
-        entity_id: String,
-        code: Option<String>,
-        ordinal: Option<u32>,
+        path: EntityPath,
+        new_path: Option<EntityPath>,
         title: Option<String>,
     },
     SetEntityArchived {
         header: CommandHeader,
-        entity_kind: EntityKind,
-        entity_id: String,
+        path: EntityPath,
         archived: bool,
         reason: String,
     },
     AdoptSpecRevision {
         header: CommandHeader,
-        sequence_id: String,
-        spec_revision_id: String,
+        sequence_path: EntityPath,
+        spec_revision_path: RevisionPath,
     },
     RebaseCycle {
         header: CommandHeader,
-        cycle_id: String,
-        spec_revision_id: String,
+        cycle_path: EntityPath,
+        spec_revision_path: RevisionPath,
         reason: String,
     },
     CheckInNextTask {
         header: CommandHeader,
-        project_id: Option<String>,
-        initiative_id: Option<String>,
-        sequence_id: Option<String>,
-        cycle_id: Option<String>,
+        scope: Option<EntityPath>,
     },
     CheckOutTask {
         header: CommandHeader,
-        task_id: String,
+        task_path: EntityPath,
         note: Option<String>,
     },
     SetTaskState {
         header: CommandHeader,
-        task_id: String,
+        task_path: EntityPath,
         transition: TaskTransition,
         note: Option<String>,
     },
     RecordGitCommit {
         header: CommandHeader,
-        entity_kind: EntityKind,
-        entity_id: String,
+        target_path: EntityPath,
         commit: GitCommitDefinition,
     },
     SupersedeGitCommit {
         header: CommandHeader,
         commit: GitCommitDefinition,
-        replacement: Option<GitCommitAttributionDefinition>,
+        replacement: Option<NormalizedGitCommitReplacement>,
         reason: String,
     },
     CreateCoordinationRun {
         header: CommandHeader,
-        owner_project_id: String,
+        owner_project_path: EntityPath,
         code: String,
         ordinal: u32,
         title: String,
@@ -1240,8 +1293,8 @@ pub(crate) enum Command {
     IssueHandoff {
         header: CommandHeader,
         run_id: String,
-        issuer_project_id: String,
-        recipient_project_id: String,
+        issuer_project_path: EntityPath,
+        recipient_project_path: EntityPath,
         code: String,
         ordinal: u32,
         objective: String,
@@ -1274,6 +1327,7 @@ impl Command {
             Self::CreateProject { header, .. }
             | Self::CreateInitiative { header, .. }
             | Self::PublishSpecRevision { header, .. }
+            | Self::ApplyRepositoryHistoryImport { header, .. }
             | Self::CreateSequence { header, .. }
             | Self::CreateCycle { header, .. }
             | Self::AddTask { header, .. }
@@ -1298,15 +1352,20 @@ impl Command {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct NormalizedTaskInput {
-    pub(crate) code: String,
-    pub(crate) ordinal: u32,
+    pub(crate) path: EntityPath,
     pub(crate) title: String,
-    pub(crate) depends_on: Vec<String>,
+    pub(crate) depends_on: Vec<EntityPath>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct NormalizedGitCommitReplacement {
+    pub(crate) target_path: EntityPath,
+    pub(crate) commit: GitCommitDefinition,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct NormalizedCoordinationParticipant {
-    pub(crate) project_id: String,
+    pub(crate) project_path: EntityPath,
     pub(crate) ordinal: u32,
     pub(crate) role: String,
 }
@@ -1314,10 +1373,30 @@ pub(crate) struct NormalizedCoordinationParticipant {
 #[derive(Debug, Clone)]
 pub(crate) struct NormalizedWorkQueueRequest {
     workspace_id: WorkspaceId,
-    project_id: Option<String>,
-    initiative_id: Option<String>,
-    sequence_id: Option<String>,
+    scope: Option<EntityPath>,
     include_archived: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct NormalizedWorkspaceListRequest {
+    limit: u32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct NormalizedWorkspaceCursorRequest {
+    workspace_id: WorkspaceId,
+}
+
+impl NormalizedWorkspaceCursorRequest {
+    pub(crate) fn workspace_id(&self) -> &str {
+        &self.workspace_id.0
+    }
+}
+
+impl NormalizedWorkspaceListRequest {
+    pub(crate) const fn limit(&self) -> u32 {
+        self.limit
+    }
 }
 
 impl NormalizedWorkQueueRequest {
@@ -1325,16 +1404,8 @@ impl NormalizedWorkQueueRequest {
         &self.workspace_id.0
     }
 
-    pub(crate) fn project_id(&self) -> Option<&str> {
-        self.project_id.as_deref()
-    }
-
-    pub(crate) fn initiative_id(&self) -> Option<&str> {
-        self.initiative_id.as_deref()
-    }
-
-    pub(crate) fn sequence_id(&self) -> Option<&str> {
-        self.sequence_id.as_deref()
+    pub(crate) fn scope(&self) -> Option<&EntityPath> {
+        self.scope.as_ref()
     }
 
     pub(crate) const fn include_archived(&self) -> bool {
@@ -1345,7 +1416,7 @@ impl NormalizedWorkQueueRequest {
 #[derive(Debug, Clone)]
 pub(crate) struct NormalizedCoordinationRunsRequest {
     workspace_id: Option<WorkspaceId>,
-    owner_project_id: Option<String>,
+    owner_project_path: Option<EntityPath>,
     include_terminal: bool,
 }
 
@@ -1354,8 +1425,8 @@ impl NormalizedCoordinationRunsRequest {
         self.workspace_id.as_ref().map(|value| value.0.as_str())
     }
 
-    pub(crate) fn owner_project_id(&self) -> Option<&str> {
-        self.owner_project_id.as_deref()
+    pub(crate) fn owner_project_path(&self) -> Option<&EntityPath> {
+        self.owner_project_path.as_ref()
     }
 
     pub(crate) const fn include_terminal(&self) -> bool {
@@ -1366,15 +1437,14 @@ impl NormalizedCoordinationRunsRequest {
 #[derive(Debug, Clone)]
 pub(crate) struct NormalizedTimelineRequest {
     workspace_id: WorkspaceId,
-    subject_id: Option<String>,
+    subject_path: Option<SubjectPath>,
     limit: u32,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct NormalizedReviewCommitsRequest {
     workspace_id: WorkspaceId,
-    entity_kind: EntityKind,
-    entity_id: String,
+    target_path: EntityPath,
 }
 
 impl NormalizedReviewCommitsRequest {
@@ -1382,12 +1452,8 @@ impl NormalizedReviewCommitsRequest {
         &self.workspace_id.0
     }
 
-    pub(crate) const fn entity_kind(&self) -> EntityKind {
-        self.entity_kind
-    }
-
-    pub(crate) fn entity_id(&self) -> &str {
-        &self.entity_id
+    pub(crate) fn target_path(&self) -> &EntityPath {
+        &self.target_path
     }
 }
 
@@ -1396,8 +1462,8 @@ impl NormalizedTimelineRequest {
         &self.workspace_id.0
     }
 
-    pub(crate) fn subject_id(&self) -> Option<&str> {
-        self.subject_id.as_deref()
+    pub(crate) fn subject_path(&self) -> Option<&SubjectPath> {
+        self.subject_path.as_ref()
     }
 
     pub(crate) const fn limit(&self) -> u32 {
@@ -1431,10 +1497,26 @@ impl WorkspaceId {
     }
 }
 
+impl ApplyRepositoryHistoryImportRequest {
+    pub(crate) fn normalize(self) -> Result<Command, ModelError> {
+        validate_workspace_id(&self.workspace_id).map_err(ModelError::External)?;
+        validate_preview_digest(&self.preview_digest).map_err(ModelError::External)?;
+        Ok(Command::ApplyRepositoryHistoryImport {
+            header: normalize_header(
+                self.command_id,
+                self.workspace_id,
+                self.actor_workspace_id,
+                self.expected_workspace_sequence,
+            )?,
+            preview_digest: self.preview_digest,
+            manifest: self.manifest,
+        })
+    }
+}
+
 impl CreateProjectRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
-        validate_code("code", &self.code)?;
-        validate_ordinal("ordinal", self.ordinal)?;
+        let path = parse_entity_path("path", self.path, EntityKind::Project)?;
         validate_text("title", &self.title, MAX_TEXT_BYTES)?;
         validate_text("repository", &self.repository, MAX_WORKSPACE_BYTES)?;
         Ok(Command::CreateProject {
@@ -1444,8 +1526,7 @@ impl CreateProjectRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            code: self.code,
-            ordinal: self.ordinal,
+            path,
             title: self.title,
             repository: self.repository,
         })
@@ -1454,8 +1535,7 @@ impl CreateProjectRequest {
 
 impl CreateInitiativeRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
-        validate_code("code", &self.code)?;
-        validate_ordinal("ordinal", self.ordinal)?;
+        let path = parse_entity_path("path", self.path, EntityKind::Initiative)?;
         validate_text("title", &self.title, MAX_TEXT_BYTES)?;
         Ok(Command::CreateInitiative {
             header: normalize_header(
@@ -1464,9 +1544,7 @@ impl CreateInitiativeRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            project_id: parse_entity_id("project_id", &self.project_id)?,
-            code: self.code,
-            ordinal: self.ordinal,
+            path,
             title: self.title,
         })
     }
@@ -1474,7 +1552,7 @@ impl CreateInitiativeRequest {
 
 impl PublishSpecRevisionRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
-        validate_identifier("revision", &self.revision)?;
+        let revision_path = parse_revision_path("revision_path", self.revision_path)?;
         validate_text("artifact_uri", &self.artifact_uri, MAX_WORKSPACE_BYTES)?;
         validate_sha256_digest("artifact_digest", &self.artifact_digest)?;
         Ok(Command::PublishSpecRevision {
@@ -1484,9 +1562,7 @@ impl PublishSpecRevisionRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            owner_kind: self.owner_kind,
-            owner_id: parse_entity_id("owner_id", &self.owner_id)?,
-            revision: self.revision,
+            revision_path,
             artifact_uri: self.artifact_uri,
             artifact_digest: self.artifact_digest,
         })
@@ -1495,8 +1571,9 @@ impl PublishSpecRevisionRequest {
 
 impl CreateSequenceRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
-        validate_code("code", &self.code)?;
-        validate_ordinal("ordinal", self.ordinal)?;
+        let path = parse_entity_path("path", self.path, EntityKind::Sequence)?;
+        let spec_revision_path =
+            parse_revision_path("spec_revision_path", self.spec_revision_path)?;
         validate_text("title", &self.title, MAX_TEXT_BYTES)?;
         Ok(Command::CreateSequence {
             header: normalize_header(
@@ -1505,10 +1582,8 @@ impl CreateSequenceRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            initiative_id: parse_entity_id("initiative_id", &self.initiative_id)?,
-            spec_revision_id: parse_entity_id("spec_revision_id", &self.spec_revision_id)?,
-            code: self.code,
-            ordinal: self.ordinal,
+            path,
+            spec_revision_path,
             title: self.title,
         })
     }
@@ -1516,10 +1591,9 @@ impl CreateSequenceRequest {
 
 impl CreateCycleRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
-        validate_code("code", &self.code)?;
-        validate_ordinal("ordinal", self.ordinal)?;
+        let path = parse_entity_path("path", self.path, EntityKind::Cycle)?;
         validate_text("title", &self.title, MAX_TEXT_BYTES)?;
-        let tasks = normalize_tasks(self.tasks)?;
+        let tasks = normalize_tasks(self.tasks, &path)?;
         Ok(Command::CreateCycle {
             header: normalize_header(
                 self.command_id,
@@ -1527,9 +1601,7 @@ impl CreateCycleRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            sequence_id: parse_entity_id("sequence_id", &self.sequence_id)?,
-            code: self.code,
-            ordinal: self.ordinal,
+            path,
             title: self.title,
             tasks,
         })
@@ -1538,12 +1610,16 @@ impl CreateCycleRequest {
 
 impl AddTaskRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
-        let task = normalize_task(TaskDefinitionInput {
-            code: self.code,
-            ordinal: self.ordinal,
-            title: self.title,
-            depends_on: self.depends_on,
-        })?;
+        let task = normalize_task_fields(
+            TaskDefinitionInput {
+                path: self.path,
+                title: self.title,
+                depends_on: self.depends_on,
+            },
+            "path",
+            "title",
+            "depends_on",
+        )?;
         Ok(Command::AddTask {
             header: normalize_header(
                 self.command_id,
@@ -1551,7 +1627,6 @@ impl AddTaskRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            cycle_id: parse_entity_id("cycle_id", &self.cycle_id)?,
             task,
         })
     }
@@ -1559,14 +1634,21 @@ impl AddTaskRequest {
 
 impl UpdateEntityRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
-        if self.code.is_none() && self.ordinal.is_none() && self.title.is_none() {
+        if self.new_path.is_none() && self.title.is_none() {
             return Err(ModelError::MissingMutation);
         }
-        if let Some(code) = &self.code {
-            validate_code("code", code)?;
-        }
-        if let Some(ordinal) = self.ordinal {
-            validate_ordinal("ordinal", ordinal)?;
+        let path = parse_any_entity_path("path", self.path)?;
+        let new_path = self
+            .new_path
+            .map(|value| parse_entity_path("new_path", value, path.kind()))
+            .transpose()?;
+        if let Some(new_path) = &new_path
+            && new_path.parent() != path.parent()
+        {
+            return Err(ModelError::InvalidField {
+                field: "new_path",
+                reason: "must retain the current parent path",
+            });
         }
         if let Some(title) = &self.title {
             validate_text("title", title, MAX_TEXT_BYTES)?;
@@ -1578,10 +1660,8 @@ impl UpdateEntityRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            entity_kind: self.entity_kind,
-            entity_id: parse_entity_id("entity_id", &self.entity_id)?,
-            code: self.code,
-            ordinal: self.ordinal,
+            path,
+            new_path,
             title: self.title,
         })
     }
@@ -1589,6 +1669,7 @@ impl UpdateEntityRequest {
 
 impl SetEntityArchivedRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
+        let path = parse_any_entity_path("path", self.path)?;
         validate_text("reason", &self.reason, MAX_TEXT_BYTES)?;
         Ok(Command::SetEntityArchived {
             header: normalize_header(
@@ -1597,8 +1678,7 @@ impl SetEntityArchivedRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            entity_kind: self.entity_kind,
-            entity_id: parse_entity_id("entity_id", &self.entity_id)?,
+            path,
             archived: self.archived,
             reason: self.reason,
         })
@@ -1607,6 +1687,10 @@ impl SetEntityArchivedRequest {
 
 impl AdoptSpecRevisionRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
+        let sequence_path =
+            parse_entity_path("sequence_path", self.sequence_path, EntityKind::Sequence)?;
+        let spec_revision_path =
+            parse_revision_path("spec_revision_path", self.spec_revision_path)?;
         Ok(Command::AdoptSpecRevision {
             header: normalize_header(
                 self.command_id,
@@ -1614,14 +1698,17 @@ impl AdoptSpecRevisionRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            sequence_id: parse_entity_id("sequence_id", &self.sequence_id)?,
-            spec_revision_id: parse_entity_id("spec_revision_id", &self.spec_revision_id)?,
+            sequence_path,
+            spec_revision_path,
         })
     }
 }
 
 impl RebaseCycleRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
+        let cycle_path = parse_entity_path("cycle_path", self.cycle_path, EntityKind::Cycle)?;
+        let spec_revision_path =
+            parse_revision_path("spec_revision_path", self.spec_revision_path)?;
         validate_text("reason", &self.reason, MAX_TEXT_BYTES)?;
         Ok(Command::RebaseCycle {
             header: normalize_header(
@@ -1630,8 +1717,8 @@ impl RebaseCycleRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            cycle_id: parse_entity_id("cycle_id", &self.cycle_id)?,
-            spec_revision_id: parse_entity_id("spec_revision_id", &self.spec_revision_id)?,
+            cycle_path,
+            spec_revision_path,
             reason: self.reason,
         })
     }
@@ -1639,6 +1726,19 @@ impl RebaseCycleRequest {
 
 impl CheckInNextTaskRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
+        let scope = self
+            .scope
+            .map(|value| parse_any_entity_path("scope", value))
+            .transpose()?;
+        if scope
+            .as_ref()
+            .is_some_and(|path| path.kind() == EntityKind::Task)
+        {
+            return Err(ModelError::InvalidField {
+                field: "scope",
+                reason: "must identify a project, initiative, sequence, or cycle",
+            });
+        }
         Ok(Command::CheckInNextTask {
             header: normalize_header(
                 self.command_id,
@@ -1646,28 +1746,14 @@ impl CheckInNextTaskRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            project_id: self
-                .project_id
-                .map(|value| parse_entity_id("project_id", &value))
-                .transpose()?,
-            initiative_id: self
-                .initiative_id
-                .map(|value| parse_entity_id("initiative_id", &value))
-                .transpose()?,
-            sequence_id: self
-                .sequence_id
-                .map(|value| parse_entity_id("sequence_id", &value))
-                .transpose()?,
-            cycle_id: self
-                .cycle_id
-                .map(|value| parse_entity_id("cycle_id", &value))
-                .transpose()?,
+            scope,
         })
     }
 }
 
 impl CheckOutTaskRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
+        let task_path = parse_entity_path("task_path", self.task_path, EntityKind::Task)?;
         if let Some(note) = &self.note {
             validate_text("note", note, MAX_TEXT_BYTES)?;
         }
@@ -1678,7 +1764,7 @@ impl CheckOutTaskRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            task_id: parse_entity_id("task_id", &self.task_id)?,
+            task_path,
             note: self.note,
         })
     }
@@ -1686,6 +1772,7 @@ impl CheckOutTaskRequest {
 
 impl SetTaskStateRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
+        let task_path = parse_entity_path("task_path", self.task_path, EntityKind::Task)?;
         if self.transition == TaskTransition::Block && self.note.is_none() {
             return Err(ModelError::MissingField("note"));
         }
@@ -1699,7 +1786,7 @@ impl SetTaskStateRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            task_id: parse_entity_id("task_id", &self.task_id)?,
+            task_path,
             transition: self.transition,
             note: self.note,
         })
@@ -1708,6 +1795,7 @@ impl SetTaskStateRequest {
 
 impl RecordGitCommitRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
+        let target_path = parse_any_entity_path("target_path", self.target_path)?;
         validate_text("repository", &self.repository, MAX_WORKSPACE_BYTES)?;
         let commit_sha = normalize_git_sha("commit_sha", &self.commit_sha)?;
         Ok(Command::RecordGitCommit {
@@ -1717,8 +1805,7 @@ impl RecordGitCommitRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            entity_kind: self.entity_kind,
-            entity_id: parse_entity_id("entity_id", &self.entity_id)?,
+            target_path,
             commit: GitCommitDefinition {
                 repository: self.repository,
                 commit_sha,
@@ -1735,9 +1822,11 @@ impl SupersedeGitCommitRequest {
         let replacement = self
             .replacement
             .map(|replacement| {
-                Ok(GitCommitAttributionDefinition {
-                    entity_kind: replacement.entity_kind,
-                    entity_id: parse_entity_id("replacement.entity_id", &replacement.entity_id)?,
+                Ok(NormalizedGitCommitReplacement {
+                    target_path: parse_any_entity_path(
+                        "replacement.target_path",
+                        replacement.target_path,
+                    )?,
                     commit: GitCommitDefinition {
                         repository: self.repository.clone(),
                         commit_sha: normalize_git_sha(
@@ -1767,21 +1856,39 @@ impl SupersedeGitCommitRequest {
 
 impl WorkQueueRequest {
     pub(crate) fn normalize(self) -> Result<NormalizedWorkQueueRequest, ModelError> {
+        let scope = self
+            .scope
+            .map(|value| parse_any_entity_path("scope", value))
+            .transpose()?;
+        if scope
+            .as_ref()
+            .is_some_and(|path| path.kind() == EntityKind::Task)
+        {
+            return Err(ModelError::InvalidField {
+                field: "scope",
+                reason: "must identify a project, initiative, sequence, or cycle",
+            });
+        }
         Ok(NormalizedWorkQueueRequest {
             workspace_id: WorkspaceId::parse(self.workspace_id)?,
-            project_id: self
-                .project_id
-                .map(|value| parse_entity_id("project_id", &value))
-                .transpose()?,
-            initiative_id: self
-                .initiative_id
-                .map(|value| parse_entity_id("initiative_id", &value))
-                .transpose()?,
-            sequence_id: self
-                .sequence_id
-                .map(|value| parse_entity_id("sequence_id", &value))
-                .transpose()?,
+            scope,
             include_archived: self.include_archived.unwrap_or(false),
+        })
+    }
+}
+
+impl ListWorkspacesRequest {
+    pub(crate) fn normalize(self) -> NormalizedWorkspaceListRequest {
+        NormalizedWorkspaceListRequest {
+            limit: self.limit.unwrap_or(100).clamp(1, 1_000),
+        }
+    }
+}
+
+impl WorkspaceCursorRequest {
+    pub(crate) fn normalize(self) -> Result<NormalizedWorkspaceCursorRequest, ModelError> {
+        Ok(NormalizedWorkspaceCursorRequest {
+            workspace_id: WorkspaceId::parse(self.workspace_id)?,
         })
     }
 }
@@ -1790,9 +1897,14 @@ impl TimelineRequest {
     pub(crate) fn normalize(self) -> Result<NormalizedTimelineRequest, ModelError> {
         Ok(NormalizedTimelineRequest {
             workspace_id: WorkspaceId::parse(self.workspace_id)?,
-            subject_id: self
-                .subject_id
-                .map(|value| parse_entity_id("subject_id", &value))
+            subject_path: self
+                .subject_path
+                .map(|value| {
+                    SubjectPath::parse(value).map_err(|error| ModelError::InvalidPath {
+                        field: "subject_path",
+                        message: error.to_string(),
+                    })
+                })
                 .transpose()?,
             limit: self.limit.unwrap_or(250).clamp(1, 2_000),
         })
@@ -1803,8 +1915,7 @@ impl ReviewCommitsRequest {
     pub(crate) fn normalize(self) -> Result<NormalizedReviewCommitsRequest, ModelError> {
         Ok(NormalizedReviewCommitsRequest {
             workspace_id: WorkspaceId::parse(self.workspace_id)?,
-            entity_kind: self.entity_kind,
-            entity_id: parse_entity_id("entity_id", &self.entity_id)?,
+            target_path: parse_any_entity_path("target_path", self.target_path)?,
         })
     }
 }
@@ -1815,11 +1926,15 @@ impl CreateCoordinationRunRequest {
         validate_ordinal("ordinal", self.ordinal)?;
         validate_text("title", &self.title, MAX_TEXT_BYTES)?;
         validate_identifier("kind", &self.kind)?;
-        let owner_project_id = parse_entity_id("owner_project_id", &self.owner_project_id)?;
+        let owner_project_path = parse_entity_path(
+            "owner_project_path",
+            self.owner_project_path,
+            EntityKind::Project,
+        )?;
         let participants = normalize_participants(self.participants)?;
         if !participants
             .iter()
-            .any(|participant| participant.project_id == owner_project_id)
+            .any(|participant| participant.project_path == owner_project_path)
         {
             return Err(ModelError::MissingOwnerParticipant);
         }
@@ -1830,7 +1945,7 @@ impl CreateCoordinationRunRequest {
                 self.actor_workspace_id,
                 self.expected_workspace_sequence,
             )?,
-            owner_project_id,
+            owner_project_path,
             code: self.code,
             ordinal: self.ordinal,
             title: self.title,
@@ -1845,10 +1960,17 @@ impl IssueHandoffRequest {
         validate_code("code", &self.code)?;
         validate_ordinal("ordinal", self.ordinal)?;
         validate_text("objective", &self.objective, MAX_TEXT_BYTES)?;
-        let issuer_project_id = parse_entity_id("issuer_project_id", &self.issuer_project_id)?;
-        let recipient_project_id =
-            parse_entity_id("recipient_project_id", &self.recipient_project_id)?;
-        if issuer_project_id == recipient_project_id {
+        let issuer_project_path = parse_entity_path(
+            "issuer_project_path",
+            self.issuer_project_path,
+            EntityKind::Project,
+        )?;
+        let recipient_project_path = parse_entity_path(
+            "recipient_project_path",
+            self.recipient_project_path,
+            EntityKind::Project,
+        )?;
+        if issuer_project_path == recipient_project_path {
             return Err(ModelError::SameHandoffProject);
         }
         Ok(Command::IssueHandoff {
@@ -1859,8 +1981,8 @@ impl IssueHandoffRequest {
                 self.expected_workspace_sequence,
             )?,
             run_id: parse_entity_id("run_id", &self.run_id)?,
-            issuer_project_id,
-            recipient_project_id,
+            issuer_project_path,
+            recipient_project_path,
             code: self.code,
             ordinal: self.ordinal,
             objective: self.objective,
@@ -1960,11 +2082,14 @@ impl SetCoordinationRunStateRequest {
 
 impl CoordinationRunsRequest {
     pub(crate) fn normalize(self) -> Result<NormalizedCoordinationRunsRequest, ModelError> {
+        if self.owner_project_path.is_some() && self.workspace_id.is_none() {
+            return Err(ModelError::MissingField("workspace_id"));
+        }
         Ok(NormalizedCoordinationRunsRequest {
             workspace_id: self.workspace_id.map(WorkspaceId::parse).transpose()?,
-            owner_project_id: self
-                .owner_project_id
-                .map(|value| parse_entity_id("owner_project_id", &value))
+            owner_project_path: self
+                .owner_project_path
+                .map(|value| parse_entity_path("owner_project_path", value, EntityKind::Project))
                 .transpose()?,
             include_terminal: self.include_terminal.unwrap_or(false),
         })
@@ -2009,17 +2134,21 @@ fn normalize_participants(
             maximum: MAX_PARTICIPANTS,
         });
     }
-    let mut project_ids = HashSet::with_capacity(participants.len());
+    let mut project_paths = HashSet::with_capacity(participants.len());
     let mut ordinals = HashSet::with_capacity(participants.len());
     let mut normalized = Vec::with_capacity(participants.len());
     for participant in participants {
-        let project_id = parse_entity_id("participant.project_id", &participant.project_id)?;
+        let project_path = parse_entity_path(
+            "participant.project_path",
+            participant.project_path,
+            EntityKind::Project,
+        )?;
         validate_ordinal("participant.ordinal", participant.ordinal)?;
         validate_identifier("participant.role", &participant.role)?;
-        if !project_ids.insert(project_id.clone()) {
+        if !project_paths.insert(project_path.clone()) {
             return Err(ModelError::DuplicateValue {
-                field: "participant.project_id",
-                value: project_id,
+                field: "participant.project_path",
+                value: project_path.as_str().to_owned(),
             });
         }
         if !ordinals.insert(participant.ordinal) {
@@ -2029,7 +2158,7 @@ fn normalize_participants(
             });
         }
         normalized.push(NormalizedCoordinationParticipant {
-            project_id,
+            project_path,
             ordinal: participant.ordinal,
             role: participant.role,
         });
@@ -2040,6 +2169,7 @@ fn normalize_participants(
 
 fn normalize_tasks(
     tasks: Vec<TaskDefinitionInput>,
+    cycle_path: &EntityPath,
 ) -> Result<Vec<NormalizedTaskInput>, ModelError> {
     if tasks.len() > MAX_TASKS {
         return Err(ModelError::TooManyValues {
@@ -2047,61 +2177,105 @@ fn normalize_tasks(
             maximum: MAX_TASKS,
         });
     }
-    let mut codes = HashSet::with_capacity(tasks.len());
-    let mut ordinals = HashSet::with_capacity(tasks.len());
-    let normalized = tasks
+    let mut paths = HashSet::with_capacity(tasks.len());
+    let mut normalized = tasks
         .into_iter()
         .map(normalize_task)
         .collect::<Result<Vec<_>, _>>()?;
     for task in &normalized {
-        if !codes.insert(task.code.clone()) {
-            return Err(ModelError::DuplicateValue {
-                field: "task.code",
-                value: task.code.clone(),
+        if task.path.parent().as_ref() != Some(cycle_path) {
+            return Err(ModelError::InvalidField {
+                field: "task.path",
+                reason: "must be a direct child of the cycle path",
             });
         }
-        if !ordinals.insert(task.ordinal) {
+        if !paths.insert(task.path.clone()) {
             return Err(ModelError::DuplicateValue {
-                field: "task.ordinal",
-                value: task.ordinal.to_string(),
+                field: "task.path",
+                value: task.path.as_str().to_owned(),
             });
         }
         if task
             .depends_on
             .iter()
-            .any(|dependency| dependency == &task.code)
+            .any(|dependency| dependency == &task.path)
         {
-            return Err(ModelError::SelfDependency(task.code.clone()));
+            return Err(ModelError::SelfDependency(task.path.as_str().to_owned()));
         }
     }
+    normalized.sort_by_key(|task| task.path.ordinal());
     Ok(normalized)
 }
 
 fn normalize_task(task: TaskDefinitionInput) -> Result<NormalizedTaskInput, ModelError> {
-    validate_code("task.code", &task.code)?;
-    validate_ordinal("task.ordinal", task.ordinal)?;
-    validate_text("task.title", &task.title, MAX_TEXT_BYTES)?;
+    normalize_task_fields(task, "task.path", "task.title", "task.depends_on")
+}
+
+fn normalize_task_fields(
+    task: TaskDefinitionInput,
+    path_field: &'static str,
+    title_field: &'static str,
+    dependency_field: &'static str,
+) -> Result<NormalizedTaskInput, ModelError> {
+    let path = parse_entity_path(path_field, task.path, EntityKind::Task)?;
+    validate_text(title_field, &task.title, MAX_TEXT_BYTES)?;
     if task.depends_on.len() > MAX_DEPENDENCIES {
         return Err(ModelError::TooManyValues {
-            field: "task.depends_on",
+            field: dependency_field,
             maximum: MAX_DEPENDENCIES,
         });
     }
     let mut dependencies = HashSet::with_capacity(task.depends_on.len());
-    for dependency in &task.depends_on {
-        validate_identifier("task.depends_on", dependency)?;
-        if !dependencies.insert(dependency.clone()) {
-            return Err(ModelError::DuplicateValue {
-                field: "task.depends_on",
-                value: dependency.clone(),
+    let mut normalized_dependencies = Vec::with_capacity(task.depends_on.len());
+    for dependency in task.depends_on {
+        let dependency = parse_entity_path(dependency_field, dependency, EntityKind::Task)?;
+        if dependency.parent() != path.parent() {
+            return Err(ModelError::InvalidField {
+                field: dependency_field,
+                reason: "must identify a task in the same cycle",
             });
         }
+        if !dependencies.insert(dependency.clone()) {
+            return Err(ModelError::DuplicateValue {
+                field: dependency_field,
+                value: dependency.as_str().to_owned(),
+            });
+        }
+        normalized_dependencies.push(dependency);
     }
     Ok(NormalizedTaskInput {
-        code: task.code,
-        ordinal: task.ordinal,
+        path,
         title: task.title,
-        depends_on: task.depends_on,
+        depends_on: normalized_dependencies,
+    })
+}
+
+fn parse_any_entity_path(field: &'static str, value: String) -> Result<EntityPath, ModelError> {
+    EntityPath::parse(value).map_err(|error| ModelError::InvalidPath {
+        field,
+        message: error.to_string(),
+    })
+}
+
+fn parse_entity_path(
+    field: &'static str,
+    value: String,
+    expected_kind: EntityKind,
+) -> Result<EntityPath, ModelError> {
+    let path = parse_any_entity_path(field, value)?;
+    if path.kind() != expected_kind {
+        return Err(ModelError::InvalidField {
+            field,
+            reason: "has the wrong hierarchy depth for this operation",
+        });
+    }
+    Ok(path)
+}
+
+fn parse_revision_path(field: &'static str, value: String) -> Result<RevisionPath, ModelError> {
+    RevisionPath::parse(value).map_err(|error| ModelError::InvalidPath {
+        field,
+        message: error.to_string(),
     })
 }
 
@@ -2200,6 +2374,7 @@ fn validate_text(field: &'static str, value: &str, maximum: usize) -> Result<(),
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ModelError {
+    External(String),
     MissingField(&'static str),
     MissingMutation,
     MissingOwnerParticipant,
@@ -2207,6 +2382,10 @@ pub(crate) enum ModelError {
     InvalidField {
         field: &'static str,
         reason: &'static str,
+    },
+    InvalidPath {
+        field: &'static str,
+        message: String,
     },
     DuplicateValue {
         field: &'static str,
@@ -2222,17 +2401,21 @@ pub(crate) enum ModelError {
 impl fmt::Display for ModelError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::External(message) => formatter.write_str(message),
             Self::MissingField(field) => write!(formatter, "invalid input: {field} is required"),
-            Self::MissingMutation => formatter.write_str(
-                "invalid input: update_entity requires at least one of code, ordinal, or title",
-            ),
+            Self::MissingMutation => {
+                formatter.write_str("invalid input: update_entity requires new_path or title")
+            }
             Self::MissingOwnerParticipant => formatter.write_str(
-                "invalid input: coordination run participants must include owner_project_id",
+                "invalid input: coordination run participants must include owner_project_path",
             ),
             Self::SameHandoffProject => formatter
                 .write_str("invalid input: handoff issuer and recipient projects must differ"),
             Self::InvalidField { field, reason } => {
                 write!(formatter, "invalid input: {field} {reason}")
+            }
+            Self::InvalidPath { field, message } => {
+                write!(formatter, "invalid input: {field}: {message}")
             }
             Self::DuplicateValue { field, value } => {
                 write!(formatter, "invalid input: duplicate {field} '{value}'")
@@ -2265,27 +2448,23 @@ mod tests {
     }
 
     #[test]
-    fn cycle_rejects_duplicate_task_ordinals() {
+    fn cycle_rejects_duplicate_task_paths() {
         let (command_id, workspace_id, actor_workspace_id, expected_workspace_sequence) = header();
         let request = CreateCycleRequest {
             command_id,
             workspace_id,
             actor_workspace_id,
             expected_workspace_sequence,
-            sequence_id: Uuid::now_v7().to_string(),
-            code: "C01".into(),
-            ordinal: 1,
+            path: "P01/I01/S01/C01".into(),
             title: "First cycle".into(),
             tasks: vec![
                 TaskDefinitionInput {
-                    code: "T01".into(),
-                    ordinal: 1,
+                    path: "P01/I01/S01/C01/T01".into(),
                     title: "One".into(),
                     depends_on: Vec::new(),
                 },
                 TaskDefinitionInput {
-                    code: "T02".into(),
-                    ordinal: 1,
+                    path: "P01/I01/S01/C01/T01".into(),
                     title: "Two".into(),
                     depends_on: Vec::new(),
                 },
@@ -2295,31 +2474,51 @@ mod tests {
         assert!(matches!(
             request.normalize(),
             Err(ModelError::DuplicateValue {
-                field: "task.ordinal",
+                field: "task.path",
                 ..
             })
         ));
     }
 
     #[test]
-    fn non_v7_entity_reference_is_rejected() {
+    fn task_dependencies_must_use_the_same_cycle_path() {
+        let (command_id, workspace_id, actor_workspace_id, expected_workspace_sequence) = header();
+        let request = AddTaskRequest {
+            command_id,
+            workspace_id,
+            actor_workspace_id,
+            expected_workspace_sequence,
+            path: "P01/I01/S01/C01/T02".into(),
+            title: "Task".into(),
+            depends_on: vec!["P01/I01/S01/C02/T01".into()],
+        };
+
+        assert!(matches!(
+            request.normalize(),
+            Err(ModelError::InvalidField {
+                field: "depends_on",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn noncanonical_revision_path_is_rejected() {
         let (command_id, workspace_id, actor_workspace_id, expected_workspace_sequence) = header();
         let request = PublishSpecRevisionRequest {
             command_id,
             workspace_id,
             actor_workspace_id,
             expected_workspace_sequence,
-            owner_kind: RevisionOwnerKind::Initiative,
-            owner_id: Uuid::nil().to_string(),
-            revision: "R01".into(),
+            revision_path: "P01/I01@V01".into(),
             artifact_uri: "plans/specs/I01.md".into(),
             artifact_digest: valid_digest(),
         };
 
         assert!(matches!(
             request.normalize(),
-            Err(ModelError::InvalidField {
-                field: "owner_id",
+            Err(ModelError::InvalidPath {
+                field: "revision_path",
                 ..
             })
         ));
@@ -2333,7 +2532,7 @@ mod tests {
             workspace_id,
             actor_workspace_id,
             expected_workspace_sequence,
-            task_id: Uuid::now_v7().to_string(),
+            task_path: "P01/I01/S01/C01/T01".into(),
             transition: TaskTransition::Block,
             note: None,
         };
@@ -2352,8 +2551,7 @@ mod tests {
             workspace_id,
             actor_workspace_id,
             expected_workspace_sequence,
-            code: "P01".into(),
-            ordinal: 1,
+            path: "P01".into(),
             title: "Project".into(),
             repository: "/repo".into(),
         }
@@ -2370,8 +2568,7 @@ mod tests {
             workspace_id: "/target".into(),
             actor_workspace_id: Some("/source".into()),
             expected_workspace_sequence: 0,
-            code: "P01".into(),
-            ordinal: 1,
+            path: "P01".into(),
             title: "Project".into(),
             repository: "/target".into(),
         }
@@ -2389,8 +2586,7 @@ mod tests {
             workspace_id,
             actor_workspace_id,
             expected_workspace_sequence,
-            entity_kind: EntityKind::Task,
-            entity_id: Uuid::now_v7().to_string(),
+            target_path: "P01/I01/S01/C01/T01".into(),
             repository: "/repo".into(),
             commit_sha: "abc123".into(),
         };
@@ -2412,9 +2608,7 @@ mod tests {
             workspace_id,
             actor_workspace_id,
             expected_workspace_sequence,
-            owner_kind: RevisionOwnerKind::Initiative,
-            owner_id: Uuid::now_v7().to_string(),
-            revision: "R01".into(),
+            revision_path: "P01/I01/V01".into(),
             artifact_uri: "plans/specs/I01.md".into(),
             artifact_digest: valid_digest(),
         };
@@ -2437,9 +2631,7 @@ mod tests {
                 workspace_id,
                 actor_workspace_id,
                 expected_workspace_sequence,
-                owner_kind: RevisionOwnerKind::Initiative,
-                owner_id: Uuid::now_v7().to_string(),
-                revision: "R01".into(),
+                revision_path: "P01/I01/V01".into(),
                 artifact_uri: "plans/specs/I01.md".into(),
                 artifact_digest,
             };

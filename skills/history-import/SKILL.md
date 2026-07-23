@@ -1,0 +1,121 @@
+---
+name: history-import
+description: Use for retrospective Surgeist repository-history migration or reconciliation through preview_repository_history_import and apply_repository_history_import. Imports a complete path-addressed hierarchy, revisions, dependencies, task state, and Git attributions atomically without loading live scheduling, review, publication, or root-integration procedure.
+---
+
+# Repository History Import
+
+Import historical coordination state with one read-only preview and one
+cursor-bound atomic apply. This skill owns retrospective migration only. Use
+`$surgeist-agent:coordination` for ordinary live hierarchy, queue, check-in,
+task-state, attribution-correction, handoff, or dashboard operations.
+
+## Boundaries
+
+- Only the active coordinator writes. Workers and reviewers return evidence.
+- Use MCP tools exclusively. Never read or edit the local Turso file.
+- Keep `workspace_id` explicit. Discover candidates with `list_workspaces` and
+  confirm the exact target with `get_workspace_cursor`; never infer it from a
+  repository path. A new workspace needs an initial live `create_project` write
+  through `$surgeist-agent:coordination` before it can be an import target.
+- Git remains authoritative for commits and topology. Import verification is
+  local and performs no fetch.
+- Plans and specifications remain semantic authority. Import recreates an
+  execution index, not historical intent.
+- Do not synthesize check-ins, blockers, completion events, or historical event
+  timestamps. One apply emits one truthful import event.
+
+## Canonical Addressing
+
+Use only complete paths:
+
+```text
+P01
+P01/I01
+P01/I01/S01
+P01/I01/S01/C01
+P01/I01/S01/C01/T01
+P01/V01
+P01/I01/V01
+```
+
+Numeric components are ordinals, use at least two digits, and may contain gaps.
+Revisions use a terminal `V` component under a project or initiative. Never
+carry an internal hierarchy ID, partial code, `@` selector, or generic selector.
+
+## Build The Manifest
+
+Read `get_work_queue` at the smallest complete scope with
+`include_archived: true`. Capture exact current paths, titles, archival state,
+revision artifacts and bindings, task state and dependencies, registered
+repositories, and direct Git attributions. A cursor-only read is insufficient
+for authoring or reconciling a manifest.
+
+Set `format_version` to `2`. Declare the complete desired hierarchy in
+deterministic project, initiative, sequence, cycle, and task order, followed by
+current Git attributions.
+
+- `create`: omit `current_path`; require absence and create the desired `path`.
+- `match`: provide `current_path`; require exact equality with declared fields.
+- `update`: provide `current_path`; replace declared mutable fields with the
+  desired `path` and fields.
+- Specification revisions support `create` or `match`; they are immutable.
+  Their artifact digest is `sha256:` plus 64 lowercase hexadecimal digits.
+- Git attributions support `create` or `match`; correct live mistakes later
+  with `supersede_git_commit`.
+- Imported task state is only `pending` or `completed`.
+- Every dependency is a complete task path in the same cycle; the graph must be
+  acyclic.
+- Omission never deletes an existing entity or attribution.
+
+For one manifest that moves a parent, every descendant `current_path` names its
+pre-import path. Desired entity paths, revision bindings, dependencies, and Git
+targets name the final hierarchy after all declared moves.
+
+Use full 40- or 64-character commit IDs and the exact repository path registered
+to the target project. Resolve ambiguous history in Git or the durable plans
+before preview; do not ask the importer to guess.
+
+## Preview
+
+Call `preview_repository_history_import` with the explicit workspace and complete
+manifest. A successful preview returns a required cursor-bound digest, a
+deterministic path-only operation plan, and effect counts.
+
+Inspect every operation and effect. It must express the intended creates,
+reuses, updates, dependencies, task states, and Git targets. A rejected preview
+is a visible `repository_history_import_rejected` tool error whose
+`details.issues` entries identify stable codes, manifest locations, and
+repairable messages. Repair the manifest and preview again; do not apply a
+partially accepted interpretation.
+
+## Apply
+
+Call `apply_repository_history_import` with:
+
+- the unchanged manifest and explicit workspace;
+- the preview's `based_on_workspace_sequence` and `preview_digest`;
+- one new workspace-scoped `command_id`;
+- `actor_workspace_id` only when the stable source crate/workspace differs from
+  the target workspace.
+
+Apply resolves the manifest and local Git objects again inside one transaction.
+Success appends one event and commits the entire projection change. Any failure
+writes neither a partial event nor partial projection.
+
+On a stale cursor or digest mismatch, discard the preview, reread current state,
+reconcile the manifest, and apply a fresh preview with a new command ID. Reuse a
+command ID only for a byte-identical retry after an uncertain transport result.
+Treat protocol errors as internal server failures and stop with exact evidence.
+
+## Verify
+
+After apply:
+
+1. Read the scoped `get_work_queue` projection and confirm final paths, revision
+   bindings, task states, dependencies, and `direct_git_commits`.
+2. Read `get_review_commits` at representative task, cycle, and project scopes
+   and confirm recursive aggregation without duplicate ancestor attribution.
+3. Read `get_timeline` and confirm one import event at the returned cursor.
+4. Resolve returned SHAs in Git. Projection attribution is an index, never proof
+   of object existence, ancestry, or range.
