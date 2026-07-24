@@ -237,6 +237,14 @@ pub struct WorkspaceCursorRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct PurgeWorkspaceRequest {
+    pub workspace_id: String,
+    pub workspace_incarnation: String,
+    pub expected_workspace_sequence: i64,
+    pub confirmation: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TimelineRequest {
     pub workspace_id: String,
     /// Optional hierarchy or specification-revision path.
@@ -1174,6 +1182,35 @@ pub struct WorkspaceCursor {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspacePurgeResult {
+    pub workspace_id: String,
+    pub workspace_incarnation: String,
+    pub purged_through_sequence: i64,
+    pub deleted_events: u64,
+    pub deleted_projection_rows: u64,
+}
+
+impl WorkspacePurgeResult {
+    pub(crate) fn from_database_counts(
+        workspace_id: String,
+        workspace_incarnation: String,
+        purged_through_sequence: i64,
+        deleted_events: i64,
+        deleted_projection_rows: i64,
+    ) -> Result<Self, &'static str> {
+        Ok(Self {
+            workspace_id,
+            workspace_incarnation,
+            purged_through_sequence,
+            deleted_events: u64::try_from(deleted_events)
+                .map_err(|_| "deleted event count cannot be represented as u64")?,
+            deleted_projection_rows: u64::try_from(deleted_projection_rows)
+                .map_err(|_| "deleted projection count cannot be represented as u64")?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DashboardInfo {
     pub dashboard_url: String,
     pub binding: String,
@@ -1422,6 +1459,27 @@ pub(crate) struct NormalizedWorkspaceCursorRequest {
     workspace_id: WorkspaceId,
 }
 
+#[derive(Debug, Clone)]
+pub struct NormalizedPurgeWorkspaceRequest {
+    workspace_id: WorkspaceId,
+    workspace_incarnation: WorkspaceIncarnation,
+    expected_workspace_sequence: i64,
+}
+
+impl NormalizedPurgeWorkspaceRequest {
+    pub(crate) fn workspace_id(&self) -> &str {
+        &self.workspace_id.0
+    }
+
+    pub(crate) fn workspace_incarnation(&self) -> &str {
+        &self.workspace_incarnation.0
+    }
+
+    pub(crate) const fn expected_workspace_sequence(&self) -> i64 {
+        self.expected_workspace_sequence
+    }
+}
+
 impl NormalizedWorkspaceCursorRequest {
     pub(crate) fn workspace_id(&self) -> &str {
         &self.workspace_id.0
@@ -1528,6 +1586,26 @@ struct WorkspaceId(String);
 impl WorkspaceId {
     fn parse(value: String) -> Result<Self, ModelError> {
         validate_text("workspace_id", &value, MAX_WORKSPACE_BYTES)?;
+        Ok(Self(value))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct WorkspaceIncarnation(String);
+
+impl WorkspaceIncarnation {
+    fn parse(value: String) -> Result<Self, ModelError> {
+        validate_text("workspace_incarnation", &value, 36)?;
+        let parsed = Uuid::parse_str(&value).map_err(|_| ModelError::InvalidField {
+            field: "workspace_incarnation",
+            reason: "must be a canonical lowercase hyphenated UUID",
+        })?;
+        if parsed.to_string() != value {
+            return Err(ModelError::InvalidField {
+                field: "workspace_incarnation",
+                reason: "must be a canonical lowercase hyphenated UUID",
+            });
+        }
         Ok(Self(value))
     }
 }
@@ -1924,6 +2002,39 @@ impl WorkspaceCursorRequest {
     pub(crate) fn normalize(self) -> Result<NormalizedWorkspaceCursorRequest, ModelError> {
         Ok(NormalizedWorkspaceCursorRequest {
             workspace_id: WorkspaceId::parse(self.workspace_id)?,
+        })
+    }
+}
+
+impl PurgeWorkspaceRequest {
+    /// Validate the workspace identity, incarnation, cursor, and exact confirmation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when any field violates the guarded workspace-purge contract.
+    pub fn normalize(self) -> Result<NormalizedPurgeWorkspaceRequest, ModelError> {
+        let workspace_id = WorkspaceId::parse(self.workspace_id)?;
+        let workspace_incarnation = WorkspaceIncarnation::parse(self.workspace_incarnation)?;
+        if self.expected_workspace_sequence <= 0 {
+            return Err(ModelError::InvalidField {
+                field: "expected_workspace_sequence",
+                reason: "must be greater than zero",
+            });
+        }
+        let expected_confirmation = format!(
+            "purge:{}#{}@{}",
+            workspace_id.0, workspace_incarnation.0, self.expected_workspace_sequence
+        );
+        if self.confirmation != expected_confirmation {
+            return Err(ModelError::InvalidField {
+                field: "confirmation",
+                reason: "must exactly match the workspace incarnation and cursor",
+            });
+        }
+        Ok(NormalizedPurgeWorkspaceRequest {
+            workspace_id,
+            workspace_incarnation,
+            expected_workspace_sequence: self.expected_workspace_sequence,
         })
     }
 }
@@ -2408,7 +2519,7 @@ fn validate_text(field: &'static str, value: &str, maximum: usize) -> Result<(),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ModelError {
+pub enum ModelError {
     External(String),
     MissingField(&'static str),
     MissingMutation,
@@ -2480,6 +2591,136 @@ mod tests {
 
     fn valid_digest() -> String {
         format!("sha256:{}", "a".repeat(64))
+    }
+
+    fn purge_request(
+        workspace_id: &str,
+        workspace_incarnation: &str,
+        expected_workspace_sequence: i64,
+        confirmation: String,
+    ) -> PurgeWorkspaceRequest {
+        PurgeWorkspaceRequest {
+            workspace_id: workspace_id.into(),
+            workspace_incarnation: workspace_incarnation.into(),
+            expected_workspace_sequence,
+            confirmation,
+        }
+    }
+
+    #[test]
+    fn workspace_purge_normalization_accepts_exact_cursor_bound_confirmation() {
+        let workspace_id = "/repo";
+        let incarnation = Uuid::now_v7().to_string();
+        let cursor = 42;
+        let request = purge_request(
+            workspace_id,
+            &incarnation,
+            cursor,
+            format!("purge:{workspace_id}#{incarnation}@{cursor}"),
+        );
+
+        let normalized = request.normalize().expect("normalized purge");
+
+        assert_eq!(normalized.workspace_id(), workspace_id);
+        assert_eq!(normalized.workspace_incarnation(), incarnation);
+        assert_eq!(normalized.expected_workspace_sequence(), cursor);
+    }
+
+    #[test]
+    fn workspace_purge_normalization_rejects_invalid_incarnation() {
+        let canonical = Uuid::now_v7().to_string();
+        for incarnation in [
+            String::new(),
+            canonical.to_ascii_uppercase(),
+            format!("{{{canonical}}}"),
+            "not-a-uuid".into(),
+            "a".repeat(1_025),
+        ] {
+            let request = purge_request(
+                "/repo",
+                &incarnation,
+                1,
+                format!("purge:/repo#{incarnation}@1"),
+            );
+
+            assert!(matches!(
+                request.normalize(),
+                Err(ModelError::InvalidField {
+                    field: "workspace_incarnation",
+                    ..
+                } | ModelError::MissingField("workspace_incarnation"))
+            ));
+        }
+    }
+
+    #[test]
+    fn workspace_purge_normalization_rejects_nonpositive_cursor() {
+        let incarnation = Uuid::now_v7().to_string();
+        for cursor in [0, -1] {
+            let request = purge_request(
+                "/repo",
+                &incarnation,
+                cursor,
+                format!("purge:/repo#{incarnation}@{cursor}"),
+            );
+
+            assert!(matches!(
+                request.normalize(),
+                Err(ModelError::InvalidField {
+                    field: "expected_workspace_sequence",
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn workspace_purge_normalization_rejects_mismatched_confirmation() {
+        let incarnation = Uuid::now_v7().to_string();
+        let request = purge_request(
+            "/repo",
+            &incarnation,
+            7,
+            format!("purge:/repo#{incarnation}@7 "),
+        );
+
+        assert!(matches!(
+            request.normalize(),
+            Err(ModelError::InvalidField {
+                field: "confirmation",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn workspace_purge_normalization_preserves_live_workspace_controls() {
+        let incarnation = Uuid::now_v7().to_string();
+        for workspace_id in ["/repo\tchild", "/repo\nchild", "/repo\rchild"] {
+            let confirmation = format!("purge:{workspace_id}#{incarnation}@9");
+            let normalized = purge_request(workspace_id, &incarnation, 9, confirmation)
+                .normalize()
+                .expect("live workspace controls remain valid");
+            assert_eq!(
+                normalized.workspace_id().as_bytes(),
+                workspace_id.as_bytes()
+            );
+        }
+
+        let invalid = "/repo\u{0007}child";
+        let request = purge_request(
+            invalid,
+            &incarnation,
+            9,
+            format!("purge:{invalid}#{incarnation}@9"),
+        );
+        assert!(matches!(
+            request.normalize(),
+            Err(ModelError::InvalidField {
+                field: "workspace_id",
+                ..
+            })
+        ));
     }
 
     #[test]
