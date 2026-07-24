@@ -4,7 +4,7 @@
 
 - Cycle ID: `P01/I02/S01/C01`
 - Owning repository: `surgeist-agent`
-- Status: `reviewed`
+- Status: `in_progress`
 - Cycle base: `d1b8c629803e30f3b5954b1ec4657348963c55df`
 - Specification: `plans/specs/P01-I02-dashboard-project-routing.md`
 - Specification revision: `P01/I02/V01`
