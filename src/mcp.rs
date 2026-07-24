@@ -1591,6 +1591,53 @@ mod compact_mcp_tests {
     }
 
     #[tokio::test]
+    async fn workspace_cursor_incarnation_json_and_schema_require_field() {
+        let service = compact_service().await;
+        let json_result = complete(
+            service
+                .get_workspace_cursor(Parameters(WorkspaceCursorRequest {
+                    workspace_id: WORKSPACE.into(),
+                    format: Some(ReadFormat::Json),
+                }))
+                .await,
+        );
+        let incarnation = json_result
+            .structured_content
+            .as_ref()
+            .and_then(|content| content.get("workspace_incarnation"))
+            .and_then(JsonValue::as_str)
+            .expect("cursor JSON incarnation");
+        assert_eq!(
+            uuid::Uuid::parse_str(incarnation)
+                .expect("UUID incarnation")
+                .to_string(),
+            incarnation
+        );
+
+        let route = service
+            .tool_router
+            .map
+            .get("get_workspace_cursor")
+            .expect("cursor route");
+        let output = JsonValue::Object(
+            route
+                .attr
+                .output_schema
+                .as_ref()
+                .expect("cursor output schema")
+                .as_ref()
+                .clone(),
+        );
+        assert!(output["properties"].get("workspace_incarnation").is_some());
+        assert!(output["required"].as_array().is_some_and(|required| {
+            required
+                .iter()
+                .any(|field| field == "workspace_incarnation")
+        }));
+        assert!(!output.to_string().contains("\"$ref\""));
+    }
+
+    #[tokio::test]
     async fn compact_mcp_timeline_supports_both_modes() {
         let service = compact_service().await;
         let request = |format| TimelineRequest {
@@ -1811,7 +1858,7 @@ mod compact_mcp_tests {
             ("get_workspaces", ["workspaces"].as_slice()),
             (
                 "get_workspace_cursor",
-                ["workspace_id", "as_of_sequence"].as_slice(),
+                ["workspace_id", "workspace_incarnation", "as_of_sequence"].as_slice(),
             ),
             ("get_timeline", ["events"].as_slice()),
             (

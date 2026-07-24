@@ -776,6 +776,31 @@ mod compact_read_tests {
     }
 
     #[test]
+    fn workspace_cursor_incarnation_does_not_expand_compact_summary() {
+        let cursor = WorkspaceCursor {
+            workspace_id: "ws".into(),
+            workspace_incarnation: "018f0000-0000-7000-8000-000000000000".into(),
+            as_of_sequence: 7,
+        };
+
+        assert_eq!(cursor.compact_read(), "W\tws\t@7\n");
+        assert_eq!(
+            serde_json::to_value(cursor).expect("cursor JSON"),
+            json!({
+                "workspace_id": "ws",
+                "workspace_incarnation": "018f0000-0000-7000-8000-000000000000",
+                "as_of_sequence": 7
+            })
+        );
+        assert!(
+            serde_json::from_value::<WorkspaceCursor>(
+                json!({"workspace_id": "ws", "as_of_sequence": 7})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn compact_read_workspaces_cursor_and_dashboard_match_exact_grammar() {
         let workspaces = WorkspacesResult {
             workspaces: vec![
@@ -800,6 +825,7 @@ mod compact_read_tests {
         assert_eq!(
             WorkspaceCursor {
                 workspace_id: "ws".into(),
+                workspace_incarnation: "018f0000-0000-7000-8000-000000000000".into(),
                 as_of_sequence: 7,
             }
             .compact_read(),

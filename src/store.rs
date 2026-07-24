@@ -668,17 +668,21 @@ impl TelemetryStore {
         workspace_id: &str,
     ) -> Result<WorkspaceCursor, StoreError> {
         let connection = self.database.connect().map_err(StoreError::Backend)?;
-        if !scalar_exists(
-            &connection,
-            "SELECT 1 FROM coordination_events WHERE workspace_id = ? LIMIT 1",
-            vec![Value::Text(workspace_id.to_owned())],
-        )
-        .await?
-        {
+        let mut rows = connection
+            .query(
+                "SELECT event_id FROM coordination_events WHERE workspace_id = ? ORDER BY sequence LIMIT 1",
+                vec![Value::Text(workspace_id.to_owned())],
+            )
+            .await
+            .map_err(StoreError::Backend)?;
+        let Some(first_event) = rows.next().await.map_err(StoreError::Backend)? else {
             return Err(StoreError::UnknownWorkspace(workspace_id.to_owned()));
-        }
+        };
+        let workspace_incarnation = first_event.get::<String>(0).map_err(StoreError::Backend)?;
+        drop(rows);
         Ok(WorkspaceCursor {
             workspace_id: workspace_id.to_owned(),
+            workspace_incarnation,
             as_of_sequence: workspace_sequence_on(&connection, workspace_id).await?,
         })
     }
@@ -8822,6 +8826,72 @@ mod tests {
         assert_eq!(queue.ready[0].status, TaskStatus::Pending);
         assert_eq!(queue.ready[0].checked_in_by_workspace_id, None);
         assert_eq!(queue.ready[0].blocked_reason, None);
+    }
+
+    #[tokio::test]
+    async fn workspace_cursor_incarnation_is_first_event_stable_and_distinct() {
+        let store = TelemetryStore::open_memory().await.expect("store");
+        let first_workspace = "/workspace-incarnation-first";
+        let second_workspace = "/workspace-incarnation-second";
+        let (_, _, first_sequence) = create_fixture(&store, first_workspace).await;
+        create_fixture(&store, second_workspace).await;
+
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT event_id FROM coordination_events WHERE workspace_id = ? ORDER BY sequence LIMIT 1",
+                vec![Value::Text(first_workspace.into())],
+            )
+            .await
+            .expect("first event query");
+        let expected_first_event_id = rows
+            .next()
+            .await
+            .expect("first event row")
+            .expect("first event")
+            .get::<String>(0)
+            .expect("event ID");
+        drop(rows);
+        drop(connection);
+
+        let before_write = store
+            .workspace_cursor(first_workspace)
+            .await
+            .expect("first cursor");
+        let second = store
+            .workspace_cursor(second_workspace)
+            .await
+            .expect("second cursor");
+        create_cycle(
+            &store,
+            first_workspace,
+            &first_sequence,
+            before_write.as_of_sequence,
+        )
+        .await;
+        let after_write = store
+            .workspace_cursor(first_workspace)
+            .await
+            .expect("updated cursor");
+
+        let incarnation = |cursor: WorkspaceCursor| {
+            serde_json::to_value(cursor)
+                .expect("cursor JSON")
+                .get("workspace_incarnation")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .expect("workspace incarnation")
+        };
+        let before_incarnation = incarnation(before_write);
+        assert_eq!(before_incarnation, expected_first_event_id);
+        assert_eq!(
+            Uuid::parse_str(&before_incarnation)
+                .expect("UUID incarnation")
+                .to_string(),
+            before_incarnation
+        );
+        assert_eq!(incarnation(after_write), before_incarnation);
+        assert_ne!(incarnation(second), before_incarnation);
     }
 
     #[tokio::test]

@@ -1169,6 +1169,7 @@ pub struct WorkspacesResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceCursor {
     pub workspace_id: String,
+    pub workspace_incarnation: String,
     pub as_of_sequence: i64,
 }
 
