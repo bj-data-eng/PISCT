@@ -2,8 +2,8 @@ use rmcp::{
     ErrorData, Json, RoleServer, ServerHandler,
     handler::server::{router::tool::ToolRouter, tool::IntoCallToolResult, wrapper::Parameters},
     model::{
-        CallToolResult, ExtensionCapabilities, Implementation, ListResourcesResult, Meta,
-        PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResult, Resource,
+        CallToolResult, ExtensionCapabilities, Implementation, JsonObject, ListResourcesResult,
+        Meta, PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResult, Resource,
         ResourceContents, ServerCapabilities, ServerInfo,
     },
     service::RequestContext,
@@ -31,12 +31,14 @@ use crate::model::{
     TimelineResult, UpdateEntityRequest, WorkQueue, WorkQueueRequest, WorkspaceCursor,
     WorkspaceCursorRequest, WorkspacesResult,
 };
+use crate::read_output::read_response;
 use crate::store::StoreError;
 use crate::store::TelemetryStore;
 
 const WIDGET_URI: &str = "ui://surgeist/dashboard-launcher.html";
 const WIDGET_MIME_TYPE: &str = "text/html;profile=mcp-app";
 const WIDGET_HTML: &str = include_str!("../assets/widget.html");
+const SERVER_INSTRUCTIONS: &str = "Model autonomous work as project -> initiative -> sequence -> cycle -> task. Address every hierarchy object only by its canonical path: P01, P01/I01, P01/I01/S01, P01/I01/S01/C01, or P01/I01/S01/C01/T01. Address immutable specification revisions by a terminal V segment: P01/V01 or P01/I01/V01. Numeric codes determine deterministic order; gaps are valid. Workspace is one self-contained storage and concurrency partition; project is the top semantic and review scope. Read tools return compact summaries by default; request format json only when a required field is absent from the summary. Discover explicit workspace IDs with get_workspaces. Choose the smallest sufficient read scope. Read get_work_queue before scheduling, dependency, recovery, or review-gate decisions; use get_workspace_cursor only for already-decided mechanical write sequences. Queue summaries omit Git arrays; JSON queue results contain direct_git_commits, while get_review_commits returns recursive_git_commits for the requested review scope. Preview a retrospective hierarchy and Git attribution manifest with preview_repository_history_import, then apply that exact cursor-bound digest atomically with apply_repository_history_import. Validate authored commit messages with validate_commit_message before creation and after Git readback. Publish immutable specification revisions, bind sequences and cycles to an exact revision owned by their initiative or containing project, and attribute completed Git commits to the narrowest owning entity with record_git_commit. Correct an erroneous current attribution with supersede_git_commit; audit history remains immutable while review projections expose only its optional replacement. Domain failures return structured code, message, retryable, and details fields; protocol errors indicate internal failure. command_id idempotency is scoped to one workspace. Use coordination runs only for explicit cross-project work, with the owner and every participant registered in the run workspace. Any project may own a run and no root authority is implied. Plans and specifications remain the semantic authority.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ToolSchemaInvariantError {
@@ -79,6 +81,11 @@ fn inline_tool_router_schemas<S>(tool_router: &mut ToolRouter<S>) {
             );
         }
     }
+}
+
+fn read_output_schema<T: rmcp::schemars::JsonSchema + 'static>() -> std::sync::Arc<JsonObject> {
+    rmcp::handler::server::tool::schema_for_output::<T>()
+        .unwrap_or_else(|error| panic!("read output schema invariant failed: {error}"))
 }
 
 fn inline_schema(
@@ -233,7 +240,8 @@ impl TelemetryService {
 
     #[tool(
         name = "validate_commit_message",
-        description = "Deterministically validate an authored Surgeist commit message, including subject structure, allowed trailers, breaking-change pairing, and revert requirements; this read-only check does not inspect Git or mutate coordination state.",
+        description = "Validate an authored Surgeist commit message without reading Git or coordination state. Returns a compact summary by default; use format json only for the complete typed validation result.",
+        output_schema = read_output_schema::<CommitMessageValidationResult>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -244,8 +252,9 @@ impl TelemetryService {
     async fn validate_commit_message(
         &self,
         Parameters(request): Parameters<ValidateCommitMessageRequest>,
-    ) -> Json<CommitMessageValidationResult> {
-        Json(validate_commit_message(&request.message))
+    ) -> Result<CallToolResult, ToolHandlerError> {
+        let result = validate_commit_message(&request.message);
+        read_response(request.format, &result).map_err(ToolHandlerError::Protocol)
     }
 
     #[tool(
@@ -304,7 +313,8 @@ impl TelemetryService {
 
     #[tool(
         name = "preview_repository_history_import",
-        description = "Resolve and validate a complete repository-history manifest, including local Git objects, without writing any state.",
+        description = "Resolve and validate a complete repository-history manifest without writing state. Returns the compact summary decision plan by default; use format json only when the complete typed preview is required.",
+        output_schema = read_output_schema::<RepositoryHistoryImportPreviewResult>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -315,7 +325,8 @@ impl TelemetryService {
     async fn preview_repository_history_import(
         &self,
         Parameters(request): Parameters<PreviewRepositoryHistoryImportRequest>,
-    ) -> Result<Json<RepositoryHistoryImportPreviewResult>, ToolHandlerError> {
+    ) -> Result<CallToolResult, ToolHandlerError> {
+        let format = request.format;
         let request = request.normalize().map_err(invalid_input)?;
         let preview = self
             .store
@@ -337,13 +348,14 @@ impl TelemetryService {
                 None,
             )));
         };
-        Ok(Json(RepositoryHistoryImportPreviewResult {
+        let result = RepositoryHistoryImportPreviewResult {
             workspace_id: preview.workspace_id,
             based_on_workspace_sequence: preview.based_on_workspace_sequence,
             preview_digest,
             plan,
             effects: preview.effects,
-        }))
+        };
+        read_response(format, &result).map_err(ToolHandlerError::Protocol)
     }
 
     #[tool(
@@ -599,7 +611,8 @@ impl TelemetryService {
 
     #[tool(
         name = "get_review_commits",
-        description = "Return commits for one hierarchy entity; parent scopes recursively include commits attributed to all descendants.",
+        description = "Read current Git attributions for one review target: task scope is direct and parent scopes are recursive through descendants. Returns a compact summary by default; use format json only for the complete typed review result.",
+        output_schema = read_output_schema::<ReviewCommitsResult>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -610,18 +623,21 @@ impl TelemetryService {
     async fn get_review_commits(
         &self,
         Parameters(request): Parameters<ReviewCommitsRequest>,
-    ) -> Result<Json<ReviewCommitsResult>, ToolHandlerError> {
+    ) -> Result<CallToolResult, ToolHandlerError> {
+        let format = request.format;
         let request = request.normalize().map_err(invalid_input)?;
-        self.store
+        let result = self
+            .store
             .review_commits(&request)
             .await
-            .map(Json)
-            .map_err(store_error)
+            .map_err(store_error)?;
+        read_response(format, &result).map_err(ToolHandlerError::Protocol)
     }
 
     #[tool(
         name = "get_work_queue",
-        description = "Read the ordered hierarchy, current work, eligible work, blockers, and deterministic next task from the materialized projection.",
+        description = "Read the smallest sufficient hierarchy scope for current work, eligibility, blockers, and next-task decisions. Returns a compact summary without direct Git arrays by default; use get_review_commits for recursive Git scope or format json for the complete typed queue.",
+        output_schema = read_output_schema::<WorkQueue>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -632,18 +648,17 @@ impl TelemetryService {
     async fn get_work_queue(
         &self,
         Parameters(request): Parameters<WorkQueueRequest>,
-    ) -> Result<Json<WorkQueue>, ToolHandlerError> {
+    ) -> Result<CallToolResult, ToolHandlerError> {
+        let format = request.format;
         let request = request.normalize().map_err(invalid_input)?;
-        self.store
-            .work_queue(&request)
-            .await
-            .map(Json)
-            .map_err(store_error)
+        let result = self.store.work_queue(&request).await.map_err(store_error)?;
+        read_response(format, &result).map_err(ToolHandlerError::Protocol)
     }
 
     #[tool(
-        name = "list_workspaces",
-        description = "List recently active workspace IDs, cursors, and compact project metadata without loading hierarchy payloads.",
+        name = "get_workspaces",
+        description = "Discover recently active workspace IDs, cursors, and project paths without loading hierarchy payloads. Returns a compact summary by default; use format json only for the complete typed workspace result.",
+        output_schema = read_output_schema::<WorkspacesResult>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -651,21 +666,25 @@ impl TelemetryService {
             open_world_hint = false
         )
     )]
-    async fn list_workspaces(
+    async fn get_workspaces(
         &self,
         Parameters(request): Parameters<GetWorkspacesRequest>,
-    ) -> Result<Json<WorkspacesResult>, ToolHandlerError> {
+    ) -> Result<CallToolResult, ToolHandlerError> {
+        let format = request.format;
         let request = request.normalize();
-        self.store
+        let result = self
+            .store
             .workspace_summaries(request.limit())
             .await
-            .map(|workspaces| Json(WorkspacesResult { workspaces }))
-            .map_err(store_error)
+            .map(|workspaces| WorkspacesResult { workspaces })
+            .map_err(store_error)?;
+        read_response(format, &result).map_err(ToolHandlerError::Protocol)
     }
 
     #[tool(
         name = "get_workspace_cursor",
-        description = "Read one workspace's current ledger cursor without loading its hierarchy or work queue.",
+        description = "Read one already-decided workspace cursor without loading hierarchy or queue state. Returns a compact summary by default; use format json only for the complete typed cursor.",
+        output_schema = read_output_schema::<WorkspaceCursor>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -676,18 +695,21 @@ impl TelemetryService {
     async fn get_workspace_cursor(
         &self,
         Parameters(request): Parameters<WorkspaceCursorRequest>,
-    ) -> Result<Json<WorkspaceCursor>, ToolHandlerError> {
+    ) -> Result<CallToolResult, ToolHandlerError> {
+        let format = request.format;
         let request = request.normalize().map_err(invalid_input)?;
-        self.store
+        let result = self
+            .store
             .workspace_cursor(request.workspace_id())
             .await
-            .map(Json)
-            .map_err(store_error)
+            .map_err(store_error)?;
+        read_response(format, &result).map_err(ToolHandlerError::Protocol)
     }
 
     #[tool(
         name = "get_timeline",
-        description = "Read append-only coordination events in ledger order, optionally for one canonical hierarchy or specification-revision path.",
+        description = "Read append-only coordination events in ledger order at the smallest sufficient workspace or subject scope. Returns a compact summary by default; use format json only for the complete typed audit timeline.",
+        output_schema = read_output_schema::<TimelineResult>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -698,10 +720,12 @@ impl TelemetryService {
     async fn get_timeline(
         &self,
         Parameters(request): Parameters<TimelineRequest>,
-    ) -> Result<Json<TimelineResult>, ToolHandlerError> {
+    ) -> Result<CallToolResult, ToolHandlerError> {
+        let format = request.format;
         let request = request.normalize().map_err(invalid_input)?;
         let events = self.store.timeline(&request).await.map_err(store_error)?;
-        Ok(Json(TimelineResult { events }))
+        let result = TimelineResult { events };
+        read_response(format, &result).map_err(ToolHandlerError::Protocol)
     }
 
     #[tool(
@@ -814,7 +838,8 @@ impl TelemetryService {
 
     #[tool(
         name = "get_coordination_runs",
-        description = "Read optional cross-project runs, ordered participants, handoffs, blockers, and immutable candidates from the projection.",
+        description = "Read cross-project runs, participants, handoffs, blockers, and candidates at the smallest sufficient scope. Returns a compact summary by default; use format json only for the complete typed run result.",
+        output_schema = read_output_schema::<CoordinationRunsResult>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -825,18 +850,21 @@ impl TelemetryService {
     async fn get_coordination_runs(
         &self,
         Parameters(request): Parameters<CoordinationRunsRequest>,
-    ) -> Result<Json<CoordinationRunsResult>, ToolHandlerError> {
+    ) -> Result<CallToolResult, ToolHandlerError> {
+        let format = request.format;
         let request = request.normalize().map_err(invalid_input)?;
-        self.store
+        let result = self
+            .store
             .coordination_runs(&request)
             .await
-            .map(Json)
-            .map_err(store_error)
+            .map_err(store_error)?;
+        read_response(format, &result).map_err(ToolHandlerError::Protocol)
     }
 
     #[tool(
         name = "open_dashboard",
-        description = "Return and, in MCP Apps clients, present a launcher for the local read-only coordination dashboard.",
+        description = "Return and present the local read-only dashboard URL without launching it. Returns a compact summary by default; use format json only for the complete typed dashboard information.",
+        output_schema = read_output_schema::<DashboardInfo>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -846,9 +874,9 @@ impl TelemetryService {
     )]
     async fn open_dashboard(
         &self,
-        Parameters(_request): Parameters<OpenDashboardRequest>,
-    ) -> Json<DashboardInfo> {
-        Json(self.dashboard.clone())
+        Parameters(request): Parameters<OpenDashboardRequest>,
+    ) -> Result<CallToolResult, ToolHandlerError> {
+        read_response(request.format, &self.dashboard).map_err(ToolHandlerError::Protocol)
     }
 
     async fn record(&self, command: Command) -> Result<Json<RecordResult>, ToolHandlerError> {
@@ -1135,9 +1163,7 @@ impl ServerHandler for TelemetryService {
                 .with_title("Surgeist Agent Telemetry")
                 .with_description("Local Turso coordination ledger and work projection"),
         )
-        .with_instructions(
-            "Model autonomous work as project -> initiative -> sequence -> cycle -> task. Address every hierarchy object only by its canonical path: P01, P01/I01, P01/I01/S01, P01/I01/S01/C01, or P01/I01/S01/C01/T01. Address immutable specification revisions by a terminal V segment: P01/V01 or P01/I01/V01. Numeric codes determine deterministic order; gaps are valid. Workspace is one self-contained storage and concurrency partition; project is the top semantic and review scope. Discover explicit workspace IDs with list_workspaces. Read get_work_queue before scheduling, dependency, recovery, or review-gate decisions; use get_workspace_cursor only for already-decided mechanical write sequences. Preview a retrospective hierarchy and Git attribution manifest with preview_repository_history_import, then apply that exact cursor-bound digest atomically with apply_repository_history_import. Validate authored commit messages with validate_commit_message before creation and after Git readback. Publish immutable specification revisions, bind sequences and cycles to an exact revision owned by their initiative or containing project, and attribute completed Git commits to the narrowest owning entity with record_git_commit. Queue responses contain direct_git_commits; get_review_commits returns recursive_git_commits for the requested review scope. Correct an erroneous current attribution with supersede_git_commit; audit history remains immutable while review projections expose only its optional replacement. Domain failures return structured code, message, retryable, and details fields; protocol errors indicate internal failure. command_id idempotency is scoped to one workspace. Use coordination runs only for explicit cross-project work, with the owner and every participant registered in the run workspace. Any project may own a run and no root authority is implied. Plans and specifications remain the semantic authority.",
-        )
+        .with_instructions(SERVER_INSTRUCTIONS)
     }
 
     async fn list_resources(
@@ -1202,6 +1228,704 @@ impl TelemetryService {
             }),
         );
         meta
+    }
+}
+
+#[cfg(test)]
+mod compact_mcp_tests {
+    use rmcp::handler::server::tool::IntoCallToolResult;
+    use serde::de::DeserializeOwned;
+
+    use crate::{
+        history_import::{
+            AuthoredRepositoryHistoryImport, HistoryProjectInput, IMPORT_FORMAT_VERSION,
+            ImportAction, PreviewRepositoryHistoryImportRequest,
+            RepositoryHistoryImportPreviewResult,
+        },
+        model::{
+            CoordinationRunsRequest, CreateProjectRequest, GetWorkspacesRequest,
+            OpenDashboardRequest, ReadFormat, ReviewCommitsRequest, TimelineRequest,
+            WorkQueueRequest, WorkspaceCursorRequest, WorkspacesResult,
+        },
+        read_output::CompactRead,
+    };
+
+    use super::*;
+
+    const WORKSPACE: &str = "/compact-mcp";
+    const DASHBOARD_URL: &str = "http://127.0.0.1:4242/";
+
+    async fn compact_service() -> TelemetryService {
+        let service = TelemetryService::new(
+            TelemetryStore::open_memory().await.expect("store"),
+            DashboardInfo {
+                dashboard_url: DASHBOARD_URL.into(),
+                binding: "127.0.0.1:4242".into(),
+                local_only: true,
+            },
+        );
+        service
+            .create_project(Parameters(CreateProjectRequest {
+                command_id: "compact-mcp-project".into(),
+                workspace_id: WORKSPACE.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: 0,
+                path: "P01".into(),
+                title: "Compact MCP".into(),
+                repository: "/repos/compact-mcp".into(),
+            }))
+            .await
+            .expect("project");
+        service
+    }
+
+    fn complete<T: IntoCallToolResult>(value: T) -> CallToolResult {
+        value
+            .into_call_tool_result()
+            .expect("successful read route")
+    }
+
+    fn assert_summary(result: &CallToolResult, expected: &str) {
+        assert_eq!(result.is_error, Some(false));
+        assert!(result.structured_content.is_none());
+        assert_eq!(result.content.len(), 1);
+        assert_eq!(
+            result.content[0].as_text().expect("text block").text,
+            expected
+        );
+    }
+
+    fn assert_json(result: &CallToolResult, expected: JsonValue) {
+        assert_eq!(result.is_error, Some(false));
+        assert!(result.content.is_empty());
+        assert_eq!(result.structured_content, Some(expected));
+    }
+
+    fn assert_modes(
+        omitted: &CallToolResult,
+        summary: &CallToolResult,
+        json_result: &CallToolResult,
+        expected_text: &str,
+        expected_json: JsonValue,
+    ) {
+        assert_summary(omitted, expected_text);
+        assert_eq!(omitted, summary, "omitted format must equal summary");
+        assert_summary(summary, expected_text);
+        assert_json(json_result, expected_json);
+    }
+
+    fn work_queue_request(format: Option<ReadFormat>) -> WorkQueueRequest {
+        WorkQueueRequest {
+            workspace_id: WORKSPACE.into(),
+            scope: Some("P01".into()),
+            include_archived: Some(true),
+            format,
+        }
+    }
+
+    fn preview_request(format: Option<ReadFormat>) -> PreviewRepositoryHistoryImportRequest {
+        PreviewRepositoryHistoryImportRequest {
+            workspace_id: WORKSPACE.into(),
+            manifest: AuthoredRepositoryHistoryImport {
+                format_version: IMPORT_FORMAT_VERSION,
+                projects: vec![HistoryProjectInput {
+                    action: ImportAction::Match,
+                    current_path: Some("P01".into()),
+                    path: "P01".into(),
+                    title: "Compact MCP".into(),
+                    repository: "/repos/compact-mcp".into(),
+                    archived: false,
+                    spec_revisions: Vec::new(),
+                    initiatives: Vec::new(),
+                }],
+                git_commits: Vec::new(),
+            },
+            format,
+        }
+    }
+
+    async fn expected_preview(service: &TelemetryService) -> RepositoryHistoryImportPreviewResult {
+        let preview = service
+            .store
+            .preview_repository_history_import(
+                &preview_request(None)
+                    .normalize()
+                    .expect("normalized preview"),
+            )
+            .await
+            .expect("preview");
+        assert!(preview.applicable, "preview issues: {:?}", preview.issues);
+        RepositoryHistoryImportPreviewResult {
+            workspace_id: preview.workspace_id,
+            based_on_workspace_sequence: preview.based_on_workspace_sequence,
+            preview_digest: preview.preview_digest.expect("digest"),
+            plan: preview.plan.expect("plan"),
+            effects: preview.effects,
+        }
+    }
+
+    #[tokio::test]
+    async fn compact_mcp_validate_commit_message_supports_both_modes() {
+        let service = compact_service().await;
+        let expected = validate_commit_message("fix(mcp): preserve read shape");
+        let invoke = |format| {
+            service.validate_commit_message(Parameters(ValidateCommitMessageRequest {
+                message: "fix(mcp): preserve read shape".into(),
+                format,
+            }))
+        };
+        let omitted = complete(invoke(None).await);
+        let summary = complete(invoke(Some(ReadFormat::Summary)).await);
+        let json_result = complete(invoke(Some(ReadFormat::Json)).await);
+        assert_modes(
+            &omitted,
+            &summary,
+            &json_result,
+            &expected.compact_read(),
+            serde_json::to_value(expected).expect("validation JSON"),
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_mcp_preview_history_import_supports_both_modes() {
+        let service = compact_service().await;
+        let expected = expected_preview(&service).await;
+        let omitted = complete(
+            service
+                .preview_repository_history_import(Parameters(preview_request(None)))
+                .await,
+        );
+        let summary = complete(
+            service
+                .preview_repository_history_import(Parameters(preview_request(Some(
+                    ReadFormat::Summary,
+                ))))
+                .await,
+        );
+        let json_result = complete(
+            service
+                .preview_repository_history_import(Parameters(preview_request(Some(
+                    ReadFormat::Json,
+                ))))
+                .await,
+        );
+        assert_modes(
+            &omitted,
+            &summary,
+            &json_result,
+            &expected.compact_read(),
+            serde_json::to_value(expected).expect("preview JSON"),
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_mcp_review_commits_supports_both_modes() {
+        let service = compact_service().await;
+        let request = |format| ReviewCommitsRequest {
+            workspace_id: WORKSPACE.into(),
+            target_path: "P01".into(),
+            format,
+        };
+        let expected = service
+            .store
+            .review_commits(&request(None).normalize().expect("normalized review"))
+            .await
+            .expect("review");
+        let omitted = complete(service.get_review_commits(Parameters(request(None))).await);
+        let summary = complete(
+            service
+                .get_review_commits(Parameters(request(Some(ReadFormat::Summary))))
+                .await,
+        );
+        let json_result = complete(
+            service
+                .get_review_commits(Parameters(request(Some(ReadFormat::Json))))
+                .await,
+        );
+        assert_modes(
+            &omitted,
+            &summary,
+            &json_result,
+            &expected.compact_read(),
+            serde_json::to_value(expected).expect("review JSON"),
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_mcp_work_queue_supports_both_modes() {
+        let service = compact_service().await;
+        let expected = service
+            .store
+            .work_queue(
+                &work_queue_request(None)
+                    .normalize()
+                    .expect("normalized queue"),
+            )
+            .await
+            .expect("queue");
+        let omitted = complete(
+            service
+                .get_work_queue(Parameters(work_queue_request(None)))
+                .await,
+        );
+        let summary = complete(
+            service
+                .get_work_queue(Parameters(work_queue_request(Some(ReadFormat::Summary))))
+                .await,
+        );
+        let json_result = complete(
+            service
+                .get_work_queue(Parameters(work_queue_request(Some(ReadFormat::Json))))
+                .await,
+        );
+        assert_modes(
+            &omitted,
+            &summary,
+            &json_result,
+            &expected.compact_read(),
+            serde_json::to_value(expected).expect("queue JSON"),
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_mcp_get_workspaces_supports_both_modes() {
+        let service = compact_service().await;
+        let request = |format| GetWorkspacesRequest {
+            limit: Some(20),
+            format,
+        };
+        let expected = WorkspacesResult {
+            workspaces: service
+                .store
+                .workspace_summaries(20)
+                .await
+                .expect("workspaces"),
+        };
+        let omitted = complete(service.get_workspaces(Parameters(request(None))).await);
+        let summary = complete(
+            service
+                .get_workspaces(Parameters(request(Some(ReadFormat::Summary))))
+                .await,
+        );
+        let json_result = complete(
+            service
+                .get_workspaces(Parameters(request(Some(ReadFormat::Json))))
+                .await,
+        );
+        assert_modes(
+            &omitted,
+            &summary,
+            &json_result,
+            &expected.compact_read(),
+            serde_json::to_value(expected).expect("workspaces JSON"),
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_mcp_workspace_cursor_supports_both_modes() {
+        let service = compact_service().await;
+        let request = |format| WorkspaceCursorRequest {
+            workspace_id: WORKSPACE.into(),
+            format,
+        };
+        let expected = service
+            .store
+            .workspace_cursor(WORKSPACE)
+            .await
+            .expect("cursor");
+        let omitted = complete(
+            service
+                .get_workspace_cursor(Parameters(request(None)))
+                .await,
+        );
+        let summary = complete(
+            service
+                .get_workspace_cursor(Parameters(request(Some(ReadFormat::Summary))))
+                .await,
+        );
+        let json_result = complete(
+            service
+                .get_workspace_cursor(Parameters(request(Some(ReadFormat::Json))))
+                .await,
+        );
+        assert_modes(
+            &omitted,
+            &summary,
+            &json_result,
+            &expected.compact_read(),
+            serde_json::to_value(expected).expect("cursor JSON"),
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_mcp_timeline_supports_both_modes() {
+        let service = compact_service().await;
+        let request = |format| TimelineRequest {
+            workspace_id: WORKSPACE.into(),
+            subject_path: None,
+            limit: Some(20),
+            format,
+        };
+        let normalized = request(None).normalize().expect("normalized timeline");
+        let expected = TimelineResult {
+            events: service.store.timeline(&normalized).await.expect("timeline"),
+        };
+        let omitted = complete(service.get_timeline(Parameters(request(None))).await);
+        let summary = complete(
+            service
+                .get_timeline(Parameters(request(Some(ReadFormat::Summary))))
+                .await,
+        );
+        let json_result = complete(
+            service
+                .get_timeline(Parameters(request(Some(ReadFormat::Json))))
+                .await,
+        );
+        assert_modes(
+            &omitted,
+            &summary,
+            &json_result,
+            &expected.compact_read(),
+            serde_json::to_value(expected).expect("timeline JSON"),
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_mcp_coordination_runs_supports_both_modes() {
+        let service = compact_service().await;
+        let request = |format| CoordinationRunsRequest {
+            workspace_id: Some(WORKSPACE.into()),
+            owner_project_path: None,
+            include_terminal: Some(true),
+            format,
+        };
+        let expected = service
+            .store
+            .coordination_runs(&request(None).normalize().expect("normalized runs"))
+            .await
+            .expect("runs");
+        let omitted = complete(
+            service
+                .get_coordination_runs(Parameters(request(None)))
+                .await,
+        );
+        let summary = complete(
+            service
+                .get_coordination_runs(Parameters(request(Some(ReadFormat::Summary))))
+                .await,
+        );
+        let json_result = complete(
+            service
+                .get_coordination_runs(Parameters(request(Some(ReadFormat::Json))))
+                .await,
+        );
+        assert_modes(
+            &omitted,
+            &summary,
+            &json_result,
+            &expected.compact_read(),
+            serde_json::to_value(expected).expect("runs JSON"),
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_mcp_open_dashboard_supports_both_modes() {
+        let service = compact_service().await;
+        let request = |format| OpenDashboardRequest { format };
+        let expected = service.dashboard.clone();
+        let omitted = complete(service.open_dashboard(Parameters(request(None))).await);
+        let summary = complete(
+            service
+                .open_dashboard(Parameters(request(Some(ReadFormat::Summary))))
+                .await,
+        );
+        let json_result = complete(
+            service
+                .open_dashboard(Parameters(request(Some(ReadFormat::Json))))
+                .await,
+        );
+        assert_modes(
+            &omitted,
+            &summary,
+            &json_result,
+            &expected.compact_read(),
+            serde_json::to_value(expected).expect("dashboard JSON"),
+        );
+    }
+
+    fn reject_unknown_format<T: DeserializeOwned>(arguments: JsonValue, route: &str) {
+        let error = serde_json::from_value::<T>(arguments)
+            .err()
+            .unwrap_or_else(|| panic!("{route} accepted an unknown format"));
+        assert!(
+            error.to_string().contains("unknown variant"),
+            "{route} returned an unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn compact_mcp_unknown_formats_fail_typed_parameter_deserialization() {
+        reject_unknown_format::<ValidateCommitMessageRequest>(
+            json!({"message": "fix(mcp): reject bad format", "format": "yaml"}),
+            "validate_commit_message",
+        );
+        reject_unknown_format::<PreviewRepositoryHistoryImportRequest>(
+            json!({
+                "workspace_id": WORKSPACE,
+                "manifest": {"format_version": IMPORT_FORMAT_VERSION, "projects": [], "git_commits": []},
+                "format": "yaml"
+            }),
+            "preview_repository_history_import",
+        );
+        reject_unknown_format::<ReviewCommitsRequest>(
+            json!({"workspace_id": WORKSPACE, "target_path": "P01", "format": "yaml"}),
+            "get_review_commits",
+        );
+        reject_unknown_format::<WorkQueueRequest>(
+            json!({"workspace_id": WORKSPACE, "format": "yaml"}),
+            "get_work_queue",
+        );
+        reject_unknown_format::<GetWorkspacesRequest>(json!({"format": "yaml"}), "get_workspaces");
+        reject_unknown_format::<WorkspaceCursorRequest>(
+            json!({"workspace_id": WORKSPACE, "format": "yaml"}),
+            "get_workspace_cursor",
+        );
+        reject_unknown_format::<TimelineRequest>(
+            json!({"workspace_id": WORKSPACE, "format": "yaml"}),
+            "get_timeline",
+        );
+        reject_unknown_format::<CoordinationRunsRequest>(
+            json!({"workspace_id": WORKSPACE, "format": "yaml"}),
+            "get_coordination_runs",
+        );
+        reject_unknown_format::<OpenDashboardRequest>(json!({"format": "yaml"}), "open_dashboard");
+    }
+
+    fn schema_violations(value: &JsonValue, location: &str, output: &mut Vec<String>) {
+        match value {
+            JsonValue::Object(object) => {
+                if object.contains_key("$ref") || object.contains_key("$defs") {
+                    output.push(location.into());
+                }
+                if object.get("type") == Some(&json!("array")) && !object.contains_key("items") {
+                    output.push(format!("{location}/items"));
+                }
+                for (key, nested) in object {
+                    schema_violations(nested, &format!("{location}/{key}"), output);
+                }
+            }
+            JsonValue::Array(values) => {
+                for (index, nested) in values.iter().enumerate() {
+                    schema_violations(nested, &format!("{location}/{index}"), output);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn expected_read_description(name: &str) -> &'static str {
+        match name {
+            "validate_commit_message" => {
+                "Validate an authored Surgeist commit message without reading Git or coordination state. Returns a compact summary by default; use format json only for the complete typed validation result."
+            }
+            "preview_repository_history_import" => {
+                "Resolve and validate a complete repository-history manifest without writing state. Returns the compact summary decision plan by default; use format json only when the complete typed preview is required."
+            }
+            "get_review_commits" => {
+                "Read current Git attributions for one review target: task scope is direct and parent scopes are recursive through descendants. Returns a compact summary by default; use format json only for the complete typed review result."
+            }
+            "get_work_queue" => {
+                "Read the smallest sufficient hierarchy scope for current work, eligibility, blockers, and next-task decisions. Returns a compact summary without direct Git arrays by default; use get_review_commits for recursive Git scope or format json for the complete typed queue."
+            }
+            "get_workspaces" => {
+                "Discover recently active workspace IDs, cursors, and project paths without loading hierarchy payloads. Returns a compact summary by default; use format json only for the complete typed workspace result."
+            }
+            "get_workspace_cursor" => {
+                "Read one already-decided workspace cursor without loading hierarchy or queue state. Returns a compact summary by default; use format json only for the complete typed cursor."
+            }
+            "get_timeline" => {
+                "Read append-only coordination events in ledger order at the smallest sufficient workspace or subject scope. Returns a compact summary by default; use format json only for the complete typed audit timeline."
+            }
+            "get_coordination_runs" => {
+                "Read cross-project runs, participants, handoffs, blockers, and candidates at the smallest sufficient scope. Returns a compact summary by default; use format json only for the complete typed run result."
+            }
+            "open_dashboard" => {
+                "Return and present the local read-only dashboard URL without launching it. Returns a compact summary by default; use format json only for the complete typed dashboard information."
+            }
+            _ => panic!("unexpected read route {name}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn compact_mcp_read_roster_schemas_descriptions_and_annotations_are_exact() {
+        let service = compact_service().await;
+        let obsolete_name = ["list", "workspaces"].join("_");
+        assert!(!service.tool_router.map.contains_key(obsolete_name.as_str()));
+        let expected = [
+            ("validate_commit_message", ["valid", "errors"].as_slice()),
+            (
+                "preview_repository_history_import",
+                ["workspace_id", "preview_digest", "plan", "effects"].as_slice(),
+            ),
+            (
+                "get_review_commits",
+                ["workspace_id", "recursive_git_commits"].as_slice(),
+            ),
+            (
+                "get_work_queue",
+                ["workspace_id", "projects", "direct_git_commits"].as_slice(),
+            ),
+            ("get_workspaces", ["workspaces"].as_slice()),
+            (
+                "get_workspace_cursor",
+                ["workspace_id", "as_of_sequence"].as_slice(),
+            ),
+            ("get_timeline", ["events"].as_slice()),
+            (
+                "get_coordination_runs",
+                ["as_of_sequence", "runs"].as_slice(),
+            ),
+            (
+                "open_dashboard",
+                ["dashboard_url", "binding", "local_only"].as_slice(),
+            ),
+        ];
+        for (name, output_fields) in expected {
+            let route = service.tool_router.map.get(name).expect("read route");
+            let input = JsonValue::Object(route.attr.input_schema.as_ref().clone());
+            let input_text = input.to_string();
+            assert!(input["properties"].get("format").is_some(), "{name}");
+            assert!(input_text.contains("summary") && input_text.contains("json"));
+            assert!(
+                !input["required"]
+                    .as_array()
+                    .is_some_and(|required| required.iter().any(|field| field == "format")),
+                "{name} requires format"
+            );
+            let output = JsonValue::Object(
+                route
+                    .attr
+                    .output_schema
+                    .as_ref()
+                    .expect("JSON output schema")
+                    .as_ref()
+                    .clone(),
+            );
+            let mut violations = Vec::new();
+            schema_violations(&input, &format!("{name}/input"), &mut violations);
+            schema_violations(&output, &format!("{name}/output"), &mut violations);
+            assert!(violations.is_empty(), "{violations:?}");
+            let properties = output["properties"].as_object().expect("output properties");
+            for field in output_fields {
+                assert!(
+                    properties.contains_key(*field) || output.to_string().contains(field),
+                    "{name} output omitted {field}"
+                );
+            }
+            let annotations = route.attr.annotations.as_ref().expect("annotations");
+            assert_eq!(annotations.read_only_hint, Some(true), "{name}");
+            assert_eq!(annotations.destructive_hint, Some(false), "{name}");
+            assert_eq!(annotations.idempotent_hint, Some(true), "{name}");
+            assert_eq!(annotations.open_world_hint, Some(false), "{name}");
+            let description = route.attr.description.as_deref().expect("description");
+            assert_eq!(description, expected_read_description(name), "{name}");
+        }
+        assert_eq!(
+            service.get_info().instructions.as_deref(),
+            Some(SERVER_INSTRUCTIONS)
+        );
+        let dashboard = service
+            .tool_router
+            .map
+            .get("open_dashboard")
+            .expect("dashboard");
+        let meta = dashboard.attr.meta.as_ref().expect("dashboard metadata");
+        assert_eq!(
+            meta.0.get("openai/outputTemplate"),
+            Some(&json!(WIDGET_URI))
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_mcp_read_failures_preserve_structured_contracts() {
+        let service = compact_service().await;
+        let invalid = |format| WorkQueueRequest {
+            workspace_id: WORKSPACE.into(),
+            scope: Some("P01/I01/S01/C01/T01".into()),
+            include_archived: None,
+            format,
+        };
+        let summary = complete(service.get_work_queue(Parameters(invalid(None))).await);
+        let json_result = complete(
+            service
+                .get_work_queue(Parameters(invalid(Some(ReadFormat::Json))))
+                .await,
+        );
+        assert_eq!(summary, json_result);
+        assert_eq!(summary.is_error, Some(true));
+        assert_eq!(
+            summary.structured_content,
+            Some(json!({
+                "code": "invalid_input",
+                "message": "invalid input: scope must identify a project, initiative, sequence, or cycle",
+                "retryable": false,
+                "details": {}
+            }))
+        );
+        let missing_cursor = |format| WorkspaceCursorRequest {
+            workspace_id: "/missing-compact-mcp".into(),
+            format,
+        };
+        let cursor_summary = complete(
+            service
+                .get_workspace_cursor(Parameters(missing_cursor(None)))
+                .await,
+        );
+        let cursor_json = complete(
+            service
+                .get_workspace_cursor(Parameters(missing_cursor(Some(ReadFormat::Json))))
+                .await,
+        );
+        assert_eq!(cursor_summary, cursor_json);
+        assert_eq!(
+            cursor_summary.structured_content,
+            Some(json!({
+                "code": "unknown_workspace",
+                "message": "workspace '/missing-compact-mcp' was not found",
+                "retryable": false,
+                "details": {"workspace_id": "/missing-compact-mcp"}
+            }))
+        );
+        let rejected_preview = |format| PreviewRepositoryHistoryImportRequest {
+            workspace_id: "/missing-compact-mcp".into(),
+            manifest: preview_request(None).manifest,
+            format,
+        };
+        let preview_summary = complete(
+            service
+                .preview_repository_history_import(Parameters(rejected_preview(None)))
+                .await,
+        );
+        let preview_json = complete(
+            service
+                .preview_repository_history_import(Parameters(rejected_preview(Some(
+                    ReadFormat::Json,
+                ))))
+                .await,
+        );
+        assert_eq!(preview_summary, preview_json);
+        assert_eq!(
+            preview_summary
+                .structured_content
+                .as_ref()
+                .and_then(|failure| failure["code"].as_str()),
+            Some("repository_history_import_rejected")
+        );
+        let protocol = store_error(StoreError::CorruptProjection("private".into()))
+            .into_call_tool_result()
+            .expect_err("internal failure");
+        assert_eq!(protocol.code.0, -32603);
+        assert_eq!(protocol.data, Some(json!({"code": "internal_failure"})));
     }
 }
 
@@ -1952,14 +2676,9 @@ mod tests {
             .expect("required validation fields");
         assert_eq!(required, &[serde_json::Value::String("message".into())]);
 
-        let invalid = service
-            .validate_commit_message(Parameters(ValidateCommitMessageRequest {
-                message: "feat(api)!: remove legacy parser".into(),
-                format: None,
-            }))
-            .await;
-        assert!(!invalid.0.valid);
-        assert!(invalid.0.errors.iter().any(|error| {
+        let invalid = validate_commit_message("feat(api)!: remove legacy parser");
+        assert!(!invalid.valid);
+        assert!(invalid.errors.iter().any(|error| {
             error.code == crate::commit_message::CommitMessageViolationCode::BreakingChangeMismatch
         }));
     }
@@ -2027,7 +2746,7 @@ mod tests {
         assert_eq!(annotations.destructive_hint, Some(true));
         assert_eq!(annotations.idempotent_hint, Some(true));
 
-        for name in ["list_workspaces", "get_workspace_cursor"] {
+        for name in ["get_workspaces", "get_workspace_cursor"] {
             let route = service.tool_router.map.get(name).expect("workspace route");
             let annotations = route.attr.annotations.as_ref().expect("annotations");
             assert_eq!(annotations.read_only_hint, Some(true));

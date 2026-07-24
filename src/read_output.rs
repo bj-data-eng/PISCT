@@ -1,15 +1,46 @@
+use rmcp::{
+    ErrorData,
+    model::{CallToolResult, ContentBlock},
+};
+use serde::Serialize;
+
 use crate::commit_message::CommitMessageValidationResult;
 use crate::history_import::{
     ImportEffectCounts, RepositoryHistoryImportPlanOperation, RepositoryHistoryImportPreviewResult,
 };
 use crate::model::{
     CoordinationRunSnapshot, CoordinationRunsResult, DashboardInfo, InitiativeSnapshot,
-    ProjectSnapshot, ReviewCommitsResult, SequenceSnapshot, SpecRevisionSnapshot, TaskSnapshot,
-    TimelineResult, WorkQueue, WorkspaceCursor, WorkspacesResult,
+    ProjectSnapshot, ReadFormat, ReviewCommitsResult, SequenceSnapshot, SpecRevisionSnapshot,
+    TaskSnapshot, TimelineResult, WorkQueue, WorkspaceCursor, WorkspacesResult,
 };
 
 pub trait CompactRead {
     fn compact_read(&self) -> String;
+}
+
+pub(crate) fn read_response<T>(
+    format: Option<ReadFormat>,
+    result: &T,
+) -> Result<CallToolResult, ErrorData>
+where
+    T: CompactRead + Serialize,
+{
+    match format.unwrap_or_default() {
+        ReadFormat::Summary => Ok(CallToolResult::success(vec![ContentBlock::text(
+            result.compact_read(),
+        )])),
+        ReadFormat::Json => {
+            let value = serde_json::to_value(result).map_err(|error| {
+                ErrorData::internal_error(
+                    format!("Failed to serialize structured content: {error}"),
+                    None,
+                )
+            })?;
+            let mut response = CallToolResult::structured(value);
+            response.content.clear();
+            Ok(response)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

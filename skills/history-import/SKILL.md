@@ -14,7 +14,7 @@ task-state, attribution-correction, handoff, or dashboard operations.
 
 - Only the active coordinator writes. Workers and reviewers return evidence.
 - Use MCP tools exclusively. Never read or edit the local Turso file.
-- Keep `workspace_id` explicit. Discover candidates with `list_workspaces` and
+- Keep `workspace_id` explicit. Discover candidates with `get_workspaces` and
   confirm the exact target with `get_workspace_cursor`; never infer it from a
   repository path. A new workspace needs an initial live `create_project` write
   through `$surgeist-agent:coordination` before it can be an import target.
@@ -45,11 +45,14 @@ carry an internal hierarchy ID, partial code, `@` selector, or generic selector.
 
 ## Build The Manifest
 
-Read `get_work_queue` at the smallest complete scope with
-`include_archived: true`. Capture exact current paths, titles, archival state,
-revision artifacts and bindings, task state and dependencies, registered
-repositories, and direct Git attributions. A cursor-only read is insufficient
-for authoring or reconciling a manifest.
+Read tools return compact summaries by default. Request `format: "json"` only
+when a required field is absent from the summary, never merely for convenience.
+Use `get_work_queue` at the smallest complete scope with
+`include_archived: true` to capture current paths, titles, archival state,
+revision artifacts and bindings, task state and dependencies, and registered
+repositories. Queue summaries intentionally omit direct Git arrays, so request
+queue JSON when direct Git attributions are required to author or reconcile the
+manifest. A cursor-only read is insufficient.
 
 Set `format_version` to `3`; no other format is accepted. Every authored object
 rejects unknown fields. Declare the complete desired hierarchy in deterministic
@@ -92,8 +95,10 @@ generic source metadata.
 ## Preview
 
 Call `preview_repository_history_import` with the explicit workspace and complete
-manifest. A successful preview returns a required cursor-bound digest, a
-deterministic path-only operation plan, and effect counts. Every Git operation
+manifest. Its summary returns the required cursor-bound digest, deterministic
+path-only operation plan, and effect counts needed for the apply decision.
+Request preview JSON only when a required typed field is absent from that
+summary. Every Git operation
 contains required signed Unix epoch milliseconds derived by Git:
 
 - `git_author_time_ms` is the commit author-header time.
@@ -140,8 +145,9 @@ exact evidence.
 
 After apply:
 
-1. Read the scoped `get_work_queue` projection and confirm final paths, revision
-   bindings, task states, dependencies, and `direct_git_commits`.
+1. Read the scoped `get_work_queue` summary and confirm final paths, revision
+   bindings, task states, and dependencies. Request queue JSON only to verify
+   required `direct_git_commits`.
 2. Read `get_review_commits` at representative task, cycle, and project scopes
    and confirm recursive aggregation without duplicate ancestor attribution.
 3. Read `get_timeline` and confirm one import event at the returned cursor.

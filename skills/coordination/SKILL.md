@@ -63,18 +63,31 @@ Workspace -> Project -> Initiative -> Sequence -> Cycle -> Task
 
 ## Read The Projection
 
-Use `list_workspaces` to discover exact workspace IDs and compact project
-metadata. Use `get_workspace_cursor` when an already-decided mechanical write
-sequence needs only the current compare-and-swap cursor. Use a scoped
-`get_work_queue` before any scheduling, eligibility, dependency, recovery,
-revision, archival, or review-gate decision.
+Read tools return compact summaries by default. Request `format: "json"` only
+when a field required for the current decision is absent from the summary;
+never request the full typed result merely for convenience. Choose the smallest
+sufficient reader and scope:
 
-`list_workspaces` is bounded and omission does not prove absence. Before
+| Decision | Smallest sufficient read |
+| --- | --- |
+| Discover workspace IDs and project paths | `get_workspaces` |
+| Refresh one already-decided compare-and-swap cursor | `get_workspace_cursor` |
+| Decide scheduling, eligibility, dependencies, recovery, revisions, archival, or review gates | `get_work_queue` at the narrowest complete hierarchy scope |
+| Resolve current Git review scope | `get_review_commits` at the exact target path |
+| Inspect audit events | `get_timeline` at the exact workspace or subject path |
+| Inspect cross-project run state | `get_coordination_runs` at the narrowest workspace and owner scope |
+| Present the local read-only dashboard | `open_dashboard` |
+
+`get_workspaces` is bounded and omission does not prove absence. Before
 initializing an intended new workspace, call `get_workspace_cursor` for that
 exact ID. Only `unknown_workspace` proves it is new; its first `create_project`
 uses cursor `0`.
 
-Queue hierarchy nodes expose only commits attributed directly to that node.
+Queue summaries omit Git arrays. JSON queue results expose
+`direct_git_commits` only on the entity where each attribution was recorded;
+request queue JSON only when that direct attribution field is required.
+`get_review_commits` returns the current recursive scope for a parent and the
+direct scope for a task. Never substitute one Git scope for the other.
 `current`, `ready`, `blocked`, and `next` are derived views; `next` is the first
 eligible task in deterministic path order, not a separate assignment or
 recommendation.

@@ -150,6 +150,81 @@ For an uncertain apply result, reuse the workspace-scoped `command_id` only with
 
 ## MCP Tools
 
+MCP transport remains JSON-RPC. The nine read tools accept an optional
+`format: "summary" | "json"` field. Omitted `format` and explicit
+`format: "summary"` return exactly one plain-text MCP content block and no
+`structuredContent`. `format: "json"` returns the complete typed result as
+`structuredContent` and no duplicate text content. Summary is the normal
+low-context read; request JSON only when a required field is absent from the
+summary.
+
+Summary fields are tab-separated, records end with LF, and an empty collection
+is an empty text block. Dynamic strings escape backslash, tab, carriage return,
+and line feed as `\\`, `\t`, `\r`, and `\n`. A present empty string is `\E`;
+an absent value or empty list is `\N` where shown. Leading or trailing ASCII
+space is `\s`; other boundary Unicode whitespace and other Unicode controls use
+`\u{HEX}` with uppercase scalar hex.
+
+The exact summary records are:
+
+```text
+get_workspaces
+W	<workspace-id>	@<as-of-sequence>	<project-paths-or-\N>
+
+get_workspace_cursor
+W	<workspace-id>	@<as-of-sequence>
+
+get_work_queue
+W	<workspace-id>	@<as-of-sequence>
+P	<path>	<active-or-archived>	<repository>	<title>
+I	<path>	<active-or-archived>	<title>
+V	<revision-path>	<artifact-uri>	<artifact-digest>
+S	<path>	<active-or-archived>	<adopted-revision-path>	<title>
+C	<path>	<phase>	<active-or-archived>	<bound-revision-path>	<title>
+T	<path>	<status>	<active-or-archived>	<queue-flags-or-\N>	<check-in-workspace-or-\N>	<dependencies-or-\N>	<title>
+B	<task-path>	<blocked-reason>
+
+get_review_commits
+R	<workspace-id>	@<as-of-sequence>	<target-path>	<title>
+G	<full-commit-sha>	<attributed-path>	<repository>
+
+get_timeline
+E	<sequence>	<kind>	<subject>	<actor-workspace-id>	<observed-at-ms>
+
+get_coordination_runs
+R	@<as-of-sequence>
+RUN	<workspace-id>	<owner-project-path>	<status>	<code>	<kind>	<title>
+NOTE	<note>
+PART	<project-path>	<role>	<repository>
+HAND	<issuer-project-path>	<recipient-project-path>	<status>	<code>	<objective>
+BLOCK	<blocked-reason>
+CAND	<project-path>	<full-commit-sha>	<repository>	<report-uri>	<report-digest>
+
+preview_repository_history_import
+W	<workspace-id>	@<based-on-workspace-sequence>
+D	<preview-digest>
+OP_ENTITY	<operation>	<entity-kind>	<path>	<archived>	<repository-or-\N>	<revision-path-or-\N>	<task-status-or-\N>	<title>
+OP_REVISION	<operation>	<revision-path>	<artifact-uri>	<artifact-digest>
+OP_DEPS	<operation>	<task-path>	<dependency-paths-or-\N>
+OP_GIT	<operation>	<full-commit-sha>	<target-path>	<repository>	<git-author-time-ms>	<git-committer-time-ms>
+FX	<nonzero-effect-name>=<count>	...
+
+validate_commit_message
+VALID	<subject>
+INVALID	<subject>
+ERR	<code>	<line-or-\N>	<message>
+
+open_dashboard
+URL	<dashboard-url>
+```
+
+Queue flags are emitted in `current,ready,blocked,next` order. Queue summaries
+omit direct Git arrays; use `get_review_commits` for recursive review scope or
+request queue JSON when direct attribution fields are required. Run records are
+nested by order: `NOTE`, `PART`, and `HAND` belong to the preceding `RUN`, while
+`BLOCK` and `CAND` belong to the preceding `HAND`. Import `operation` is
+`create`, `reuse`, or `update`; zero effects produce exactly `FX`.
+
 | Tool | Purpose |
 | --- | --- |
 | `validate_commit_message` | Validate an authored commit message without reading Git or coordination state. |
@@ -170,7 +245,7 @@ For an uncertain apply result, reuse the workspace-scoped `command_id` only with
 | `supersede_git_commit` | Retire a current Git attribution and optionally replace its SHA or hierarchy target. |
 | `get_review_commits` | Aggregate commits for a task or a recursively inclusive parent scope. |
 | `get_work_queue` | Read hierarchy, current work, ready work, blockers, and next work. |
-| `list_workspaces` | Discover workspace IDs, cursors, and compact project metadata. |
+| `get_workspaces` | Discover workspace IDs, cursors, and compact project metadata. |
 | `get_workspace_cursor` | Read one workspace cursor without loading hierarchy data. |
 | `preview_repository_history_import` | Validate and resolve a complete history manifest without writes. |
 | `apply_repository_history_import` | Apply an exact preview atomically as one event. |
@@ -182,7 +257,7 @@ For an uncertain apply result, reuse the workspace-scoped `command_id` only with
 | `set_handoff_state` | Accept, reject, integrate, or supersede a handoff. |
 | `set_handoff_blocked` | Set or clear a reversible handoff blocker. |
 | `get_coordination_runs` | Read runs, participants, handoffs, blockers, and candidates. |
-| `open_dashboard` | Return and present the loopback dashboard launcher. |
+| `open_dashboard` | Return and present the loopback dashboard URL without launching it. |
 
 An initial registration normally takes five writes:
 
