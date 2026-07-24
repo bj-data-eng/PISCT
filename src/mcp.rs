@@ -1281,6 +1281,43 @@ mod tests {
         );
     }
 
+    fn assert_schema_enum_equals(schema: &serde_json::Value, expected: &[&str], location: &str) {
+        let values = schema
+            .get("enum")
+            .and_then(serde_json::Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .map(|value| {
+                        value.as_str().unwrap_or_else(|| {
+                            panic!("{location} exposed a non-string enum value: {value}")
+                        })
+                    })
+                    .collect::<BTreeSet<_>>()
+            })
+            .or_else(|| {
+                schema
+                    .get("oneOf")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|variants| {
+                        variants
+                            .iter()
+                            .map(|variant| {
+                                variant.get("const").and_then(serde_json::Value::as_str).unwrap_or_else(
+                                    || panic!("{location} exposed an enum variant without a string const: {variant}"),
+                                )
+                            })
+                            .collect()
+                    })
+            })
+            .unwrap_or_else(|| panic!("{location} did not expose concrete enum values: {schema}"));
+        assert_eq!(
+            values,
+            expected.iter().copied().collect(),
+            "{location} exposed unexpected enum values: {schema}"
+        );
+    }
+
     fn schema_tagged_variant<'a>(
         schema: &'a serde_json::Value,
         tag: &str,
@@ -1327,6 +1364,20 @@ mod tests {
             schema_property(projects, "initiatives", "project"),
             "initiatives",
         );
+        assert_schema_enum_equals(
+            schema_property(projects, "action", "project"),
+            &["create", "match", "update"],
+            "entity action",
+        );
+        let revisions = schema_array_items(
+            schema_property(initiatives, "spec_revisions", "initiative"),
+            "specification revisions",
+        );
+        assert_schema_enum_equals(
+            schema_property(revisions, "action", "specification revision"),
+            &["create", "match"],
+            "specification revision action",
+        );
         let sequences = schema_array_items(
             schema_property(initiatives, "sequences", "initiative"),
             "sequences",
@@ -1342,6 +1393,11 @@ mod tests {
         let git_commit = schema_array_items(
             schema_property(manifest, "git_commits", "manifest"),
             "git_commits",
+        );
+        assert_schema_enum_equals(
+            schema_property(git_commit, "action", "Git attribution"),
+            &["create", "match"],
+            "Git attribution action",
         );
         let properties = git_commit["properties"]
             .as_object()
@@ -1631,6 +1687,72 @@ mod tests {
         assert_history_manifest_schema(&service);
         assert_representative_nested_input_schemas(&service);
         assert_history_import_output_schemas(&service);
+    }
+
+    #[tokio::test]
+    async fn history_import_revision_schema_exposes_only_create_or_match() {
+        let service = TelemetryService::new(
+            TelemetryStore::open_memory().await.expect("store"),
+            DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        );
+        let preview = service
+            .tool_router
+            .map
+            .get("preview_repository_history_import")
+            .expect("preview route");
+        let input = serde_json::Value::Object(preview.attr.input_schema.as_ref().clone());
+        let manifest = schema_property(&input, "manifest", "preview input");
+        let project = schema_array_items(
+            schema_property(manifest, "projects", "manifest"),
+            "projects",
+        );
+        let initiative = schema_array_items(
+            schema_property(project, "initiatives", "project"),
+            "initiatives",
+        );
+        let revision = schema_array_items(
+            schema_property(initiative, "spec_revisions", "initiative"),
+            "specification revisions",
+        );
+
+        assert_schema_enum_equals(
+            schema_property(revision, "action", "specification revision"),
+            &["create", "match"],
+            "specification revision action",
+        );
+    }
+
+    #[tokio::test]
+    async fn history_import_git_schema_exposes_only_create_or_match() {
+        let service = TelemetryService::new(
+            TelemetryStore::open_memory().await.expect("store"),
+            DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        );
+        let preview = service
+            .tool_router
+            .map
+            .get("preview_repository_history_import")
+            .expect("preview route");
+        let input = serde_json::Value::Object(preview.attr.input_schema.as_ref().clone());
+        let manifest = schema_property(&input, "manifest", "preview input");
+        let git_commit = schema_array_items(
+            schema_property(manifest, "git_commits", "manifest"),
+            "git_commits",
+        );
+
+        assert_schema_enum_equals(
+            schema_property(git_commit, "action", "Git attribution"),
+            &["create", "match"],
+            "Git attribution action",
+        );
     }
 
     #[test]

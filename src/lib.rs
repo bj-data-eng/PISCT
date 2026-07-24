@@ -23,10 +23,11 @@ pub use dashboard::{DashboardServer, DashboardServerError};
 pub use history_import::{
     ApplyRepositoryHistoryImportRequest, AuthoredRepositoryHistoryImport, HistoryCycleInput,
     HistoryGitCommitInput, HistoryInitiativeInput, HistoryProjectInput, HistorySequenceInput,
-    HistorySpecRevisionInput, HistoryTaskInput, ImportAction, ImportEffectCounts, ImportIssue,
-    ImportIssueCode, ImportOperation, ImportedTaskState, PreviewRepositoryHistoryImportRequest,
-    RepositoryHistoryImportPlan, RepositoryHistoryImportPlanOperation,
-    RepositoryHistoryImportPreviewResult, RepositoryHistoryImportResult,
+    HistorySpecRevisionInput, HistoryTaskInput, ImmutableImportAction, ImportAction,
+    ImportEffectCounts, ImportIssue, ImportIssueCode, ImportOperation, ImportedTaskState,
+    PreviewRepositoryHistoryImportRequest, RepositoryHistoryImportPlan,
+    RepositoryHistoryImportPlanOperation, RepositoryHistoryImportPreviewResult,
+    RepositoryHistoryImportResult,
 };
 pub use mcp::TelemetryService;
 pub use model::{

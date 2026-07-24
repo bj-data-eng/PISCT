@@ -74,6 +74,15 @@ pub enum ImportAction {
     Update,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImmutableImportAction {
+    /// Require absence and create the declared immutable value.
+    Create,
+    /// Require an existing immutable value with exactly the declared fields.
+    Match,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryProjectInput {
@@ -112,7 +121,7 @@ pub struct HistoryInitiativeInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HistorySpecRevisionInput {
-    pub action: ImportAction,
+    pub action: ImmutableImportAction,
     pub revision_path: String,
     pub artifact_uri: String,
     pub artifact_digest: String,
@@ -185,7 +194,7 @@ impl ImportedTaskState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryGitCommitInput {
-    pub action: ImportAction,
+    pub action: ImmutableImportAction,
     /// Canonical hierarchy path receiving this current attribution.
     pub target_path: String,
     pub repository: String,

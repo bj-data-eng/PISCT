@@ -6,8 +6,8 @@ use crate::{
     ApplyRepositoryHistoryImportRequest, AuthoredRepositoryHistoryImport, CreateInitiativeRequest,
     CreateProjectRequest, EventKind, HistoryCycleInput, HistoryGitCommitInput,
     HistoryInitiativeInput, HistoryProjectInput, HistorySequenceInput, HistorySpecRevisionInput,
-    HistoryTaskInput, ImportAction, ImportedTaskState, PreviewRepositoryHistoryImportRequest,
-    ReviewCommitsRequest, StoreError, TelemetryStore,
+    HistoryTaskInput, ImmutableImportAction, ImportAction, ImportedTaskState,
+    PreviewRepositoryHistoryImportRequest, ReviewCommitsRequest, StoreError, TelemetryStore,
 };
 
 #[test]
@@ -97,6 +97,34 @@ fn authored_git_source_metadata_is_not_deserializable() {
     assert!(
         serde_json::from_value::<HistoryGitCommitInput>(authored).is_err(),
         "authored Git source metadata must be rejected"
+    );
+}
+
+#[test]
+fn specification_revision_update_is_not_deserializable() {
+    let revision = serde_json::json!({
+        "action": "update",
+        "revision_path": "P01/I01/V01",
+        "artifact_uri": "plans/specs/I01.md",
+        "artifact_digest": format!("sha256:{}", "a".repeat(64))
+    });
+    assert!(
+        serde_json::from_value::<HistorySpecRevisionInput>(revision).is_err(),
+        "immutable specification revision updates must be rejected"
+    );
+}
+
+#[test]
+fn git_attribution_update_is_not_deserializable() {
+    let git_commit = serde_json::json!({
+        "action": "update",
+        "target_path": "P01/I01/S01/C01/T01",
+        "repository": "/repository",
+        "commit_sha": "a".repeat(40)
+    });
+    assert!(
+        serde_json::from_value::<HistoryGitCommitInput>(git_commit).is_err(),
+        "immutable Git attribution updates must be rejected"
     );
 }
 
@@ -251,7 +279,7 @@ fn manifest(repository: &Path, commit_sha: &str) -> AuthoredRepositoryHistoryImp
                 title: "Imported work".into(),
                 archived: false,
                 spec_revisions: vec![HistorySpecRevisionInput {
-                    action: ImportAction::Create,
+                    action: ImmutableImportAction::Create,
                     revision_path: "P01/I01/V01".into(),
                     artifact_uri: "plans/specs/I01.md".into(),
                     artifact_digest: format!("sha256:{}", "a".repeat(64)),
@@ -284,7 +312,7 @@ fn manifest(repository: &Path, commit_sha: &str) -> AuthoredRepositoryHistoryImp
             }],
         }],
         git_commits: vec![HistoryGitCommitInput {
-            action: ImportAction::Create,
+            action: ImmutableImportAction::Create,
             target_path: "P01/I01/S01/C01/T01".into(),
             repository: repository.to_string_lossy().into_owned(),
             commit_sha: commit_sha.into(),
@@ -297,7 +325,7 @@ fn matching_manifest(repository: &Path, commit_sha: &str) -> AuthoredRepositoryH
     let initiative = &mut authored.projects[0].initiatives[0];
     initiative.action = ImportAction::Match;
     initiative.current_path = Some(initiative.path.clone());
-    initiative.spec_revisions[0].action = ImportAction::Match;
+    initiative.spec_revisions[0].action = ImmutableImportAction::Match;
     let sequence = &mut initiative.sequences[0];
     sequence.action = ImportAction::Match;
     sequence.current_path = Some(sequence.path.clone());
@@ -307,7 +335,7 @@ fn matching_manifest(repository: &Path, commit_sha: &str) -> AuthoredRepositoryH
     let task = &mut cycle.tasks[0];
     task.action = ImportAction::Match;
     task.current_path = Some(task.path.clone());
-    authored.git_commits[0].action = ImportAction::Match;
+    authored.git_commits[0].action = ImmutableImportAction::Match;
     authored
 }
 
@@ -455,7 +483,7 @@ async fn parent_path_update_resolves_nested_current_paths_and_replays() {
     initiative.current_path = Some("P01/I01".into());
     initiative.path = "P01/I02".into();
     initiative.title = "Imported work renamed".into();
-    initiative.spec_revisions[0].action = ImportAction::Match;
+    initiative.spec_revisions[0].action = ImmutableImportAction::Match;
     initiative.spec_revisions[0].revision_path = "P01/I02/V01".into();
     let sequence = &mut initiative.sequences[0];
     sequence.action = ImportAction::Match;
@@ -472,7 +500,7 @@ async fn parent_path_update_resolves_nested_current_paths_and_replays() {
     task.current_path = Some("P01/I01/S01/C01/T01".into());
     task.path = "P01/I02/S01/C01/T01".into();
     task.title = "Historical task retitled".into();
-    updated.git_commits[0].action = ImportAction::Match;
+    updated.git_commits[0].action = ImmutableImportAction::Match;
     updated.git_commits[0].target_path = "P01/I02/S01/C01/T01".into();
 
     apply_manifest(&store, workspace, "apply-parent-update-history", updated).await;
@@ -968,7 +996,7 @@ async fn end_to_end_import_handles_164_commits_in_one_apply() {
     authored.git_commits = commits
         .iter()
         .map(|commit_sha| HistoryGitCommitInput {
-            action: ImportAction::Create,
+            action: ImmutableImportAction::Create,
             target_path: "P01/I01/S01/C01/T01".into(),
             repository: repository.to_string_lossy().into_owned(),
             commit_sha: commit_sha.clone(),
@@ -1529,7 +1557,7 @@ async fn import_atomically_reverses_a_dependency_without_a_transient_cycle() {
     let initiative = &mut reversed.projects[0].initiatives[0];
     initiative.action = ImportAction::Match;
     initiative.current_path = Some(initiative.path.clone());
-    initiative.spec_revisions[0].action = ImportAction::Match;
+    initiative.spec_revisions[0].action = ImmutableImportAction::Match;
     let sequence = &mut initiative.sequences[0];
     sequence.action = ImportAction::Match;
     sequence.current_path = Some(sequence.path.clone());
@@ -1542,7 +1570,7 @@ async fn import_atomically_reverses_a_dependency_without_a_transient_cycle() {
     }
     cycle.tasks[0].depends_on.clear();
     cycle.tasks[1].depends_on = vec!["P01/I01/S01/C01/T01".into()];
-    reversed.git_commits[0].action = ImportAction::Match;
+    reversed.git_commits[0].action = ImmutableImportAction::Match;
     apply_manifest(&store, workspace, "reverse-dependency-direction", reversed).await;
 
     let queue = store

@@ -12,8 +12,8 @@ use crate::{
     history_import::{
         AuthoredRepositoryHistoryImport, HistoryCycleInput, HistoryGitCommitInput,
         HistoryInitiativeInput, HistoryProjectInput, HistorySequenceInput,
-        HistorySpecRevisionInput, HistoryTaskInput, IMPORT_FORMAT_VERSION, ImportAction,
-        ImportEffectCounts, ImportIssue, ImportIssueCode, ImportOperation,
+        HistorySpecRevisionInput, HistoryTaskInput, IMPORT_FORMAT_VERSION, ImmutableImportAction,
+        ImportAction, ImportEffectCounts, ImportIssue, ImportIssueCode, ImportOperation,
         RepositoryHistoryImportPreview, ResolvedImportEntity, ResolvedImportGitCommit,
         ResolvedImportSpecRevision, ResolvedRepositoryHistoryImport,
         ResolvedRepositoryHistoryOperation,
@@ -720,7 +720,7 @@ impl Resolver<'_> {
 
 #[derive(Debug, Clone)]
 struct PendingGitAttribution {
-    action: ImportAction,
+    action: ImmutableImportAction,
     target: EntityState,
     repository: String,
     authored_sha: String,
@@ -738,14 +738,6 @@ impl Resolver<'_> {
         let mut seen = HashSet::new();
         for (index, input) in inputs.iter().enumerate() {
             let location = format!("git_commits[{index}]");
-            if input.action == ImportAction::Update {
-                self.issue(
-                    ImportIssueCode::ActionConflict,
-                    &location,
-                    "Git attributions support create or match; corrections use supersession",
-                );
-                continue;
-            }
             let Some(target) =
                 self.resolve_path(&input.target_path, None, &format!("{location}.target_path"))
             else {
@@ -867,8 +859,8 @@ impl Resolver<'_> {
             let key = (pending.repository.clone(), commit_sha.clone());
             let existing = self.state.attributions.get(&key).cloned();
             let operation = match pending.action {
-                ImportAction::Create if existing.is_none() => ImportOperation::Create,
-                ImportAction::Create => {
+                ImmutableImportAction::Create if existing.is_none() => ImportOperation::Create,
+                ImmutableImportAction::Create => {
                     self.issue(
                         ImportIssueCode::DuplicateGitAttribution,
                         &pending.location,
@@ -876,7 +868,7 @@ impl Resolver<'_> {
                     );
                     continue;
                 }
-                ImportAction::Match => {
+                ImmutableImportAction::Match => {
                     let Some(existing) = existing else {
                         self.issue(
                             ImportIssueCode::ActionConflict,
@@ -913,7 +905,6 @@ impl Resolver<'_> {
                     }
                     ImportOperation::Reuse
                 }
-                ImportAction::Update => unreachable!("rejected before verification"),
             };
             let attribution = ResolvedImportGitCommit {
                 entity_kind: pending.target.kind,
@@ -2298,20 +2289,12 @@ impl Resolver<'_> {
             );
             return None;
         }
-        if input.action == ImportAction::Update {
-            self.issue(
-                ImportIssueCode::InvalidRevision,
-                location,
-                "specification revisions are immutable and cannot be updated",
-            );
-            return None;
-        }
         let owner_kind = revision_path.owner_kind();
         let revision_name = revision_path.revision().to_owned();
         let key = (owner.id.clone(), revision_name.clone());
         let existing_id = self.state.revisions_by_owner.get(&key).cloned();
         let (operation, revision) = match input.action {
-            ImportAction::Create => {
+            ImmutableImportAction::Create => {
                 if existing_id.is_some() {
                     self.issue(
                         ImportIssueCode::InvalidRevision,
@@ -2338,7 +2321,7 @@ impl Resolver<'_> {
                     },
                 )
             }
-            ImportAction::Match => {
+            ImmutableImportAction::Match => {
                 let Some(existing_id) = existing_id else {
                     self.issue(
                         ImportIssueCode::InvalidRevision,
@@ -2369,7 +2352,6 @@ impl Resolver<'_> {
                 }
                 (ImportOperation::Reuse, revision)
             }
-            ImportAction::Update => unreachable!("rejected above"),
         };
         self.state
             .revisions_by_owner
