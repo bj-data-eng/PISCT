@@ -38,6 +38,128 @@ const WIDGET_URI: &str = "ui://surgeist/dashboard-launcher.html";
 const WIDGET_MIME_TYPE: &str = "text/html;profile=mcp-app";
 const WIDGET_HTML: &str = include_str!("../assets/widget.html");
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ToolSchemaInvariantError {
+    UnsupportedReference(String),
+    MissingReference(String),
+    CyclicReference(String),
+    NonObjectRoot,
+}
+
+impl std::fmt::Display for ToolSchemaInvariantError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedReference(reference) => {
+                write!(formatter, "unsupported schema reference '{reference}'")
+            }
+            Self::MissingReference(reference) => {
+                write!(formatter, "missing schema reference '{reference}'")
+            }
+            Self::CyclicReference(reference) => {
+                write!(formatter, "cyclic schema reference '{reference}'")
+            }
+            Self::NonObjectRoot => formatter.write_str("expanded schema root is not an object"),
+        }
+    }
+}
+
+fn inline_tool_router_schemas<S>(tool_router: &mut ToolRouter<S>) {
+    for route in tool_router.map.values_mut() {
+        let name = route.attr.name.clone();
+        route.attr.input_schema = inline_schema(route.attr.input_schema.as_ref())
+            .unwrap_or_else(|error| panic!("tool '{name}' input schema invariant failed: {error}"))
+            .into();
+        if let Some(output_schema) = route.attr.output_schema.as_ref() {
+            route.attr.output_schema = Some(
+                inline_schema(output_schema.as_ref())
+                    .unwrap_or_else(|error| {
+                        panic!("tool '{name}' output schema invariant failed: {error}")
+                    })
+                    .into(),
+            );
+        }
+    }
+}
+
+fn inline_schema(
+    schema: &serde_json::Map<String, JsonValue>,
+) -> Result<serde_json::Map<String, JsonValue>, ToolSchemaInvariantError> {
+    let root = JsonValue::Object(schema.clone());
+    let expanded = expand_schema_value(&root, &root, &mut Vec::new())?;
+    expanded
+        .as_object()
+        .cloned()
+        .ok_or(ToolSchemaInvariantError::NonObjectRoot)
+}
+
+fn expand_schema_value(
+    value: &JsonValue,
+    root: &JsonValue,
+    active_references: &mut Vec<String>,
+) -> Result<JsonValue, ToolSchemaInvariantError> {
+    match value {
+        JsonValue::Object(object) => {
+            if let Some(reference) = object.get("$ref") {
+                let reference = reference.as_str().ok_or_else(|| {
+                    ToolSchemaInvariantError::UnsupportedReference(reference.to_string())
+                })?;
+                if !reference.starts_with("#/$defs/") {
+                    return Err(ToolSchemaInvariantError::UnsupportedReference(
+                        reference.into(),
+                    ));
+                }
+                if active_references.iter().any(|active| active == reference) {
+                    return Err(ToolSchemaInvariantError::CyclicReference(reference.into()));
+                }
+                let target = root
+                    .pointer(reference.strip_prefix('#').expect("local reference"))
+                    .ok_or_else(|| ToolSchemaInvariantError::MissingReference(reference.into()))?;
+                active_references.push(reference.into());
+                let mut expanded = expand_schema_value(target, root, active_references)?;
+                active_references.pop();
+
+                let siblings = expand_schema_object(object, root, active_references, true)?;
+                if siblings.is_empty() {
+                    return Ok(expanded);
+                }
+                if let Some(expanded_object) = expanded.as_object_mut() {
+                    expanded_object.extend(siblings);
+                    Ok(expanded)
+                } else {
+                    let mut combined = serde_json::Map::new();
+                    combined.insert("allOf".into(), JsonValue::Array(vec![expanded]));
+                    combined.extend(siblings);
+                    Ok(JsonValue::Object(combined))
+                }
+            } else {
+                expand_schema_object(object, root, active_references, false).map(JsonValue::Object)
+            }
+        }
+        JsonValue::Array(values) => values
+            .iter()
+            .map(|value| expand_schema_value(value, root, active_references))
+            .collect::<Result<Vec<_>, _>>()
+            .map(JsonValue::Array),
+        _ => Ok(value.clone()),
+    }
+}
+
+fn expand_schema_object(
+    object: &serde_json::Map<String, JsonValue>,
+    root: &JsonValue,
+    active_references: &mut Vec<String>,
+    omit_reference: bool,
+) -> Result<serde_json::Map<String, JsonValue>, ToolSchemaInvariantError> {
+    object
+        .iter()
+        .filter(|(key, _)| key.as_str() != "$defs" && (!omit_reference || key.as_str() != "$ref"))
+        .map(|(key, value)| {
+            expand_schema_value(value, root, active_references)
+                .map(|expanded| (key.clone(), expanded))
+        })
+        .collect()
+}
+
 #[derive(Debug, Serialize)]
 struct ToolFailure {
     code: &'static str,
@@ -93,6 +215,7 @@ impl TelemetryService {
     #[must_use]
     pub fn new(store: TelemetryStore, dashboard: DashboardInfo) -> Self {
         let mut tool_router = Self::tool_router();
+        inline_tool_router_schemas(&mut tool_router);
         if let Some(route) = tool_router.map.get_mut("open_dashboard") {
             let mut meta = Meta::new();
             meta.0
@@ -1072,6 +1195,216 @@ mod tests {
         }
     }
 
+    fn assert_schema_is_fully_inlined(
+        value: &serde_json::Value,
+        location: &str,
+        violations: &mut Vec<String>,
+    ) {
+        match value {
+            serde_json::Value::Object(object) => {
+                if object.contains_key("$ref") {
+                    violations.push(format!("{location} contains $ref"));
+                }
+                if object.contains_key("$defs") {
+                    violations.push(format!("{location} contains $defs"));
+                }
+                if object.get("type").and_then(serde_json::Value::as_str) == Some("array")
+                    && !object.contains_key("items")
+                {
+                    violations.push(format!("{location} array omits items"));
+                }
+                for (key, value) in object {
+                    assert_schema_is_fully_inlined(value, &format!("{location}/{key}"), violations);
+                }
+            }
+            serde_json::Value::Array(values) => {
+                for (index, value) in values.iter().enumerate() {
+                    assert_schema_is_fully_inlined(
+                        value,
+                        &format!("{location}/{index}"),
+                        violations,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn schema_property<'a>(
+        schema: &'a serde_json::Value,
+        property: &str,
+        location: &str,
+    ) -> &'a serde_json::Value {
+        schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|properties| properties.get(property))
+            .unwrap_or_else(|| {
+                panic!("{location} did not expose concrete property '{property}': {schema}")
+            })
+    }
+
+    fn schema_array_items<'a>(
+        schema: &'a serde_json::Value,
+        location: &str,
+    ) -> &'a serde_json::Value {
+        schema
+            .get("items")
+            .unwrap_or_else(|| panic!("{location} did not expose concrete array items: {schema}"))
+    }
+
+    fn schema_non_null_variant<'a>(
+        schema: &'a serde_json::Value,
+        location: &str,
+    ) -> &'a serde_json::Value {
+        schema
+            .get("anyOf")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|variants| {
+                variants.iter().find(|variant| {
+                    variant.get("type").and_then(serde_json::Value::as_str) != Some("null")
+                })
+            })
+            .unwrap_or_else(|| {
+                panic!("{location} did not expose a concrete non-null variant: {schema}")
+            })
+    }
+
+    fn assert_schema_enum_contains(schema: &serde_json::Value, expected: &str, location: &str) {
+        let values = schema
+            .get("enum")
+            .and_then(serde_json::Value::as_array)
+            .unwrap_or_else(|| panic!("{location} did not expose concrete enum values: {schema}"));
+        assert!(
+            values.iter().any(|value| value == expected),
+            "{location} enum omitted '{expected}': {schema}"
+        );
+    }
+
+    fn assert_history_manifest_schema(service: &TelemetryService) {
+        let preview = service
+            .tool_router
+            .map
+            .get("preview_repository_history_import")
+            .expect("preview route");
+        let input = serde_json::Value::Object(preview.attr.input_schema.as_ref().clone());
+        let manifest = schema_property(&input, "manifest", "preview input");
+        assert_eq!(
+            manifest
+                .get("description")
+                .and_then(serde_json::Value::as_str),
+            Some("Complete authored hierarchy and attribution manifest.")
+        );
+        let projects = schema_array_items(
+            schema_property(manifest, "projects", "manifest"),
+            "projects",
+        );
+        let initiatives = schema_array_items(
+            schema_property(projects, "initiatives", "project"),
+            "initiatives",
+        );
+        let sequences = schema_array_items(
+            schema_property(initiatives, "sequences", "initiative"),
+            "sequences",
+        );
+        let cycles = schema_array_items(schema_property(sequences, "cycles", "sequence"), "cycles");
+        let tasks = schema_array_items(schema_property(cycles, "tasks", "cycle"), "tasks");
+        assert!(schema_property(tasks, "path", "task").is_object());
+        assert_schema_enum_contains(
+            schema_property(tasks, "state", "task"),
+            "completed",
+            "task status",
+        );
+    }
+
+    fn assert_representative_nested_input_schemas(service: &TelemetryService) {
+        let participants = service
+            .tool_router
+            .map
+            .get("create_coordination_run")
+            .map(|route| serde_json::Value::Object(route.attr.input_schema.as_ref().clone()))
+            .expect("coordination route");
+        let participant = schema_array_items(
+            schema_property(&participants, "participants", "coordination input"),
+            "participants",
+        );
+        assert!(schema_property(participant, "project_path", "participant").is_object());
+
+        let transition = service
+            .tool_router
+            .map
+            .get("set_task_state")
+            .map(|route| serde_json::Value::Object(route.attr.input_schema.as_ref().clone()))
+            .expect("task transition route");
+        assert_schema_enum_contains(
+            schema_property(&transition, "transition", "task transition input"),
+            "complete",
+            "task transition",
+        );
+
+        let supersede = service
+            .tool_router
+            .map
+            .get("supersede_git_commit")
+            .map(|route| serde_json::Value::Object(route.attr.input_schema.as_ref().clone()))
+            .expect("supersession route");
+        let replacement = schema_non_null_variant(
+            schema_property(&supersede, "replacement", "supersession input"),
+            "replacement",
+        );
+        assert!(schema_property(replacement, "target_path", "replacement").is_object());
+    }
+
+    fn assert_history_import_output_schemas(service: &TelemetryService) {
+        let preview = service
+            .tool_router
+            .map
+            .get("preview_repository_history_import")
+            .expect("preview route");
+        let output = serde_json::Value::Object(
+            preview
+                .attr
+                .output_schema
+                .as_ref()
+                .expect("preview output schema")
+                .as_ref()
+                .clone(),
+        );
+        let plan = schema_property(&output, "plan", "preview output");
+        let operations =
+            schema_array_items(schema_property(plan, "operations", "plan"), "operations");
+        assert!(
+            operations
+                .get("oneOf")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|variants| !variants.is_empty()),
+            "plan operations did not expose concrete variants: {operations}"
+        );
+        let effects = schema_property(&output, "effects", "preview output");
+        assert!(schema_property(effects, "git_commits_created", "effects").is_object());
+
+        let apply = service
+            .tool_router
+            .map
+            .get("apply_repository_history_import")
+            .expect("apply route");
+        let apply_output = serde_json::Value::Object(
+            apply
+                .attr
+                .output_schema
+                .as_ref()
+                .expect("apply output schema")
+                .as_ref()
+                .clone(),
+        );
+        let event = schema_property(&apply_output, "event", "apply output");
+        assert_schema_enum_contains(
+            schema_property(event, "kind", "event"),
+            "repository_history_imported",
+            "event kind",
+        );
+    }
+
     async fn create_cycle_with_task(
         service: &TelemetryService,
         workspace: &str,
@@ -1196,6 +1529,102 @@ mod tests {
             expected_workspace_sequence: cursor,
             scope: None,
         }
+    }
+
+    #[tokio::test]
+    async fn tool_schemas_are_fully_inlined() {
+        let service = TelemetryService::new(
+            TelemetryStore::open_memory().await.expect("store"),
+            DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        );
+        let mut routes = service.tool_router.map.values().collect::<Vec<_>>();
+        routes.sort_by(|left, right| left.attr.name.cmp(&right.attr.name));
+        let mut violations = Vec::new();
+        for route in routes {
+            assert_schema_is_fully_inlined(
+                &serde_json::Value::Object(route.attr.input_schema.as_ref().clone()),
+                &format!("{}/inputSchema", route.attr.name),
+                &mut violations,
+            );
+            if let Some(schema) = route.attr.output_schema.as_ref() {
+                assert_schema_is_fully_inlined(
+                    &serde_json::Value::Object(schema.as_ref().clone()),
+                    &format!("{}/outputSchema", route.attr.name),
+                    &mut violations,
+                );
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "registered tool schemas are not fully inlined:\n{}",
+            violations.join("\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn history_import_schema_exposes_nested_manifest_types() {
+        let service = TelemetryService::new(
+            TelemetryStore::open_memory().await.expect("store"),
+            DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        );
+
+        assert_history_manifest_schema(&service);
+        assert_representative_nested_input_schemas(&service);
+        assert_history_import_output_schemas(&service);
+    }
+
+    #[test]
+    fn schema_expansion_rejects_unresolvable_references() {
+        let external = json!({
+            "type": "object",
+            "properties": {
+                "value": { "$ref": "https://example.com/schema.json" }
+            }
+        });
+        assert_eq!(
+            inline_schema(external.as_object().expect("external schema")),
+            Err(ToolSchemaInvariantError::UnsupportedReference(
+                "https://example.com/schema.json".into()
+            ))
+        );
+
+        let missing = json!({
+            "type": "object",
+            "properties": {
+                "value": { "$ref": "#/$defs/Missing" }
+            }
+        });
+        assert_eq!(
+            inline_schema(missing.as_object().expect("missing schema")),
+            Err(ToolSchemaInvariantError::MissingReference(
+                "#/$defs/Missing".into()
+            ))
+        );
+
+        let cyclic = json!({
+            "$defs": {
+                "First": { "$ref": "#/$defs/Second" },
+                "Second": { "$ref": "#/$defs/First" }
+            },
+            "type": "object",
+            "properties": {
+                "value": { "$ref": "#/$defs/First" }
+            }
+        });
+        assert_eq!(
+            inline_schema(cyclic.as_object().expect("cyclic schema")),
+            Err(ToolSchemaInvariantError::CyclicReference(
+                "#/$defs/First".into()
+            ))
+        );
     }
 
     #[tokio::test]
