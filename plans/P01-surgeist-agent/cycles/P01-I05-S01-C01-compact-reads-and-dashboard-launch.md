@@ -124,8 +124,10 @@
     final-newline behavior.
   - Update existing read request literals and MCP type references only as
     required for the public request fields and final workspace Rust names to
-    compile. Keep route names, output selection, tool metadata, store calls,
-    and live MCP behavior unchanged until `T03`.
+    compile. The input schema may expose `format` as the direct consequence of
+    the typed request field. Keep route names, output selection, annotations,
+    output schemas, store calls, and live MCP response behavior unchanged until
+    `T03`; do not add a temporary request type or compatibility alias.
   - Keep formatter functions and tests below the configured 100-line function
     threshold without lint suppression.
 - RED evidence:
