@@ -513,7 +513,7 @@ impl TelemetryStore {
     ///
     /// Returns an error when the workspace is absent, its incarnation or cursor changed,
     /// contention is exhausted, or the atomic storage transition fails.
-    pub async fn purge_workspace(
+    pub(crate) async fn purge_workspace(
         &self,
         request: &NormalizedPurgeWorkspaceRequest,
     ) -> Result<WorkspacePurgeResult, StoreError> {
@@ -761,6 +761,10 @@ impl TelemetryStore {
         })
     }
 }
+
+const _: () = {
+    let _ = TelemetryStore::purge_workspace;
+};
 
 async fn validate_purge_target(
     connection: &Connection,

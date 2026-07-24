@@ -1460,7 +1460,7 @@ pub(crate) struct NormalizedWorkspaceCursorRequest {
 }
 
 #[derive(Debug, Clone)]
-pub struct NormalizedPurgeWorkspaceRequest {
+pub(crate) struct NormalizedPurgeWorkspaceRequest {
     workspace_id: WorkspaceId,
     workspace_incarnation: WorkspaceIncarnation,
     expected_workspace_sequence: i64,
@@ -2012,7 +2012,7 @@ impl PurgeWorkspaceRequest {
     /// # Errors
     ///
     /// Returns an error when any field violates the guarded workspace-purge contract.
-    pub fn normalize(self) -> Result<NormalizedPurgeWorkspaceRequest, ModelError> {
+    pub(crate) fn normalize(self) -> Result<NormalizedPurgeWorkspaceRequest, ModelError> {
         let workspace_id = WorkspaceId::parse(self.workspace_id)?;
         let workspace_incarnation = WorkspaceIncarnation::parse(self.workspace_incarnation)?;
         if self.expected_workspace_sequence <= 0 {
@@ -2038,6 +2038,9 @@ impl PurgeWorkspaceRequest {
         })
     }
 }
+
+const _: fn(PurgeWorkspaceRequest) -> Result<NormalizedPurgeWorkspaceRequest, ModelError> =
+    PurgeWorkspaceRequest::normalize;
 
 impl TimelineRequest {
     pub(crate) fn normalize(self) -> Result<NormalizedTimelineRequest, ModelError> {
@@ -2519,7 +2522,7 @@ fn validate_text(field: &'static str, value: &str, maximum: usize) -> Result<(),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ModelError {
+pub(crate) enum ModelError {
     External(String),
     MissingField(&'static str),
     MissingMutation,
