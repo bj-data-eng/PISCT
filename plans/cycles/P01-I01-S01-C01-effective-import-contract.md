@@ -4,7 +4,7 @@
 
 - Cycle ID: `P01/I01/S01/C01`
 - Owning repository: `surgeist-agent`
-- Status: `in_progress`
+- Status: `complete`
 - Cycle base: `f1e360d5c8cd440c5e289a0dcdd6d0d8690da2bc`
 - Specification: `plans/specs/P01-I01-repository-history-import.md`
 - Specification revision: `P01/I01/V01`
