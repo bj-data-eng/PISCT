@@ -229,7 +229,11 @@ Environment variables:
 | `SURGEIST_TELEMETRY_DB` | Platform data directory above | Local Turso database path. |
 | `SURGEIST_DASHBOARD_ADDR` | `127.0.0.1:0` | Loopback dashboard address and port. |
 
-Non-loopback dashboard addresses are rejected. The dashboard exposes `/`, `/api/snapshot`, and `/healthz`, refreshes every two seconds, and renders all dynamic values through DOM `textContent`.
+Non-loopback dashboard addresses are rejected. The dashboard's read-only HTTP
+surface is `/` and `/dashboard` for the page, `/dashboard-routing.js` for its
+static dependency-free routing helper, `/api/snapshot` for projection data, and
+`/healthz` for health checks. The page refreshes every two seconds and renders
+all dynamic values through DOM `textContent`.
 
 ## Verification
 

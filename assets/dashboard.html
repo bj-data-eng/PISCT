@@ -1874,20 +1874,20 @@
     </main>
   </div>
 
+  <script src="/dashboard-routing.js"></script>
   <script>
     (() => {
       "use strict";
 
-      const validQueueViews = new Set(["current", "ready", "blocked"]);
-      const url = new URL(window.location.href);
-      const requestedView = url.searchParams.get("view");
+      const routing = globalThis.SurgeistDashboardRouting;
+      const requestedUrlState = routing.readUrlState(window.location.href);
       const state = {
         snapshot: null,
         signature: "",
-        workspaceId: url.searchParams.get("workspace"),
-        projectPath: url.searchParams.get("project"),
+        workspaceId: requestedUrlState.workspaceId,
+        projectPath: requestedUrlState.projectPath,
         lastProjectByWorkspace: new Map(),
-        queueView: validQueueViews.has(requestedView) ? requestedView : "current",
+        queueView: requestedUrlState.queueView,
         activityFilter: "all",
         activityLimit: 8,
         collapsedEntities: new Set(),
@@ -2006,41 +2006,37 @@
         }).format(new Date(milliseconds));
       }
 
-      function projectContexts() {
-        const contexts = [];
-        for (const queue of workspaceQueues()) {
-          for (const project of list(queue.projects)) contexts.push({ queue, project });
-        }
-        return contexts.sort((left, right) =>
-          String(left.queue.workspace_id).localeCompare(String(right.queue.workspace_id)) ||
-          Number(left.project.ordinal || 0) - Number(right.project.ordinal || 0) ||
-          String(left.project.code).localeCompare(String(right.project.code)) ||
-          String(left.project.path).localeCompare(String(right.project.path))
-        );
-      }
-
       function workspaceQueues() {
         return list(state.snapshot && state.snapshot.workspaces).slice().sort((left, right) =>
-          String(left.workspace_id).localeCompare(String(right.workspace_id))
+          routing.compareText(left.workspace_id, right.workspace_id)
         );
       }
 
-      function selectedScope() {
-        const contexts = projectContexts();
-        const projectContext = contexts.find((context) => context.project.path === state.projectPath);
-        if (projectContext) {
+      function currentResolvedScope() {
+        return routing.resolveScope(workspaceQueues(), {
+          workspaceId: state.workspaceId,
+          projectPath: state.projectPath,
+          queueView: state.queueView
+        });
+      }
+
+      function selectedScope(resolvedScope = currentResolvedScope()) {
+        if (resolvedScope.kind === "empty") return null;
+        const queues = workspaceQueues();
+        const queue = queues.find((item) => item.workspace_id === resolvedScope.workspaceId);
+        if (resolvedScope.kind === "project") {
+          const project = list(queue.projects).find((item) => item.path === resolvedScope.projectPath);
           return {
             kind: "project",
-            queue: projectContext.queue,
-            project: projectContext.project,
-            projects: [projectContext.project]
+            resolvedScope,
+            queue,
+            project,
+            projects: [project]
           };
         }
-        const queues = workspaceQueues();
-        const queue = queues.find((item) => item.workspace_id === state.workspaceId) || queues[0] || null;
-        if (!queue) return null;
         return {
           kind: "workspace",
+          resolvedScope,
           queue,
           project: null,
           projects: list(queue.projects).slice().sort((left, right) =>
@@ -2092,17 +2088,12 @@
         }, { initiatives: 0, sequences: 0, cycles: 0, tasks: 0 });
       }
 
-      function updateUrl() {
-        const next = new URL(window.location.href);
-        if (state.projectPath) {
-          next.searchParams.set("project", state.projectPath);
-          next.searchParams.delete("workspace");
-        } else {
-          next.searchParams.delete("project");
-          if (state.workspaceId) next.searchParams.set("workspace", state.workspaceId);
-          else next.searchParams.delete("workspace");
-        }
-        next.searchParams.set("view", state.queueView);
+      function updateUrl(resolvedScope = currentResolvedScope()) {
+        const next = routing.serializeUrl(
+          window.location.href,
+          resolvedScope,
+          state.queueView
+        );
         window.history.replaceState(null, "", next);
       }
 
@@ -2121,30 +2112,23 @@
 
       function renderProjects() {
         const queues = workspaceQueues();
-        const contexts = projectContexts();
+        const resolvedScope = currentResolvedScope();
         refs.projectCount.textContent = String(queues.length);
+        const selectionChanged =
+          state.workspaceId !== resolvedScope.workspaceId ||
+          state.projectPath !== resolvedScope.projectPath;
+        state.workspaceId = resolvedScope.workspaceId;
+        state.projectPath = resolvedScope.projectPath;
+        if (resolvedScope.kind === "project") {
+          state.lastProjectByWorkspace.set(
+            resolvedScope.workspaceId,
+            resolvedScope.projectPath
+          );
+        }
+        updateUrl(resolvedScope);
         if (!queues.length) {
-          state.workspaceId = null;
-          state.projectPath = null;
           empty(refs.projectList, "No workspaces");
           return;
-        }
-
-        const projectContext = contexts.find((context) => context.project.path === state.projectPath);
-        let selectionChanged = false;
-        if (projectContext) {
-          state.workspaceId = projectContext.queue.workspace_id;
-          state.lastProjectByWorkspace.set(state.workspaceId, projectContext.project.path);
-        } else {
-          if (state.projectPath) selectionChanged = true;
-          state.projectPath = null;
-          if (!queues.some((queue) => queue.workspace_id === state.workspaceId)) {
-            state.workspaceId = queues[0].workspace_id;
-            selectionChanged = true;
-          }
-        }
-        if (selectionChanged) {
-          updateUrl();
         }
 
         refs.projectList.replaceChildren(...queues.map((queue) => {
@@ -2188,8 +2172,16 @@
           projectList.append(...projects.map((project) => {
             const button = node("button", "workspace-button project-button");
             button.type = "button";
+            button.dataset.workspaceId = queue.workspace_id;
             button.dataset.projectPath = project.path;
-            button.setAttribute("aria-current", project.path === state.projectPath ? "page" : "false");
+            button.setAttribute(
+              "aria-current",
+              routing.isProjectActive(
+                resolvedScope,
+                queue.workspace_id,
+                project.path
+              ) ? "page" : "false"
+            );
             button.title = project.repository;
             const avatar = node("span", "workspace-avatar", project.code || "P");
             avatar.setAttribute("aria-hidden", "true");
@@ -2217,6 +2209,7 @@
           group.append(workspaceButton, projectList);
           return group;
         }));
+        if (selectionChanged) state.activityLimit = 8;
         requestAnimationFrame(revealSelectedProject);
       }
 
@@ -2351,7 +2344,11 @@
       }
 
       function hierarchyKey(level, entityPath) {
-        return String(state.projectPath || state.workspaceId || "scope") + ":" + level + ":" + entityPath;
+        return routing.scopeStateKey(
+          currentResolvedScope(),
+          level,
+          entityPath
+        );
       }
 
       function initializeHierarchy(project, collapseEntireProject) {
@@ -2590,10 +2587,18 @@
         return details;
       }
 
+      function filterScope(scope) {
+        return {
+          workspaceId: scope.resolvedScope.workspaceId,
+          projectPaths: list(scope.projects).map((project) => project.path)
+        };
+      }
+
       function renderCoordination(scope) {
-        const projectPaths = new Set(list(scope && scope.projects).map((project) => project.path));
+        const selectedFilterScope = scope && filterScope(scope);
         const runs = list(state.snapshot && state.snapshot.coordination_runs).filter((run) =>
-          list(run.participants).some((participant) => projectPaths.has(participant.project_path))
+          selectedFilterScope &&
+          routing.coordinationRunMatches(selectedFilterScope, run)
         );
         refs.coordinationSurface.hidden = runs.length === 0;
         refs.coordinationCount.textContent = plural(runs.length, "run");
@@ -2673,13 +2678,13 @@
 
       function scopeSubjects(scope) {
         const subjects = new Set();
-        const projectPaths = new Set();
         for (const project of list(scope && scope.projects)) {
-          projectPaths.add(project.path);
           addProjectSubjectPaths(subjects, project);
         }
+        if (!scope) return subjects;
+        const selectedFilterScope = filterScope(scope);
         for (const run of list(state.snapshot && state.snapshot.coordination_runs)) {
-          if (!list(run.participants).some((participant) => projectPaths.has(participant.project_path))) continue;
+          if (!routing.coordinationRunMatches(selectedFilterScope, run)) continue;
           subjects.add(run.run_id);
           for (const handoff of list(run.handoffs)) {
             subjects.add(handoff.handoff_id);
@@ -2691,8 +2696,13 @@
 
       function renderActivity(scope) {
         const subjects = scopeSubjects(scope);
+        const subjectIds = [...subjects];
+        const selectedFilterScope = scope && filterScope(scope);
         const events = list(state.snapshot && state.snapshot.recent_events)
-          .filter((event) => scope && subjects.has(event.subject))
+          .filter((event) =>
+            selectedFilterScope &&
+            routing.activityEventMatches(selectedFilterScope, subjectIds, event)
+          )
           .filter((event) => state.activityFilter === "all" || eventCategory(event) === state.activityFilter);
         refs.activityCount.textContent = plural(events.length, "event");
         refs.activityFilter.value = state.activityFilter;

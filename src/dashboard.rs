@@ -12,6 +12,7 @@ use crate::{
 };
 
 const DASHBOARD_HTML: &str = include_str!("../assets/dashboard.html");
+const DASHBOARD_ROUTING_JS: &str = include_str!("../assets/dashboard-routing.js");
 const MAX_REQUEST_BYTES: usize = 8 * 1024;
 
 #[derive(Debug)]
@@ -131,6 +132,7 @@ async fn serve_connection(
             )
             .await
         }
+        "/dashboard-routing.js" => write_dashboard_routing(&mut stream, is_head).await,
         "/api/snapshot" => match dashboard_snapshot(store).await {
             Ok(snapshot) => {
                 let body = serde_json::to_string(&snapshot).unwrap_or_else(|error| {
@@ -182,6 +184,21 @@ async fn serve_connection(
             .await
         }
     }
+}
+
+async fn write_dashboard_routing(
+    stream: &mut TcpStream,
+    is_head: bool,
+) -> Result<(), std::io::Error> {
+    write_response(
+        stream,
+        200,
+        "OK",
+        "application/javascript; charset=utf-8",
+        DASHBOARD_ROUTING_JS,
+        is_head,
+    )
+    .await
 }
 
 async fn dashboard_snapshot(store: &TelemetryStore) -> Result<DashboardSnapshot, StoreError> {
@@ -256,6 +273,22 @@ mod tests {
 
     use super::*;
 
+    async fn request(server: &DashboardServer, request_line: &str) -> String {
+        let address: SocketAddr = server.info().binding.parse().expect("dashboard address");
+        let mut stream = TcpStream::connect(address).await.expect("connect");
+        let request = format!("{request_line}\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("write request");
+        let mut response = Vec::new();
+        stream
+            .read_to_end(&mut response)
+            .await
+            .expect("read response");
+        String::from_utf8(response).expect("UTF-8 response")
+    }
+
     #[tokio::test]
     async fn rejects_non_loopback_binding() {
         let store = TelemetryStore::open_memory().await.expect("store");
@@ -273,5 +306,52 @@ mod tests {
         let result = DashboardServer::bind(store, address).await;
 
         assert!(!matches!(result, Err(DashboardServerError::NonLoopback(_))));
+    }
+
+    #[tokio::test]
+    async fn serves_exact_dashboard_routing_helper_for_get_and_head() {
+        let store = TelemetryStore::open_memory().await.expect("store");
+        let server =
+            DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                .await
+                .expect("dashboard");
+
+        let get_response = request(&server, "GET /dashboard-routing.js HTTP/1.1").await;
+        let (get_headers, get_body) = get_response
+            .split_once("\r\n\r\n")
+            .expect("GET response separator");
+        assert!(get_headers.starts_with("HTTP/1.1 200 OK"));
+        assert!(
+            get_headers.contains("\r\nContent-Type: application/javascript; charset=utf-8\r\n")
+        );
+        let expected = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/dashboard-routing.js"
+        ))
+        .expect("production dashboard routing helper");
+        assert_eq!(get_body, expected);
+
+        let head_response = request(&server, "HEAD /dashboard-routing.js HTTP/1.1").await;
+        let (head_headers, head_body) = head_response
+            .split_once("\r\n\r\n")
+            .expect("HEAD response separator");
+        assert!(head_headers.starts_with("HTTP/1.1 200 OK"));
+        assert!(
+            head_headers.contains("\r\nContent-Type: application/javascript; charset=utf-8\r\n")
+        );
+        assert!(head_headers.contains(&format!("\r\nContent-Length: {}\r\n", expected.len())));
+        assert!(head_body.is_empty());
+    }
+
+    #[test]
+    fn dashboard_loads_routing_helper_before_application_script() {
+        let helper_index = DASHBOARD_HTML
+            .find(r#"<script src="/dashboard-routing.js"></script>"#)
+            .expect("dashboard routing helper script");
+        let application_index = DASHBOARD_HTML
+            .find("  <script>\n")
+            .expect("dashboard application script");
+
+        assert!(helper_index < application_index);
     }
 }
