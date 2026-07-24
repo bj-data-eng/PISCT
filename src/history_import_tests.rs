@@ -4,11 +4,135 @@ use uuid::Uuid;
 
 use crate::{
     ApplyRepositoryHistoryImportRequest, AuthoredRepositoryHistoryImport, CreateInitiativeRequest,
-    CreateProjectRequest, EventKind, GitSourceMetadata, HistoryCycleInput, HistoryGitCommitInput,
+    CreateProjectRequest, EventKind, HistoryCycleInput, HistoryGitCommitInput,
     HistoryInitiativeInput, HistoryProjectInput, HistorySequenceInput, HistorySpecRevisionInput,
     HistoryTaskInput, ImportAction, ImportedTaskState, PreviewRepositoryHistoryImportRequest,
     ReviewCommitsRequest, StoreError, TelemetryStore,
 };
+
+#[test]
+fn format_two_history_import_manifest_is_not_deserializable() {
+    let authored = serde_json::json!({
+        "format_version": 2,
+        "projects": [],
+        "git_commits": []
+    });
+
+    assert!(
+        serde_json::from_value::<AuthoredRepositoryHistoryImport>(authored).is_err(),
+        "manifest format 2 must be rejected during deserialization"
+    );
+}
+
+#[test]
+fn authored_history_import_structs_reject_unknown_fields() {
+    let (repository, commit_sha) = temporary_repository();
+    let authored = manifest(&repository, &commit_sha);
+    let authored_value = serde_json::to_value(&authored).expect("serialize authored manifest");
+    let mut cases = vec![{
+        let mut value = authored_value.clone();
+        value["unknown_manifest_field"] = serde_json::json!(true);
+        value
+    }];
+    for pointer in [
+        "/projects/0",
+        "/projects/0/initiatives/0",
+        "/projects/0/initiatives/0/spec_revisions/0",
+        "/projects/0/initiatives/0/sequences/0",
+        "/projects/0/initiatives/0/sequences/0/cycles/0",
+        "/projects/0/initiatives/0/sequences/0/cycles/0/tasks/0",
+        "/git_commits/0",
+    ] {
+        let mut value = authored_value.clone();
+        value.pointer_mut(pointer).expect("authored object exists")["unknown_nested_field"] =
+            serde_json::json!(true);
+        cases.push(value);
+    }
+    for value in cases {
+        assert!(
+            serde_json::from_value::<AuthoredRepositoryHistoryImport>(value).is_err(),
+            "unknown authored fields must be rejected"
+        );
+    }
+
+    let mut preview = serde_json::json!({
+        "workspace_id": "/unknown-preview-field",
+        "manifest": authored.clone(),
+    });
+    preview["unknown_preview_field"] = serde_json::json!(true);
+    assert!(
+        serde_json::from_value::<PreviewRepositoryHistoryImportRequest>(preview).is_err(),
+        "unknown preview fields must be rejected"
+    );
+
+    let mut apply = serde_json::json!({
+        "command_id": "unknown-apply-field",
+        "workspace_id": "/unknown-apply-field",
+        "actor_workspace_id": null,
+        "expected_workspace_sequence": 0,
+        "preview_digest": format!("sha256:{}", "0".repeat(64)),
+        "manifest": authored,
+    });
+    apply["unknown_apply_field"] = serde_json::json!(true);
+    assert!(
+        serde_json::from_value::<ApplyRepositoryHistoryImportRequest>(apply).is_err(),
+        "unknown apply fields must be rejected"
+    );
+    std::fs::remove_dir_all(repository).expect("remove repository");
+}
+
+#[test]
+fn authored_git_source_metadata_is_not_deserializable() {
+    let authored = serde_json::json!({
+        "action": "create",
+        "target_path": "P01/I01/S01/C01/T01",
+        "repository": "/repository",
+        "commit_sha": "a".repeat(40),
+        "source": {
+            "author_time_ms": 1,
+            "committer_time_ms": 2
+        }
+    });
+
+    assert!(
+        serde_json::from_value::<HistoryGitCommitInput>(authored).is_err(),
+        "authored Git source metadata must be rejected"
+    );
+}
+
+#[tokio::test]
+async fn history_import_startup_rejects_schema_six_without_migration() {
+    let root = std::env::temp_dir().join(format!("surgeist-schema-six-{}", Uuid::now_v7()));
+    std::fs::create_dir_all(&root).expect("create schema test root");
+    let database_path = root.join("telemetry.db");
+    let database = turso::Builder::new_local(database_path.to_string_lossy().as_ref())
+        .build()
+        .await
+        .expect("open raw database");
+    let connection = database.connect().expect("connection");
+    connection
+        .execute_batch(
+            "CREATE TABLE telemetry_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO telemetry_meta (key, value) VALUES ('schema_version', '6');",
+        )
+        .await
+        .expect("create schema six marker");
+    drop(connection);
+    drop(database);
+
+    let error = TelemetryStore::open(&database_path)
+        .await
+        .expect_err("schema six must be rejected");
+    assert!(matches!(
+        error,
+        StoreError::UnsupportedSchema {
+            ref found,
+            expected: "7"
+        } if found == "6"
+    ));
+
+    std::fs::remove_dir_all(root).expect("remove schema test root");
+}
 
 fn run_git(repository: &Path, arguments: &[&str]) -> String {
     let output = Command::new("git")
@@ -53,6 +177,38 @@ fn temporary_repository() -> (std::path::PathBuf, String) {
     (repository, commit)
 }
 
+fn temporary_repository_with_distinct_git_dates() -> (std::path::PathBuf, String) {
+    let repository =
+        std::env::temp_dir().join(format!("surgeist-history-dates-{}", Uuid::now_v7()));
+    std::fs::create_dir_all(&repository).expect("create repository");
+    run_git(&repository, &["init", "--quiet"]);
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(&repository)
+        .args([
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "chore(agent): timestamp evidence",
+        ])
+        .env("GIT_AUTHOR_NAME", "Surgeist Test")
+        .env("GIT_AUTHOR_EMAIL", "surgeist@example.invalid")
+        .env("GIT_AUTHOR_DATE", "2001-09-09T01:46:40Z")
+        .env("GIT_COMMITTER_NAME", "Surgeist Test")
+        .env("GIT_COMMITTER_EMAIL", "surgeist@example.invalid")
+        .env("GIT_COMMITTER_DATE", "2001-09-09T01:48:20Z")
+        .output()
+        .expect("create dated commit");
+    assert!(
+        output.status.success(),
+        "dated commit failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let commit = run_git(&repository, &["rev-parse", "HEAD"]);
+    (repository, commit)
+}
+
 fn temporary_repository_with_commits(count: usize) -> (std::path::PathBuf, Vec<String>) {
     let repository =
         std::env::temp_dir().join(format!("surgeist-history-batch-{}", Uuid::now_v7()));
@@ -79,7 +235,7 @@ fn temporary_repository_with_commits(count: usize) -> (std::path::PathBuf, Vec<S
 
 fn manifest(repository: &Path, commit_sha: &str) -> AuthoredRepositoryHistoryImport {
     AuthoredRepositoryHistoryImport {
-        format_version: 2,
+        format_version: 3,
         projects: vec![HistoryProjectInput {
             action: ImportAction::Match,
             current_path: Some("P01".into()),
@@ -132,7 +288,6 @@ fn manifest(repository: &Path, commit_sha: &str) -> AuthoredRepositoryHistoryImp
             target_path: "P01/I01/S01/C01/T01".into(),
             repository: repository.to_string_lossy().into_owned(),
             commit_sha: commit_sha.into(),
-            source: GitSourceMetadata::default(),
         }],
     }
 }
@@ -463,6 +618,161 @@ async fn preview_and_apply_import_one_truthful_event() {
 }
 
 #[tokio::test]
+async fn preview_derives_distinct_git_author_and_committer_times_in_milliseconds() {
+    let (repository, commit_sha) = temporary_repository_with_distinct_git_dates();
+    let workspace = "/history-import-git-dates";
+    let store = TelemetryStore::open_memory().await.expect("store");
+    store
+        .execute(
+            &CreateProjectRequest {
+                command_id: "register-git-dates-project".into(),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: 0,
+                path: "P01".into(),
+                title: "Repository history".into(),
+                repository: repository.to_string_lossy().into_owned(),
+            }
+            .normalize()
+            .expect("project command"),
+        )
+        .await
+        .expect("project");
+
+    let preview = store
+        .preview_repository_history_import(
+            &PreviewRepositoryHistoryImportRequest {
+                workspace_id: workspace.into(),
+                manifest: manifest(&repository, &commit_sha),
+            }
+            .normalize()
+            .expect("preview request"),
+        )
+        .await
+        .expect("preview");
+    assert!(preview.applicable, "issues: {:?}", preview.issues);
+    let plan = serde_json::to_value(preview.plan.expect("plan")).expect("serialize plan");
+    let git_operation = plan["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .find(|operation| operation["type"] == "git_commit")
+        .expect("Git operation");
+    assert_eq!(
+        git_operation["git_author_time_ms"],
+        serde_json::json!(1_000_000_000_000_i64)
+    );
+    assert_eq!(
+        git_operation["git_committer_time_ms"],
+        serde_json::json!(1_000_000_100_000_i64)
+    );
+
+    std::fs::remove_dir_all(repository).expect("remove repository");
+}
+
+#[tokio::test]
+async fn identical_history_import_retry_does_not_consult_git() {
+    let (repository, commit_sha) = temporary_repository_with_distinct_git_dates();
+    let workspace = "/history-import-retry-without-git";
+    let store = TelemetryStore::open_memory().await.expect("store");
+    let project = store
+        .execute(
+            &CreateProjectRequest {
+                command_id: "register-retry-project".into(),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: 0,
+                path: "P01".into(),
+                title: "Repository history".into(),
+                repository: repository.to_string_lossy().into_owned(),
+            }
+            .normalize()
+            .expect("project command"),
+        )
+        .await
+        .expect("project");
+    let authored = manifest(&repository, &commit_sha);
+    let preview = store
+        .preview_repository_history_import(
+            &PreviewRepositoryHistoryImportRequest {
+                workspace_id: workspace.into(),
+                manifest: authored.clone(),
+            }
+            .normalize()
+            .expect("preview request"),
+        )
+        .await
+        .expect("preview");
+    assert!(preview.applicable, "issues: {:?}", preview.issues);
+    let apply_request = ApplyRepositoryHistoryImportRequest {
+        command_id: "apply-retry-history".into(),
+        workspace_id: workspace.into(),
+        actor_workspace_id: None,
+        expected_workspace_sequence: project.workspace_sequence,
+        preview_digest: preview.preview_digest.expect("digest"),
+        manifest: authored,
+    };
+    let applied = store
+        .execute(&apply_request.clone().normalize().expect("apply request"))
+        .await
+        .expect("apply");
+
+    std::fs::remove_dir_all(&repository).expect("remove source repository");
+    let advanced = store
+        .execute(
+            &CreateInitiativeRequest {
+                command_id: "advance-after-history-import".into(),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: applied.workspace_sequence,
+                path: "P01/I99".into(),
+                title: "Later work".into(),
+            }
+            .normalize()
+            .expect("advance cursor command"),
+        )
+        .await
+        .expect("advance cursor");
+    assert!(advanced.workspace_sequence > applied.workspace_sequence);
+
+    let retried = store
+        .execute(&apply_request.clone().normalize().expect("retry request"))
+        .await
+        .expect("identical retry");
+    assert_eq!(retried.event, applied.event);
+    assert_eq!(retried.workspace_sequence, applied.workspace_sequence);
+
+    let mut differing = apply_request;
+    differing.preview_digest = format!("sha256:{}", "0".repeat(64));
+    let conflict = store
+        .execute(&differing.normalize().expect("differing request"))
+        .await
+        .expect_err("same command ID with differing payload");
+    assert!(matches!(conflict, StoreError::IdempotencyConflict { .. }));
+
+    let crate::model::EventPayload::RepositoryHistoryImported { import, .. } =
+        &retried.event.payload
+    else {
+        panic!("retry returned the wrong event payload");
+    };
+    let persisted = serde_json::to_value(import).expect("serialize persisted import");
+    let git_operation = persisted["operations"]
+        .as_array()
+        .expect("operations")
+        .iter()
+        .find(|operation| operation["type"] == "git_commit")
+        .expect("persisted Git operation");
+    assert_eq!(
+        git_operation["attribution"]["git_author_time_ms"],
+        serde_json::json!(1_000_000_000_000_i64)
+    );
+    assert_eq!(
+        git_operation["attribution"]["git_committer_time_ms"],
+        serde_json::json!(1_000_000_100_000_i64)
+    );
+}
+
+#[tokio::test]
 async fn project_repository_update_rejects_preserved_git_attributions() {
     let (repository, commit_sha) = temporary_repository();
     let (replacement_repository, _) = temporary_repository();
@@ -570,7 +880,7 @@ async fn unattributed_project_repository_update_replays() {
         .await
         .expect("project");
     let update = AuthoredRepositoryHistoryImport {
-        format_version: 2,
+        format_version: 3,
         projects: vec![HistoryProjectInput {
             action: ImportAction::Update,
             current_path: Some("P01".into()),
@@ -662,7 +972,6 @@ async fn end_to_end_import_handles_164_commits_in_one_apply() {
             target_path: "P01/I01/S01/C01/T01".into(),
             repository: repository.to_string_lossy().into_owned(),
             commit_sha: commit_sha.clone(),
-            source: GitSourceMetadata::default(),
         })
         .collect();
     let preview = store

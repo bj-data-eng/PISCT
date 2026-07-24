@@ -21,13 +21,12 @@ pub use commit_message::{
 };
 pub use dashboard::{DashboardServer, DashboardServerError};
 pub use history_import::{
-    ApplyRepositoryHistoryImportRequest, AuthoredRepositoryHistoryImport, GitSourceMetadata,
-    HistoryCycleInput, HistoryGitCommitInput, HistoryInitiativeInput, HistoryProjectInput,
-    HistorySequenceInput, HistorySpecRevisionInput, HistoryTaskInput, ImportAction,
-    ImportEffectCounts, ImportIssue, ImportIssueCode, ImportOperation, ImportedTaskState,
-    PreviewRepositoryHistoryImportRequest, RepositoryHistoryImportPlan,
-    RepositoryHistoryImportPlanOperation, RepositoryHistoryImportPreviewResult,
-    RepositoryHistoryImportResult,
+    ApplyRepositoryHistoryImportRequest, AuthoredRepositoryHistoryImport, HistoryCycleInput,
+    HistoryGitCommitInput, HistoryInitiativeInput, HistoryProjectInput, HistorySequenceInput,
+    HistorySpecRevisionInput, HistoryTaskInput, ImportAction, ImportEffectCounts, ImportIssue,
+    ImportIssueCode, ImportOperation, ImportedTaskState, PreviewRepositoryHistoryImportRequest,
+    RepositoryHistoryImportPlan, RepositoryHistoryImportPlanOperation,
+    RepositoryHistoryImportPreviewResult, RepositoryHistoryImportResult,
 };
 pub use mcp::TelemetryService;
 pub use model::{

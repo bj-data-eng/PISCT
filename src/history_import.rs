@@ -1,11 +1,34 @@
 use rmcp::schemars::JsonSchema;
+use schemars::{Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{EntityKind, EventRecord, RevisionOwnerKind, TaskStatus};
 
-pub(crate) const IMPORT_FORMAT_VERSION: u32 = 2;
+pub(crate) const IMPORT_FORMAT_VERSION: u32 = 3;
+
+fn deserialize_import_format_version<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = u32::deserialize(deserializer)?;
+    if value == IMPORT_FORMAT_VERSION {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "unsupported repository history import format {value}; expected {IMPORT_FORMAT_VERSION}"
+        )))
+    }
+}
+
+fn import_format_version_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "integer",
+        "const": IMPORT_FORMAT_VERSION
+    })
+}
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PreviewRepositoryHistoryImportRequest {
     /// Explicit target workspace. No workspace is inferred from a repository path.
     pub workspace_id: String,
@@ -14,6 +37,7 @@ pub struct PreviewRepositoryHistoryImportRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ApplyRepositoryHistoryImportRequest {
     pub command_id: String,
     pub workspace_id: String,
@@ -26,8 +50,11 @@ pub struct ApplyRepositoryHistoryImportRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AuthoredRepositoryHistoryImport {
-    /// Import format version. The only accepted value is currently 2.
+    /// Import format version. The only accepted value is 3.
+    #[serde(deserialize_with = "deserialize_import_format_version")]
+    #[schemars(schema_with = "import_format_version_schema")]
     pub format_version: u32,
     /// Projects and their complete nested planning hierarchy in deterministic order.
     pub projects: Vec<HistoryProjectInput>,
@@ -48,6 +75,7 @@ pub enum ImportAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HistoryProjectInput {
     pub action: ImportAction,
     /// Current canonical path for match or update. Omit for create.
@@ -65,6 +93,7 @@ pub struct HistoryProjectInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HistoryInitiativeInput {
     pub action: ImportAction,
     /// Current canonical initiative path for match or update. Omit for create.
@@ -81,6 +110,7 @@ pub struct HistoryInitiativeInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HistorySpecRevisionInput {
     pub action: ImportAction,
     pub revision_path: String,
@@ -89,6 +119,7 @@ pub struct HistorySpecRevisionInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HistorySequenceInput {
     pub action: ImportAction,
     /// Current canonical sequence path for match or update. Omit for create.
@@ -104,6 +135,7 @@ pub struct HistorySequenceInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HistoryCycleInput {
     pub action: ImportAction,
     /// Current canonical cycle path for match or update. Omit for create.
@@ -119,6 +151,7 @@ pub struct HistoryCycleInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HistoryTaskInput {
     pub action: ImportAction,
     /// Current canonical task path for match or update. Omit for create.
@@ -150,21 +183,13 @@ impl ImportedTaskState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct HistoryGitCommitInput {
     pub action: ImportAction,
     /// Canonical hierarchy path receiving this current attribution.
     pub target_path: String,
     pub repository: String,
     pub commit_sha: String,
-    #[serde(default)]
-    pub source: GitSourceMetadata,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct GitSourceMetadata {
-    pub author_time_ms: Option<i64>,
-    pub committer_time_ms: Option<i64>,
-    pub source_time_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -234,7 +259,8 @@ pub(crate) struct ResolvedImportGitCommit {
     pub target_path: String,
     pub repository: String,
     pub commit_sha: String,
-    pub source: GitSourceMetadata,
+    pub git_author_time_ms: i64,
+    pub git_committer_time_ms: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -294,7 +320,10 @@ pub enum RepositoryHistoryImportPlanOperation {
         target_path: String,
         repository: String,
         commit_sha: String,
-        source: GitSourceMetadata,
+        /// Commit author-header Unix timestamp in signed milliseconds, derived from Git.
+        git_author_time_ms: i64,
+        /// Commit committer-header Unix timestamp in signed milliseconds, derived from Git.
+        git_committer_time_ms: i64,
     },
 }
 
@@ -343,7 +372,8 @@ impl ResolvedRepositoryHistoryImport {
                     target_path: attribution.target_path.clone(),
                     repository: attribution.repository.clone(),
                     commit_sha: attribution.commit_sha.clone(),
-                    source: attribution.source.clone(),
+                    git_author_time_ms: attribution.git_author_time_ms,
+                    git_committer_time_ms: attribution.git_committer_time_ms,
                 },
             })
             .collect();
@@ -381,6 +411,11 @@ pub enum ImportIssueCode {
     MalformedGitObject,
     MissingGitObject,
     NonCommitGitObject,
+    MalformedGitOutput,
+    MissingGitTimestamp,
+    NonIntegerGitTimestamp,
+    DuplicateGitTimestamp,
+    GitTimestampOverflow,
     GitProcessFailure,
     DuplicateGitAttribution,
     StaleWorkspaceCursor,

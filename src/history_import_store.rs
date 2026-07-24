@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use crate::{
     history_import::{
-        AuthoredRepositoryHistoryImport, GitSourceMetadata, HistoryCycleInput,
-        HistoryGitCommitInput, HistoryInitiativeInput, HistoryProjectInput, HistorySequenceInput,
+        AuthoredRepositoryHistoryImport, HistoryCycleInput, HistoryGitCommitInput,
+        HistoryInitiativeInput, HistoryProjectInput, HistorySequenceInput,
         HistorySpecRevisionInput, HistoryTaskInput, IMPORT_FORMAT_VERSION, ImportAction,
         ImportEffectCounts, ImportIssue, ImportIssueCode, ImportOperation,
         RepositoryHistoryImportPreview, ResolvedImportEntity, ResolvedImportGitCommit,
@@ -404,6 +404,78 @@ impl Resolver<'_> {
     }
 }
 
+#[cfg(test)]
+mod git_timestamp_parser_tests {
+    use super::{ImportIssueCode, parse_git_batch_output};
+
+    const COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn commit_output(contents: &str) -> Vec<u8> {
+        let mut output = format!("{COMMIT} commit {}\n", contents.len()).into_bytes();
+        output.extend_from_slice(contents.as_bytes());
+        output.push(b'\n');
+        output
+    }
+
+    fn parse(contents: &str) -> ImportIssueCode {
+        parse_git_batch_output(&[COMMIT.to_owned()], &commit_output(contents))
+            .expect_err("timestamp metadata must be rejected")
+            .code
+    }
+
+    #[test]
+    fn parser_rejects_malformed_git_timestamp_output() {
+        let error = parse_git_batch_output(&[COMMIT.to_owned()], b"malformed\n")
+            .expect_err("malformed output");
+        assert_eq!(error.code, ImportIssueCode::MalformedGitOutput);
+    }
+
+    #[test]
+    fn parser_rejects_duplicate_git_timestamp_rows() {
+        assert_eq!(
+            parse(
+                "tree aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+                 author One <one@example.invalid> 1 +0000\n\
+                 author Two <two@example.invalid> 2 +0000\n\
+                 committer One <one@example.invalid> 3 +0000\n\nmessage\n"
+            ),
+            ImportIssueCode::DuplicateGitTimestamp
+        );
+    }
+
+    #[test]
+    fn parser_rejects_missing_git_timestamp_rows() {
+        assert_eq!(
+            parse("tree aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\nmessage\n"),
+            ImportIssueCode::MissingGitTimestamp
+        );
+    }
+
+    #[test]
+    fn parser_rejects_noninteger_git_timestamp_values() {
+        assert_eq!(
+            parse(
+                "tree aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+                 author One <one@example.invalid> not-a-number +0000\n\
+                 committer One <one@example.invalid> 3 +0000\n\nmessage\n"
+            ),
+            ImportIssueCode::NonIntegerGitTimestamp
+        );
+    }
+
+    #[test]
+    fn parser_rejects_overflowing_git_timestamp_values() {
+        assert_eq!(
+            parse(
+                "tree aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
+                 author One <one@example.invalid> 9223372036854775807 +0000\n\
+                 committer One <one@example.invalid> 3 +0000\n\nmessage\n"
+            ),
+            ImportIssueCode::GitTimestampOverflow
+        );
+    }
+}
+
 #[derive(Clone, Copy)]
 struct EntityInput<'a> {
     action: ImportAction,
@@ -652,7 +724,6 @@ struct PendingGitAttribution {
     target: EntityState,
     repository: String,
     authored_sha: String,
-    source: GitSourceMetadata,
     location: String,
 }
 
@@ -731,7 +802,6 @@ impl Resolver<'_> {
                 target,
                 repository: input.repository.clone(),
                 authored_sha,
-                source: input.source.clone(),
                 location,
             });
         }
@@ -750,8 +820,19 @@ impl Resolver<'_> {
                 Ok(results) => {
                     for (authored, result) in results {
                         match result {
-                            GitVerification::Commit(resolved) => {
-                                verified.insert((repository.clone(), authored), resolved);
+                            GitVerification::Commit {
+                                commit_sha,
+                                git_author_time_ms,
+                                git_committer_time_ms,
+                            } => {
+                                verified.insert(
+                                    (repository.clone(), authored),
+                                    (
+                                        commit_sha,
+                                        git_author_time_ms,
+                                        git_committer_time_ms,
+                                    ),
+                                );
                             }
                             GitVerification::Missing => self.issue(
                                 ImportIssueCode::MissingGitObject,
@@ -768,16 +849,16 @@ impl Resolver<'_> {
                         }
                     }
                 }
-                Err(message) => self.issue(
-                    ImportIssueCode::GitProcessFailure,
+                Err(error) => self.issue(
+                    error.code,
                     format!("repository:{repository}"),
-                    message,
+                    error.message,
                 ),
             }
         }
 
         for pending in pending {
-            let Some(commit_sha) = verified
+            let Some((commit_sha, git_author_time_ms, git_committer_time_ms)) = verified
                 .get(&(pending.repository.clone(), pending.authored_sha.clone()))
                 .cloned()
             else {
@@ -840,7 +921,8 @@ impl Resolver<'_> {
                 target_path: pending.target.path,
                 repository: pending.repository.clone(),
                 commit_sha: commit_sha.clone(),
-                source: pending.source,
+                git_author_time_ms,
+                git_committer_time_ms,
             };
             self.state.attributions.insert(
                 key,
@@ -863,83 +945,280 @@ impl Resolver<'_> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum GitVerification {
-    Commit(String),
+    Commit {
+        commit_sha: String,
+        git_author_time_ms: i64,
+        git_committer_time_ms: i64,
+    },
     Missing,
     NotCommit(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GitBatchError {
+    code: ImportIssueCode,
+    message: String,
+}
+
+impl GitBatchError {
+    fn output(code: ImportIssueCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn process(message: impl Into<String>) -> Self {
+        Self::output(ImportIssueCode::GitProcessFailure, message)
+    }
+}
+
+fn next_git_batch_line<'a>(
+    output: &'a [u8],
+    offset: &mut usize,
+) -> Result<&'a [u8], GitBatchError> {
+    let remaining = output.get(*offset..).ok_or_else(|| {
+        GitBatchError::output(
+            ImportIssueCode::MalformedGitOutput,
+            "local Git verification output ended at an invalid byte offset",
+        )
+    })?;
+    let line_length = remaining
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .ok_or_else(|| {
+            GitBatchError::output(
+                ImportIssueCode::MalformedGitOutput,
+                "local Git verification output contains an unterminated result header",
+            )
+        })?;
+    let line = &remaining[..line_length];
+    *offset = offset.checked_add(line_length + 1).ok_or_else(|| {
+        GitBatchError::output(
+            ImportIssueCode::MalformedGitOutput,
+            "local Git verification output offset overflowed",
+        )
+    })?;
+    Ok(line)
+}
+
+fn git_timestamp_ms(
+    commit_sha: &str,
+    header_name: &str,
+    header: &[u8],
+) -> Result<i64, GitBatchError> {
+    let fields = header
+        .split(u8::is_ascii_whitespace)
+        .filter(|field| !field.is_empty())
+        .collect::<Vec<_>>();
+    if fields.len() < 3 {
+        return Err(GitBatchError::output(
+            ImportIssueCode::MissingGitTimestamp,
+            format!("commit '{commit_sha}' {header_name} header does not contain a Unix timestamp"),
+        ));
+    }
+    let seconds = fields[fields.len() - 2];
+    let seconds = std::str::from_utf8(seconds)
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .ok_or_else(|| {
+            GitBatchError::output(
+                ImportIssueCode::NonIntegerGitTimestamp,
+                format!(
+                    "commit '{commit_sha}' {header_name} header timestamp is not a signed integer"
+                ),
+            )
+        })?;
+    seconds.checked_mul(1_000).ok_or_else(|| {
+        GitBatchError::output(
+            ImportIssueCode::GitTimestampOverflow,
+            format!("commit '{commit_sha}' {header_name} timestamp overflows signed milliseconds"),
+        )
+    })
+}
+
+fn parse_commit_timestamps(commit_sha: &str, contents: &[u8]) -> Result<(i64, i64), GitBatchError> {
+    let header_end = contents
+        .windows(2)
+        .position(|pair| pair == b"\n\n")
+        .unwrap_or(contents.len());
+    let headers = &contents[..header_end];
+    let mut author = None;
+    let mut committer = None;
+    for line in headers.split(|byte| *byte == b'\n') {
+        if let Some(value) = line.strip_prefix(b"author ") {
+            if author.replace(value).is_some() {
+                return Err(GitBatchError::output(
+                    ImportIssueCode::DuplicateGitTimestamp,
+                    format!("commit '{commit_sha}' contains duplicate author timestamp rows"),
+                ));
+            }
+        } else if let Some(value) = line.strip_prefix(b"committer ")
+            && committer.replace(value).is_some()
+        {
+            return Err(GitBatchError::output(
+                ImportIssueCode::DuplicateGitTimestamp,
+                format!("commit '{commit_sha}' contains duplicate committer timestamp rows"),
+            ));
+        }
+    }
+    let author = author.ok_or_else(|| {
+        GitBatchError::output(
+            ImportIssueCode::MissingGitTimestamp,
+            format!("commit '{commit_sha}' is missing its author timestamp row"),
+        )
+    })?;
+    let committer = committer.ok_or_else(|| {
+        GitBatchError::output(
+            ImportIssueCode::MissingGitTimestamp,
+            format!("commit '{commit_sha}' is missing its committer timestamp row"),
+        )
+    })?;
+    Ok((
+        git_timestamp_ms(commit_sha, "author", author)?,
+        git_timestamp_ms(commit_sha, "committer", committer)?,
+    ))
+}
+
+fn parse_git_batch_output(
+    commits: &[String],
+    output: &[u8],
+) -> Result<Vec<(String, GitVerification)>, GitBatchError> {
+    let mut offset = 0;
+    let mut results = Vec::with_capacity(commits.len());
+    for authored in commits {
+        let header = next_git_batch_line(output, &mut offset)?;
+        let header = std::str::from_utf8(header).map_err(|_| {
+            GitBatchError::output(
+                ImportIssueCode::MalformedGitOutput,
+                "local Git verification returned a non-UTF-8 result header",
+            )
+        })?;
+        let fields = header.split_whitespace().collect::<Vec<_>>();
+        if fields.len() == 2
+            && fields[0].eq_ignore_ascii_case(authored)
+            && matches!(fields[1], "missing" | "ambiguous")
+        {
+            results.push((authored.clone(), GitVerification::Missing));
+            continue;
+        }
+        if fields.len() != 3 {
+            return Err(GitBatchError::output(
+                ImportIssueCode::MalformedGitOutput,
+                format!(
+                    "local Git verification returned malformed result header '{header}' for '{authored}'"
+                ),
+            ));
+        }
+        let object_id = fields[0];
+        if !object_id.eq_ignore_ascii_case(authored)
+            || !matches!(object_id.len(), 40 | 64)
+            || !object_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(GitBatchError::output(
+                ImportIssueCode::MalformedGitOutput,
+                format!(
+                    "local Git verification returned unexpected object ID '{object_id}' for '{authored}'"
+                ),
+            ));
+        }
+        let object_type = fields[1];
+        let object_size = fields[2].parse::<usize>().map_err(|_| {
+            GitBatchError::output(
+                ImportIssueCode::MalformedGitOutput,
+                format!(
+                    "local Git verification returned non-integer object size '{}' for '{authored}'",
+                    fields[2]
+                ),
+            )
+        })?;
+        let content_end = offset.checked_add(object_size).ok_or_else(|| {
+            GitBatchError::output(
+                ImportIssueCode::MalformedGitOutput,
+                format!("local Git verification object size overflowed for '{authored}'"),
+            )
+        })?;
+        let contents = output.get(offset..content_end).ok_or_else(|| {
+            GitBatchError::output(
+                ImportIssueCode::MalformedGitOutput,
+                format!("local Git verification omitted object contents for '{authored}'"),
+            )
+        })?;
+        if output.get(content_end) != Some(&b'\n') {
+            return Err(GitBatchError::output(
+                ImportIssueCode::MalformedGitOutput,
+                format!("local Git verification omitted the object terminator for '{authored}'"),
+            ));
+        }
+        offset = content_end + 1;
+        let verification = if object_type == "commit" {
+            let (git_author_time_ms, git_committer_time_ms) =
+                parse_commit_timestamps(object_id, contents)?;
+            GitVerification::Commit {
+                commit_sha: object_id.to_ascii_lowercase(),
+                git_author_time_ms,
+                git_committer_time_ms,
+            }
+        } else {
+            GitVerification::NotCommit(object_type.to_owned())
+        };
+        results.push((authored.clone(), verification));
+    }
+    if offset != output.len() {
+        return Err(GitBatchError::output(
+            ImportIssueCode::MalformedGitOutput,
+            "local Git verification returned duplicate or unexpected result rows",
+        ));
+    }
+    Ok(results)
 }
 
 async fn verify_git_batch(
     repository: String,
     commits: Vec<String>,
-) -> Result<Vec<(String, GitVerification)>, String> {
+) -> Result<Vec<(String, GitVerification)>, GitBatchError> {
     tokio::task::spawn_blocking(move || {
         let mut child = ProcessCommand::new("git")
             .arg("-C")
             .arg(&repository)
-            .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
+            .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| format!("failed to start local Git verification: {error}"))?;
+            .map_err(|error| {
+                GitBatchError::process(format!("failed to start local Git verification: {error}"))
+            })?;
         {
             let stdin = child
                 .stdin
                 .as_mut()
-                .ok_or_else(|| "failed to open Git verification input".to_owned())?;
+                .ok_or_else(|| GitBatchError::process("failed to open Git verification input"))?;
             for commit in &commits {
-                writeln!(stdin, "{commit}")
-                    .map_err(|error| format!("failed to write Git verification input: {error}"))?;
-                writeln!(stdin, "{commit}^{{commit}}")
-                    .map_err(|error| format!("failed to write Git verification input: {error}"))?;
+                writeln!(stdin, "{commit}").map_err(|error| {
+                    GitBatchError::process(format!(
+                        "failed to write Git verification input: {error}"
+                    ))
+                })?;
             }
         }
-        let output = child
-            .wait_with_output()
-            .map_err(|error| format!("failed to read Git verification output: {error}"))?;
+        let output = child.wait_with_output().map_err(|error| {
+            GitBatchError::process(format!("failed to read Git verification output: {error}"))
+        })?;
         if !output.status.success() {
-            return Err(format!(
+            return Err(GitBatchError::process(format!(
                 "local Git verification failed: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
-            ));
+            )));
         }
-        let stdout = String::from_utf8(output.stdout)
-            .map_err(|_| "local Git verification returned non-UTF-8 output".to_owned())?;
-        let lines = stdout.lines().collect::<Vec<_>>();
-        if lines.len() != commits.len() * 2 {
-            return Err(format!(
-                "local Git verification returned {} results for {} two-phase object checks",
-                lines.len(),
-                commits.len()
-            ));
-        }
-        let mut results = Vec::with_capacity(commits.len());
-        for (commit, pair) in commits.into_iter().zip(lines.chunks_exact(2)) {
-            let direct = pair[0];
-            let peeled = pair[1];
-            let result = if direct.ends_with(" missing") || direct.ends_with(" ambiguous") {
-                GitVerification::Missing
-            } else {
-                let direct_type = direct.split_whitespace().nth(1).unwrap_or_default();
-                let mut peeled_fields = peeled.split_whitespace();
-                let object_id = peeled_fields.next().unwrap_or_default();
-                let peeled_type = peeled_fields.next().unwrap_or_default();
-                if peeled_type == "commit"
-                    && matches!(object_id.len(), 40 | 64)
-                    && object_id.bytes().all(|byte| byte.is_ascii_hexdigit())
-                {
-                    GitVerification::Commit(object_id.to_ascii_lowercase())
-                } else {
-                    GitVerification::NotCommit(direct_type.to_owned())
-                }
-            };
-            results.push((commit, result));
-        }
-        Ok(results)
+        parse_git_batch_output(&commits, &output.stdout)
     })
     .await
-    .map_err(|error| format!("local Git verification task failed: {error}"))?
+    .map_err(|error| {
+        GitBatchError::process(format!("local Git verification task failed: {error}"))
+    })?
 }
 
 #[derive(Serialize)]
@@ -1072,7 +1351,7 @@ fn accepted_preview(
         effects: effects.clone(),
     };
     let canonical = serde_json::to_vec(&DigestEnvelope {
-        digest_format_version: 1,
+        digest_format_version: 2,
         workspace_id,
         workspace_sequence,
         resolved: &resolved_plan,

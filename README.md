@@ -75,7 +75,8 @@ The default database path is:
 
 Set `SURGEIST_TELEMETRY_DB` to select another local file.
 
-Schema v6 contains:
+Schema v7 is the only accepted local database schema; startup does not migrate
+or adapt earlier event shapes. It contains:
 
 - `coordination_events`: authoritative append-only events and idempotent command records.
 - `coordination_*` projection tables: projects, current hierarchy, revisions, status, acyclic task dependencies, check-ins, runs, handoffs, and candidates.
@@ -120,9 +121,30 @@ Results retain the attributed entity, recording workspace, and ledger sequence f
 
 ## Repository History Import
 
-`preview_repository_history_import` validates one ordered, path-only hierarchy-and-attribution manifest without writing. A create operation omits `current_path`; match and update operations provide the existing `current_path` plus the desired `path`. Preview checks those action preconditions, revision ownership, same-cycle task dependencies, and full commit objects with one local batched Git query per repository. It returns a cursor-bound SHA-256 digest and a complete deterministic effect plan expressed only in canonical paths.
+Manifest format `3` is the only accepted history-import contract. Every authored input object rejects unknown fields. The ordered manifest has this exact shape (fields shown in declaration order; nested arrays contain the named object):
 
-`apply_repository_history_import` accepts the original manifest, preview cursor, and digest. It resolves and verifies the manifest again inside the write transaction, emits one `repository_history_imported` event, and applies the complete projection atomically. Imported task state is limited to `pending` or `completed`; the import never fabricates check-in, check-out, blocker, or completion events. Git is not consulted during ledger replay.
+```text
+manifest: format_version, projects[project], git_commits[git_commit]
+project: action, current_path, path, title, repository, archived,
+         spec_revisions[revision], initiatives[initiative]
+initiative: action, current_path, path, title, archived,
+            spec_revisions[revision], sequences[sequence]
+revision: action, revision_path, artifact_uri, artifact_digest
+sequence: action, current_path, path, title, spec_revision_path, archived,
+          cycles[cycle]
+cycle: action, current_path, path, title, spec_revision_path, archived,
+       tasks[task]
+task: action, current_path, path, title, state, archived, depends_on[task_path]
+git_commit: action, target_path, repository, commit_sha
+```
+
+A create operation omits `current_path`; match and update operations provide the existing `current_path` plus the desired `path`. Imported task state is only `pending` or `completed`. Git attributions support create or match and contain no authored timestamp or source metadata.
+
+`preview_repository_history_import` validates the complete manifest without writing. It checks action preconditions, revision ownership, same-cycle task dependencies, and full 40- or 64-hex commit objects with one bounded local Git process per repository. Git supplies required `git_author_time_ms` from the commit author header and `git_committer_time_ms` from the committer header; both are signed Unix epoch milliseconds derived with checked conversion and appear on every Git plan operation. They are distinct from event `observed_at_ms`, which is the server time when apply records the import.
+
+Preview returns `based_on_workspace_sequence`, a SHA-256 `preview_digest`, and a deterministic path-only effect plan. Apply requires the unchanged format `3` manifest, that exact cursor, and that exact digest; it repeats resolution and Git verification inside the write transaction, emits one `repository_history_imported` event containing the resolved timestamps, and applies the complete projection atomically. Ledger replay uses the persisted resolved event and never consults Git or the authored manifest.
+
+For an uncertain apply result, reuse the workspace-scoped `command_id` only with a byte-identical request. The store checks that command before cursor or Git preparation, so an identical retry returns the original event, timestamps, digest, and cursor even if the repository was removed and the workspace cursor advanced. Reusing the command ID with any differing payload returns an idempotency conflict before Git or writes.
 
 ## MCP Tools
 

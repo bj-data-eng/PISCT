@@ -271,7 +271,7 @@ CREATE TABLE IF NOT EXISTS coordination_projection_meta (
     last_sequence INTEGER NOT NULL
 );
 INSERT OR IGNORE INTO coordination_projection_meta (singleton, last_sequence) VALUES (1, 0);
-INSERT OR REPLACE INTO telemetry_meta (key, value) VALUES ('schema_version', '6');
+INSERT OR REPLACE INTO telemetry_meta (key, value) VALUES ('schema_version', '7');
 ";
 
 const EVENT_COLUMNS: &str = "sequence, event_id, command_id, observed_at_ms, workspace_id, actor_workspace_id, subject_id, subject, kind, payload_json, command_json";
@@ -345,14 +345,19 @@ impl TelemetryStore {
                 )
                 .await
                 .map_err(StoreError::Backend)?;
-            if let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
-                let found = row.get::<String>(0).map_err(StoreError::Backend)?;
-                if found != "6" {
-                    return Err(StoreError::UnsupportedSchema {
-                        found,
-                        expected: "6",
-                    });
-                }
+            let found = rows
+                .next()
+                .await
+                .map_err(StoreError::Backend)?
+                .map_or_else(
+                    || Ok("<missing>".to_owned()),
+                    |row| row.get::<String>(0).map_err(StoreError::Backend),
+                )?;
+            if found != "7" {
+                return Err(StoreError::UnsupportedSchema {
+                    found,
+                    expected: "7",
+                });
             }
         }
         connection

@@ -51,9 +51,21 @@ revision artifacts and bindings, task state and dependencies, registered
 repositories, and direct Git attributions. A cursor-only read is insufficient
 for authoring or reconciling a manifest.
 
-Set `format_version` to `2`. Declare the complete desired hierarchy in
-deterministic project, initiative, sequence, cycle, and task order, followed by
-current Git attributions.
+Set `format_version` to `3`; no other format is accepted. Every authored object
+rejects unknown fields. Declare the complete desired hierarchy in deterministic
+order with these fields:
+
+```text
+manifest: format_version, projects, git_commits
+project: action, current_path, path, title, repository, archived,
+         spec_revisions, initiatives
+initiative: action, current_path, path, title, archived, spec_revisions, sequences
+revision: action, revision_path, artifact_uri, artifact_digest
+sequence: action, current_path, path, title, spec_revision_path, archived, cycles
+cycle: action, current_path, path, title, spec_revision_path, archived, tasks
+task: action, current_path, path, title, state, archived, depends_on
+git_commit: action, target_path, repository, commit_sha
+```
 
 - `create`: omit `current_path`; require absence and create the desired `path`.
 - `match`: provide `current_path`; require exact equality with declared fields.
@@ -74,13 +86,22 @@ targets name the final hierarchy after all declared moves.
 
 Use full 40- or 64-character commit IDs and the exact repository path registered
 to the target project. Resolve ambiguous history in Git or the durable plans
-before preview; do not ask the importer to guess.
+before preview; do not ask the importer to guess. Never author timestamp or
+generic source metadata.
 
 ## Preview
 
 Call `preview_repository_history_import` with the explicit workspace and complete
 manifest. A successful preview returns a required cursor-bound digest, a
-deterministic path-only operation plan, and effect counts.
+deterministic path-only operation plan, and effect counts. Every Git operation
+contains required signed Unix epoch milliseconds derived by Git:
+
+- `git_author_time_ms` is the commit author-header time.
+- `git_committer_time_ms` is the commit committer-header time.
+
+Neither is import time. Event `observed_at_ms` is the server time when apply
+records the event. Preview performs one bounded local Git verification process
+per repository.
 
 Inspect every operation and effect. It must express the intended creates,
 reuses, updates, dependencies, task states, and Git targets. A rejected preview
@@ -99,14 +120,21 @@ Call `apply_repository_history_import` with:
 - `actor_workspace_id` only when the stable source crate/workspace differs from
   the target workspace.
 
-Apply resolves the manifest and local Git objects again inside one transaction.
-Success appends one event and commits the entire projection change. Any failure
-writes neither a partial event nor partial projection.
+Apply binds the unchanged format `3` manifest to both the exact
+`based_on_workspace_sequence` and `preview_digest`. It resolves the manifest and
+local Git objects again inside one transaction. Success appends one event with
+the resolved Git timestamps and commits the entire projection change. Replay
+uses that event without Git or the authored manifest. Any failure writes neither
+a partial event nor partial projection.
 
 On a stale cursor or digest mismatch, discard the preview, reread current state,
 reconcile the manifest, and apply a fresh preview with a new command ID. Reuse a
 command ID only for a byte-identical retry after an uncertain transport result.
-Treat protocol errors as internal server failures and stop with exact evidence.
+The identical retry returns the original event, timestamps, digest, and cursor
+without consulting Git, even if the repository was removed or the workspace
+cursor advanced. Any differing payload under that command ID conflicts before
+Git or writes. Treat protocol errors as internal server failures and stop with
+exact evidence.
 
 ## Verify
 

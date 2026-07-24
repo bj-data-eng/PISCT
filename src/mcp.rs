@@ -1281,6 +1281,25 @@ mod tests {
         );
     }
 
+    fn schema_tagged_variant<'a>(
+        schema: &'a serde_json::Value,
+        tag: &str,
+        location: &str,
+    ) -> &'a serde_json::Value {
+        schema
+            .get("oneOf")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|variants| {
+                variants.iter().find(|variant| {
+                    schema_property(variant, "type", location)
+                        .get("const")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(tag)
+                })
+            })
+            .unwrap_or_else(|| panic!("{location} omitted tagged variant '{tag}': {schema}"))
+    }
+
     fn assert_history_manifest_schema(service: &TelemetryService) {
         let preview = service
             .tool_router
@@ -1295,6 +1314,11 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some("Complete authored hierarchy and attribution manifest.")
         );
+        assert_eq!(
+            schema_property(manifest, "format_version", "manifest").get("const"),
+            Some(&json!(IMPORT_FORMAT_VERSION))
+        );
+        assert_eq!(manifest.get("additionalProperties"), Some(&json!(false)));
         let projects = schema_array_items(
             schema_property(manifest, "projects", "manifest"),
             "projects",
@@ -1315,6 +1339,21 @@ mod tests {
             "completed",
             "task status",
         );
+        let git_commit = schema_array_items(
+            schema_property(manifest, "git_commits", "manifest"),
+            "git_commits",
+        );
+        let properties = git_commit["properties"]
+            .as_object()
+            .expect("Git attribution properties");
+        assert_eq!(
+            properties.keys().cloned().collect::<BTreeSet<_>>(),
+            ["action", "commit_sha", "repository", "target_path"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        );
+        assert_eq!(git_commit.get("additionalProperties"), Some(&json!(false)));
     }
 
     fn assert_representative_nested_input_schemas(service: &TelemetryService) {
@@ -1379,6 +1418,19 @@ mod tests {
                 .and_then(serde_json::Value::as_array)
                 .is_some_and(|variants| !variants.is_empty()),
             "plan operations did not expose concrete variants: {operations}"
+        );
+        let git_operation = schema_tagged_variant(operations, "git_commit", "plan operations");
+        assert!(
+            schema_property(git_operation, "git_author_time_ms", "Git plan operation").is_object()
+        );
+        assert!(
+            schema_property(git_operation, "git_committer_time_ms", "Git plan operation")
+                .is_object()
+        );
+        assert!(
+            git_operation["properties"]
+                .as_object()
+                .is_some_and(|properties| !properties.contains_key("source"))
         );
         let effects = schema_property(&output, "effects", "preview output");
         assert!(schema_property(effects, "git_commits_created", "effects").is_object());
