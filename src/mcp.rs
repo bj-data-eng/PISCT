@@ -857,11 +857,44 @@ impl TelemetryService {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one exhaustive boundary mapping keeps every public error code stable"
-)]
 fn store_error(error: StoreError) -> ToolHandlerError {
+    match error {
+        error @ (StoreError::RepositoryHistoryImportRejected(_)
+        | StoreError::PreviewDigestMismatch { .. }) => import_store_error(error),
+        error @ (StoreError::StaleWorkspace { .. }
+        | StoreError::UnknownWorkspace(_)
+        | StoreError::IdempotencyConflict { .. }
+        | StoreError::WriteContention { .. }) => workspace_store_error(error),
+        error @ (StoreError::EntityPathNotFound { .. }
+        | StoreError::RevisionPathNotFound(_)
+        | StoreError::NotFound { .. }
+        | StoreError::SpecRevisionNotFound { .. }
+        | StoreError::RepositoryMismatch { .. }
+        | StoreError::InvalidHierarchyDependency { .. }
+        | StoreError::InvalidHierarchyTransition { .. }
+        | StoreError::InvalidHierarchyFilter { .. }
+        | StoreError::ArchivedHierarchyEntity { .. }
+        | StoreError::ArchivedEntity { .. }
+        | StoreError::NoReadyTask) => hierarchy_store_error(error),
+        error @ (StoreError::DuplicateCode { .. }
+        | StoreError::DuplicateOrdinal { .. }
+        | StoreError::DuplicateRevision { .. }
+        | StoreError::DuplicateRepository(_)) => duplicate_store_error(error),
+        error @ (StoreError::CoordinationRunNotFound(_)
+        | StoreError::HandoffNotFound(_)
+        | StoreError::InvalidTransition(_)
+        | StoreError::InvalidFilter(_)) => coordination_store_error(error),
+        internal => {
+            eprintln!("surgeist-agent internal telemetry failure: {internal}");
+            ToolHandlerError::Protocol(ErrorData::internal_error(
+                "local telemetry operation failed",
+                Some(json!({ "code": "internal_failure" })),
+            ))
+        }
+    }
+}
+
+fn import_store_error(error: StoreError) -> ToolHandlerError {
     match error {
         StoreError::RepositoryHistoryImportRejected(issues) => {
             repository_history_import_rejected(&issues)
@@ -872,6 +905,12 @@ fn store_error(error: StoreError) -> ToolHandlerError {
             true,
             json!({ "supplied": supplied, "resolved": resolved }),
         ),
+        _ => unreachable!("import errors are routed by store_error"),
+    }
+}
+
+fn workspace_store_error(error: StoreError) -> ToolHandlerError {
+    match error {
         StoreError::StaleWorkspace {
             workspace_id,
             expected,
@@ -900,6 +939,18 @@ fn store_error(error: StoreError) -> ToolHandlerError {
             false,
             json!({ "command_id": command_id }),
         ),
+        StoreError::WriteContention { attempts } => domain_error(
+            "write_contention",
+            format!("local Turso write remained busy after {attempts} attempts"),
+            true,
+            json!({ "attempts": attempts }),
+        ),
+        _ => unreachable!("workspace errors are routed by store_error"),
+    }
+}
+
+fn hierarchy_store_error(error: StoreError) -> ToolHandlerError {
+    match error {
         StoreError::EntityPathNotFound { entity_kind, path } => domain_error(
             "entity_path_not_found",
             format!("{} path '{path}' was not found", entity_kind.as_str()),
@@ -924,47 +975,11 @@ fn store_error(error: StoreError) -> ToolHandlerError {
             false,
             json!({}),
         ),
-        StoreError::DuplicateCode { code, .. } => domain_error(
-            "duplicate_path",
-            format!("path component '{code}' already exists under its parent"),
-            false,
-            json!({ "code": code }),
-        ),
-        StoreError::DuplicateOrdinal { ordinal, .. } => domain_error(
-            "duplicate_ordinal",
-            format!("ordinal {ordinal} already exists under this parent"),
-            false,
-            json!({ "ordinal": ordinal }),
-        ),
-        StoreError::DuplicateRevision { revision, .. } => domain_error(
-            "duplicate_revision",
-            format!("revision '{revision}' already exists for its owner"),
-            false,
-            json!({ "revision": revision }),
-        ),
-        StoreError::DuplicateRepository(repository) => domain_error(
-            "duplicate_repository",
-            format!("repository '{repository}' is already registered in this workspace"),
-            false,
-            json!({ "repository": repository }),
-        ),
         StoreError::RepositoryMismatch { expected, actual } => domain_error(
             "repository_mismatch",
             format!("repository '{actual}' does not match registered repository '{expected}'"),
             false,
             json!({ "expected": expected, "actual": actual }),
-        ),
-        StoreError::CoordinationRunNotFound(run_id) => domain_error(
-            "coordination_run_not_found",
-            format!("coordination run '{run_id}' was not found"),
-            false,
-            json!({ "run_id": run_id }),
-        ),
-        StoreError::HandoffNotFound(handoff_id) => domain_error(
-            "handoff_not_found",
-            format!("handoff '{handoff_id}' was not found"),
-            false,
-            json!({ "handoff_id": handoff_id }),
         ),
         StoreError::InvalidHierarchyDependency {
             path,
@@ -995,12 +1010,6 @@ fn store_error(error: StoreError) -> ToolHandlerError {
             let message = format!("path '{path}' {reason}");
             domain_error("invalid_filter", message, false, json!({ "path": path }))
         }
-        StoreError::InvalidTransition(message) => {
-            domain_error("invalid_transition", message, false, json!({}))
-        }
-        StoreError::InvalidFilter(message) => {
-            domain_error("invalid_filter", message, false, json!({}))
-        }
         StoreError::ArchivedHierarchyEntity { entity_kind, path } => domain_error(
             "archived_entity",
             format!("{} path '{path}' is archived", entity_kind.as_str()),
@@ -1019,19 +1028,61 @@ fn store_error(error: StoreError) -> ToolHandlerError {
             true,
             json!({}),
         ),
-        StoreError::WriteContention { attempts } => domain_error(
-            "write_contention",
-            format!("local Turso write remained busy after {attempts} attempts"),
-            true,
-            json!({ "attempts": attempts }),
+        _ => unreachable!("hierarchy errors are routed by store_error"),
+    }
+}
+
+fn duplicate_store_error(error: StoreError) -> ToolHandlerError {
+    match error {
+        StoreError::DuplicateCode { code, .. } => domain_error(
+            "duplicate_path",
+            format!("path component '{code}' already exists under its parent"),
+            false,
+            json!({ "code": code }),
         ),
-        internal => {
-            eprintln!("surgeist-agent internal telemetry failure: {internal}");
-            ToolHandlerError::Protocol(ErrorData::internal_error(
-                "local telemetry operation failed",
-                Some(json!({ "code": "internal_failure" })),
-            ))
+        StoreError::DuplicateOrdinal { ordinal, .. } => domain_error(
+            "duplicate_ordinal",
+            format!("ordinal {ordinal} already exists under this parent"),
+            false,
+            json!({ "ordinal": ordinal }),
+        ),
+        StoreError::DuplicateRevision { revision, .. } => domain_error(
+            "duplicate_revision",
+            format!("revision '{revision}' already exists for its owner"),
+            false,
+            json!({ "revision": revision }),
+        ),
+        StoreError::DuplicateRepository(repository) => domain_error(
+            "duplicate_repository",
+            format!("repository '{repository}' is already registered in this workspace"),
+            false,
+            json!({ "repository": repository }),
+        ),
+        _ => unreachable!("duplicate errors are routed by store_error"),
+    }
+}
+
+fn coordination_store_error(error: StoreError) -> ToolHandlerError {
+    match error {
+        StoreError::CoordinationRunNotFound(run_id) => domain_error(
+            "coordination_run_not_found",
+            format!("coordination run '{run_id}' was not found"),
+            false,
+            json!({ "run_id": run_id }),
+        ),
+        StoreError::HandoffNotFound(handoff_id) => domain_error(
+            "handoff_not_found",
+            format!("handoff '{handoff_id}' was not found"),
+            false,
+            json!({ "handoff_id": handoff_id }),
+        ),
+        StoreError::InvalidTransition(message) => {
+            domain_error("invalid_transition", message, false, json!({}))
         }
+        StoreError::InvalidFilter(message) => {
+            domain_error("invalid_filter", message, false, json!({}))
+        }
+        _ => unreachable!("coordination errors are routed by store_error"),
     }
 }
 

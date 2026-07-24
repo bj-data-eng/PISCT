@@ -489,6 +489,11 @@ struct EntityInput<'a> {
     status: Option<TaskStatus>,
 }
 
+struct EntityResolution {
+    desired: EntityPath,
+    existing: Option<EntityState>,
+}
+
 impl Resolver<'_> {
     fn project_repository_change_orphans_attributions(
         &self,
@@ -508,10 +513,6 @@ impl Resolver<'_> {
             })
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one entity transition gate keeps create, match, and update semantics identical"
-    )]
     fn process_entity(
         &mut self,
         kind: EntityKind,
@@ -519,6 +520,51 @@ impl Resolver<'_> {
         input: EntityInput<'_>,
         location: &str,
     ) -> Option<EntityState> {
+        let EntityResolution { desired, existing } =
+            self.resolve_entity_input(kind, parent, input, location)?;
+        if !self.validate_project_repository_transition(kind, input, existing.as_ref(), location) {
+            return None;
+        }
+        let operation = match input.action {
+            ImportAction::Create => ImportOperation::Create,
+            ImportAction::Match => ImportOperation::Reuse,
+            ImportAction::Update => ImportOperation::Update,
+        };
+        let mut entity =
+            existing.unwrap_or_else(|| self.new_import_entity(kind, parent, input, &desired));
+        if !self.apply_entity_declaration(&mut entity, input, &desired, location) {
+            return None;
+        }
+        self.state.insert_entity(entity.clone());
+        if input.action == ImportAction::Update {
+            self.state.refresh_paths();
+            entity = self
+                .state
+                .entities
+                .get(&entity.id)
+                .expect("updated entity remains present")
+                .clone();
+        }
+        self.operations
+            .push(ResolvedRepositoryHistoryOperation::Entity {
+                operation,
+                entity: entity.resolved(input.spec_revision_path),
+            });
+        match operation {
+            ImportOperation::Create => self.effects.entities_created += 1,
+            ImportOperation::Reuse => self.effects.entities_reused += 1,
+            ImportOperation::Update => self.effects.entities_updated += 1,
+        }
+        Some(entity)
+    }
+
+    fn resolve_entity_input(
+        &mut self,
+        kind: EntityKind,
+        parent: Option<&EntityState>,
+        input: EntityInput<'_>,
+        location: &str,
+    ) -> Option<EntityResolution> {
         let desired = self.validate_entity_fields(input.path, kind, input.title, location)?;
         if kind == EntityKind::Project
             && input.repository.is_some_and(|value| {
@@ -535,7 +581,6 @@ impl Resolver<'_> {
             return None;
         }
         let parent_id = parent.map(|value| value.id.as_str());
-        let desired_path = desired.as_str().to_owned();
         if desired.parent().as_ref().map(EntityPath::as_str)
             != parent.map(|value| value.path.as_str())
         {
@@ -596,13 +641,22 @@ impl Resolver<'_> {
         ) {
             return None;
         }
+        Some(EntityResolution { desired, existing })
+    }
 
+    fn validate_project_repository_transition(
+        &mut self,
+        kind: EntityKind,
+        input: EntityInput<'_>,
+        existing: Option<&EntityState>,
+        location: &str,
+    ) -> bool {
         if kind == EntityKind::Project {
             let repository = input.repository.expect("project repository");
             let duplicate = self.state.entities.values().any(|entity| {
                 entity.kind == EntityKind::Project
                     && entity.repository.as_deref() == Some(repository)
-                    && existing.as_ref().is_none_or(|value| value.id != entity.id)
+                    && existing.is_none_or(|value| value.id != entity.id)
             });
             if duplicate {
                 self.issue(
@@ -610,10 +664,10 @@ impl Resolver<'_> {
                     format!("{location}.repository"),
                     format!("repository '{repository}' is already registered"),
                 );
-                return None;
+                return false;
             }
             if input.action == ImportAction::Update
-                && existing.as_ref().is_some_and(|project| {
+                && existing.is_some_and(|project| {
                     project.repository.as_deref() != Some(repository)
                         && self
                             .project_repository_change_orphans_attributions(&project.id, repository)
@@ -624,16 +678,23 @@ impl Resolver<'_> {
                     format!("{location}.repository"),
                     "project repository cannot change while current project or descendant Git attributions use another repository; retire those attributions first",
                 );
-                return None;
+                return false;
             }
         }
+        true
+    }
 
-        let operation = match input.action {
-            ImportAction::Create => ImportOperation::Create,
-            ImportAction::Match => ImportOperation::Reuse,
-            ImportAction::Update => ImportOperation::Update,
-        };
-        let mut entity = existing.unwrap_or_else(|| {
+    fn new_import_entity(
+        &self,
+        kind: EntityKind,
+        parent: Option<&EntityState>,
+        input: EntityInput<'_>,
+        desired: &EntityPath,
+    ) -> EntityState {
+        let desired_path = desired.as_str().to_owned();
+        let code = desired.code();
+        let ordinal = desired.ordinal();
+        let mut entity = {
             let id = self.deterministic_id(kind.as_str(), &desired_path);
             EntityState {
                 kind,
@@ -661,10 +722,23 @@ impl Resolver<'_> {
                 status: input.status,
                 archived: input.archived,
             }
-        });
+        };
         if kind == EntityKind::Project {
             entity.project_id.clone_from(&entity.id);
         }
+        entity
+    }
+
+    fn apply_entity_declaration(
+        &mut self,
+        entity: &mut EntityState,
+        input: EntityInput<'_>,
+        desired: &EntityPath,
+        location: &str,
+    ) -> bool {
+        let code = desired.code();
+        let ordinal = desired.ordinal();
+        let desired_path = desired.as_str().to_owned();
         if input.action == ImportAction::Match
             && (entity.code != code
                 || entity.ordinal != ordinal
@@ -679,7 +753,7 @@ impl Resolver<'_> {
                 location,
                 "matched entity does not equal the declared fields",
             );
-            return None;
+            return false;
         }
         if input.action == ImportAction::Match {
             entity.path.clone_from(&desired_path);
@@ -694,27 +768,7 @@ impl Resolver<'_> {
             entity.status = input.status;
             entity.path = desired_path;
         }
-        self.state.insert_entity(entity.clone());
-        if input.action == ImportAction::Update {
-            self.state.refresh_paths();
-            entity = self
-                .state
-                .entities
-                .get(&entity.id)
-                .expect("updated entity remains present")
-                .clone();
-        }
-        self.operations
-            .push(ResolvedRepositoryHistoryOperation::Entity {
-                operation,
-                entity: entity.resolved(input.spec_revision_path),
-            });
-        match operation {
-            ImportOperation::Create => self.effects.entities_created += 1,
-            ImportOperation::Reuse => self.effects.entities_reused += 1,
-            ImportOperation::Update => self.effects.entities_updated += 1,
-        }
-        Some(entity)
+        true
     }
 }
 
@@ -728,11 +782,18 @@ struct PendingGitAttribution {
 }
 
 impl Resolver<'_> {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "batched verification and attribution preconditions form one deterministic phase"
-    )]
     async fn process_git_commits(&mut self, inputs: &[HistoryGitCommitInput]) {
+        let (pending, batches) = self.collect_pending_git_attributions(inputs);
+        let verified = self.verify_git_attribution_batches(batches).await;
+        for pending in pending {
+            self.apply_pending_git_attribution(pending, &verified);
+        }
+    }
+
+    fn collect_pending_git_attributions(
+        &mut self,
+        inputs: &[HistoryGitCommitInput],
+    ) -> (Vec<PendingGitAttribution>, GitVerificationBatches) {
         let mut pending = Vec::new();
         let mut batches: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut seen = HashSet::new();
@@ -797,7 +858,13 @@ impl Resolver<'_> {
                 location,
             });
         }
+        (pending, batches)
+    }
 
+    async fn verify_git_attribution_batches(
+        &mut self,
+        batches: GitVerificationBatches,
+    ) -> VerifiedGitAttributions {
         let mut verified = HashMap::new();
         for (repository, commits) in batches {
             if !std::path::Path::new(&repository).is_dir() {
@@ -848,93 +915,98 @@ impl Resolver<'_> {
                 ),
             }
         }
+        verified
+    }
 
-        for pending in pending {
-            let Some((commit_sha, git_author_time_ms, git_committer_time_ms)) = verified
-                .get(&(pending.repository.clone(), pending.authored_sha.clone()))
-                .cloned()
-            else {
-                continue;
-            };
-            let key = (pending.repository.clone(), commit_sha.clone());
-            let existing = self.state.attributions.get(&key).cloned();
-            let operation = match pending.action {
-                ImmutableImportAction::Create if existing.is_none() => ImportOperation::Create,
-                ImmutableImportAction::Create => {
+    fn apply_pending_git_attribution(
+        &mut self,
+        pending: PendingGitAttribution,
+        verified: &VerifiedGitAttributions,
+    ) {
+        let Some((commit_sha, git_author_time_ms, git_committer_time_ms)) = verified
+            .get(&(pending.repository.clone(), pending.authored_sha.clone()))
+            .cloned()
+        else {
+            return;
+        };
+        let key = (pending.repository.clone(), commit_sha.clone());
+        let existing = self.state.attributions.get(&key).cloned();
+        let operation = match pending.action {
+            ImmutableImportAction::Create if existing.is_none() => ImportOperation::Create,
+            ImmutableImportAction::Create => {
+                self.issue(
+                    ImportIssueCode::DuplicateGitAttribution,
+                    &pending.location,
+                    "commit already has a current attribution in this workspace",
+                );
+                return;
+            }
+            ImmutableImportAction::Match => {
+                let Some(existing) = existing else {
+                    self.issue(
+                        ImportIssueCode::ActionConflict,
+                        &pending.location,
+                        "matched Git attribution does not exist",
+                    );
+                    return;
+                };
+                if existing.entity_id != pending.target.id
+                    || existing.entity_kind != pending.target.kind
+                {
+                    let existing_path = self
+                        .state
+                        .entities
+                        .get(&existing.entity_id)
+                        .map(|entity| entity.path.clone());
                     self.issue(
                         ImportIssueCode::DuplicateGitAttribution,
                         &pending.location,
-                        "commit already has a current attribution in this workspace",
+                        existing_path.map_or_else(
+                            || "commit is attributed to a different hierarchy target".to_owned(),
+                            |existing_path| {
+                                format!(
+                                    "commit is attributed to path '{existing_path}', not requested path '{}'",
+                                    pending.target.path
+                                )
+                            },
+                        ),
                     );
-                    continue;
+                    return;
                 }
-                ImmutableImportAction::Match => {
-                    let Some(existing) = existing else {
-                        self.issue(
-                            ImportIssueCode::ActionConflict,
-                            &pending.location,
-                            "matched Git attribution does not exist",
-                        );
-                        continue;
-                    };
-                    if existing.entity_id != pending.target.id
-                        || existing.entity_kind != pending.target.kind
-                    {
-                        let existing_path = self
-                            .state
-                            .entities
-                            .get(&existing.entity_id)
-                            .map(|entity| entity.path.clone());
-                        self.issue(
-                            ImportIssueCode::DuplicateGitAttribution,
-                            &pending.location,
-                            existing_path.map_or_else(
-                                || {
-                                    "commit is attributed to a different hierarchy target"
-                                        .to_owned()
-                                },
-                                |existing_path| {
-                                    format!(
-                                        "commit is attributed to path '{existing_path}', not requested path '{}'",
-                                        pending.target.path
-                                    )
-                                },
-                            ),
-                        );
-                        continue;
-                    }
-                    ImportOperation::Reuse
-                }
-            };
-            let attribution = ResolvedImportGitCommit {
-                entity_kind: pending.target.kind,
-                entity_id: pending.target.id,
-                target_path: pending.target.path,
-                repository: pending.repository.clone(),
-                commit_sha: commit_sha.clone(),
-                git_author_time_ms,
-                git_committer_time_ms,
-            };
-            self.state.attributions.insert(
-                key,
-                AttributionState {
-                    entity_kind: attribution.entity_kind,
-                    entity_id: attribution.entity_id.clone(),
-                },
-            );
-            self.operations
-                .push(ResolvedRepositoryHistoryOperation::GitCommit {
-                    operation,
-                    attribution,
-                });
-            match operation {
-                ImportOperation::Create => self.effects.git_commits_created += 1,
-                ImportOperation::Reuse => self.effects.git_commits_reused += 1,
-                ImportOperation::Update => unreachable!("Git updates use supersession"),
+                ImportOperation::Reuse
             }
+        };
+        let attribution = ResolvedImportGitCommit {
+            entity_kind: pending.target.kind,
+            entity_id: pending.target.id,
+            target_path: pending.target.path,
+            repository: pending.repository.clone(),
+            commit_sha: commit_sha.clone(),
+            git_author_time_ms,
+            git_committer_time_ms,
+        };
+        self.state.attributions.insert(
+            key,
+            AttributionState {
+                entity_kind: attribution.entity_kind,
+                entity_id: attribution.entity_id.clone(),
+            },
+        );
+        self.operations
+            .push(ResolvedRepositoryHistoryOperation::GitCommit {
+                operation,
+                attribution,
+            });
+        match operation {
+            ImportOperation::Create => self.effects.git_commits_created += 1,
+            ImportOperation::Reuse => self.effects.git_commits_reused += 1,
+            ImportOperation::Update => unreachable!("Git updates use supersession"),
         }
     }
 }
+
+type GitVerificationBatches = BTreeMap<String, BTreeSet<String>>;
+type VerifiedGitAttributions = HashMap<(String, String), (String, i64, i64)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum GitVerification {
@@ -1444,15 +1516,29 @@ fn row_ordinal(row: &turso::Row, index: usize) -> Result<u32, StoreError> {
     })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the loader snapshots every normalized projection table in parent-first order"
-)]
 async fn load_projection_state(
     connection: &Connection,
     workspace_id: &str,
 ) -> Result<ProjectionState, StoreError> {
     let mut state = ProjectionState::default();
+    load_observed_time_and_projects(connection, workspace_id, &mut state).await?;
+    load_initiative_state(connection, workspace_id, &mut state).await?;
+    load_sequence_state(connection, workspace_id, &mut state).await?;
+    load_cycle_state(connection, workspace_id, &mut state).await?;
+    load_task_state(connection, workspace_id, &mut state).await?;
+    load_revision_state(connection, workspace_id, &mut state).await?;
+    load_dependency_state(connection, workspace_id, &mut state).await?;
+    load_attribution_state(connection, workspace_id, &mut state).await?;
+    load_foreign_paths(connection, workspace_id, &mut state).await?;
+    state.rebuild_paths();
+    Ok(state)
+}
+
+async fn load_observed_time_and_projects(
+    connection: &Connection,
+    workspace_id: &str,
+    state: &mut ProjectionState,
+) -> Result<(), StoreError> {
     let mut observed_rows = connection
         .query(
             "SELECT COALESCE(MAX(observed_at_ms), 0) FROM coordination_events WHERE workspace_id = ?",
@@ -1497,7 +1583,14 @@ async fn load_projection_state(
         });
     }
     drop(rows);
+    Ok(())
+}
 
+async fn load_initiative_state(
+    connection: &Connection,
+    workspace_id: &str,
+    state: &mut ProjectionState,
+) -> Result<(), StoreError> {
     let mut rows = connection
         .query(
             "SELECT entity_id, project_id, code, ordinal, title, archived FROM coordination_initiatives WHERE workspace_id = ? ORDER BY ordinal, code, entity_id",
@@ -1538,7 +1631,14 @@ async fn load_projection_state(
         });
     }
     drop(rows);
+    Ok(())
+}
 
+async fn load_sequence_state(
+    connection: &Connection,
+    workspace_id: &str,
+    state: &mut ProjectionState,
+) -> Result<(), StoreError> {
     let mut rows = connection
         .query(
             "SELECT entity_id, project_id, initiative_id, spec_revision_id, code, ordinal, title, archived FROM coordination_sequences WHERE workspace_id = ? ORDER BY ordinal, code, entity_id",
@@ -1580,7 +1680,14 @@ async fn load_projection_state(
         });
     }
     drop(rows);
+    Ok(())
+}
 
+async fn load_cycle_state(
+    connection: &Connection,
+    workspace_id: &str,
+    state: &mut ProjectionState,
+) -> Result<(), StoreError> {
     let mut rows = connection
         .query(
             "SELECT entity_id, project_id, initiative_id, sequence_id, spec_revision_id, code, ordinal, title, archived FROM coordination_cycles WHERE workspace_id = ? ORDER BY ordinal, code, entity_id",
@@ -1623,7 +1730,14 @@ async fn load_projection_state(
         });
     }
     drop(rows);
+    Ok(())
+}
 
+async fn load_task_state(
+    connection: &Connection,
+    workspace_id: &str,
+    state: &mut ProjectionState,
+) -> Result<(), StoreError> {
     let mut rows = connection
         .query(
             "SELECT entity_id, project_id, initiative_id, sequence_id, cycle_id, code, ordinal, title, status, archived FROM coordination_tasks WHERE workspace_id = ? ORDER BY ordinal, code, entity_id",
@@ -1671,7 +1785,14 @@ async fn load_projection_state(
         });
     }
     drop(rows);
+    Ok(())
+}
 
+async fn load_revision_state(
+    connection: &Connection,
+    workspace_id: &str,
+    state: &mut ProjectionState,
+) -> Result<(), StoreError> {
     let mut rows = connection
         .query(
             "SELECT spec_revision_id, project_id, owner_kind, owner_id, revision, artifact_uri, artifact_digest FROM coordination_spec_revisions WHERE workspace_id = ? ORDER BY published_sequence, spec_revision_id",
@@ -1704,7 +1825,14 @@ async fn load_projection_state(
         state.revisions.insert(id, revision);
     }
     drop(rows);
+    Ok(())
+}
 
+async fn load_dependency_state(
+    connection: &Connection,
+    workspace_id: &str,
+    state: &mut ProjectionState,
+) -> Result<(), StoreError> {
     let mut rows = connection
         .query(
             "SELECT d.task_id, d.depends_on_task_id FROM coordination_task_dependencies d JOIN coordination_tasks t ON t.entity_id = d.task_id WHERE t.workspace_id = ? ORDER BY d.task_id, d.depends_on_task_id",
@@ -1720,7 +1848,14 @@ async fn load_projection_state(
             .push(row.get::<String>(1).map_err(StoreError::Backend)?);
     }
     drop(rows);
+    Ok(())
+}
 
+async fn load_attribution_state(
+    connection: &Connection,
+    workspace_id: &str,
+    state: &mut ProjectionState,
+) -> Result<(), StoreError> {
     let mut rows = connection
         .query(
             "SELECT entity_kind, entity_id, repository, commit_sha FROM coordination_git_commits WHERE workspace_id = ? ORDER BY repository, commit_sha",
@@ -1747,7 +1882,14 @@ async fn load_projection_state(
         );
     }
     drop(rows);
+    Ok(())
+}
 
+async fn load_foreign_paths(
+    connection: &Connection,
+    workspace_id: &str,
+    state: &mut ProjectionState,
+) -> Result<(), StoreError> {
     let mut rows = connection
         .query(
             "SELECT p.code FROM coordination_projects p WHERE p.workspace_id <> ?
@@ -1764,8 +1906,7 @@ async fn load_projection_state(
             .foreign_paths
             .insert(row.get::<String>(0).map_err(StoreError::Backend)?);
     }
-    state.rebuild_paths();
-    Ok(state)
+    Ok(())
 }
 
 async fn prepare_repository_history_import_dependencies(
@@ -1942,10 +2083,6 @@ async fn query_ancestry(
     Ok((project_id, initiative_id, sequence_id))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "each hierarchy table has a distinct normalized storage shape"
-)]
 async fn apply_entity_operation(
     connection: &Connection,
     workspace_id: &str,
@@ -1957,51 +2094,279 @@ async fn apply_entity_operation(
         return Ok(());
     }
     if operation == ImportOperation::Update {
-        if entity.entity_kind == EntityKind::Project {
-            let repository = entity.repository.as_deref().ok_or_else(|| {
-                StoreError::CorruptProjection("imported project has no repository".into())
-            })?;
-            if project_has_attributions_outside_repository(
-                connection,
-                workspace_id,
-                &entity.entity_id,
-                repository,
-            )
-            .await?
-            {
-                return Err(StoreError::CorruptProjection(
-                    "project repository update would orphan current project or descendant Git attributions"
-                        .into(),
-                ));
-            }
+        return apply_import_entity_update(connection, workspace_id, entity, sequence).await;
+    }
+
+    match entity.entity_kind {
+        EntityKind::Project => {
+            insert_import_project(connection, workspace_id, entity, sequence).await?;
         }
-        let (table, extras, values) = match entity.entity_kind {
-            EntityKind::Project => (
-                "coordination_projects",
-                ", repository = ?",
-                vec![Value::Text(entity.repository.clone().ok_or_else(|| {
-                    StoreError::CorruptProjection("imported project has no repository".into())
-                })?)],
-            ),
-            EntityKind::Sequence | EntityKind::Cycle => (
-                match entity.entity_kind {
-                    EntityKind::Sequence => "coordination_sequences",
-                    EntityKind::Cycle => "coordination_cycles",
-                    _ => unreachable!(),
+        EntityKind::Initiative => {
+            insert_import_initiative(connection, workspace_id, entity, sequence).await?;
+        }
+        EntityKind::Sequence => {
+            insert_import_sequence(connection, workspace_id, entity, sequence).await?;
+        }
+        EntityKind::Cycle => {
+            insert_import_cycle(connection, workspace_id, entity, sequence).await?;
+        }
+        EntityKind::Task => {
+            insert_import_task(connection, workspace_id, entity, sequence).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn apply_import_entity_update(
+    connection: &Connection,
+    workspace_id: &str,
+    entity: &ResolvedImportEntity,
+    sequence: i64,
+) -> Result<(), StoreError> {
+    if entity.entity_kind == EntityKind::Project {
+        let repository = entity.repository.as_deref().ok_or_else(|| {
+            StoreError::CorruptProjection("imported project has no repository".into())
+        })?;
+        if project_has_attributions_outside_repository(
+            connection,
+            workspace_id,
+            &entity.entity_id,
+            repository,
+        )
+        .await?
+        {
+            return Err(StoreError::CorruptProjection(
+                "project repository update would orphan current project or descendant Git attributions"
+                    .into(),
+            ));
+        }
+    }
+    let (table, extras, values) = match entity.entity_kind {
+        EntityKind::Project => (
+            "coordination_projects",
+            ", repository = ?",
+            vec![Value::Text(entity.repository.clone().ok_or_else(|| {
+                StoreError::CorruptProjection("imported project has no repository".into())
+            })?)],
+        ),
+        EntityKind::Sequence | EntityKind::Cycle => (
+            match entity.entity_kind {
+                EntityKind::Sequence => "coordination_sequences",
+                EntityKind::Cycle => "coordination_cycles",
+                _ => unreachable!(),
+            },
+            ", spec_revision_id = ?",
+            vec![Value::Text(entity.spec_revision_id.clone().ok_or_else(
+                || {
+                    StoreError::CorruptProjection(
+                        "imported sequence or cycle has no specification revision".into(),
+                    )
                 },
-                ", spec_revision_id = ?",
-                vec![Value::Text(entity.spec_revision_id.clone().ok_or_else(
-                    || {
-                        StoreError::CorruptProjection(
-                            "imported sequence or cycle has no specification revision".into(),
-                        )
-                    },
-                )?)],
-            ),
-            EntityKind::Task => (
-                "coordination_tasks",
-                ", status = ?, checked_in_by_workspace_id = NULL, blocked_reason = NULL",
-                vec![Value::Text(
+            )?)],
+        ),
+        EntityKind::Task => (
+            "coordination_tasks",
+            ", status = ?, checked_in_by_workspace_id = NULL, blocked_reason = NULL",
+            vec![Value::Text(
+                entity
+                    .task_status
+                    .ok_or_else(|| {
+                        StoreError::CorruptProjection("imported task has no final status".into())
+                    })?
+                    .as_str()
+                    .to_owned(),
+            )],
+        ),
+        EntityKind::Initiative => ("coordination_initiatives", "", Vec::new()),
+    };
+    let sql = format!(
+        "UPDATE {table} SET code = ?, ordinal = ?, title = ?, archived = ?{extras}, last_sequence = ? WHERE entity_id = ? AND workspace_id = ?"
+    );
+    let mut parameters = vec![
+        Value::Text(entity.code.clone()),
+        Value::Integer(i64::from(entity.ordinal)),
+        Value::Text(entity.title.clone()),
+        Value::Integer(i64::from(entity.archived)),
+    ];
+    parameters.extend(values);
+    parameters.extend([
+        Value::Integer(sequence),
+        Value::Text(entity.entity_id.clone()),
+        Value::Text(workspace_id.to_owned()),
+    ]);
+    connection
+        .execute(sql, parameters)
+        .await
+        .map_err(StoreError::Backend)?;
+    Ok(())
+}
+
+async fn insert_import_project(
+    connection: &Connection,
+    workspace_id: &str,
+    entity: &ResolvedImportEntity,
+    sequence: i64,
+) -> Result<(), StoreError> {
+    connection
+        .execute(
+            "INSERT INTO coordination_projects (entity_id, workspace_id, code, ordinal, title, repository, archived, last_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(entity.entity_id.clone()),
+                Value::Text(workspace_id.to_owned()),
+                Value::Text(entity.code.clone()),
+                Value::Integer(i64::from(entity.ordinal)),
+                Value::Text(entity.title.clone()),
+                Value::Text(entity.repository.clone().ok_or_else(|| {
+                    StoreError::CorruptProjection("imported project has no repository".into())
+                })?),
+                Value::Integer(i64::from(entity.archived)),
+                Value::Integer(sequence),
+            ],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    Ok(())
+}
+
+async fn insert_import_initiative(
+    connection: &Connection,
+    workspace_id: &str,
+    entity: &ResolvedImportEntity,
+    sequence: i64,
+) -> Result<(), StoreError> {
+    let parent_id = entity.parent_id.as_deref().ok_or_else(|| {
+        StoreError::CorruptProjection("imported initiative has no project".into())
+    })?;
+    connection
+        .execute(
+            "INSERT INTO coordination_initiatives (entity_id, workspace_id, project_id, code, ordinal, title, archived, last_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(entity.entity_id.clone()),
+                Value::Text(workspace_id.to_owned()),
+                Value::Text(parent_id.to_owned()),
+                Value::Text(entity.code.clone()),
+                Value::Integer(i64::from(entity.ordinal)),
+                Value::Text(entity.title.clone()),
+                Value::Integer(i64::from(entity.archived)),
+                Value::Integer(sequence),
+            ],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    Ok(())
+}
+
+async fn insert_import_sequence(
+    connection: &Connection,
+    workspace_id: &str,
+    entity: &ResolvedImportEntity,
+    sequence: i64,
+) -> Result<(), StoreError> {
+    let parent_id = entity.parent_id.as_deref().ok_or_else(|| {
+        StoreError::CorruptProjection("imported sequence has no initiative".into())
+    })?;
+    let (project_id, _, _) = query_ancestry(connection, EntityKind::Sequence, parent_id).await?;
+    connection
+        .execute(
+            "INSERT INTO coordination_sequences (entity_id, workspace_id, project_id, initiative_id, spec_revision_id, code, ordinal, title, archived, last_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(entity.entity_id.clone()),
+                Value::Text(workspace_id.to_owned()),
+                Value::Text(project_id),
+                Value::Text(parent_id.to_owned()),
+                Value::Text(entity.spec_revision_id.clone().ok_or_else(|| {
+                    StoreError::CorruptProjection(
+                        "imported sequence has no specification revision".into(),
+                    )
+                })?),
+                Value::Text(entity.code.clone()),
+                Value::Integer(i64::from(entity.ordinal)),
+                Value::Text(entity.title.clone()),
+                Value::Integer(i64::from(entity.archived)),
+                Value::Integer(sequence),
+            ],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    Ok(())
+}
+
+async fn insert_import_cycle(
+    connection: &Connection,
+    workspace_id: &str,
+    entity: &ResolvedImportEntity,
+    sequence: i64,
+) -> Result<(), StoreError> {
+    let parent_id = entity
+        .parent_id
+        .as_deref()
+        .ok_or_else(|| StoreError::CorruptProjection("imported cycle has no sequence".into()))?;
+    let (project_id, initiative_id, _) =
+        query_ancestry(connection, EntityKind::Cycle, parent_id).await?;
+    connection
+        .execute(
+            "INSERT INTO coordination_cycles (entity_id, workspace_id, project_id, initiative_id, sequence_id, spec_revision_id, code, ordinal, title, archived, last_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(entity.entity_id.clone()),
+                Value::Text(workspace_id.to_owned()),
+                Value::Text(project_id),
+                Value::Text(initiative_id.ok_or_else(|| {
+                    StoreError::CorruptProjection(
+                        "imported cycle ancestry has no initiative".into(),
+                    )
+                })?),
+                Value::Text(parent_id.to_owned()),
+                Value::Text(entity.spec_revision_id.clone().ok_or_else(|| {
+                    StoreError::CorruptProjection(
+                        "imported cycle has no specification revision".into(),
+                    )
+                })?),
+                Value::Text(entity.code.clone()),
+                Value::Integer(i64::from(entity.ordinal)),
+                Value::Text(entity.title.clone()),
+                Value::Integer(i64::from(entity.archived)),
+                Value::Integer(sequence),
+            ],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    Ok(())
+}
+
+async fn insert_import_task(
+    connection: &Connection,
+    workspace_id: &str,
+    entity: &ResolvedImportEntity,
+    sequence: i64,
+) -> Result<(), StoreError> {
+    let parent_id = entity
+        .parent_id
+        .as_deref()
+        .ok_or_else(|| StoreError::CorruptProjection("imported task has no cycle".into()))?;
+    let (project_id, initiative_id, sequence_id) =
+        query_ancestry(connection, EntityKind::Task, parent_id).await?;
+    connection
+        .execute(
+            "INSERT INTO coordination_tasks (entity_id, workspace_id, project_id, initiative_id, sequence_id, cycle_id, code, ordinal, title, status, checked_in_by_workspace_id, blocked_reason, archived, last_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+            vec![
+                Value::Text(entity.entity_id.clone()),
+                Value::Text(workspace_id.to_owned()),
+                Value::Text(project_id),
+                Value::Text(initiative_id.ok_or_else(|| {
+                    StoreError::CorruptProjection(
+                        "imported task ancestry has no initiative".into(),
+                    )
+                })?),
+                Value::Text(sequence_id.ok_or_else(|| {
+                    StoreError::CorruptProjection(
+                        "imported task ancestry has no sequence".into(),
+                    )
+                })?),
+                Value::Text(parent_id.to_owned()),
+                Value::Text(entity.code.clone()),
+                Value::Integer(i64::from(entity.ordinal)),
+                Value::Text(entity.title.clone()),
+                Value::Text(
                     entity
                         .task_status
                         .ok_or_else(|| {
@@ -2011,185 +2376,13 @@ async fn apply_entity_operation(
                         })?
                         .as_str()
                         .to_owned(),
-                )],
-            ),
-            EntityKind::Initiative => ("coordination_initiatives", "", Vec::new()),
-        };
-        let sql = format!(
-            "UPDATE {table} SET code = ?, ordinal = ?, title = ?, archived = ?{extras}, last_sequence = ? WHERE entity_id = ? AND workspace_id = ?"
-        );
-        let mut parameters = vec![
-            Value::Text(entity.code.clone()),
-            Value::Integer(i64::from(entity.ordinal)),
-            Value::Text(entity.title.clone()),
-            Value::Integer(i64::from(entity.archived)),
-        ];
-        parameters.extend(values);
-        parameters.extend([
-            Value::Integer(sequence),
-            Value::Text(entity.entity_id.clone()),
-            Value::Text(workspace_id.to_owned()),
-        ]);
-        connection
-            .execute(sql, parameters)
-            .await
-            .map_err(StoreError::Backend)?;
-        return Ok(());
-    }
-
-    match entity.entity_kind {
-        EntityKind::Project => {
-            connection
-                .execute(
-                    "INSERT INTO coordination_projects (entity_id, workspace_id, code, ordinal, title, repository, archived, last_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    vec![
-                        Value::Text(entity.entity_id.clone()),
-                        Value::Text(workspace_id.to_owned()),
-                        Value::Text(entity.code.clone()),
-                        Value::Integer(i64::from(entity.ordinal)),
-                        Value::Text(entity.title.clone()),
-                        Value::Text(entity.repository.clone().ok_or_else(|| {
-                            StoreError::CorruptProjection(
-                                "imported project has no repository".into(),
-                            )
-                        })?),
-                        Value::Integer(i64::from(entity.archived)),
-                        Value::Integer(sequence),
-                    ],
-                )
-                .await
-                .map_err(StoreError::Backend)?;
-        }
-        EntityKind::Initiative => {
-            let parent_id = entity.parent_id.as_deref().ok_or_else(|| {
-                StoreError::CorruptProjection("imported initiative has no project".into())
-            })?;
-            connection
-                .execute(
-                    "INSERT INTO coordination_initiatives (entity_id, workspace_id, project_id, code, ordinal, title, archived, last_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    vec![
-                        Value::Text(entity.entity_id.clone()),
-                        Value::Text(workspace_id.to_owned()),
-                        Value::Text(parent_id.to_owned()),
-                        Value::Text(entity.code.clone()),
-                        Value::Integer(i64::from(entity.ordinal)),
-                        Value::Text(entity.title.clone()),
-                        Value::Integer(i64::from(entity.archived)),
-                        Value::Integer(sequence),
-                    ],
-                )
-                .await
-                .map_err(StoreError::Backend)?;
-        }
-        EntityKind::Sequence => {
-            let parent_id = entity.parent_id.as_deref().ok_or_else(|| {
-                StoreError::CorruptProjection("imported sequence has no initiative".into())
-            })?;
-            let (project_id, _, _) =
-                query_ancestry(connection, EntityKind::Sequence, parent_id).await?;
-            connection
-                .execute(
-                    "INSERT INTO coordination_sequences (entity_id, workspace_id, project_id, initiative_id, spec_revision_id, code, ordinal, title, archived, last_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    vec![
-                        Value::Text(entity.entity_id.clone()),
-                        Value::Text(workspace_id.to_owned()),
-                        Value::Text(project_id),
-                        Value::Text(parent_id.to_owned()),
-                        Value::Text(entity.spec_revision_id.clone().ok_or_else(|| {
-                            StoreError::CorruptProjection(
-                                "imported sequence has no specification revision".into(),
-                            )
-                        })?),
-                        Value::Text(entity.code.clone()),
-                        Value::Integer(i64::from(entity.ordinal)),
-                        Value::Text(entity.title.clone()),
-                        Value::Integer(i64::from(entity.archived)),
-                        Value::Integer(sequence),
-                    ],
-                )
-                .await
-                .map_err(StoreError::Backend)?;
-        }
-        EntityKind::Cycle => {
-            let parent_id = entity.parent_id.as_deref().ok_or_else(|| {
-                StoreError::CorruptProjection("imported cycle has no sequence".into())
-            })?;
-            let (project_id, initiative_id, _) =
-                query_ancestry(connection, EntityKind::Cycle, parent_id).await?;
-            connection
-                .execute(
-                    "INSERT INTO coordination_cycles (entity_id, workspace_id, project_id, initiative_id, sequence_id, spec_revision_id, code, ordinal, title, archived, last_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    vec![
-                        Value::Text(entity.entity_id.clone()),
-                        Value::Text(workspace_id.to_owned()),
-                        Value::Text(project_id),
-                        Value::Text(initiative_id.ok_or_else(|| {
-                            StoreError::CorruptProjection(
-                                "imported cycle ancestry has no initiative".into(),
-                            )
-                        })?),
-                        Value::Text(parent_id.to_owned()),
-                        Value::Text(entity.spec_revision_id.clone().ok_or_else(|| {
-                            StoreError::CorruptProjection(
-                                "imported cycle has no specification revision".into(),
-                            )
-                        })?),
-                        Value::Text(entity.code.clone()),
-                        Value::Integer(i64::from(entity.ordinal)),
-                        Value::Text(entity.title.clone()),
-                        Value::Integer(i64::from(entity.archived)),
-                        Value::Integer(sequence),
-                    ],
-                )
-                .await
-                .map_err(StoreError::Backend)?;
-        }
-        EntityKind::Task => {
-            let parent_id = entity.parent_id.as_deref().ok_or_else(|| {
-                StoreError::CorruptProjection("imported task has no cycle".into())
-            })?;
-            let (project_id, initiative_id, sequence_id) =
-                query_ancestry(connection, EntityKind::Task, parent_id).await?;
-            connection
-                .execute(
-                    "INSERT INTO coordination_tasks (entity_id, workspace_id, project_id, initiative_id, sequence_id, cycle_id, code, ordinal, title, status, checked_in_by_workspace_id, blocked_reason, archived, last_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
-                    vec![
-                        Value::Text(entity.entity_id.clone()),
-                        Value::Text(workspace_id.to_owned()),
-                        Value::Text(project_id),
-                        Value::Text(initiative_id.ok_or_else(|| {
-                            StoreError::CorruptProjection(
-                                "imported task ancestry has no initiative".into(),
-                            )
-                        })?),
-                        Value::Text(sequence_id.ok_or_else(|| {
-                            StoreError::CorruptProjection(
-                                "imported task ancestry has no sequence".into(),
-                            )
-                        })?),
-                        Value::Text(parent_id.to_owned()),
-                        Value::Text(entity.code.clone()),
-                        Value::Integer(i64::from(entity.ordinal)),
-                        Value::Text(entity.title.clone()),
-                        Value::Text(
-                            entity
-                                .task_status
-                                .ok_or_else(|| {
-                                    StoreError::CorruptProjection(
-                                        "imported task has no final status".into(),
-                                    )
-                                })?
-                                .as_str()
-                                .to_owned(),
-                        ),
-                        Value::Integer(i64::from(entity.archived)),
-                        Value::Integer(sequence),
-                    ],
-                )
-                .await
-                .map_err(StoreError::Backend)?;
-        }
-    }
+                ),
+                Value::Integer(i64::from(entity.archived)),
+                Value::Integer(sequence),
+            ],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
     Ok(())
 }
 
@@ -2238,57 +2431,13 @@ async fn project_has_attributions_outside_repository(
 }
 
 impl Resolver<'_> {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "immutable revision create and match diagnostics share one ownership gate"
-    )]
     fn process_revision(
         &mut self,
         owner: &EntityState,
         input: &HistorySpecRevisionInput,
         location: &str,
     ) -> Option<RevisionState> {
-        let revision_path = match RevisionPath::parse(input.revision_path.clone()) {
-            Ok(path) => path,
-            Err(error) => {
-                self.issue(
-                    ImportIssueCode::InvalidRevision,
-                    format!("{location}.revision_path"),
-                    error.to_string(),
-                );
-                return None;
-            }
-        };
-        if revision_path.owner().as_str() != owner.path {
-            self.issue(
-                ImportIssueCode::InvalidRevision,
-                format!("{location}.revision_path"),
-                "revision path must be owned by its manifest parent",
-            );
-            return None;
-        }
-        if input.artifact_uri.trim().is_empty() || input.artifact_digest.trim().is_empty() {
-            self.issue(
-                ImportIssueCode::InvalidRevision,
-                location,
-                "artifact_uri and artifact_digest are required",
-            );
-            return None;
-        }
-        let digest_hex = input.artifact_digest.strip_prefix("sha256:");
-        if digest_hex.is_none_or(|value| {
-            value.len() != 64
-                || !value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        }) {
-            self.issue(
-                ImportIssueCode::InvalidRevision,
-                format!("{location}.artifact_digest"),
-                "artifact_digest must be a canonical SHA-256 digest",
-            );
-            return None;
-        }
+        let revision_path = self.validate_import_revision(owner, input, location)?;
         let owner_kind = revision_path.owner_kind();
         let revision_name = revision_path.revision().to_owned();
         let key = (owner.id.clone(), revision_name.clone());
@@ -2370,6 +2519,56 @@ impl Resolver<'_> {
             ImportOperation::Update => unreachable!("revisions are immutable"),
         }
         Some(revision)
+    }
+
+    fn validate_import_revision(
+        &mut self,
+        owner: &EntityState,
+        input: &HistorySpecRevisionInput,
+        location: &str,
+    ) -> Option<RevisionPath> {
+        let revision_path = match RevisionPath::parse(input.revision_path.clone()) {
+            Ok(path) => path,
+            Err(error) => {
+                self.issue(
+                    ImportIssueCode::InvalidRevision,
+                    format!("{location}.revision_path"),
+                    error.to_string(),
+                );
+                return None;
+            }
+        };
+        if revision_path.owner().as_str() != owner.path {
+            self.issue(
+                ImportIssueCode::InvalidRevision,
+                format!("{location}.revision_path"),
+                "revision path must be owned by its manifest parent",
+            );
+            return None;
+        }
+        if input.artifact_uri.trim().is_empty() || input.artifact_digest.trim().is_empty() {
+            self.issue(
+                ImportIssueCode::InvalidRevision,
+                location,
+                "artifact_uri and artifact_digest are required",
+            );
+            return None;
+        }
+        let digest_hex = input.artifact_digest.strip_prefix("sha256:");
+        if digest_hex.is_none_or(|value| {
+            value.len() != 64
+                || !value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        }) {
+            self.issue(
+                ImportIssueCode::InvalidRevision,
+                format!("{location}.artifact_digest"),
+                "artifact_digest must be a canonical SHA-256 digest",
+            );
+            return None;
+        }
+        Some(revision_path)
     }
 
     fn resolve_revision(
