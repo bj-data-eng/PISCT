@@ -162,30 +162,35 @@
         }
       }
 
-      function extractDashboardUrl(output) {
-        const queue = [output];
-        const visited = new Set();
-        const nestedKeys = ["structuredContent", "toolOutput", "output", "result", "params"];
-
-        while (queue.length && visited.size < 16) {
-          const candidate = queue.shift();
-          if (!isRecord(candidate) || visited.has(candidate)) {
-            continue;
-          }
-          visited.add(candidate);
-
-          const direct = normalizeLoopbackUrl(candidate.dashboard_url);
-          if (direct) {
-            return direct;
-          }
-
-          for (const key of nestedKeys) {
-            if (isRecord(candidate[key])) {
-              queue.push(candidate[key]);
-            }
-          }
+      function exactTextRecord(output, tag) {
+        if (!isRecord(output) || !Array.isArray(output.content)
+            || output.content.length !== 1) {
+          return null;
         }
-        return null;
+        const block = output.content[0];
+        if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") {
+          return null;
+        }
+        const prefix = tag + "\t";
+        const text = block.text;
+        const onlyNewline = text.indexOf("\n") === text.length - 1;
+        if (!text.startsWith(prefix) || !text.endsWith("\n")
+            || text.includes("\r") || !onlyNewline) {
+          return null;
+        }
+        const value = text.slice(prefix.length, -1);
+        return value ? value : null;
+      }
+
+      function extractDashboardUrl(output) {
+        if (!isRecord(output)) {
+          return null;
+        }
+        const structured = isRecord(output.structuredContent)
+          ? output.structuredContent.dashboard_url
+          : null;
+        const candidate = structured ?? exactTextRecord(output, "URL");
+        return normalizeLoopbackUrl(candidate);
       }
 
       function acceptToolOutput(output) {
@@ -202,6 +207,33 @@
         return isRecord(error) && typeof error.message === "string" && error.message
           ? error.message
           : "Host request failed";
+      }
+
+      function launchFailureMessage(result) {
+        const structured = isRecord(result.structuredContent)
+          ? result.structuredContent.message
+          : null;
+        if (typeof structured === "string" && structured) {
+          return structured;
+        }
+        return "Dashboard launch failed";
+      }
+
+      function validateLaunchResult(result, expectedUrl) {
+        if (!isRecord(result)) {
+          throw new Error("Host returned an invalid dashboard launch result");
+        }
+        if (result.isError === true) {
+          throw new Error(launchFailureMessage(result));
+        }
+        const opened = exactTextRecord(result, "OPENED");
+        const normalized = normalizeLoopbackUrl(opened);
+        if (!normalized) {
+          throw new Error("Host returned an invalid dashboard launch result");
+        }
+        if (normalized !== expectedUrl) {
+          throw new Error("Dashboard launcher opened an unexpected URL");
+        }
       }
 
       function sendRequest(method, params) {
@@ -252,7 +284,11 @@
         status.textContent = "Requesting dashboard launch";
         try {
           await bridgeReady;
-          await sendRequest("ui/open-link", { url });
+          const result = await sendRequest("tools/call", {
+            arguments: {},
+            name: "launch_dashboard"
+          });
+          validateLaunchResult(result, url);
           status.textContent = "Dashboard opened";
         } catch (error) {
           status.textContent = "Could not open dashboard: " + hostErrorMessage(error);
@@ -283,7 +319,7 @@
 
         if (message.method === "ui/notifications/tool-result") {
           const params = isRecord(message.params) ? message.params : {};
-          acceptToolOutput(params.structuredContent);
+          acceptToolOutput(params);
         }
       });
 

@@ -15,6 +15,9 @@ use serde_json::{Value as JsonValue, json};
 use crate::commit_message::{
     CommitMessageValidationResult, ValidateCommitMessageRequest, validate_commit_message,
 };
+use crate::dashboard_launch::{
+    DashboardLaunchFailure, LaunchDashboardRequest, launch_dashboard as launch_dashboard_url,
+};
 use crate::history_import::{
     ApplyRepositoryHistoryImportRequest, ImportIssue, PreviewRepositoryHistoryImportRequest,
     RepositoryHistoryImportPreviewResult, RepositoryHistoryImportResult,
@@ -230,6 +233,11 @@ impl TelemetryService {
             meta.0
                 .insert("openai/outputTemplate".into(), json!(WIDGET_URI));
             route.attr.meta = Some(meta);
+        }
+        if let Some(route) = tool_router.map.get_mut("launch_dashboard") {
+            let mut schema = route.attr.input_schema.as_ref().clone();
+            schema.entry("properties").or_insert_with(|| json!({}));
+            route.attr.input_schema = schema.into();
         }
         Self {
             store,
@@ -879,6 +887,25 @@ impl TelemetryService {
         read_response(request.format, &self.dashboard).map_err(ToolHandlerError::Protocol)
     }
 
+    #[tool(
+        name = "launch_dashboard",
+        description = "Open the service-owned local dashboard with the platform URL opener.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn launch_dashboard(
+        &self,
+        Parameters(_request): Parameters<LaunchDashboardRequest>,
+    ) -> Result<String, ToolHandlerError> {
+        launch_dashboard_url(&self.dashboard.dashboard_url)
+            .await
+            .map_err(dashboard_launch_error)
+    }
+
     async fn record(&self, command: Command) -> Result<Json<RecordResult>, ToolHandlerError> {
         self.store
             .execute(&command)
@@ -1143,6 +1170,15 @@ fn domain_error(
     })
 }
 
+fn dashboard_launch_error(failure: DashboardLaunchFailure) -> ToolHandlerError {
+    domain_error(
+        "dashboard_launch_failed",
+        failure.message,
+        failure.retryable,
+        failure.details,
+    )
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for TelemetryService {
     fn get_info(&self) -> ServerInfo {
@@ -1176,7 +1212,7 @@ impl ServerHandler for TelemetryService {
             .with_description("Launches the local read-only coordination dashboard")
             .with_mime_type(WIDGET_MIME_TYPE)
             .with_size(WIDGET_HTML.len().try_into().unwrap_or(u64::MAX))
-            .with_meta(self.widget_meta());
+            .with_meta(Self::widget_meta());
         Ok(ListResourcesResult::with_all_items(vec![resource]))
     }
 
@@ -1193,14 +1229,13 @@ impl ServerHandler for TelemetryService {
         }
         let contents = ResourceContents::text(WIDGET_HTML, WIDGET_URI)
             .with_mime_type(WIDGET_MIME_TYPE)
-            .with_meta(self.widget_meta());
+            .with_meta(Self::widget_meta());
         Ok(ReadResourceResult::new(vec![contents]))
     }
 }
 
 impl TelemetryService {
-    fn widget_meta(&self) -> Meta {
-        let redirect_domain = self.dashboard.dashboard_url.trim_end_matches('/');
+    fn widget_meta() -> Meta {
         let mut meta = Meta::new();
         meta.0.insert(
             "ui".into(),
@@ -1208,8 +1243,7 @@ impl TelemetryService {
                 "prefersBorder": true,
                 "csp": {
                     "connectDomains": [],
-                    "resourceDomains": [],
-                    "redirectDomains": [redirect_domain]
+                    "resourceDomains": []
                 }
             }),
         );
@@ -1223,8 +1257,7 @@ impl TelemetryService {
             "openai/widgetCSP".into(),
             json!({
                 "connect_domains": [],
-                "resource_domains": [],
-                "redirect_domains": [redirect_domain]
+                "resource_domains": []
             }),
         );
         meta
@@ -1843,6 +1876,79 @@ mod compact_mcp_tests {
         assert_eq!(
             meta.0.get("openai/outputTemplate"),
             Some(&json!(WIDGET_URI))
+        );
+    }
+
+    #[tokio::test]
+    async fn dashboard_launch_schema_annotations_and_metadata_are_exact() {
+        let service = compact_service().await;
+        let route = service
+            .tool_router
+            .map
+            .get("launch_dashboard")
+            .expect("launch route");
+        let input = JsonValue::Object(route.attr.input_schema.as_ref().clone());
+        assert_eq!(input["properties"], json!({}));
+        assert_eq!(input["additionalProperties"], json!(false));
+        let annotations = route.attr.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(false));
+        assert_eq!(annotations.destructive_hint, Some(false));
+        assert_eq!(annotations.idempotent_hint, Some(false));
+        assert_eq!(annotations.open_world_hint, Some(false));
+        assert!(route.attr.meta.is_none());
+
+        let open_dashboard = service
+            .tool_router
+            .map
+            .get("open_dashboard")
+            .expect("open dashboard");
+        assert!(open_dashboard.attr.meta.is_some());
+        let widget_meta = TelemetryService::widget_meta();
+        assert!(
+            !JsonValue::Object(widget_meta.0)
+                .to_string()
+                .contains("redirect")
+        );
+    }
+
+    #[test]
+    fn dashboard_launch_unknown_arguments_are_mcp_invalid_params() {
+        let empty = json!({}).as_object().expect("object").clone();
+        rmcp::handler::server::tool::parse_json_object::<LaunchDashboardRequest>(empty)
+            .expect("empty arguments");
+        let arguments = json!({"url": DASHBOARD_URL})
+            .as_object()
+            .expect("object")
+            .clone();
+        let failure =
+            rmcp::handler::server::tool::parse_json_object::<LaunchDashboardRequest>(arguments)
+                .expect_err("unknown argument must fail");
+        assert_eq!(failure.code.0, -32602);
+        assert!(
+            failure.message.contains("unknown field `url`"),
+            "{}",
+            failure.message
+        );
+    }
+
+    #[test]
+    fn dashboard_launch_failure_is_an_exact_visible_domain_error() {
+        let failure = dashboard_launch_error(DashboardLaunchFailure {
+            message: "failed to open the local dashboard with the platform URL opener",
+            retryable: true,
+            details: json!({"dashboard_url": DASHBOARD_URL}),
+        })
+        .into_call_tool_result()
+        .expect("visible failure");
+        assert_eq!(failure.is_error, Some(true));
+        assert_eq!(
+            failure.structured_content,
+            Some(json!({
+                "code": "dashboard_launch_failed",
+                "message": "failed to open the local dashboard with the platform URL opener",
+                "retryable": true,
+                "details": {"dashboard_url": DASHBOARD_URL},
+            }))
         );
     }
 

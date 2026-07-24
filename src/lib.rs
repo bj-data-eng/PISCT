@@ -2,6 +2,7 @@
 
 mod commit_message;
 mod dashboard;
+mod dashboard_launch;
 mod history_import;
 mod history_import_store;
 mod mcp;

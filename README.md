@@ -218,6 +218,30 @@ open_dashboard
 URL	<dashboard-url>
 ```
 
+`open_dashboard` only presents the service-owned loopback URL and supplies the
+dashboard widget. The separate `launch_dashboard` tool accepts exactly an empty
+object (`{}`), carries no widget metadata, and asks the operating system to open
+that same stored URL. It returns one exact text block on success:
+
+```text
+OPENED	<dashboard-url>
+```
+
+The launcher invokes `/usr/bin/open <URL>` on macOS, `xdg-open <URL>` on Linux,
+or `explorer <URL>` on Windows. It never accepts a URL, program, or arguments
+from the caller. The opener has 10 seconds to finish; on timeout the service
+requests cancellation and allows at most one additional second for cleanup.
+Its annotations are exactly `readOnlyHint=false`, `destructiveHint=false`,
+`idempotentHint=false`, and `openWorldHint=false`.
+
+Failures use code `dashboard_launch_failed` with these stable contracts:
+
+| Condition | Retryable | Message and details |
+| --- | --- | --- |
+| Thread start, spawn, poll, channel, or nonzero exit | Yes | `failed to open the local dashboard with the platform URL opener`; `dashboard_url` |
+| 10-second timeout | Yes | `local dashboard URL opener timed out`; `dashboard_url`, `timeout_ms: 10000`, and cleanup as `reaped`, `background_reaper`, or `launcher_disconnected` |
+| Unsupported operating system | No | `local dashboard launch is unsupported on this operating system`; `dashboard_url` and `platform` |
+
 Queue flags are emitted in `current,ready,blocked,next` order. Queue summaries
 omit direct Git arrays; use `get_review_commits` for recursive review scope or
 request queue JSON when direct attribution fields are required. Run records are
@@ -258,6 +282,7 @@ nested by order: `NOTE`, `PART`, and `HAND` belong to the preceding `RUN`, while
 | `set_handoff_blocked` | Set or clear a reversible handoff blocker. |
 | `get_coordination_runs` | Read runs, participants, handoffs, blockers, and candidates. |
 | `open_dashboard` | Return and present the loopback dashboard URL without launching it. |
+| `launch_dashboard` | Open the service-owned loopback dashboard through the bounded platform URL opener. |
 
 An initial registration normally takes five writes:
 
@@ -315,9 +340,10 @@ all dynamic values through DOM `textContent`.
 ## Verification
 
 ```sh
+node --test tests/widget_bridge.test.mjs
 cargo fmt --check
 cargo test --offline --locked --all-targets
-cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
+cargo clippy --offline --locked --all-targets -- -F unsafe-code -F clippy::too_many_lines -D warnings
 ```
 
 Surgeist-owned Rust forbids `unsafe` code.
