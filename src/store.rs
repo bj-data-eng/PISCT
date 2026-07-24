@@ -6072,6 +6072,7 @@ mod tests {
             .work_queue(
                 &WorkQueueRequest {
                     workspace_id: workspace.into(),
+                    format: None,
                     scope: None,
                     include_archived: None,
                 }
@@ -7395,6 +7396,7 @@ mod tests {
             .review_commits(
                 &ReviewCommitsRequest {
                     workspace_id: workspace.into(),
+                    format: None,
                     target_path: fixture.task_id,
                 }
                 .normalize()
@@ -7473,6 +7475,7 @@ mod tests {
                 .review_commits(
                     &ReviewCommitsRequest {
                         workspace_id: workspace.into(),
+                        format: None,
                         target_path,
                     }
                     .normalize()
@@ -7694,6 +7697,7 @@ mod tests {
             .review_commits(
                 &ReviewCommitsRequest {
                     workspace_id: workspace.into(),
+                    format: None,
                     target_path: task_id.into(),
                 }
                 .normalize()
@@ -7755,6 +7759,7 @@ mod tests {
             .review_commits(
                 &ReviewCommitsRequest {
                     workspace_id: workspace.into(),
+                    format: None,
                     target_path: fixture.task_id.clone(),
                 }
                 .normalize()
@@ -7767,6 +7772,7 @@ mod tests {
             .review_commits(
                 &ReviewCommitsRequest {
                     workspace_id: workspace.into(),
+                    format: None,
                     target_path: fixture.cycle_id.clone(),
                 }
                 .normalize()
@@ -7814,6 +7820,7 @@ mod tests {
             .review_commits(
                 &ReviewCommitsRequest {
                     workspace_id: workspace.into(),
+                    format: None,
                     target_path: cycle_id,
                 }
                 .normalize()
@@ -7826,6 +7833,7 @@ mod tests {
             .timeline(
                 &TimelineRequest {
                     workspace_id: workspace.into(),
+                    format: None,
                     subject_path: None,
                     limit: Some(100),
                 }
@@ -7931,6 +7939,7 @@ mod tests {
             .coordination_runs(
                 &CoordinationRunsRequest {
                     workspace_id: Some(workspace.into()),
+                    format: None,
                     owner_project_path: None,
                     include_terminal: Some(true),
                 }
@@ -8160,6 +8169,7 @@ mod tests {
             .coordination_runs(
                 &CoordinationRunsRequest {
                     workspace_id: Some(workspace.into()),
+                    format: None,
                     owner_project_path: None,
                     include_terminal: Some(true),
                 }
@@ -8439,6 +8449,7 @@ mod tests {
                 .coordination_runs(
                     &CoordinationRunsRequest {
                         workspace_id: Some(owner_workspace.into()),
+                        format: None,
                         owner_project_path: None,
                         include_terminal: Some(true),
                     }

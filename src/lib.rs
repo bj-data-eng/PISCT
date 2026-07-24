@@ -6,6 +6,7 @@ mod history_import;
 mod history_import_store;
 mod mcp;
 mod model;
+mod read_output;
 mod reference;
 mod sha256;
 mod store;
@@ -37,14 +38,18 @@ pub use model::{
     CoordinationRunsRequest, CoordinationRunsResult, CreateCoordinationRunRequest,
     CreateCycleRequest, CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,
     CyclePhase, CycleSnapshot, DashboardInfo, DashboardSnapshot, EntityKind, EventKind,
-    EventRecord, GitCommitReplacementInput, GitCommitSnapshot, HandoffSnapshot, HandoffStatus,
-    HandoffTransition, InitiativeSnapshot, IssueHandoffRequest, ListWorkspacesRequest,
-    ProjectSnapshot, PublishCandidateRequest, PublishSpecRevisionRequest, RebaseCycleRequest,
-    RecordGitCommitRequest, RecordResult, ReviewCommitsRequest, ReviewCommitsResult,
-    RevisionOwnerKind, SequenceSnapshot, SetCoordinationRunStateRequest, SetEntityArchivedRequest,
-    SetHandoffBlockedRequest, SetHandoffStateRequest, SetTaskStateRequest, SpecRevisionSnapshot,
-    SupersedeGitCommitRequest, TaskDefinitionInput, TaskSnapshot, TaskStatus, TaskTransition,
-    TimelineRequest, TimelineResult, UpdateEntityRequest, WorkItemSnapshot, WorkQueue,
-    WorkQueueRequest, WorkspaceCursor, WorkspaceCursorRequest, WorkspaceList, WorkspaceSummary,
+    EventRecord, GetWorkspacesRequest, GitCommitReplacementInput, GitCommitSnapshot,
+    HandoffSnapshot, HandoffStatus, HandoffTransition, InitiativeSnapshot, IssueHandoffRequest,
+    OpenDashboardRequest, ProjectSnapshot, PublishCandidateRequest, PublishSpecRevisionRequest,
+    ReadFormat, RebaseCycleRequest, RecordGitCommitRequest, RecordResult, ReviewCommitsRequest,
+    ReviewCommitsResult, RevisionOwnerKind, SequenceSnapshot, SetCoordinationRunStateRequest,
+    SetEntityArchivedRequest, SetHandoffBlockedRequest, SetHandoffStateRequest,
+    SetTaskStateRequest, SpecRevisionSnapshot, SupersedeGitCommitRequest, TaskDefinitionInput,
+    TaskSnapshot, TaskStatus, TaskTransition, TimelineRequest, TimelineResult, UpdateEntityRequest,
+    WorkItemSnapshot, WorkQueue, WorkQueueRequest, WorkspaceCursor, WorkspaceCursorRequest,
+    WorkspaceSummary, WorkspacesResult,
+};
+pub use read_output::{
+    CompactFieldDecodeError, CompactRead, decode_compact_field, encode_compact_field,
 };
 pub use store::{StoreError, TelemetryStore, default_database_path};

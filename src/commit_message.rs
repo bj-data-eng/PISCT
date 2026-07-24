@@ -1,12 +1,15 @@
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::model::ReadFormat;
+
 const MAX_COMMIT_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_SUBJECT_CHARACTERS: usize = 72;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ValidateCommitMessageRequest {
     pub message: String,
+    pub format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -88,6 +91,32 @@ pub enum CommitMessageViolationCode {
     RevertsMissing,
     RevertsForbidden,
     RevertsInvalidObjectId,
+}
+
+impl CommitMessageViolationCode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EmptyMessage => "empty_message",
+            Self::MessageTooLarge => "message_too_large",
+            Self::CarriageReturn => "carriage_return",
+            Self::SubjectFormat => "subject_format",
+            Self::SubjectTooLong => "subject_too_long",
+            Self::SummaryCase => "summary_case",
+            Self::SummaryTrailingPeriod => "summary_trailing_period",
+            Self::MissingSeparator => "missing_separator",
+            Self::TrailerFormat => "trailer_format",
+            Self::TrailerNotAllowed => "trailer_not_allowed",
+            Self::TrailerPlacement => "trailer_placement",
+            Self::TrailerValueEmpty => "trailer_value_empty",
+            Self::DuplicateTrailer => "duplicate_trailer",
+            Self::BreakingChangeMismatch => "breaking_change_mismatch",
+            Self::RevertBodyMissing => "revert_body_missing",
+            Self::RevertsMissing => "reverts_missing",
+            Self::RevertsForbidden => "reverts_forbidden",
+            Self::RevertsInvalidObjectId => "reverts_invalid_object_id",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

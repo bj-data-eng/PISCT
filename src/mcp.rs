@@ -23,13 +23,13 @@ use crate::model::{
     AddTaskRequest, AdoptSpecRevisionRequest, CheckInNextTaskRequest, CheckOutTaskRequest, Command,
     CoordinationRunsRequest, CoordinationRunsResult, CreateCoordinationRunRequest,
     CreateCycleRequest, CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,
-    DashboardInfo, EventPayload, IssueHandoffRequest, ListWorkspacesRequest,
+    DashboardInfo, EventPayload, GetWorkspacesRequest, IssueHandoffRequest, OpenDashboardRequest,
     PublishCandidateRequest, PublishSpecRevisionRequest, RebaseCycleRequest,
     RecordGitCommitRequest, RecordResult, ReviewCommitsRequest, ReviewCommitsResult,
     SetCoordinationRunStateRequest, SetEntityArchivedRequest, SetHandoffBlockedRequest,
     SetHandoffStateRequest, SetTaskStateRequest, SupersedeGitCommitRequest, TimelineRequest,
     TimelineResult, UpdateEntityRequest, WorkQueue, WorkQueueRequest, WorkspaceCursor,
-    WorkspaceCursorRequest, WorkspaceList,
+    WorkspaceCursorRequest, WorkspacesResult,
 };
 use crate::store::StoreError;
 use crate::store::TelemetryStore;
@@ -653,13 +653,13 @@ impl TelemetryService {
     )]
     async fn list_workspaces(
         &self,
-        Parameters(request): Parameters<ListWorkspacesRequest>,
-    ) -> Result<Json<WorkspaceList>, ToolHandlerError> {
+        Parameters(request): Parameters<GetWorkspacesRequest>,
+    ) -> Result<Json<WorkspacesResult>, ToolHandlerError> {
         let request = request.normalize();
         self.store
             .workspace_summaries(request.limit())
             .await
-            .map(|workspaces| Json(WorkspaceList { workspaces }))
+            .map(|workspaces| Json(WorkspacesResult { workspaces }))
             .map_err(store_error)
     }
 
@@ -844,7 +844,10 @@ impl TelemetryService {
             open_world_hint = false
         )
     )]
-    async fn open_dashboard(&self) -> Json<DashboardInfo> {
+    async fn open_dashboard(
+        &self,
+        Parameters(_request): Parameters<OpenDashboardRequest>,
+    ) -> Json<DashboardInfo> {
         Json(self.dashboard.clone())
     }
 
@@ -1938,8 +1941,9 @@ mod tests {
             .get("properties")
             .and_then(serde_json::Value::as_object)
             .expect("validation properties");
-        assert_eq!(properties.len(), 1);
+        assert_eq!(properties.len(), 2);
         assert!(properties.contains_key("message"));
+        assert!(properties.contains_key("format"));
         let required = route
             .attr
             .input_schema
@@ -1951,6 +1955,7 @@ mod tests {
         let invalid = service
             .validate_commit_message(Parameters(ValidateCommitMessageRequest {
                 message: "feat(api)!: remove legacy parser".into(),
+                format: None,
             }))
             .await;
         assert!(!invalid.0.valid);
@@ -2099,6 +2104,7 @@ mod tests {
         let Err(preview) = service
             .preview_repository_history_import(Parameters(PreviewRepositoryHistoryImportRequest {
                 workspace_id: "/missing-import-workspace".into(),
+                format: None,
                 manifest: AuthoredRepositoryHistoryImport {
                     format_version: IMPORT_FORMAT_VERSION,
                     projects: Vec::new(),

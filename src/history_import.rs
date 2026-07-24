@@ -2,7 +2,7 @@ use rmcp::schemars::JsonSchema;
 use schemars::{Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{EntityKind, EventRecord, RevisionOwnerKind, TaskStatus};
+use crate::model::{EntityKind, EventRecord, ReadFormat, RevisionOwnerKind, TaskStatus};
 
 pub(crate) const IMPORT_FORMAT_VERSION: u32 = 3;
 
@@ -34,6 +34,7 @@ pub struct PreviewRepositoryHistoryImportRequest {
     pub workspace_id: String,
     /// Complete authored hierarchy and attribution manifest.
     pub manifest: AuthoredRepositoryHistoryImport,
+    pub format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -207,6 +208,17 @@ pub enum ImportOperation {
     Create,
     Reuse,
     Update,
+}
+
+impl ImportOperation {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Reuse => "reuse",
+            Self::Update => "update",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

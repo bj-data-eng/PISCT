@@ -17,6 +17,15 @@ const MAX_TASKS: usize = 256;
 const MAX_DEPENDENCIES: usize = 64;
 const MAX_PARTICIPANTS: usize = 128;
 const MAX_ORDINAL: u32 = 1_000_000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadFormat {
+    #[default]
+    Summary,
+    Json,
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CreateProjectRequest {
     pub command_id: String,
@@ -210,18 +219,21 @@ pub struct WorkQueueRequest {
     /// Optional project, initiative, sequence, or cycle path limiting the response.
     pub scope: Option<String>,
     pub include_archived: Option<bool>,
+    pub format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
-pub struct ListWorkspacesRequest {
+pub struct GetWorkspacesRequest {
     /// Maximum number of most recently active workspaces to return.
     pub limit: Option<u32>,
+    pub format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct WorkspaceCursorRequest {
     /// Exact workspace whose current ledger cursor is requested.
     pub workspace_id: String,
+    pub format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -230,12 +242,14 @@ pub struct TimelineRequest {
     /// Optional hierarchy or specification-revision path.
     pub subject_path: Option<String>,
     pub limit: Option<u32>,
+    pub format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ReviewCommitsRequest {
     pub workspace_id: String,
     pub target_path: String,
+    pub format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -324,6 +338,7 @@ pub struct CoordinationRunsRequest {
     pub workspace_id: Option<String>,
     pub owner_project_path: Option<String>,
     pub include_terminal: Option<bool>,
+    pub format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -955,6 +970,19 @@ pub enum CyclePhase {
     Archived,
 }
 
+impl CyclePhase {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Planned => "planned",
+            Self::InProgress => "in_progress",
+            Self::Blocked => "blocked",
+            Self::Complete => "complete",
+            Self::Archived => "archived",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CycleSnapshot {
     pub code: String,
@@ -1134,7 +1162,7 @@ pub struct WorkspaceSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct WorkspaceList {
+pub struct WorkspacesResult {
     pub workspaces: Vec<WorkspaceSummary>,
 }
 
@@ -1149,6 +1177,12 @@ pub struct DashboardInfo {
     pub dashboard_url: String,
     pub binding: String,
     pub local_only: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenDashboardRequest {
+    pub format: Option<ReadFormat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -1378,7 +1412,7 @@ pub(crate) struct NormalizedWorkQueueRequest {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct NormalizedWorkspaceListRequest {
+pub(crate) struct NormalizedGetWorkspacesRequest {
     limit: u32,
 }
 
@@ -1393,7 +1427,7 @@ impl NormalizedWorkspaceCursorRequest {
     }
 }
 
-impl NormalizedWorkspaceListRequest {
+impl NormalizedGetWorkspacesRequest {
     pub(crate) const fn limit(&self) -> u32 {
         self.limit
     }
@@ -1877,9 +1911,9 @@ impl WorkQueueRequest {
     }
 }
 
-impl ListWorkspacesRequest {
-    pub(crate) fn normalize(self) -> NormalizedWorkspaceListRequest {
-        NormalizedWorkspaceListRequest {
+impl GetWorkspacesRequest {
+    pub(crate) fn normalize(self) -> NormalizedGetWorkspacesRequest {
+        NormalizedGetWorkspacesRequest {
             limit: self.limit.unwrap_or(100).clamp(1, 1_000),
         }
     }

@@ -349,6 +349,7 @@ async fn apply_manifest(
         .preview_repository_history_import(
             &PreviewRepositoryHistoryImportRequest {
                 workspace_id: workspace.into(),
+                format: None,
                 manifest: manifest.clone(),
             }
             .normalize()
@@ -418,6 +419,7 @@ async fn git_attribution_conflict_reports_only_canonical_paths() {
         .preview_repository_history_import(
             &PreviewRepositoryHistoryImportRequest {
                 workspace_id: workspace.into(),
+                format: None,
                 manifest: conflicting,
             }
             .normalize()
@@ -574,6 +576,7 @@ async fn preview_and_apply_import_one_truthful_event() {
         .preview_repository_history_import(
             &PreviewRepositoryHistoryImportRequest {
                 workspace_id: workspace.into(),
+                format: None,
                 manifest: authored.clone(),
             }
             .normalize()
@@ -623,6 +626,7 @@ async fn preview_and_apply_import_one_truthful_event() {
         .review_commits(
             &ReviewCommitsRequest {
                 workspace_id: workspace.into(),
+                format: None,
                 target_path: cycle.path.clone(),
             }
             .normalize()
@@ -671,6 +675,7 @@ async fn preview_derives_distinct_git_author_and_committer_times_in_milliseconds
         .preview_repository_history_import(
             &PreviewRepositoryHistoryImportRequest {
                 workspace_id: workspace.into(),
+                format: None,
                 manifest: manifest(&repository, &commit_sha),
             }
             .normalize()
@@ -724,6 +729,7 @@ async fn identical_history_import_retry_does_not_consult_git() {
         .preview_repository_history_import(
             &PreviewRepositoryHistoryImportRequest {
                 workspace_id: workspace.into(),
+                format: None,
                 manifest: authored.clone(),
             }
             .normalize()
@@ -838,6 +844,7 @@ async fn project_repository_update_rejects_preserved_git_attributions() {
         .preview_repository_history_import(
             &PreviewRepositoryHistoryImportRequest {
                 workspace_id: workspace.into(),
+                format: None,
                 manifest: update.clone(),
             }
             .normalize()
@@ -1006,6 +1013,7 @@ async fn end_to_end_import_handles_164_commits_in_one_apply() {
         .preview_repository_history_import(
             &PreviewRepositoryHistoryImportRequest {
                 workspace_id: workspace.into(),
+                format: None,
                 manifest: authored.clone(),
             }
             .normalize()
@@ -1071,6 +1079,7 @@ async fn apply_rejects_digest_and_cursor_changes_without_import_writes() {
         .preview_repository_history_import(
             &PreviewRepositoryHistoryImportRequest {
                 workspace_id: workspace.into(),
+                format: None,
                 manifest: authored.clone(),
             }
             .normalize()
@@ -1163,14 +1172,17 @@ async fn import_event_replay_does_not_consult_git() {
         .await
         .expect("project");
     let authored = manifest(&repository, &commit_sha);
+    let preview_request = PreviewRepositoryHistoryImportRequest {
+        workspace_id: workspace.into(),
+        format: None,
+        manifest: authored.clone(),
+    };
     let preview = store
         .preview_repository_history_import(
-            &PreviewRepositoryHistoryImportRequest {
-                workspace_id: workspace.into(),
-                manifest: authored.clone(),
-            }
-            .normalize()
-            .expect("preview request"),
+            &preview_request
+                .clone()
+                .normalize()
+                .expect("preview request"),
         )
         .await
         .expect("preview");
@@ -1182,12 +1194,9 @@ async fn import_event_replay_does_not_consult_git() {
         .expect("restart store");
     let restarted_preview = store
         .preview_repository_history_import(
-            &PreviewRepositoryHistoryImportRequest {
-                workspace_id: workspace.into(),
-                manifest: authored.clone(),
-            }
-            .normalize()
-            .expect("restart preview request"),
+            &preview_request
+                .normalize()
+                .expect("restart preview request"),
         )
         .await
         .expect("restart preview");
@@ -1272,6 +1281,7 @@ async fn projection_failure_rolls_back_the_import_event_and_every_prior_write() 
         .preview_repository_history_import(
             &PreviewRepositoryHistoryImportRequest {
                 workspace_id: workspace.into(),
+                format: None,
                 manifest: authored.clone(),
             }
             .normalize()
@@ -1375,6 +1385,7 @@ async fn preview_collects_independent_issues_in_stable_order() {
     };
     let request = PreviewRepositoryHistoryImportRequest {
         workspace_id: "/issue-workspace".into(),
+        format: None,
         manifest,
     };
     let first = store
@@ -1428,6 +1439,7 @@ async fn preview_distinguishes_a_non_commit_git_object() {
         .preview_repository_history_import(
             &PreviewRepositoryHistoryImportRequest {
                 workspace_id: workspace.into(),
+                format: None,
                 manifest: manifest(&repository, &blob_sha),
             }
             .normalize()
@@ -1494,6 +1506,7 @@ async fn preview_rejects_dependencies_across_cycle_paths() {
         .preview_repository_history_import(
             &PreviewRepositoryHistoryImportRequest {
                 workspace_id: workspace.into(),
+                format: None,
                 manifest: authored,
             }
             .normalize()
