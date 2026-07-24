@@ -160,7 +160,8 @@ authority_remote: <remote configured by local main upstream>
 authority_remote_url: <recorded URL>
 branch: main
 cycle_base_sha: <full final-base SHA>
-cycle_head_sha: <full immutable candidate SHA>
+cycle_head_sha: <full reviewed implementation-cycle head SHA>
+candidate_sha: <cycle head, or initiative version-closure SHA when final>
 remote_main_at_push_sha: <full remote tip accepted or observed by push>
 remote_main_at_readback_sha: <full read-back tip; candidate or later descendant>
 commits:
@@ -192,6 +193,13 @@ dependency_feature_effect: <none or exact delta/matrix>
 generated_artifact_effect: <none or root-owned follow-up>
 docs_examples_effect: <none or details>
 unsafe_check: no Surgeist-owned unsafe
+initiative_version:
+  status: <not-final or versioned>
+  previous: <version or not applicable>
+  next: <version or not applicable>
+  classification: <major|minor|patch|pre-1.0-incompatible|pre-1.0-compatible or not applicable>
+  reason: <actual package impact or not applicable>
+  closure_commit: <full SHA or not applicable>
 
 publication_proof:
 - working tree clean
@@ -208,7 +216,11 @@ known_nonblocking_observations:
 - <none or explicitly out-of-scope notes>
 ```
 
-The leaf goal is complete at this point. A later descendant on leaf `main` does not replace the immutable candidate. Root integration is a new root-owned cycle unless the user's top-level request explicitly includes both and the root coordinator remains active.
+The cycle goal is complete at this point. The initiative is complete only when
+its final candidate includes the required version closure. A later descendant
+on leaf `main` does not replace the immutable candidate. Root integration is a
+new root-owned cycle unless the user's top-level request explicitly includes
+both and the root coordinator remains active.
 
 ## 5. Blocker Report
 

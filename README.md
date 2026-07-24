@@ -19,6 +19,7 @@ The plugin separates role prompts so a focused task does not load the complete d
 | `$surgeist-agent:rust-modeling` | Focused Rust type, API, state, conversion, and error modeling. |
 | `$surgeist-agent:agents-template` | Create or normalize a root or leaf repository `AGENTS.md`. |
 | `$surgeist-agent:git-commits` | Compose and validate standardized Git commit messages. |
+| `$surgeist-agent:versioning` | Classify and apply the SemVer change that closes an initiative. |
 
 Custom worker and reviewer profiles invoke their focused skills directly. Only the coordinator writes to the coordination plane.
 

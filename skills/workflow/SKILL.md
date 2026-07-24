@@ -55,6 +55,7 @@ Return the applicable canonical contract without restating the workflow, brainst
 - **Coordination status, hierarchy, queue, check-in, check-out, Git scope, timeline, handoff, workspace, project, or dashboard:** use `$surgeist-agent:coordination` without loading the full delivery gate unless the request actually advances that gate.
 - **Creating, replacing, or normalizing a repository `AGENTS.md`:** use `$surgeist-agent:agents-template`; it owns the repository-guide layouts and their deterministic validation.
 - **Composing, creating, amending, or validating an authored commit:** use `$surgeist-agent:git-commits`; it owns commit-message structure but grants no Git mutation or publication authority.
+- **Classifying or applying the version change that closes a completed initiative:** use `$surgeist-agent:versioning`; it owns SemVer impact, the version-only closure commit, Cargo lockfile synchronization, and plugin-manifest version synchronization without defining CI or registry publication.
 - **Other authoritative guidance, requirements, or workflow writing:** also load `references/design-and-writing.md` and run its deterministic writing checks. Do not dispatch an independent reviewer unless the artifact is a canonical planning artifact or the same change includes an implementation/coding range.
 - **Editing this skill:** load `references/skill-maintenance.md` and follow its acceptance, minimal-edit, trace, and deterministic-validation protocol. Skill policy and reference edits do not receive an independent reviewer.
 - **Cross-repo assignment, candidate return, or blocker:** also load `references/handoff-contracts.md`.
@@ -66,7 +67,11 @@ Return the applicable canonical contract without restating the workflow, brainst
 - Never install, download for execution, bootstrap, update, vendor, or enable external software without the user's explicit permission for that exact acquisition. This includes temporary or project-local packages, dependencies, toolchains, binaries, plugins, extensions, services, containers, models, and package-manager or build commands that would fetch missing third-party artifacts. A request to implement, test, validate, or fix is not installation permission; use already-present tooling in offline/no-fetch mode or return the missing-tooling permission blocker defined in `references/invariants.md`.
 - Never edit implementation in the wrong repository. Repository ownership is independent of the current Codex project, task, thread, or parent workspace: root coordinates integration and each leaf implements its own domain.
 - Resolve design choices automatically from stated behavior, source evidence, repository precedent, and Surgeist invariants. Ask the user only when materially different product outcomes remain equally supported and choosing one requires authority the user has not delegated; ask one bounded question, never a routine preference menu.
-- Detailed desired-state decisions belong in `plans/specs/`; ordered future-cycle boundaries belong in `plans/sequences/`; executable work belongs only in the current just-in-time plan under `plans/cycles/`. Never pre-author later detailed cycle plans.
+- Detailed desired-state decisions belong in the active
+  `plans/Pnn-<project-slug>/specs/` packet; ordered future-cycle boundaries
+  belong in that packet's `sequences/`; executable work belongs only in its
+  current just-in-time plan under `cycles/`. Never pre-author later detailed
+  cycle plans.
 - Treat GPT-5.6 Ultra as the coordinator's parallel operating mode, not as a child-agent model slug or permission to broaden scope. Prefer GPT-5.6 Sol with Ultra for a demanding multi-task coordinator when the current surface and account expose it. The custom profiles own every child's model and reasoning effort; never override them from a spawn call, let a child inherit Ultra, or allow recursive delegation.
 - Spawn the smallest useful independent wave, normally two or three assignments. A larger wave is allowed only when every task is projection-eligible, dependency-independent, isolated in a disjoint repository or agent-owned worktree, and assigned explicit non-overlapping write ownership. Server support for more writers is capacity, not a scheduling target. Any uncertain dependency, overlapping write set, shared mutable generator, or integration-order hazard serializes the affected work.
 - Never spawn implementation before the coordinator atomically checks in its exact projection task. Keep that task checked in through implementation, fixes, independent task review, and coordinator acceptance; mark it complete only after `TASK_CLEAN` and fresh acceptance evidence. A dependency becomes eligible only after this completed state.
@@ -92,5 +97,8 @@ Return the applicable canonical contract without restating the workflow, brainst
 For crate implementation, completion ends after the crate's reviewed cycle is landed and verified on remote `main`, followed by a complete candidate handoff. Root pointer promotion is a separate root cycle unless it was explicitly included in scope.
 
 For root integration, completion ends only after the reviewed root integration range, root checks, root `main` push, remote readback, and a promotion report all succeed.
+
+When that published cycle is the initiative's final cycle, initiative completion
+also requires the version-only closure defined by `$surgeist-agent:versioning`.
 
 When a genuine blocker remains, use the blocker contract. Do not convert an incomplete state into a recommendation or a menu of choices.

@@ -26,7 +26,10 @@
 - **Exact cycle range:** `cycle_base..cycle_head`.
 - **Task range:** an ordered list of one or more exact, non-overlapping full-SHA commit spans containing only one cycle-plan task's implementation and later fixes. The initial worker contributes one span; each later fix appends another. A task range may therefore be discontiguous and excludes intervening status commits and other tasks.
 - **Clean review:** the canonical reviewer returned `CLEAN`, with no actionable finding and no material inspection limitation.
-- **Candidate SHA:** the immutable, reviewed `cycle_head` delivered to the next coordinator.
+- **Candidate SHA:** the immutable commit delivered to the next coordinator. For
+  an ordinary cycle handoff it is the reviewed `cycle_head`; for an
+  initiative-closing handoff it is the version-only closure commit descended
+  from the final reviewed `cycle_head`.
 - **Observed remote-main SHA:** the remote `main` tip at a named readback. It normally equals the candidate SHA; if later work landed concurrently, it may be a descendant.
 - **Authority remote:** the remote configured by local `main@{upstream}`. Record its name, URL, upstream branch, and local tracking ref. Surgeist publishes to branch `main`; a differently configured upstream branch is a configuration blocker rather than an implicit retargeting.
 - **Published:** the candidate was accepted by or is already reachable from the authority remote's `main`; after a fresh readback, local `main`, its authority tracking ref, and the observed remote-main SHA agree, and the candidate is equal to or an ancestor of that SHA.
@@ -48,6 +51,12 @@ INTAKE -> SCOPED
 ```
 
 No later state implies or excuses an earlier one.
+
+For the final cycle in an initiative, the additional boundary is:
+
+```text
+REMOTE_VERIFIED -> INITIATIVE_VERSIONED -> INITIATIVE_COMPLETE
+```
 
 ## 2. Intake And Isolation
 
@@ -115,33 +124,57 @@ Normalize every planning artifact the same way. Compute its reviewed revision ex
 
 ### 3.1 Artifact Identity And Names
 
-The coordination path is the planning identity. Flatten its components with
-hyphens for the filename and append one stable lowercase ASCII kebab-case slug:
+Each project owns one project packet. The folder starts with the exact project
+code and one stable lowercase ASCII kebab-case slug. Its project code must equal
+the coordination-plane project path, and no second packet may reuse that code in
+the repository:
 
 ```text
-plans/specs/P01-<project-slug>-index.md               # optional project index
-plans/specs/P01-I01-<initiative-slug>.md              # initiative specification
-plans/sequences/P01-I01-S01-<sequence-slug>.md        # implementation sequence
-plans/cycles/P01-I01-S01-C01-<cycle-slug>.md          # current cycle plan
+plans/
+`-- P01-<project-slug>/
+    |-- P01-<artifact-slug>.<ext>                     # project evidence
+    |-- specs/
+    |   `-- P01-I01-<initiative-slug>.md              # initiative specification
+    |-- sequences/
+    |   `-- P01-I01-S01-<sequence-slug>.md            # implementation sequence
+    `-- cycles/
+        `-- P01-I01-S01-C01-<cycle-slug>.md           # current cycle plan
 ```
 
-Do not add a date, repository name, revision, status, or another identifier to
-these basenames. The code path determines identity and sort order; the slug is
-only a stable human-readable label chosen when the artifact is created. Do not
-rename an artifact merely because its title changes.
+The coordination path is the planning identity. Flatten its components with
+hyphens for each planning filename and append one stable lowercase ASCII
+kebab-case slug. Do not add a date, repository name, revision, status, or
+another identifier to the project folder or planning basenames. The code path
+determines identity and sort order; the slug is only a stable human-readable
+label chosen when the artifact is created. Do not rename a project packet or
+artifact merely because its title changes.
+
+The project-packet root holds retained implementation inputs and evidence that
+are not specifications, sequences, or cycle plans: initial reviews, directives,
+issue or acceptance matrices, censuses, and comparable project artifacts. Name
+each root artifact with the flattened path of its narrowest existing hierarchy
+owner followed by one artifact slug, for example `P01-initial-review.md`,
+`P01-I01-acceptance-matrix.tsv`, or
+`P01-I01-S01-C02-diagnostic-census.md`. The extension follows the artifact's
+real format. These files do not create hierarchy entities, revision components,
+or additional workflow stages. Reference material evidence by committed path
+and digest when a reviewed planning artifact depends on it. Changing referenced
+evidence changes that digest and invalidates each reviewed planning decision
+that consumed the earlier content until it is reconciled and re-reviewed; Git
+retains the earlier evidence version.
 
 A project index is permitted only for a large review-derived project that must
 partition shared findings or acceptance across multiple initiatives. It maps the
 project boundary and initiative roster; it does not contain initiative design or
-executable work. Without that condition, initiative specifications are
-top-level planning artifacts and no project index exists.
+executable work. Name it `Pnn-index.md` at the project-packet root. Without that
+condition, no project index exists.
 
 Every initiative has at least one telemetry sequence. A one-cycle,
 single-repository initiative may omit the sequence document, but still uses
 `S01` in telemetry and in its cycle-plan filename. Task IDs such as `T01` are
 ordered headings inside the cycle plan and telemetry paths, not separate plan
-files. Do not create alternate planning directories, free-form planning files,
-or per-task plan files.
+files. Do not place project artifacts directly under `plans/`, create alternate
+planning directories inside a project packet, or create per-task plan files.
 
 Revisions do not create versioned filenames. Normalize and hash a project index
 or initiative specification, publish `P01/V01` or `P01/I01/V01` and later
@@ -155,10 +188,11 @@ semantic revision.
 ### 3.2 Specification
 
 Write the specification first at
-`<design-owning-repo>/plans/specs/Pnn-Inn-<initiative-slug>.md` using the exact
-canonical project and initiative codes. A single-crate initiative is designed in
-that crate repo. A cross-crate initiative is designed in the root coordination
-repo; do not copy an authoritative spec into leaf repos.
+`<design-owning-repo>/plans/Pnn-<project-slug>/specs/Pnn-Inn-<initiative-slug>.md`
+using the exact canonical project and initiative codes. A single-crate
+initiative is designed in that crate repo. A cross-crate initiative is designed
+in the root coordination repo; do not copy an authoritative spec into leaf
+repos.
 
 The specification settles the initiative before executable planning. It contains only the material sections applicable to the work:
 
@@ -166,7 +200,8 @@ The specification settles the initiative before executable planning. It contains
 - public front-door API, compatibility classification, semantic types and phases, invariants, conversions, state transitions, commands/events, errors, and capability contracts;
 - behavior, error, state-transition, fake/real, feature, dependency, and artifact matrices where relevant;
 - concrete module/API/code outlines and named test outlines detailed enough that workers need not redesign while coding;
-- docs/examples, MSRV, dependency, generated-artifact, root-integration, and migration implications;
+- docs/examples, MSRV, dependency, generated-artifact, root-integration,
+  migration, and anticipated SemVer implications;
 - stable section identifiers and finite initiative acceptance criteria.
 
 The specification owns decisions, not execution. Exclude task ordering, commit choreography, copied workflow gates, review templates, execution logs, contingency catalogs, and broad future roadmaps. There is no minimum length. About 1,000–1,200 physical lines is normal for a genuinely detailed initiative; 3,000 physical lines is a hard ceiling, never a target. If a coherent desired state cannot fit, partition the project into bounded initiatives along a durable ownership, phase, or API boundary and use the optional project index to map them. Never split one initiative into an unmodeled chain of spec files merely to evade the ceiling.
@@ -176,11 +211,11 @@ Obtain a separate clean specification review from a newly spawned `surgeist-plan
 ### 3.3 Implementation Sequence
 
 After the specification is clean, write
-`<design-owning-repo>/plans/sequences/Pnn-Inn-Snn-<sequence-slug>.md` when the
-initiative requires more than one cycle or crosses repository boundaries. Only
-a one-cycle, single-repository initiative skips this artifact and proceeds
-directly from specification to cycle plan while retaining its required `S01`
-telemetry entity.
+`<design-owning-repo>/plans/Pnn-<project-slug>/sequences/Pnn-Inn-Snn-<sequence-slug>.md`
+when the initiative requires more than one cycle or crosses repository
+boundaries. Only a one-cycle, single-repository initiative skips this artifact
+and proceeds directly from specification to cycle plan while retaining its
+required `S01` telemetry entity.
 
 For each ordered cycle, record a stable cycle ID, owning repository, bounded outcome, exact specification sections, prerequisites, entry state, exit evidence, and cross-repository or root handoff. The sequence expresses dependency order only. It contains no task steps, code outline, test outline, exact commands, commit plan, review template, execution status, or detailed future-cycle plan.
 
@@ -189,14 +224,14 @@ An implementation sequence is at most 400 physical lines. If the ordered initiat
 ### 3.4 Current Cycle Plan
 
 Write only the next ready cycle at
-`<cycle-owning-repo>/plans/cycles/Pnn-Inn-Snn-Cnn-<cycle-slug>.md`. Use the
-sequence and cycle codes from the coordination path; a one-cycle initiative uses
-`S01/C01`. A cycle plan is a finite executable bridge from the reviewed desired
-state to code and has exactly this shape:
+`<cycle-owning-repo>/plans/Pnn-<project-slug>/cycles/Pnn-Inn-Snn-Cnn-<cycle-slug>.md`.
+Use the sequence and cycle codes from the coordination path; a one-cycle
+initiative uses `S01/C01`. A cycle plan is a finite executable bridge from the
+reviewed desired state to code and has exactly this shape:
 
 1. **Header:** title, cycle ID, owning repository, status (`draft`, `reviewed`, `in_progress`, `complete`, or `superseded`), cycle base, exact reviewed specification path/revision and section IDs, exact reviewed sequence path/revision and entry when present, and bounded outcome.
 2. **Boundary:** explicit non-goals plus only the current-state evidence, assumptions, constraints, ownership, and resolved decisions needed for this cycle.
-3. **Impacts:** one compact record covering public API classification, dependencies/features, generated artifacts, docs/examples, MSRV, root follow-up, and confirmation that owned code remains free of `unsafe`; write `none` or `unchanged` rather than adding empty sections.
+3. **Impacts:** one compact record covering public API and anticipated SemVer classification, dependencies/features, generated artifacts, docs/examples, MSRV, root follow-up, and confirmation that owned code remains free of `unsafe`; write `none` or `unchanged` rather than adding empty sections.
 4. **Tasks:** a small ordered sequence. Each task records files/area, intended behavior/outcome, RED evidence, acceptance criteria, exact commands, dependencies, and intended commit.
 5. **Completion:** observable cycle acceptance, exact final command list, required handoff, and any genuine unresolved blocker.
 
@@ -218,7 +253,12 @@ transitive invalidation and re-review rules above.
 
 Cycle-plan status transitions are administrative but auditable: `draft` before cycle-plan review, `reviewed` after its clean verdict, `in_progress` before the first implementation task, and `complete` in a separate coordinator-owned status-only planning commit after all task acceptance criteria and task reviews are clean but before final checks and holistic review. If holistic review or a final check fails, make a status-only `in_progress` commit before corrective implementation; after the fix is task-clean, make a new status-only `complete` commit before repeating final checks and holistic review. These administrative commits are part of the cycle range but not a task range and do not change the reviewed semantic revision. Publication is recorded in the handoff, so no post-publication status commit exists.
 
-Legacy plans are inert evidence, not active planning packets. Never select, adopt, or reinterpret one implicitly. When the user explicitly asks to continue an old plan, adapt its still-valid material into new artifacts under `plans/specs/`, `plans/sequences/`, and `plans/cycles/`, then run the normal reviews before implementation. Leave the original untouched unless the user explicitly requests moving or rewriting it.
+Legacy plans are inert evidence, not active planning packets. Never select,
+adopt, or reinterpret one implicitly. When the user explicitly asks to continue
+an old plan, adapt its still-valid material into one canonical
+`plans/Pnn-<project-slug>/` packet, then run the normal reviews before
+implementation. Leave the original untouched unless the user explicitly
+requests moving or rewriting it.
 
 ## 4. Implementation-Cycle Gate
 
@@ -332,6 +372,23 @@ Standard Surgeist completion publishes the reviewed cycle to `main` on the recor
 
 A pushed feature branch, open PR, unmerged worktree, local-only `main`, or unverified push is incomplete.
 
+### 5.1 Initiative Version Closure
+
+After the final planned cycle of an initiative is published and remotely
+verified, invoke `$surgeist-agent:versioning` before declaring that initiative
+complete or emitting its final candidate handoff. That focused skill owns
+classification against the initiative's actual attributed changes, current
+version resolution, version-file synchronization, the version-only commit,
+verification, attribution directly to the initiative, and remote readback.
+
+The version-only closure commit is a distinct administrative release signal. It
+is not appended to a completed task or cycle range and does not reopen their
+clean reviews. It receives the deterministic checks and complete repository
+command set required by `$surgeist-agent:versioning`, but no worker, task review,
+or holistic review when its diff contains only the exact version authorities and
+derived lockfile entries allowed there. Any other changed field or file is not a
+version-only closure and returns to the normal implementation gate.
+
 ## 6. Root Integration And Pointer Promotion
 
 Root is the known-good compatibility pinboard. Begin only from a complete crate candidate handoff.
@@ -377,7 +434,15 @@ script, tool, CI rule, or enforcement artifact. A coordinator may perform root's
 mechanical pointer and configured generator operations only when root integration
 is inside the same envelope.
 
-Rust source, manifests, build logic, facade/adapters, behavior tests, and implementation-owned generated logic always use `surgeist-worker`. Independent review applies only to canonical planning artifacts and implementation/coding or root-integration ranges defined by this gate. Pure `AGENTS.md`, README, workflow-policy, reference, handoff, status-only, and other non-code documentation changes use the deterministic checks in `design-and-writing.md` without a reviewer. Direct edits never waive applicable verification, landing, or publication requirements.
+Rust source, manifests, build logic, facade/adapters, behavior tests, and
+implementation-owned generated logic always use `surgeist-worker`, except for
+the exact version-only initiative closure owned by
+`$surgeist-agent:versioning`. Independent review applies only to canonical
+planning artifacts and implementation/coding or root-integration ranges defined
+by this gate. Pure `AGENTS.md`, README, workflow-policy, reference, handoff,
+status-only, version-only closure, and other non-code documentation changes use
+their named deterministic checks without a reviewer. Direct edits never waive
+applicable verification, landing, or publication requirements.
 
 ## 8. Genuine Blockers
 
@@ -412,5 +477,8 @@ Every implementation completion report must include:
 - immutable candidate SHA, push result, observed remote-main SHA, proof that local `main`, its authority tracking ref, and observed remote `main` agree, and proof that the candidate equals or is an ancestor of it;
 - cleanup result for agent-owned isolation;
 - candidate or promotion handoff when another coordinator acts next.
+- for a final initiative cycle, the SemVer classification, previous and next
+  versions, version-only commit SHA, direct initiative attribution, and remote
+  readback required by `$surgeist-agent:versioning`.
 
 Do not substitute summaries such as “tests pass” or “review approved” for exact evidence.
