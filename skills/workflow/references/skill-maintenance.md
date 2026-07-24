@@ -15,8 +15,9 @@ Classify every proposed edit before making it:
 - **Editorial:** corrects wording or formatting with no changed decision.
 
 Treat an edit as behavioral when uncertain. Every edit receives deterministic
-validation. A skill policy or reference edit does not receive independent review;
-only canonical planning artifacts and implementation/coding ranges do.
+validation. A skill policy or reference edit does not receive independent review.
+Canonical planning artifacts, implementation/coding ranges, and completed
+initiatives receive only their role-specific reviews at their owning gates.
 
 ## 2. Define Acceptance Before Editing
 
@@ -32,9 +33,9 @@ Keep one canonical owner for each rule. The main `workflow` skill routes the
 complete delivery workflow and states coordinator iron rules. Focused skills own
 standalone investigation, coordination-plane operations, worker execution,
 retrospective history import, read-only review, Rust modeling, repository-guide
-authoring, Git commit messages, and initiative-boundary versioning. References
-contain shared detailed procedures and rubrics. Do not duplicate a complete
-procedure across them.
+authoring, Git commit messages, post-initiative whole-crate sprawl review, and
+initiative-boundary versioning. References contain shared detailed procedures
+and rubrics. Do not duplicate a complete procedure across them.
 
 ## 3. Baseline Evidence
 
@@ -53,7 +54,8 @@ Change the smallest canonical files that can produce the required decisions.
 - Put role-local triggers and rules in the smallest focused skill that owns them.
 - Put engineering policy in `references/invariants.md`.
 - Put execution state transitions in `references/canonical-gate.md`.
-- Put reviewer decisions in `references/review-rubrics.md`.
+- Put correctness reviewer decisions in `references/review-rubrics.md`; keep the
+  mechanical-opportunity contract in `skills/sprawl-review/SKILL.md`.
 - Put transfer schemas in `references/handoff-contracts.md`.
 - Add a focused skill or reference when a procedure would otherwise obscure
   routing or force unrelated roles to load it and the coordinator envelope already
@@ -88,12 +90,13 @@ Run all applicable checks:
    `description` there;
 2. confirm each skill name matches its directory and that descriptions are
    mutually scoped: the main skill triggers complete delivery and integration,
-   while investigation, live coordination, history import, worker, review,
-   modeling, repository-guide, Git-commit, and initiative-version tasks trigger
-   their focused skills;
+   while investigation, live coordination, history import, worker, correctness
+   review, sprawl review, modeling, repository-guide, Git-commit, and
+   initiative-version tasks trigger their focused skills;
 3. validate every `agents/openai.yaml` and require its default prompt to invoke
    that directory's fully qualified `$surgeist-agent:<skill>` name;
-4. confirm every custom worker and reviewer profile invokes its focused skill;
+4. confirm every custom worker and reviewer profile invokes its focused skill,
+   including the distinct `surgeist-sprawl-reviewer`;
 5. resolve every local path referenced by every `SKILL.md` and every first-hop
    reference;
 6. validate existing bundled resources with already-installed, non-mutating tools;

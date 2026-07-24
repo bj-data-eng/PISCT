@@ -51,8 +51,10 @@ conversion, error, or public-API work, use
    their documented owner and command.
 6. Run every command assigned by the coordinator. At minimum, Rust source or test
    work runs focused tests, owning-package tests, format check, and Clippy with
-   warnings denied; also run affected feature, API, semver, snapshot, generator,
-   dependency, and MSRV checks when applicable.
+   warnings denied. Require `clippy::too_many_lines` at a maximum threshold of
+   100 with no allowance or expectation; split a longer function before returning
+   work. Also run affected feature, API, semver, snapshot, generator, dependency,
+   and MSRV checks when applicable.
 7. Inspect status, the detailed diff, and changed-file inventory. Remove only
    assignment-created residue. Confirm no unrelated change entered the candidate.
 8. Commit one logical task point unless the assignment explicitly requires a

@@ -24,7 +24,11 @@ roles, coordinate work, implement a fix, publish, or spawn another agent.
    are excluded.
 5. Evaluate the resulting source, not only the patch. Confirm relevant tests and
    checks actually exercise the claimed behavior.
-6. Never add, approve, or ignore executable `unsafe` in Surgeist-owned code.
+6. For a Rust task, holistic-cycle, or root-integration review, rerun the exact
+   configured Clippy matrix with warnings denied. Require
+   `clippy::too_many_lines` at a maximum threshold of 100 with no allowance or
+   expectation. Any warning is a finding, never an observation.
+7. Never add, approve, or ignore executable `unsafe` in Surgeist-owned code.
 
 Load `../workflow/references/review-rubrics.md`, but apply only the universal
 protocol, verdict format, and section matching the profile:

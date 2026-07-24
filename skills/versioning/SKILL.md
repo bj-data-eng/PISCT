@@ -1,14 +1,15 @@
 ---
 name: versioning
-description: Use when classifying or applying the Surgeist SemVer change that closes a completed initiative, synchronizing Cargo package and lockfile versions, or synchronizing a Codex plugin manifest with its crate version. Does not define CI, tags, changelogs, registry publication, or ordinary dependency requirements.
+description: Use after the required whole-crate sprawl review when classifying or applying the Surgeist SemVer change that closes a completed initiative, synchronizing Cargo package and lockfile versions, or synchronizing a Codex plugin manifest with its crate version. Does not define CI, tags, changelogs, registry publication, or ordinary dependency requirements.
 ---
 
 # Surgeist Versioning
 
 Close one completed initiative with one deterministic version change. Perform
 this procedure after every planned cycle in the initiative is published and
-remotely verified, but before declaring the initiative complete or handing its
-final candidate to another coordinator.
+remotely verified and its required sprawl-review report is published, but before
+declaring the initiative complete or handing its final candidate to another
+coordinator.
 
 ## Authority And Boundary
 
@@ -66,15 +67,22 @@ release precedence.
 1. Load `$surgeist-agent:coordination`. Read a fresh initiative-scoped projection
    and `get_review_commits` result. Require every planned cycle and task complete,
    every cycle candidate published and remotely verified, no current blocker,
-   and every current attribution resolvable in Git.
+   and every current attribution resolvable in Git. Require the exact
+   `Pnn-Inn-sprawl-review.md` report, its normalized digest, `COMPLETE` result,
+   no escalation, one disposition per current opportunity, and a published
+   report-only commit attributed directly to the initiative. Its `reviewed_sha`
+   must be that commit's parent; any intervening source or history change
+   requires a fresh sprawl review.
 2. Reconcile the repository's authority `main` and read the current version from
    its owning Cargo manifest after that reconciliation. Never compute from a
    stale initiative base or overwrite a version advanced by another completed
    initiative.
-3. Inspect the exact recursively attributed initiative commits, their resulting
-   source, and the declared public API. Record the package, previous version,
-   selected class, concrete reason, and next version. Resolve the highest class
-   from actual changes; do not average classifications or count commits.
+3. Inspect the exact recursively attributed initiative commits, including the
+   sprawl-review report commit, their resulting source, and the declared public
+   API. Record the package, previous version, selected class, concrete reason,
+   and next version. Resolve the highest class from actual behavior changes; do
+   not average classifications, count commits, or let the documentation-only
+   report lower the actual classification.
 4. Change only the authoritative version fields:
    - set the owned Cargo package's `package.version`, or its inherited
      `workspace.package.version`, to the next release version;
@@ -117,7 +125,8 @@ review. Any other changed field or file invalidates this exception.
 
 ## Return
 
-Return the initiative path, changed packages, previous and next versions,
-classification and reason for each, exact version files, final command results,
-version commit SHA, direct initiative attribution, push/readback evidence, and
-any blocker. Do not claim initiative completion from a local manifest edit.
+Return the initiative path, sprawl-review report path and digest, changed
+packages, previous and next versions, classification and reason for each, exact
+version files, final command results, version commit SHA, direct initiative
+attribution, push/readback evidence, and any blocker. Do not claim initiative
+completion from a local manifest edit.

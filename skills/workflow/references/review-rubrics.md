@@ -161,7 +161,7 @@ Scope the verdict to the effects of that task's complete ordered commit range. I
 6. **Public surface:** reexports, errors, traits, docs, examples, defaults, feature behavior, compatibility classification, and API checks are correct where affected.
 7. **Operational quality:** diagnostics, cancellation/lifecycle/state behavior, fake/real parity, and capability handling are correct where relevant. Test doubles preserve every relevant side effect and semantic; asynchronous evidence waits on fresh observable conditions with bounded diagnostic deadlines rather than arbitrary sleeps.
 8. **Dependencies and artifacts:** new dependencies are justified; feature commands are valid; generated/snapshot/fixture deltas come from their owner and are explained.
-9. **Safety and lint discipline:** no Surgeist-owned unsafe or unsafe-enabling allowance exists; no broad lint suppression hides a defect.
+9. **Safety and lint discipline:** no Surgeist-owned unsafe or unsafe-enabling allowance exists; the complete configured Clippy matrix is warning-free; `clippy::too_many_lines` uses a maximum threshold of 100 without an allowance or expectation; and no lint suppression hides a defect.
 10. **Change hygiene:** the diff is minimal, intentional, formatted, free of unrelated rewrites/residue, and represented by logical commits.
 11. **Verification:** reported focused and configured checks match the task and their evidence is credible. A reviewer may rerun targeted commands.
 
@@ -185,7 +185,7 @@ Return `CLEAN` only when all items pass:
 6. **API product quality:** the final front-door surface, names, docs, errors, defaults, examples, feature flags, and compatibility classification are intentional.
 7. **Verification quality:** tests collectively cover behavior and integration; the chosen command/feature matrix is sufficient; generators and artifacts are current.
 8. **Dependency and maintenance cost:** no avoidable coupling, dependency sink, cycle risk, unjustified dependency, or coordination burden was introduced.
-9. **Safety and discipline:** repository-wide evidence and the complete range contain no Surgeist-owned unsafe, broad suppression, test weakening, generated hand-edit, or CI/policy bypass.
+9. **Safety and discipline:** repository-wide evidence and the complete range contain no Surgeist-owned unsafe, broad suppression, test weakening, generated hand-edit, or CI/policy bypass; the configured Clippy matrix is warning-free and does not suppress `clippy::too_many_lines` at its maximum 100-line threshold.
 10. **Range integrity:** commits and final diff contain only intentional cycle work, and the implementation matches the reviewed planning packet or brief.
 
 Even a one-task cycle receives both its task review and this distinct holistic review because the lenses and scopes differ.
@@ -202,7 +202,7 @@ Return `CLEAN` only when all items pass:
 4. **Adapter ownership:** Surgeist-to-Surgeist conversion remains in root; leaf front doors are used without private-path reach-through or duplicated interpretation.
 5. **Root surface:** facade reexports, adapters, errors, docs, examples, defaults, features, and public API classification are complete.
 6. **API artifacts:** source remains authoritative; root's generator produced the delta after the leaf commit was visible; no artifact was hand-edited.
-7. **Root evidence:** required workspace check, test, Clippy, format, API check, and configured integration commands passed. For an explicitly requested red pin, only the named failing root evidence may remain; unsafe, provenance, ownership, review, and publication gates cannot be waived.
+7. **Root evidence:** required workspace check, test, warning-free Clippy matrix including unsuppressed `clippy::too_many_lines` at a maximum threshold of 100, format, API check, and configured integration commands passed. For an explicitly requested red pin, only the named failing root evidence may remain; unsafe, provenance, ownership, review, and publication gates cannot be waived.
 8. **Safety and dependency policy:** no unsafe, forbidden dependency direction, unreviewed feature expansion, or policy bypass is introduced.
 9. **Range hygiene:** root changes contain only the intended pointer, artifacts, planning/docs, and reviewed integration implementation.
 10. **Publication readiness:** the root range is committed and eligible for automated landing, push, readback, and candidate cleanup.

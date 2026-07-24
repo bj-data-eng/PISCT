@@ -96,6 +96,7 @@ required_evidence:
 - cycle-plan review CLEAN | not required for one-task brief
 - task review CLEAN
 - holistic review CLEAN for exact cycle range
+- whole-crate sprawl review COMPLETE when this closes the initiative
 - clean local main == authority tracking ref == observed remote main
 
 api_classification_expected: <additive|breaking|internal-only|to-determine>
@@ -193,6 +194,15 @@ dependency_feature_effect: <none or exact delta/matrix>
 generated_artifact_effect: <none or root-owned follow-up>
 docs_examples_effect: <none or details>
 unsafe_check: no Surgeist-owned unsafe
+initiative_sprawl_review:
+  status: <not-final or complete>
+  reviewed_sha: <full final-cycle candidate SHA or not applicable>
+  report_path: <absolute committed path or not applicable>
+  report_digest: <normalized SHA-256 or not applicable>
+  report_commit: <full directly attributed SHA or not applicable>
+  reviewer_id: <fresh sprawl reviewer id or not applicable>
+  opportunity_count: <integer or not applicable>
+  escalations: <none or not applicable>
 initiative_version:
   status: <not-final or versioned>
   previous: <version or not applicable>
@@ -217,10 +227,10 @@ known_nonblocking_observations:
 ```
 
 The cycle goal is complete at this point. The initiative is complete only when
-its final candidate includes the required version closure. A later descendant
-on leaf `main` does not replace the immutable candidate. Root integration is a
-new root-owned cycle unless the user's top-level request explicitly includes
-both and the root coordinator remains active.
+its final candidate includes the required whole-crate sprawl-review report and
+version closure. A later descendant on leaf `main` does not replace the immutable
+candidate. Root integration is a new root-owned cycle unless the user's top-level
+request explicitly includes both and the root coordinator remains active.
 
 ## 5. Blocker Report
 
@@ -330,6 +340,9 @@ Reject a handoff as incomplete when any applies:
 - a required planning artifact path, reviewed revision, exact specification sections, or sequence cycle entry is omitted;
 - review says “approved with” an actionable issue, or actionable content appears under a `CLEAN` token;
 - holistic review lacks the exact cycle range;
+- a final-initiative candidate omits the complete sprawl-review scope, report
+  path, digest, direct initiative attribution, opportunity count, or
+  no-escalation result;
 - public API, dependencies/features, generated artifacts, or unsafe status is omitted;
 - required root follow-up or owning boundary is unclear;
 - a per-cycle temporary-resource-ledger entry remains without a blocker;
