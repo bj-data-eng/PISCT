@@ -196,6 +196,21 @@ Cycle acceptance requires:
    attribution, recursive review, local-only, dashboard, and commit-validator
    regressions remain green.
 
+### Preserved RED Evidence
+
+At detached baseline `8333e4a8596e0bef3cb6135579b4f7b30db33a42`,
+test-only versions of the two T01 contract checks produced:
+
+- `cargo test --offline --locked --all-targets tool_schemas_are_fully_inlined -- --nocapture`
+  exited `101` after reporting registered `$defs` and `$ref` values, including
+  `preview_repository_history_import/inputSchema/properties/manifest`.
+- `cargo test --offline --locked --all-targets history_import_schema_exposes_nested_manifest_types -- --nocapture`
+  exited `101` because `manifest` was only
+  `{"$ref":"#/$defs/AuthoredRepositoryHistoryImport",...}` and did not expose
+  concrete `projects`.
+
+The same named checks pass in the completed T01 projection.
+
 Final commands:
 
 ```sh
