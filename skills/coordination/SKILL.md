@@ -92,6 +92,35 @@ direct scope for a task. Never substitute one Git scope for the other.
 eligible task in deterministic path order, not a separate assignment or
 recommendation.
 
+## Guarded Workspace Purge
+
+Use `purge_workspace` only for an entire workspace known to contain no work
+worth retaining. Real work remains durable: use `set_entity_archived`,
+`update_entity`, or `supersede_git_commit` to archive or correct it. Never use
+purge to remove an individual hierarchy entity, revision, event, or Git
+attribution.
+
+The active coordinator first reads the target's complete `get_work_queue` and
+verifies that nothing is worth retaining. Then call `get_workspace_cursor` for
+that exact workspace with `format: "json"`; its `workspace_incarnation` and
+`as_of_sequence` are the exact identity and cursor. Purging installed data also
+requires an explicit user instruction naming that exact workspace.
+
+Submit the four required fields: `workspace_id`, `workspace_incarnation`,
+`expected_workspace_sequence`, and the byte-exact confirmation:
+
+```text
+purge:<workspace_id>#<workspace_incarnation>@<cursor>
+```
+
+Prove the postcondition with exact-target `get_workspace_cursor` JSON:
+`unknown_workspace` means the purge committed. After an uncertain result, the
+same incarnation and unchanged cursor permit retrying the identical request;
+the same incarnation with a new cursor requires a fresh queue review and
+confirmation; a different incarnation forbids retrying the old request against
+the replacement workspace. A protocol failure is a server blocker. Use the MCP
+operation exclusively; never query, edit, or delete Turso directly.
+
 ## Mutation Protocol
 
 For every semantic decision and mutation sequence:

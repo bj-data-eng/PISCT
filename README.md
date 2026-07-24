@@ -103,6 +103,40 @@ Check-in has no timer or transient worker owner. It records the stable workspace
 
 Every mutation may omit `actor_workspace_id`; it then defaults to the target `workspace_id`. For an authorized cross-domain write, the coordinator supplies its own source workspace ID while the command still targets the owning workspace and project. This records which crate domain changed which project without treating a transient worker as an actor. The field is provenance, not authentication; authorization remains coordinator policy.
 
+## Guarded Workspace Purge
+
+`purge_workspace` permanently removes one exact workspace's complete event ledger
+and every derived projection row. Use it only for an entire workspace known to
+contain no work worth retaining. Real work remains in the ledger:
+`set_entity_archived`, `update_entity`, and `supersede_git_commit` archive or
+correct it without erasing its history. There is no project, initiative,
+sequence, cycle, task, revision, event, or Git-attribution hard-delete tool.
+
+The active coordinator prepares a purge in this order:
+
+1. Read the target's complete `get_work_queue` and verify that no work is worth
+   retaining.
+2. Call `get_workspace_cursor` for the exact target with `format: "json"` and
+   use its `workspace_incarnation` and `as_of_sequence`.
+3. For an installed database, obtain an explicit user instruction naming that
+   exact workspace.
+4. Submit `workspace_id`, `workspace_incarnation`,
+   `expected_workspace_sequence`, and the byte-exact confirmation
+   `purge:<workspace_id>#<workspace_incarnation>@<cursor>`.
+
+The successful result reports only the purged identity, cursor, and bounded
+ledger and projection deletion counts. It has no event, command ID, actor,
+summary format, or replay contract. Prove the postcondition by calling
+`get_workspace_cursor` for the exact workspace with `format: "json"`:
+`unknown_workspace` means the purge committed. After an uncertain transport
+result, the same incarnation and cursor permit retrying the identical request;
+the same incarnation with a new cursor requires a fresh queue review and
+confirmation; a different incarnation forbids retrying the old request against
+the replacement workspace. A protocol failure is a server blocker.
+
+Use only the MCP operation. Never query, edit, or delete the Turso database file
+directly.
+
 ## Git Review Scopes
 
 Coordinators attribute full 40- or 64-character Git object IDs with `record_git_commit`. Each record identifies the project's registered repository and one project, initiative, sequence, cycle, or task. Within one workspace and repository, a Git object ID may have only one current hierarchy attribution.
@@ -271,6 +305,7 @@ nested by order: `NOTE`, `PART`, and `HAND` belong to the preceding `RUN`, while
 | `get_work_queue` | Read hierarchy, current work, ready work, blockers, and next work. |
 | `get_workspaces` | Discover workspace IDs, cursors, and compact project metadata. |
 | `get_workspace_cursor` | Read one workspace cursor without loading hierarchy data. |
+| `purge_workspace` | Permanently remove one exact workspace ledger and projection with incarnation-and-cursor confirmation. |
 | `preview_repository_history_import` | Validate and resolve a complete history manifest without writes. |
 | `apply_repository_history_import` | Apply an exact preview atomically as one event. |
 | `get_timeline` | Read workspace or subject events in ledger order. |
@@ -294,7 +329,7 @@ create_sequence
 create_cycle
 ```
 
-Each mutation response contains the immutable event, actor workspace, and workspace cursor. Hierarchy and revision events expose a canonical subject path; coordination runs, handoffs, and candidates retain their own opaque IDs. Check-in and check-out responses intentionally do not embed a mutable task snapshot. Expected domain failures are visible tool results with stable `code`, `message`, `retryable`, and `details` fields; protocol errors are reserved for internal failures. Coordinators read a fresh scoped queue before and after every state-dependent decision:
+Each ordinary coordination mutation response contains the immutable event, actor workspace, and workspace cursor. Hierarchy and revision events expose a canonical subject path; coordination runs, handoffs, and candidates retain their own opaque IDs. Check-in and check-out responses intentionally do not embed a mutable task snapshot. Expected domain failures are visible tool results with stable `code`, `message`, `retryable`, and `details` fields; protocol errors are reserved for internal failures. Coordinators read a fresh scoped queue before and after every state-dependent decision:
 
 ```text
 get_work_queue → check_in_next_task → get_work_queue → set_task_state/check_out_task → get_work_queue

@@ -27,12 +27,12 @@ use crate::model::{
     CoordinationRunsRequest, CoordinationRunsResult, CreateCoordinationRunRequest,
     CreateCycleRequest, CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,
     DashboardInfo, EventPayload, GetWorkspacesRequest, IssueHandoffRequest, OpenDashboardRequest,
-    PublishCandidateRequest, PublishSpecRevisionRequest, RebaseCycleRequest,
+    PublishCandidateRequest, PublishSpecRevisionRequest, PurgeWorkspaceRequest, RebaseCycleRequest,
     RecordGitCommitRequest, RecordResult, ReviewCommitsRequest, ReviewCommitsResult,
     SetCoordinationRunStateRequest, SetEntityArchivedRequest, SetHandoffBlockedRequest,
     SetHandoffStateRequest, SetTaskStateRequest, SupersedeGitCommitRequest, TimelineRequest,
     TimelineResult, UpdateEntityRequest, WorkQueue, WorkQueueRequest, WorkspaceCursor,
-    WorkspaceCursorRequest, WorkspacesResult,
+    WorkspaceCursorRequest, WorkspacePurgeResult, WorkspacesResult,
 };
 use crate::read_output::read_response;
 use crate::store::StoreError;
@@ -41,7 +41,46 @@ use crate::store::TelemetryStore;
 const WIDGET_URI: &str = "ui://surgeist/dashboard-launcher.html";
 const WIDGET_MIME_TYPE: &str = "text/html;profile=mcp-app";
 const WIDGET_HTML: &str = include_str!("../assets/widget.html");
-const SERVER_INSTRUCTIONS: &str = "Model autonomous work as project -> initiative -> sequence -> cycle -> task. Address every hierarchy object only by its canonical path: P01, P01/I01, P01/I01/S01, P01/I01/S01/C01, or P01/I01/S01/C01/T01. Address immutable specification revisions by a terminal V segment: P01/V01 or P01/I01/V01. Numeric codes determine deterministic order; gaps are valid. Workspace is one self-contained storage and concurrency partition; project is the top semantic and review scope. Read tools return compact summaries by default; request format json only when a required field is absent from the summary. Discover explicit workspace IDs with get_workspaces. Choose the smallest sufficient read scope. Read get_work_queue before scheduling, dependency, recovery, or review-gate decisions; use get_workspace_cursor only for already-decided mechanical write sequences. Queue summaries omit Git arrays; JSON queue results contain direct_git_commits, while get_review_commits returns recursive_git_commits for the requested review scope. Preview a retrospective hierarchy and Git attribution manifest with preview_repository_history_import, then apply that exact cursor-bound digest atomically with apply_repository_history_import. Validate authored commit messages with validate_commit_message before creation and after Git readback. Publish immutable specification revisions, bind sequences and cycles to an exact revision owned by their initiative or containing project, and attribute completed Git commits to the narrowest owning entity with record_git_commit. Correct an erroneous current attribution with supersede_git_commit; audit history remains immutable while review projections expose only its optional replacement. Domain failures return structured code, message, retryable, and details fields; protocol errors indicate internal failure. command_id idempotency is scoped to one workspace. Use coordination runs only for explicit cross-project work, with the owner and every participant registered in the run workspace. Any project may own a run and no root authority is implied. Plans and specifications remain the semantic authority.";
+const SERVER_INSTRUCTIONS: &str = concat!(
+    "Model autonomous work as project -> initiative -> sequence -> cycle -> task. ",
+    "Address every hierarchy object only by its canonical path: P01, P01/I01, ",
+    "P01/I01/S01, P01/I01/S01/C01, or P01/I01/S01/C01/T01. Address immutable ",
+    "specification revisions by a terminal V segment: P01/V01 or P01/I01/V01. ",
+    "Numeric codes determine deterministic order; gaps are valid. Workspace is one ",
+    "self-contained storage and concurrency partition; project is the top semantic ",
+    "and review scope. Read tools return compact summaries by default; request format ",
+    "json only when a required field is absent from the summary. Discover explicit ",
+    "workspace IDs with get_workspaces. Choose the smallest sufficient read scope. ",
+    "Read get_work_queue before scheduling, dependency, recovery, or review-gate ",
+    "decisions; use get_workspace_cursor only for already-decided mechanical write ",
+    "sequences. Queue summaries omit Git arrays; JSON queue results contain ",
+    "direct_git_commits, while get_review_commits returns recursive_git_commits for ",
+    "the requested review scope. Preview a retrospective hierarchy and Git attribution ",
+    "manifest with preview_repository_history_import, then apply that exact ",
+    "cursor-bound digest atomically with apply_repository_history_import. Validate ",
+    "authored commit messages with validate_commit_message before creation and after ",
+    "Git readback. Publish immutable specification revisions, bind sequences and cycles ",
+    "to an exact revision owned by their initiative or containing project, and ",
+    "attribute completed Git commits to the narrowest owning entity with ",
+    "record_git_commit. Correct an erroneous current attribution with ",
+    "supersede_git_commit; audit history remains immutable while review projections ",
+    "expose only its optional replacement. Domain failures return structured code, ",
+    "message, retryable, and details fields; protocol errors indicate internal failure. ",
+    "command_id idempotency is scoped to one workspace. Use coordination runs only for ",
+    "explicit cross-project work, with the owner and every participant registered in ",
+    "the run workspace. Any project may own a run and no root authority is implied. ",
+    "Purge only an entire workspace known to contain no work worth retaining; use ",
+    "archive, update, and supersede operations for real work. Before purge, read the ",
+    "target queue, then call get_workspace_cursor with format json for its exact ",
+    "incarnation and cursor. Purging installed data requires an explicit user ",
+    "instruction naming the exact workspace. Confirm with ",
+    "purge:<workspace_id>#<workspace_incarnation>@<cursor>. After a result or uncertain ",
+    "transport outcome, exact get_workspace_cursor JSON returning unknown_workspace ",
+    "proves commit; the same identity and cursor permits retry, the same identity and a ",
+    "new cursor requires fresh review, and a different incarnation forbids retrying the ",
+    "old request. Never edit Turso directly. Plans and specifications remain the ",
+    "semantic authority."
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ToolSchemaInvariantError {
@@ -715,6 +754,29 @@ impl TelemetryService {
     }
 
     #[tool(
+        name = "purge_workspace",
+        description = "Permanently delete one exact workspace's complete event ledger and projection after an exact confirmation bound to its current incarnation and cursor.",
+        output_schema = read_output_schema::<WorkspacePurgeResult>(),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn purge_workspace(
+        &self,
+        Parameters(request): Parameters<PurgeWorkspaceRequest>,
+    ) -> Result<Json<WorkspacePurgeResult>, ToolHandlerError> {
+        let request = request.normalize().map_err(invalid_input)?;
+        self.store
+            .purge_workspace(&request)
+            .await
+            .map(Json)
+            .map_err(store_error)
+    }
+
+    #[tool(
         name = "get_timeline",
         description = "Read append-only coordination events in ledger order at the smallest sufficient workspace or subject scope. Returns a compact summary by default; use format json only for the complete typed audit timeline.",
         output_schema = read_output_schema::<TimelineResult>(),
@@ -920,6 +982,7 @@ fn store_error(error: StoreError) -> ToolHandlerError {
         error @ (StoreError::RepositoryHistoryImportRejected(_)
         | StoreError::PreviewDigestMismatch { .. }) => import_store_error(error),
         error @ (StoreError::StaleWorkspace { .. }
+        | StoreError::WorkspaceIncarnationMismatch { .. }
         | StoreError::UnknownWorkspace(_)
         | StoreError::IdempotencyConflict { .. }
         | StoreError::WriteContention { .. }) => workspace_store_error(error),
@@ -990,6 +1053,22 @@ fn workspace_store_error(error: StoreError) -> ToolHandlerError {
             format!("workspace '{workspace_id}' was not found"),
             false,
             json!({ "workspace_id": workspace_id }),
+        ),
+        StoreError::WorkspaceIncarnationMismatch {
+            workspace_id,
+            expected,
+            actual,
+        } => domain_error(
+            "workspace_incarnation_mismatch",
+            format!(
+                "workspace '{workspace_id}' incarnation changed: expected '{expected}', current incarnation is '{actual}'"
+            ),
+            false,
+            json!({
+                "workspace_id": workspace_id,
+                "expected": expected,
+                "actual": actual,
+            }),
         ),
         StoreError::IdempotencyConflict { command_id } => domain_error(
             "idempotency_conflict",
@@ -1591,8 +1670,16 @@ mod compact_mcp_tests {
     }
 
     #[tokio::test]
-    async fn workspace_cursor_incarnation_json_and_schema_require_field() {
+    async fn workspace_cursor_json_exposes_incarnation_without_expanding_summary() {
         let service = compact_service().await;
+        let summary = complete(
+            service
+                .get_workspace_cursor(Parameters(WorkspaceCursorRequest {
+                    workspace_id: WORKSPACE.into(),
+                    format: Some(ReadFormat::Summary),
+                }))
+                .await,
+        );
         let json_result = complete(
             service
                 .get_workspace_cursor(Parameters(WorkspaceCursorRequest {
@@ -1601,6 +1688,7 @@ mod compact_mcp_tests {
                 }))
                 .await,
         );
+        assert_summary(&summary, "W\t/compact-mcp\t@1\n");
         let incarnation = json_result
             .structured_content
             .as_ref()
@@ -2089,7 +2177,8 @@ mod tests {
     use crate::history_import::{AuthoredRepositoryHistoryImport, IMPORT_FORMAT_VERSION};
     use crate::model::{
         CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,
-        PublishSpecRevisionRequest, SetTaskStateRequest, TaskDefinitionInput, TaskTransition,
+        PublishSpecRevisionRequest, PurgeWorkspaceRequest, SetTaskStateRequest,
+        TaskDefinitionInput, TaskTransition, WorkspacePurgeResult,
     };
 
     use super::*;
@@ -2100,6 +2189,290 @@ mod tests {
             .expect("domain failure must remain a tool result");
         assert_eq!(result.is_error, Some(true));
         result.structured_content.expect("structured failure")
+    }
+
+    async fn workspace_purge_service() -> (TelemetryService, WorkspaceCursor) {
+        let service = TelemetryService::new(
+            TelemetryStore::open_memory().await.expect("store"),
+            DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        );
+        service
+            .create_project(Parameters(CreateProjectRequest {
+                command_id: "workspace-purge-project".into(),
+                workspace_id: "/workspace-purge-mcp".into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: 0,
+                path: "P01".into(),
+                title: "Purge MCP".into(),
+                repository: "/repos/workspace-purge-mcp".into(),
+            }))
+            .await
+            .expect("project");
+        let cursor = service
+            .store
+            .workspace_cursor("/workspace-purge-mcp")
+            .await
+            .expect("cursor");
+        (service, cursor)
+    }
+
+    fn workspace_purge_request(
+        workspace_id: &str,
+        workspace_incarnation: &str,
+        expected_workspace_sequence: i64,
+    ) -> PurgeWorkspaceRequest {
+        PurgeWorkspaceRequest {
+            workspace_id: workspace_id.into(),
+            workspace_incarnation: workspace_incarnation.into(),
+            expected_workspace_sequence,
+            confirmation: format!(
+                "purge:{workspace_id}#{workspace_incarnation}@{expected_workspace_sequence}"
+            ),
+        }
+    }
+
+    fn assert_workspace_purge_failure(
+        error: ToolHandlerError,
+        code: &str,
+        retryable: bool,
+        details: &serde_json::Value,
+    ) {
+        let failure = visible_failure(error);
+        assert_eq!(failure["code"], code);
+        assert_eq!(failure["retryable"], retryable);
+        assert_eq!(&failure["details"], details);
+    }
+
+    fn workspace_purge_error(
+        result: Result<Json<WorkspacePurgeResult>, ToolHandlerError>,
+        context: &str,
+    ) -> ToolHandlerError {
+        match result {
+            Ok(_) => panic!("{context} was accepted"),
+            Err(error) => error,
+        }
+    }
+
+    fn schema_field_names(schema: &JsonObject, section: &str) -> BTreeSet<String> {
+        schema
+            .get(section)
+            .and_then(serde_json::Value::as_object)
+            .map(|fields| fields.keys().cloned().collect())
+            .or_else(|| {
+                schema
+                    .get(section)
+                    .and_then(serde_json::Value::as_array)
+                    .map(|fields| {
+                        fields
+                            .iter()
+                            .map(|field| field.as_str().expect("field name").to_owned())
+                            .collect()
+                    })
+            })
+            .unwrap_or_else(|| panic!("schema omitted {section}"))
+    }
+
+    #[tokio::test]
+    async fn workspace_purge_schema_and_annotations_are_exact() {
+        let (service, _) = workspace_purge_service().await;
+        let route = service
+            .tool_router
+            .map
+            .get("purge_workspace")
+            .expect("purge route");
+        assert_eq!(
+            route.attr.description.as_deref(),
+            Some(
+                "Permanently delete one exact workspace's complete event ledger and projection after an exact confirmation bound to its current incarnation and cursor."
+            )
+        );
+        let annotations = route.attr.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(false));
+        assert_eq!(annotations.destructive_hint, Some(true));
+        assert_eq!(annotations.idempotent_hint, Some(false));
+        assert_eq!(annotations.open_world_hint, Some(false));
+        assert_eq!(
+            schema_field_names(route.attr.input_schema.as_ref(), "properties"),
+            [
+                "confirmation",
+                "expected_workspace_sequence",
+                "workspace_id",
+                "workspace_incarnation",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+        );
+        assert_eq!(
+            schema_field_names(route.attr.input_schema.as_ref(), "required"),
+            [
+                "confirmation",
+                "expected_workspace_sequence",
+                "workspace_id",
+                "workspace_incarnation",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+        );
+        let output = route.attr.output_schema.as_ref().expect("output schema");
+        assert_eq!(
+            schema_field_names(output.as_ref(), "properties"),
+            [
+                "deleted_events",
+                "deleted_projection_rows",
+                "purged_through_sequence",
+                "workspace_id",
+                "workspace_incarnation",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+        );
+        let schema_text = format!(
+            "{}{}",
+            serde_json::to_string(route.attr.input_schema.as_ref()).expect("input schema"),
+            serde_json::to_string(output.as_ref()).expect("output schema")
+        );
+        assert!(!schema_text.contains("\"$ref\""));
+    }
+
+    #[tokio::test]
+    async fn workspace_purge_returns_bounded_deletion_evidence() {
+        let (service, cursor) = workspace_purge_service().await;
+        let result = service
+            .purge_workspace(Parameters(workspace_purge_request(
+                &cursor.workspace_id,
+                &cursor.workspace_incarnation,
+                cursor.as_of_sequence,
+            )))
+            .await
+            .expect("purge");
+        assert_eq!(
+            result.0,
+            WorkspacePurgeResult {
+                workspace_id: cursor.workspace_id.clone(),
+                workspace_incarnation: cursor.workspace_incarnation.clone(),
+                purged_through_sequence: cursor.as_of_sequence,
+                deleted_events: 1,
+                deleted_projection_rows: 1,
+            }
+        );
+        assert!(matches!(
+            service.store.workspace_cursor(&cursor.workspace_id).await,
+            Err(StoreError::UnknownWorkspace(workspace_id)) if workspace_id == cursor.workspace_id
+        ));
+    }
+
+    #[tokio::test]
+    async fn workspace_purge_failures_preserve_structured_workspace_contracts() {
+        let (service, cursor) = workspace_purge_service().await;
+        let mut invalid = workspace_purge_request(
+            &cursor.workspace_id,
+            &cursor.workspace_incarnation,
+            cursor.as_of_sequence,
+        );
+        invalid.confirmation.push(' ');
+        assert_workspace_purge_failure(
+            workspace_purge_error(
+                service.purge_workspace(Parameters(invalid)).await,
+                "invalid confirmation",
+            ),
+            "invalid_input",
+            false,
+            &json!({}),
+        );
+
+        let missing_incarnation = uuid::Uuid::nil().to_string();
+        assert_workspace_purge_failure(
+            workspace_purge_error(
+                service
+                    .purge_workspace(Parameters(workspace_purge_request(
+                        "/missing-workspace",
+                        &missing_incarnation,
+                        1,
+                    )))
+                    .await,
+                "unknown workspace",
+            ),
+            "unknown_workspace",
+            false,
+            &json!({ "workspace_id": "/missing-workspace" }),
+        );
+        assert_workspace_purge_failure(
+            workspace_purge_error(
+                service
+                    .purge_workspace(Parameters(workspace_purge_request(
+                        &cursor.workspace_id,
+                        &cursor.workspace_incarnation,
+                        cursor.as_of_sequence + 1,
+                    )))
+                    .await,
+                "stale cursor",
+            ),
+            "stale_workspace_cursor",
+            true,
+            &json!({
+                "workspace_id": cursor.workspace_id,
+                "expected": cursor.as_of_sequence + 1,
+                "actual": cursor.as_of_sequence,
+            }),
+        );
+
+        let replacement_incarnation = uuid::Uuid::nil().to_string();
+        assert_workspace_purge_failure(
+            workspace_purge_error(
+                service
+                    .purge_workspace(Parameters(workspace_purge_request(
+                        &cursor.workspace_id,
+                        &replacement_incarnation,
+                        cursor.as_of_sequence,
+                    )))
+                    .await,
+                "replaced incarnation",
+            ),
+            "workspace_incarnation_mismatch",
+            false,
+            &json!({
+                "workspace_id": cursor.workspace_id,
+                "expected": replacement_incarnation,
+                "actual": cursor.workspace_incarnation,
+            }),
+        );
+        assert_workspace_purge_failure(
+            store_error(StoreError::WriteContention { attempts: 8 }),
+            "write_contention",
+            true,
+            &json!({ "attempts": 8 }),
+        );
+        let protocol = store_error(StoreError::CorruptProjection("injected".into()))
+            .into_call_tool_result()
+            .expect_err("corruption must remain a protocol error");
+        assert_eq!(protocol.data, Some(json!({ "code": "internal_failure" })));
+    }
+
+    #[tokio::test]
+    async fn workspace_purge_roster_has_no_entity_delete_route() {
+        let (service, _) = workspace_purge_service().await;
+        let purge_routes = service
+            .tool_router
+            .map
+            .keys()
+            .filter(|name| name.contains("purge"))
+            .map(std::convert::AsRef::as_ref)
+            .collect::<Vec<&str>>();
+        assert_eq!(purge_routes, ["purge_workspace"]);
+        assert!(
+            service
+                .tool_router
+                .map
+                .keys()
+                .all(|name| !name.contains("delete"))
+        );
     }
 
     fn schema_object_properties(
