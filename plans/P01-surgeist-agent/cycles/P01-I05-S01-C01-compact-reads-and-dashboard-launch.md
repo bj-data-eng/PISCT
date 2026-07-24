@@ -4,7 +4,7 @@
 
 - Cycle ID: `P01/I05/S01/C01`
 - Owning repository: `/Users/codex/Development/surgeist-agent`
-- Status: `in_progress`
+- Status: in_progress
 - Cycle base: `eabd3913802326761e12eeb3acbeefb7a418130a`
 - Specification:
   `plans/P01-surgeist-agent/specs/P01-I05-compact-reads-and-dashboard-launch.md`
@@ -106,6 +106,9 @@
   - `src/history_import.rs`
   - `src/read_output.rs` (new)
   - `src/lib.rs`
+  - `src/mcp.rs` (public type references and request fixtures only)
+  - `src/store.rs` (read request fixtures only)
+  - `src/history_import_tests.rs` (read request fixtures only)
   - focused in-module tests
 - Intended outcome:
   - Add public `ReadFormat` with `summary` and `json`.
@@ -119,6 +122,10 @@
     record grammar in `I05-F2`, including archive distinctions, repository
     identity, import timestamps, run nesting, empty strings, sentinels, and
     final-newline behavior.
+  - Update existing read request literals and MCP type references only as
+    required for the public request fields and final workspace Rust names to
+    compile. Keep route names, output selection, tool metadata, store calls,
+    and live MCP behavior unchanged until `T03`.
   - Keep formatter functions and tests below the configured 100-line function
     threshold without lint suppression.
 - RED evidence:
