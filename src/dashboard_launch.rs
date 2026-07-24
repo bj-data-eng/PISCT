@@ -282,10 +282,7 @@ async fn wait_for_cleanup(
                 merge_report(&mut report, complete);
                 return Err(timeout_failure(dashboard_url, Cleanup::Reaped, report));
             }
-            Ok(Some(LauncherEvent::Finished(_))) => {
-                return Err(timeout_failure(dashboard_url, Cleanup::Reaped, report));
-            }
-            Ok(None) => {
+            Ok(Some(LauncherEvent::Finished(_)) | None) => {
                 return Err(timeout_failure(
                     dashboard_url,
                     Cleanup::LauncherDisconnected,
@@ -478,6 +475,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dashboard_launch_late_completion_after_timeout_is_launcher_disconnected() {
+        let failure = launch_with(
+            DASHBOARD_URL,
+            FakeLauncher::late_completion_after_timeout(),
+            TestThreadFactory,
+            short_deadlines(),
+        )
+        .await
+        .expect_err("launch times out");
+        assert_eq!(
+            failure.details["cleanup"],
+            Cleanup::LauncherDisconnected.as_str()
+        );
+    }
+
+    #[tokio::test]
     async fn dashboard_launch_unsupported_platform_is_not_retryable() {
         let failure = unsupported_platform_failure(DASHBOARD_URL, "unknown");
         assert_eq!(
@@ -533,6 +546,7 @@ mod tests {
         PollFailure,
         Timeout(Cleanup),
         TimeoutRetainingChild,
+        LateCompletionAfterTimeout,
     }
 
     struct FakeLauncher {
@@ -583,6 +597,13 @@ mod tests {
                 expected_url: None,
             }
         }
+
+        fn late_completion_after_timeout() -> Self {
+            Self {
+                mode: FakeMode::LateCompletionAfterTimeout,
+                expected_url: None,
+            }
+        }
     }
 
     impl Launcher for FakeLauncher {
@@ -608,6 +629,10 @@ mod tests {
                     cancellation.recv().expect("timeout sends cancellation");
                     send_event(&events, LauncherEvent::FailedRetainingChild);
                     fake_cleanup(Cleanup::BackgroundReaper, &events);
+                }
+                FakeMode::LateCompletionAfterTimeout => {
+                    cancellation.recv().expect("timeout sends cancellation");
+                    send_event(&events, LauncherEvent::Finished(true));
                 }
             }
         }
