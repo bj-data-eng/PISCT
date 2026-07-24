@@ -1,6 +1,6 @@
 {
   "name": "surgeist-agent",
-  "version": "0.1.0+codex.20260724020155",
+  "version": "0.1.0+codex.20260724023700",
   "description": "Modeled Surgeist guidance with a local-only agent telemetry ledger and dashboard.",
   "author": {
     "name": "bj-data-eng",
@@ -32,15 +32,8 @@
     ],
     "defaultPrompt": [
       "Use $surgeist-agent:workflow to plan and deliver this repository change.",
-      "Use $surgeist-agent:investigation to investigate this Surgeist behavior read-only.",
-      "Use $surgeist-agent:review to review this exact Surgeist change read-only.",
-      "Use $surgeist-agent:workflow to coordinate a cross-repository integration.",
-      "Use $surgeist-agent:coordination to show the current work queue and check in the next eligible task.",
-      "Use $surgeist-agent:coordination to attribute or correct this commit and retrieve the review commits for its cycle.",
-      "Use $surgeist-agent:history-import to preview and atomically import retrospective repository history.",
-      "Use $surgeist-agent:rust-modeling to design this Rust API or domain state.",
-      "Use $surgeist-agent:agents-template to create or normalize the AGENTS.md for this repository.",
-      "Use $surgeist-agent:git-commits to compose and validate the commit message for this change."
+      "Use $surgeist-agent:coordination to inspect or update the local coordination plane.",
+      "Use $surgeist-agent:review to review this exact Surgeist change read-only."
     ]
   }
 }
