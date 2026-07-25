@@ -6,7 +6,8 @@
 - Owning repository: `surgeist-agent`
 - Status: `complete`
 - Cycle base: `d1b8c629803e30f3b5954b1ec4657348963c55df`
-- Specification: `plans/specs/P01-I02-dashboard-project-routing.md`
+- Specification:
+  `plans/P01-surgeist-agent/initiatives/P01-I02-dashboard-project-routing.md`
 - Specification revision: `P01/I02/V01`
 - Specification digest:
   `sha256:a27b1893878a85857f3edb01f1dace96908d5c7f3e3f7ae0cea6a662dc0c46c9`

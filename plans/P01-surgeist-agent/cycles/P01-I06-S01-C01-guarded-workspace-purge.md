@@ -7,7 +7,7 @@
 - Status: complete
 - Cycle base: `5081828e21c8ec9a375bccf755d7539adcf8d732`
 - Specification:
-  `plans/P01-surgeist-agent/specs/P01-I06-guarded-workspace-purge.md`
+  `plans/P01-surgeist-agent/initiatives/P01-I06-guarded-workspace-purge.md`
 - Specification revision: `P01/I06/V01`,
   `sha256:d3590881d0898d67234a13824816ca22d90c86d1bef0cf34b7652ec8d8e1b337`
 - Specification sections: `I06-O1`, `I06-N1`, `I06-E1`, `I06-B1`,
@@ -216,7 +216,7 @@ cargo run --offline --locked --bin surgeist-agent-mcp -- --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 git diff --check
 python3 /Users/codex/.codex/skills/.system/skill-creator/scripts/quick_validate.py skills/coordination
-! rg -n '[[:blank:]]+$|TO[D]O|TB[D]|FIXM[E]|\?{3}' README.md skills/coordination/SKILL.md plans/P01-surgeist-agent/P01-workspace-purge-directive.md plans/P01-surgeist-agent/specs/P01-I06-guarded-workspace-purge.md plans/P01-surgeist-agent/cycles/P01-I06-S01-C01-guarded-workspace-purge.md
+! rg -n '[[:blank:]]+$|TO[D]O|TB[D]|FIXM[E]|\?{3}' README.md skills/coordination/SKILL.md plans/P01-surgeist-agent/P01-workspace-purge-directive.md plans/P01-surgeist-agent/initiatives/P01-I06-guarded-workspace-purge.md plans/P01-surgeist-agent/cycles/P01-I06-S01-C01-guarded-workspace-purge.md
 ```
 
 Landing, task review, holistic review, remote publication, initiative sprawl

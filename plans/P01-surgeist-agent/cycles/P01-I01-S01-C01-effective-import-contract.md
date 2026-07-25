@@ -6,7 +6,8 @@
 - Owning repository: `surgeist-agent`
 - Status: `complete`
 - Cycle base: `f1e360d5c8cd440c5e289a0dcdd6d0d8690da2bc`
-- Specification: `plans/specs/P01-I01-repository-history-import.md`
+- Specification:
+  `plans/P01-surgeist-agent/initiatives/P01-I01-repository-history-import.md`
 - Specification revision: `P01/I01/V01`
 - Specification digest:
   `sha256:daaedee90101e48d6b5a361c492ab9d803f82dafc641fcbe36dd7c89597a7e97`

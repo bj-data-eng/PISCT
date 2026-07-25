@@ -7,7 +7,7 @@
 - Status: complete
 - Cycle base: `eabd3913802326761e12eeb3acbeefb7a418130a`
 - Specification:
-  `plans/P01-surgeist-agent/specs/P01-I05-compact-reads-and-dashboard-launch.md`
+  `plans/P01-surgeist-agent/initiatives/P01-I05-compact-reads-and-dashboard-launch.md`
 - Specification revision: `P01/I05/V01`,
   `sha256:b7add5340c44b564003ec4bea578d8d4eac8280e65fcb19abed270c1b242d2ec`
 - Specification sections: `I05-O1`, `I05-N1`, `I05-E1`, `I05-B1`,
