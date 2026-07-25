@@ -1,9 +1,12 @@
+use std::collections::HashSet;
+
 use turso::{Connection, Database, Value, transaction::TransactionBehavior};
 
 use crate::{
     history_import_store::apply_repository_history_import_projection,
     model::{
-        EntityFields, EntityKind, EventPayload, RevisionOwnerKind, TaskDefinition, TaskStatus,
+        CycleReviewInvalidationDefinition, EntityFields, EntityKind, EventPayload,
+        RevisionOwnerKind, TaskDefinition, TaskStatus,
     },
 };
 
@@ -68,6 +71,9 @@ async fn apply_event_projection(
         EventPayload::TaskAdded { .. } => {
             apply_task_addition_projection(connection, workspace_id, payload, sequence).await
         }
+        EventPayload::TaskReopened { .. } => {
+            apply_task_reopen_projection(connection, payload, sequence).await
+        }
         EventPayload::EntityUpdated { .. }
         | EventPayload::EntityArchiveChanged { .. }
         | EventPayload::SequenceSpecRevisionAdopted { .. }
@@ -99,6 +105,9 @@ async fn apply_event_projection(
             )
             .await
         }
+        EventPayload::CycleReviewRecorded { .. } | EventPayload::CycleClosed { .. } => {
+            apply_cycle_lifecycle_projection(connection, workspace_id, payload, sequence).await
+        }
         EventPayload::CoordinationRunCreated { .. }
         | EventPayload::CoordinationRunStateChanged { .. } => {
             apply_coordination_run_projection(connection, workspace_id, payload, sequence).await
@@ -112,7 +121,8 @@ async fn apply_event_projection(
         EventPayload::CandidatePublished { .. } => {
             apply_candidate_projection(connection, workspace_id, payload, sequence).await
         }
-    }
+    }?;
+    apply_review_invalidations(connection, payload, sequence).await
 }
 
 async fn apply_hierarchy_root_projection(
@@ -329,7 +339,9 @@ async fn apply_task_addition_projection(
             sequence_id,
             cycle_id,
             task,
+            ..
         } => {
+            require_projection_cycle_open(connection, cycle_id, "task addition").await?;
             let project_id = scalar_text(
                 connection,
                 "SELECT project_id FROM coordination_cycles WHERE entity_id = ? LIMIT 1",
@@ -345,10 +357,128 @@ async fn apply_task_addition_projection(
             };
             insert_task_row(connection, &location, task, sequence).await?;
             insert_task_dependencies(connection, task).await?;
+            connection
+                .execute(
+                    "UPDATE coordination_cycles SET last_sequence = ? WHERE entity_id = ?",
+                    vec![Value::Integer(sequence), Value::Text(cycle_id.clone())],
+                )
+                .await
+                .map_err(StoreError::Backend)?;
         }
         _ => unreachable!("task addition events are routed by apply_event_projection"),
     }
     Ok(())
+}
+
+async fn apply_task_reopen_projection(
+    connection: &Connection,
+    payload: &EventPayload,
+    sequence: i64,
+) -> Result<(), StoreError> {
+    let EventPayload::TaskReopened {
+        task_id,
+        previous,
+        dependent_task_ids,
+        ..
+    } = payload
+    else {
+        unreachable!("task reopen events are routed by apply_event_projection");
+    };
+    if *previous != TaskStatus::Completed {
+        return Err(StoreError::CorruptProjection(format!(
+            "reopened task '{task_id}' does not record completed as its previous state"
+        )));
+    }
+    let cycle_id = scalar_text(
+        connection,
+        "SELECT cycle_id FROM coordination_tasks WHERE entity_id = ? LIMIT 1",
+        vec![Value::Text(task_id.clone())],
+    )
+    .await?;
+    require_projection_cycle_open(connection, &cycle_id, "task reopen").await?;
+    validate_reopen_dependent_set(connection, task_id, dependent_task_ids).await?;
+    let mut task_ids = Vec::with_capacity(dependent_task_ids.len() + 1);
+    task_ids.push(task_id);
+    task_ids.extend(dependent_task_ids);
+    let mut distinct = HashSet::with_capacity(task_ids.len());
+    for affected_task_id in task_ids {
+        if !distinct.insert(affected_task_id) {
+            return Err(StoreError::CorruptProjection(format!(
+                "task reopen payload repeats task '{affected_task_id}'"
+            )));
+        }
+        let changed = connection
+            .execute(
+                "UPDATE coordination_tasks
+                 SET status = 'pending', checked_out_by_workspace_id = NULL,
+                     blocked_reason = NULL, last_sequence = ?
+                 WHERE entity_id = ? AND status = 'completed'",
+                vec![
+                    Value::Integer(sequence),
+                    Value::Text(affected_task_id.clone()),
+                ],
+            )
+            .await
+            .map_err(StoreError::Backend)?;
+        if changed != 1 {
+            return Err(StoreError::CorruptProjection(format!(
+                "task reopen payload references non-completed task '{affected_task_id}'"
+            )));
+        }
+    }
+    connection
+        .execute(
+            "UPDATE coordination_cycles SET last_sequence = ?
+             WHERE entity_id = (SELECT cycle_id FROM coordination_tasks WHERE entity_id = ?)",
+            vec![Value::Integer(sequence), Value::Text(task_id.clone())],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    Ok(())
+}
+
+async fn validate_reopen_dependent_set(
+    connection: &Connection,
+    task_id: &str,
+    persisted_completed: &[String],
+) -> Result<(), StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT t.entity_id, t.status
+             FROM coordination_task_dependency_closure closure
+             JOIN coordination_tasks t ON t.entity_id = closure.task_id
+             WHERE closure.depends_on_task_id = ? AND t.archived = 0
+             ORDER BY t.ordinal, t.code, t.entity_id",
+            vec![Value::Text(task_id.to_owned())],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    let mut completed = Vec::new();
+    while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
+        let dependent_id = row.get::<String>(0).map_err(StoreError::Backend)?;
+        let status_text = row.get::<String>(1).map_err(StoreError::Backend)?;
+        let status = TaskStatus::parse(&status_text).ok_or_else(|| {
+            StoreError::CorruptProjection(format!(
+                "dependent task '{dependent_id}' has status '{status_text}'"
+            ))
+        })?;
+        match status {
+            TaskStatus::Completed => completed.push(dependent_id),
+            TaskStatus::CheckedOut | TaskStatus::Blocked => {
+                return Err(StoreError::CorruptProjection(format!(
+                    "task reopen event overlaps active dependent '{dependent_id}'"
+                )));
+            }
+            TaskStatus::Pending => {}
+        }
+    }
+    if completed == persisted_completed {
+        Ok(())
+    } else {
+        Err(StoreError::CorruptProjection(format!(
+            "task reopen event for '{task_id}' has a noncanonical completed-dependent set"
+        )))
+    }
 }
 
 async fn apply_entity_change_projection(
@@ -363,6 +493,7 @@ async fn apply_entity_change_projection(
             parent_id: _,
             previous: _,
             current,
+            ..
         } => {
             apply_entity_update(connection, *entity_kind, entity_id, current, sequence).await?;
         }
@@ -409,6 +540,7 @@ async fn apply_entity_change_projection(
             spec_revision_id,
             ..
         } => {
+            require_projection_cycle_open(connection, cycle_id, "cycle rebase").await?;
             connection
                 .execute(
                     "UPDATE coordination_cycles SET spec_revision_id = ?, last_sequence = ? WHERE entity_id = ?",
@@ -434,6 +566,7 @@ async fn apply_task_state_projection(
 ) -> Result<(), StoreError> {
     match payload {
         EventPayload::TaskCheckedOut { task_id } => {
+            require_projection_task_cycle_open(connection, task_id, "task checkout").await?;
             execute_task_update(
                 connection,
                 "UPDATE coordination_tasks SET status = 'checked_out', checked_out_by_workspace_id = ?, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
@@ -447,6 +580,7 @@ async fn apply_task_state_projection(
             .await?;
         }
         EventPayload::TaskCheckedIn { task_id, .. } => {
+            require_projection_task_cycle_open(connection, task_id, "task checkin").await?;
             execute_task_update(
                 connection,
                 "UPDATE coordination_tasks SET status = 'pending', checked_out_by_workspace_id = NULL, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
@@ -461,6 +595,7 @@ async fn apply_task_state_projection(
             note,
             ..
         } => {
+            require_projection_task_cycle_open(connection, task_id, "task state change").await?;
             if *current == TaskStatus::Blocked {
                 execute_task_update(
                     connection,
@@ -511,6 +646,330 @@ async fn execute_task_update(
     }
 }
 
+async fn apply_cycle_lifecycle_projection(
+    connection: &Connection,
+    workspace_id: &str,
+    payload: &EventPayload,
+    sequence: i64,
+) -> Result<(), StoreError> {
+    match payload {
+        EventPayload::CycleReviewRecorded { cycle_id, review } => {
+            require_projection_cycle_open(connection, cycle_id, "cycle review").await?;
+            validate_projection_review_tasks(connection, cycle_id).await?;
+            connection
+                .execute(
+                    "INSERT INTO coordination_cycle_reviews (
+                         cycle_id, workspace_id, verdict, reviewed_commit_sha, artifact_uri,
+                         artifact_digest, recorded_sequence, valid, invalidated_sequence
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, NULL)
+                     ON CONFLICT(cycle_id) DO UPDATE SET
+                         workspace_id = excluded.workspace_id,
+                         verdict = excluded.verdict,
+                         reviewed_commit_sha = excluded.reviewed_commit_sha,
+                         artifact_uri = excluded.artifact_uri,
+                         artifact_digest = excluded.artifact_digest,
+                         recorded_sequence = excluded.recorded_sequence,
+                         valid = 1,
+                         invalidated_sequence = NULL",
+                    vec![
+                        Value::Text(cycle_id.clone()),
+                        Value::Text(workspace_id.to_owned()),
+                        Value::Text(review.verdict.as_str().to_owned()),
+                        Value::Text(review.reviewed_commit_sha.clone()),
+                        Value::Text(review.artifact_uri.clone()),
+                        Value::Text(review.artifact_digest.clone()),
+                        Value::Integer(sequence),
+                    ],
+                )
+                .await
+                .map_err(StoreError::Backend)?;
+            update_cycle_sequence(connection, cycle_id, sequence).await?;
+        }
+        EventPayload::CycleClosed {
+            cycle_id,
+            review_sequence,
+            published_commit_sha,
+            publication_attestation_uri,
+            publication_attestation_digest,
+        } => {
+            require_projection_cycle_open(connection, cycle_id, "cycle closure").await?;
+            validate_projection_closure_tasks(connection, cycle_id).await?;
+            validate_closure_review(connection, cycle_id, *review_sequence, published_commit_sha)
+                .await?;
+            let changed = connection
+                .execute(
+                    "UPDATE coordination_cycles
+                     SET closed = 1, close_sequence = ?, close_review_sequence = ?,
+                         published_commit_sha = ?,
+                         publication_attestation_uri = ?,
+                         publication_attestation_digest = ?, last_sequence = ?
+                     WHERE entity_id = ? AND closed = 0",
+                    vec![
+                        Value::Integer(sequence),
+                        Value::Integer(*review_sequence),
+                        Value::Text(published_commit_sha.clone()),
+                        Value::Text(publication_attestation_uri.clone()),
+                        Value::Text(publication_attestation_digest.clone()),
+                        Value::Integer(sequence),
+                        Value::Text(cycle_id.clone()),
+                    ],
+                )
+                .await
+                .map_err(StoreError::Backend)?;
+            if changed != 1 {
+                return Err(StoreError::CorruptProjection(format!(
+                    "cycle close event references missing or closed cycle '{cycle_id}'"
+                )));
+            }
+        }
+        _ => unreachable!("cycle lifecycle events are routed by apply_event_projection"),
+    }
+    Ok(())
+}
+
+async fn validate_projection_review_tasks(
+    connection: &Connection,
+    cycle_id: &str,
+) -> Result<(), StoreError> {
+    let active = scalar_i64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_tasks WHERE cycle_id = ? AND archived = 0",
+        vec![Value::Text(cycle_id.to_owned())],
+    )
+    .await?;
+    let incomplete = scalar_i64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_tasks
+         WHERE cycle_id = ? AND archived = 0 AND status <> 'completed'",
+        vec![Value::Text(cycle_id.to_owned())],
+    )
+    .await?;
+    if active > 0 && incomplete == 0 {
+        Ok(())
+    } else {
+        Err(StoreError::CorruptProjection(format!(
+            "cycle review event for '{cycle_id}' violates active task completion invariants"
+        )))
+    }
+}
+
+async fn validate_projection_closure_tasks(
+    connection: &Connection,
+    cycle_id: &str,
+) -> Result<(), StoreError> {
+    let active = scalar_i64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_tasks WHERE cycle_id = ? AND archived = 0",
+        vec![Value::Text(cycle_id.to_owned())],
+    )
+    .await?;
+    let incomplete = scalar_i64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_tasks WHERE cycle_id = ? AND status <> 'completed'",
+        vec![Value::Text(cycle_id.to_owned())],
+    )
+    .await?;
+    if active > 0 && incomplete == 0 {
+        Ok(())
+    } else {
+        Err(StoreError::CorruptProjection(format!(
+            "cycle close event for '{cycle_id}' violates task completion invariants"
+        )))
+    }
+}
+
+async fn validate_closure_review(
+    connection: &Connection,
+    cycle_id: &str,
+    review_sequence: i64,
+    published_commit_sha: &str,
+) -> Result<(), StoreError> {
+    if scalar_exists(
+        connection,
+        "SELECT 1 FROM coordination_cycle_reviews
+         WHERE cycle_id = ? AND recorded_sequence = ? AND valid = 1
+           AND verdict = 'clean' AND reviewed_commit_sha = ? LIMIT 1",
+        vec![
+            Value::Text(cycle_id.to_owned()),
+            Value::Integer(review_sequence),
+            Value::Text(published_commit_sha.to_owned()),
+        ],
+    )
+    .await?
+    {
+        Ok(())
+    } else {
+        Err(StoreError::CorruptProjection(format!(
+            "cycle close event for '{cycle_id}' lacks its exact valid clean review"
+        )))
+    }
+}
+
+async fn update_cycle_sequence(
+    connection: &Connection,
+    cycle_id: &str,
+    sequence: i64,
+) -> Result<(), StoreError> {
+    let changed = connection
+        .execute(
+            "UPDATE coordination_cycles SET last_sequence = ? WHERE entity_id = ?",
+            vec![Value::Integer(sequence), Value::Text(cycle_id.to_owned())],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::CorruptProjection(format!(
+            "cycle event references missing cycle '{cycle_id}'"
+        )))
+    }
+}
+
+async fn apply_review_invalidations(
+    connection: &Connection,
+    payload: &EventPayload,
+    sequence: i64,
+) -> Result<(), StoreError> {
+    let invalidations = payload_review_invalidations(payload);
+    let mut cycle_ids = HashSet::with_capacity(invalidations.len());
+    for invalidation in invalidations {
+        if !cycle_ids.insert(&invalidation.cycle_id) {
+            return Err(StoreError::CorruptProjection(format!(
+                "review invalidation repeats cycle '{}'",
+                invalidation.cycle_id
+            )));
+        }
+        require_projection_cycle_open(connection, &invalidation.cycle_id, "review invalidation")
+            .await?;
+        let changed = connection
+            .execute(
+                "UPDATE coordination_cycle_reviews
+                 SET valid = 0, invalidated_sequence = ?
+                 WHERE cycle_id = ? AND recorded_sequence = ? AND valid = 1",
+                vec![
+                    Value::Integer(sequence),
+                    Value::Text(invalidation.cycle_id.clone()),
+                    Value::Integer(invalidation.review_sequence),
+                ],
+            )
+            .await
+            .map_err(StoreError::Backend)?;
+        if changed != 1 {
+            return Err(StoreError::CorruptProjection(format!(
+                "review invalidation for cycle '{}' does not match valid review sequence {}",
+                invalidation.cycle_id, invalidation.review_sequence
+            )));
+        }
+        update_cycle_sequence(connection, &invalidation.cycle_id, sequence).await?;
+    }
+    Ok(())
+}
+
+fn payload_review_invalidations(payload: &EventPayload) -> &[CycleReviewInvalidationDefinition] {
+    match payload {
+        EventPayload::RepositoryHistoryImported {
+            review_invalidations,
+            ..
+        }
+        | EventPayload::TaskAdded {
+            review_invalidations,
+            ..
+        }
+        | EventPayload::TaskReopened {
+            review_invalidations,
+            ..
+        }
+        | EventPayload::EntityUpdated {
+            review_invalidations,
+            ..
+        }
+        | EventPayload::EntityArchiveChanged {
+            review_invalidations,
+            ..
+        }
+        | EventPayload::CycleRebased {
+            review_invalidations,
+            ..
+        }
+        | EventPayload::GitCommitRecorded {
+            review_invalidations,
+            ..
+        }
+        | EventPayload::GitCommitSuperseded {
+            review_invalidations,
+            ..
+        } => review_invalidations,
+        _ => &[],
+    }
+}
+
+async fn require_projection_cycle_open(
+    connection: &Connection,
+    cycle_id: &str,
+    operation: &str,
+) -> Result<(), StoreError> {
+    if !scalar_exists(
+        connection,
+        "SELECT 1 FROM pragma_table_info('coordination_cycles') WHERE name = 'closed' LIMIT 1",
+        Vec::<Value>::new(),
+    )
+    .await?
+    {
+        return Ok(());
+    }
+    if scalar_exists(
+        connection,
+        "SELECT 1 FROM coordination_cycles WHERE entity_id = ? AND closed = 0 LIMIT 1",
+        vec![Value::Text(cycle_id.to_owned())],
+    )
+    .await?
+    {
+        Ok(())
+    } else {
+        Err(StoreError::CorruptProjection(format!(
+            "{operation} references missing or closed cycle '{cycle_id}'"
+        )))
+    }
+}
+
+async fn require_projection_task_cycle_open(
+    connection: &Connection,
+    task_id: &str,
+    operation: &str,
+) -> Result<(), StoreError> {
+    let cycle_id = scalar_text(
+        connection,
+        "SELECT cycle_id FROM coordination_tasks WHERE entity_id = ? LIMIT 1",
+        vec![Value::Text(task_id.to_owned())],
+    )
+    .await?;
+    require_projection_cycle_open(connection, &cycle_id, operation).await
+}
+
+async fn require_projection_git_cycle_open(
+    connection: &Connection,
+    entity_kind: EntityKind,
+    entity_id: &str,
+) -> Result<(), StoreError> {
+    let cycle_id = match entity_kind {
+        EntityKind::Cycle => Some(entity_id.to_owned()),
+        EntityKind::Task => Some(
+            scalar_text(
+                connection,
+                "SELECT cycle_id FROM coordination_tasks WHERE entity_id = ? LIMIT 1",
+                vec![Value::Text(entity_id.to_owned())],
+            )
+            .await?,
+        ),
+        EntityKind::Project | EntityKind::Initiative | EntityKind::Sequence => None,
+    };
+    if let Some(cycle_id) = cycle_id {
+        require_projection_cycle_open(connection, &cycle_id, "Git attribution").await?;
+    }
+    Ok(())
+}
+
 async fn apply_git_record_projection(
     connection: &Connection,
     workspace_id: &str,
@@ -523,7 +982,9 @@ async fn apply_git_record_projection(
             entity_kind,
             entity_id,
             commit,
+            ..
         } => {
+            require_projection_git_cycle_open(connection, *entity_kind, entity_id).await?;
             connection
                 .execute(
                     "INSERT INTO coordination_git_commits (entity_id, workspace_id, entity_kind, repository, commit_sha, recorded_by_workspace_id, recorded_sequence) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -948,6 +1409,7 @@ pub(super) async fn rebuild_projection_if_needed(database: &Database) -> Result<
     )
     .await?;
     audit_dependency_projection(&transaction).await?;
+    audit_cycle_lifecycle_projection(&transaction).await?;
     if event_sequence == projection_sequence {
         transaction.commit().await.map_err(StoreError::Backend)?;
         return Ok(());
@@ -960,6 +1422,7 @@ pub(super) async fn rebuild_projection_if_needed(database: &Database) -> Result<
              DELETE FROM coordination_run_participants;
              DELETE FROM coordination_runs;
              DELETE FROM coordination_git_commits;
+             DELETE FROM coordination_cycle_reviews;
              DELETE FROM coordination_task_dependency_closure;
              DELETE FROM coordination_task_dependencies;
              DELETE FROM coordination_tasks;
@@ -994,8 +1457,150 @@ pub(super) async fn rebuild_projection_if_needed(database: &Database) -> Result<
         .await?;
     }
     audit_dependency_projection(&transaction).await?;
+    audit_cycle_lifecycle_projection(&transaction).await?;
     transaction.commit().await.map_err(StoreError::Backend)?;
     Ok(())
+}
+
+async fn audit_cycle_lifecycle_projection(connection: &Connection) -> Result<(), StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT c.entity_id
+             FROM coordination_cycles c
+             LEFT JOIN coordination_cycle_reviews r
+               ON r.cycle_id = c.entity_id AND r.valid = 1 AND r.verdict = 'clean'
+             WHERE (
+                 c.closed = 0
+                 AND (
+                     c.close_sequence IS NOT NULL
+                     OR c.close_review_sequence IS NOT NULL
+                     OR c.published_commit_sha IS NOT NULL
+                     OR c.publication_attestation_uri IS NOT NULL
+                     OR c.publication_attestation_digest IS NOT NULL
+                 )
+             )
+             OR (
+                 c.closed = 1
+                 AND (
+                   c.close_sequence IS NULL
+                   OR c.close_review_sequence IS NULL
+                   OR c.published_commit_sha IS NULL
+                   OR c.publication_attestation_uri IS NULL
+                   OR c.publication_attestation_digest IS NULL
+                   OR r.cycle_id IS NULL
+                   OR r.recorded_sequence <> c.close_review_sequence
+                   OR r.reviewed_commit_sha <> c.published_commit_sha
+                   OR NOT EXISTS (
+                       SELECT 1 FROM coordination_tasks active
+                       WHERE active.cycle_id = c.entity_id AND active.archived = 0
+                   )
+                   OR EXISTS (
+                       SELECT 1 FROM coordination_tasks task
+                       WHERE task.cycle_id = c.entity_id AND task.status <> 'completed'
+                   )
+                 )
+             )
+             LIMIT 1",
+            Vec::<Value>::new(),
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    if let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
+        let cycle_id = row.get::<String>(0).map_err(StoreError::Backend)?;
+        return Err(StoreError::CorruptProjection(format!(
+            "closed cycle '{cycle_id}' violates review or completion invariants"
+        )));
+    }
+    drop(rows);
+    audit_cycle_reviews(connection).await?;
+    audit_closed_attestations(connection).await
+}
+
+async fn audit_cycle_reviews(connection: &Connection) -> Result<(), StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT r.cycle_id, r.reviewed_commit_sha, r.artifact_uri, r.artifact_digest,
+                    r.valid, r.invalidated_sequence
+             FROM coordination_cycle_reviews r
+             LEFT JOIN coordination_cycles c
+               ON c.entity_id = r.cycle_id AND c.workspace_id = r.workspace_id
+             WHERE c.entity_id IS NULL
+                OR (r.valid = 1 AND r.invalidated_sequence IS NOT NULL)
+                OR (r.valid = 0 AND r.invalidated_sequence IS NULL)",
+            Vec::<Value>::new(),
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    if let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
+        let cycle_id = row.get::<String>(0).map_err(StoreError::Backend)?;
+        return Err(StoreError::CorruptProjection(format!(
+            "cycle review for '{cycle_id}' violates identity or validity invariants"
+        )));
+    }
+    drop(rows);
+    let mut rows = connection
+        .query(
+            "SELECT cycle_id, reviewed_commit_sha, artifact_uri, artifact_digest
+             FROM coordination_cycle_reviews",
+            Vec::<Value>::new(),
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
+        let cycle_id = row.get::<String>(0).map_err(StoreError::Backend)?;
+        let sha = row.get::<String>(1).map_err(StoreError::Backend)?;
+        let uri = row.get::<String>(2).map_err(StoreError::Backend)?;
+        let digest = row.get::<String>(3).map_err(StoreError::Backend)?;
+        if !canonical_git_sha(&sha) || uri.trim().is_empty() || !canonical_sha256_digest(&digest) {
+            return Err(StoreError::CorruptProjection(format!(
+                "cycle review for '{cycle_id}' has invalid artifact evidence"
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn audit_closed_attestations(connection: &Connection) -> Result<(), StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT entity_id, published_commit_sha, publication_attestation_uri,
+                    publication_attestation_digest
+             FROM coordination_cycles WHERE closed = 1",
+            Vec::<Value>::new(),
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
+        let cycle_id = row.get::<String>(0).map_err(StoreError::Backend)?;
+        let published_commit_sha = row.get::<String>(1).map_err(StoreError::Backend)?;
+        let uri = row.get::<String>(2).map_err(StoreError::Backend)?;
+        let digest = row.get::<String>(3).map_err(StoreError::Backend)?;
+        if !canonical_git_sha(&published_commit_sha)
+            || uri.trim().is_empty()
+            || !canonical_sha256_digest(&digest)
+        {
+            return Err(StoreError::CorruptProjection(format!(
+                "closed cycle '{cycle_id}' has invalid publication attestation"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn canonical_git_sha(value: &str) -> bool {
+    matches!(value.len(), 40 | 64)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn canonical_sha256_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
 }
 
 pub(crate) async fn audit_dependency_projection(connection: &Connection) -> Result<(), StoreError> {

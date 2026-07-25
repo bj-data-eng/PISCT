@@ -9,7 +9,7 @@ use super::super::{StoreError, TelemetryStore, scalar_text};
 use super::support::{checkout_task, create_cycle, create_fixture};
 
 #[tokio::test]
-async fn schema_eight_upgrade_fresh_database_starts_at_eight() {
+async fn schema_nine_fresh_database_starts_at_nine() {
     let store = TelemetryStore::open_memory().await.expect("store");
     let connection = store.database.connect().expect("connection");
     let version = scalar_text(
@@ -20,7 +20,7 @@ async fn schema_eight_upgrade_fresh_database_starts_at_eight() {
     .await
     .expect("schema version");
 
-    assert_eq!(version, "8");
+    assert_eq!(version, "9");
 }
 
 #[tokio::test]

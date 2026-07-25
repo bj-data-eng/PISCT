@@ -14,10 +14,15 @@ pub(crate) fn finalize_work_queue(mut queue: WorkQueue) -> WorkQueue {
                         || initiative.archived
                         || sequence.archived
                         || cycle.archived;
-                    cycle.phase = derive_cycle_phase(&cycle.tasks, inherited_archive);
+                    cycle.phase = derive_cycle_phase(
+                        &cycle.tasks,
+                        inherited_archive,
+                        cycle.closure.is_some(),
+                    );
 
                     for task in &cycle.tasks {
                         if inherited_archive
+                            || cycle.closure.is_some()
                             || task.archived
                             || task.status == TaskStatus::Completed
                         {
@@ -66,9 +71,12 @@ pub(crate) fn finalize_work_queue(mut queue: WorkQueue) -> WorkQueue {
     queue
 }
 
-fn derive_cycle_phase(tasks: &[TaskSnapshot], archived: bool) -> CyclePhase {
+fn derive_cycle_phase(tasks: &[TaskSnapshot], archived: bool, closed: bool) -> CyclePhase {
     if archived {
         return CyclePhase::Archived;
+    }
+    if closed {
+        return CyclePhase::Closed;
     }
     if !tasks.is_empty()
         && tasks
@@ -92,8 +100,8 @@ fn derive_cycle_phase(tasks: &[TaskSnapshot], archived: bool) -> CyclePhase {
 #[cfg(test)]
 mod tests {
     use crate::model::{
-        CycleSnapshot, InitiativeSnapshot, ProjectSnapshot, RevisionOwnerKind, SequenceSnapshot,
-        SpecRevisionSnapshot, TaskSnapshot, WorkQueue,
+        CycleClosureSnapshot, CycleSnapshot, InitiativeSnapshot, ProjectSnapshot,
+        RevisionOwnerKind, SequenceSnapshot, SpecRevisionSnapshot, TaskSnapshot, WorkQueue,
     };
 
     use super::*;
@@ -166,6 +174,8 @@ mod tests {
                             title: "Cycle".into(),
                             path: "P01/I01/S01/C01".into(),
                             phase: CyclePhase::Planned,
+                            holistic_review: None,
+                            closure: None,
                             spec_revision: revision(),
                             direct_git_commits: Vec::new(),
                             tasks,
@@ -215,6 +225,31 @@ mod tests {
         assert_eq!(
             result.projects[0].initiatives[0].sequences[0].cycles[0].phase,
             CyclePhase::InProgress
+        );
+    }
+
+    #[test]
+    fn closed_phase_is_terminal_but_archive_presentation_takes_precedence() {
+        let mut input = queue(vec![task("T01", 1, TaskStatus::Completed)]);
+        input.projects[0].initiatives[0].sequences[0].cycles[0].closure =
+            Some(CycleClosureSnapshot {
+                published_commit_sha: "a".repeat(40),
+                publication_attestation_uri: "attestations/main.json".into(),
+                publication_attestation_digest: format!("sha256:{}", "b".repeat(64)),
+                review_sequence: 5,
+                closed_sequence: 6,
+            });
+        let closed = finalize_work_queue(input.clone());
+        assert_eq!(
+            closed.projects[0].initiatives[0].sequences[0].cycles[0].phase,
+            CyclePhase::Closed
+        );
+
+        input.projects[0].initiatives[0].sequences[0].cycles[0].archived = true;
+        let archived = finalize_work_queue(input);
+        assert_eq!(
+            archived.projects[0].initiatives[0].sequences[0].cycles[0].phase,
+            CyclePhase::Archived
         );
     }
 }

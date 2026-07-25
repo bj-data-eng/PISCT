@@ -154,6 +154,41 @@ pub struct RebaseCycleRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ReopenTaskRequest {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub actor_workspace_id: Option<String>,
+    pub expected_workspace_sequence: i64,
+    pub task_path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct RecordCycleReviewRequest {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub actor_workspace_id: Option<String>,
+    pub expected_workspace_sequence: i64,
+    pub cycle_path: String,
+    pub verdict: HolisticReviewVerdict,
+    pub reviewed_commit_sha: String,
+    pub artifact_uri: String,
+    pub artifact_digest: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct CloseCycleRequest {
+    pub command_id: String,
+    pub workspace_id: String,
+    pub actor_workspace_id: Option<String>,
+    pub expected_workspace_sequence: i64,
+    pub cycle_path: String,
+    pub published_commit_sha: String,
+    pub publication_attestation_uri: String,
+    pub publication_attestation_digest: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct CheckOutNextTaskRequest {
     pub command_id: String,
     pub workspace_id: String,
@@ -630,6 +665,45 @@ pub(crate) struct GitCommitAttributionDefinition {
     pub commit: GitCommitDefinition,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HolisticReviewVerdict {
+    Clean,
+    NotClean,
+}
+
+impl HolisticReviewVerdict {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::NotClean => "not_clean",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "clean" => Some(Self::Clean),
+            "not_clean" => Some(Self::NotClean),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct CycleReviewInvalidationDefinition {
+    pub cycle_id: String,
+    pub review_sequence: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct CycleReviewDefinition {
+    pub verdict: HolisticReviewVerdict,
+    pub reviewed_commit_sha: String,
+    pub artifact_uri: String,
+    pub artifact_digest: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum EventPayload {
@@ -648,6 +722,8 @@ pub(crate) enum EventPayload {
     RepositoryHistoryImported {
         workspace_id: String,
         preview_digest: String,
+        #[serde(default)]
+        review_invalidations: Vec<CycleReviewInvalidationDefinition>,
         #[schemars(skip)]
         import: ResolvedRepositoryHistoryImport,
     },
@@ -668,6 +744,16 @@ pub(crate) enum EventPayload {
         sequence_id: String,
         cycle_id: String,
         task: TaskDefinition,
+        #[serde(default)]
+        review_invalidations: Vec<CycleReviewInvalidationDefinition>,
+    },
+    TaskReopened {
+        task_id: String,
+        previous: TaskStatus,
+        dependent_task_ids: Vec<String>,
+        reason: String,
+        #[serde(default)]
+        review_invalidations: Vec<CycleReviewInvalidationDefinition>,
     },
     EntityUpdated {
         entity_kind: EntityKind,
@@ -675,12 +761,16 @@ pub(crate) enum EventPayload {
         parent_id: Option<String>,
         previous: EntityFields,
         current: EntityFields,
+        #[serde(default)]
+        review_invalidations: Vec<CycleReviewInvalidationDefinition>,
     },
     EntityArchiveChanged {
         entity_kind: EntityKind,
         entity_id: String,
         archived: bool,
         reason: String,
+        #[serde(default)]
+        review_invalidations: Vec<CycleReviewInvalidationDefinition>,
     },
     SequenceSpecRevisionAdopted {
         sequence_id: String,
@@ -692,6 +782,8 @@ pub(crate) enum EventPayload {
         previous_spec_revision_id: String,
         spec_revision_id: String,
         reason: String,
+        #[serde(default)]
+        review_invalidations: Vec<CycleReviewInvalidationDefinition>,
     },
     TaskCheckedOut {
         task_id: String,
@@ -712,11 +804,26 @@ pub(crate) enum EventPayload {
         entity_kind: EntityKind,
         entity_id: String,
         commit: GitCommitDefinition,
+        #[serde(default)]
+        review_invalidations: Vec<CycleReviewInvalidationDefinition>,
     },
     GitCommitSuperseded {
         previous: GitCommitAttributionDefinition,
         replacement: Option<GitCommitAttributionDefinition>,
         reason: String,
+        #[serde(default)]
+        review_invalidations: Vec<CycleReviewInvalidationDefinition>,
+    },
+    CycleReviewRecorded {
+        cycle_id: String,
+        review: CycleReviewDefinition,
+    },
+    CycleClosed {
+        cycle_id: String,
+        review_sequence: i64,
+        published_commit_sha: String,
+        publication_attestation_uri: String,
+        publication_attestation_digest: String,
     },
     CoordinationRunCreated {
         owner_project_id: String,
@@ -761,6 +868,7 @@ impl EventPayload {
             Self::SequenceCreated { .. } => EventKind::SequenceCreated,
             Self::CycleCreated { .. } => EventKind::CycleCreated,
             Self::TaskAdded { .. } => EventKind::TaskAdded,
+            Self::TaskReopened { .. } => EventKind::TaskReopened,
             Self::EntityUpdated { .. } => EventKind::EntityUpdated,
             Self::EntityArchiveChanged { archived, .. } => {
                 if *archived {
@@ -781,6 +889,8 @@ impl EventPayload {
             },
             Self::GitCommitRecorded { .. } => EventKind::GitCommitRecorded,
             Self::GitCommitSuperseded { .. } => EventKind::GitCommitSuperseded,
+            Self::CycleReviewRecorded { .. } => EventKind::CycleReviewRecorded,
+            Self::CycleClosed { .. } => EventKind::CycleClosed,
             Self::CoordinationRunCreated { .. } => EventKind::CoordinationRunCreated,
             Self::CoordinationRunStateChanged { .. } => EventKind::CoordinationRunStateChanged,
             Self::HandoffIssued { .. } => EventKind::HandoffIssued,
@@ -812,7 +922,11 @@ impl EventPayload {
             Self::GitCommitSuperseded { previous, .. } => &previous.entity_id,
             Self::SequenceSpecRevisionAdopted { sequence_id, .. } => sequence_id,
             Self::CycleRebased { cycle_id, .. } => cycle_id,
-            Self::TaskCheckedOut { task_id, .. }
+            Self::CycleReviewRecorded { cycle_id, .. } | Self::CycleClosed { cycle_id, .. } => {
+                cycle_id
+            }
+            Self::TaskReopened { task_id, .. }
+            | Self::TaskCheckedOut { task_id, .. }
             | Self::TaskCheckedIn { task_id, .. }
             | Self::TaskStateChanged { task_id, .. } => task_id,
             Self::CoordinationRunCreated { run, .. } => &run.run_id,
@@ -835,6 +949,7 @@ pub enum EventKind {
     SequenceCreated,
     CycleCreated,
     TaskAdded,
+    TaskReopened,
     EntityUpdated,
     EntityArchived,
     EntityRestored,
@@ -846,6 +961,8 @@ pub enum EventKind {
     TaskCompleted,
     GitCommitRecorded,
     GitCommitSuperseded,
+    CycleReviewRecorded,
+    CycleClosed,
     CoordinationRunCreated,
     CoordinationRunStateChanged,
     HandoffIssued,
@@ -866,6 +983,7 @@ impl EventKind {
             Self::SequenceCreated => "sequence_created",
             Self::CycleCreated => "cycle_created",
             Self::TaskAdded => "task_added",
+            Self::TaskReopened => "task_reopened",
             Self::EntityUpdated => "entity_updated",
             Self::EntityArchived => "entity_archived",
             Self::EntityRestored => "entity_restored",
@@ -877,6 +995,8 @@ impl EventKind {
             Self::TaskCompleted => "task_completed",
             Self::GitCommitRecorded => "git_commit_recorded",
             Self::GitCommitSuperseded => "git_commit_superseded",
+            Self::CycleReviewRecorded => "cycle_review_recorded",
+            Self::CycleClosed => "cycle_closed",
             Self::CoordinationRunCreated => "coordination_run_created",
             Self::CoordinationRunStateChanged => "coordination_run_state_changed",
             Self::HandoffIssued => "handoff_issued",
@@ -975,6 +1095,7 @@ pub enum CyclePhase {
     InProgress,
     Blocked,
     Complete,
+    Closed,
     Archived,
 }
 
@@ -986,9 +1107,30 @@ impl CyclePhase {
             Self::InProgress => "in_progress",
             Self::Blocked => "blocked",
             Self::Complete => "complete",
+            Self::Closed => "closed",
             Self::Archived => "archived",
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CycleReviewSnapshot {
+    pub verdict: HolisticReviewVerdict,
+    pub reviewed_commit_sha: String,
+    pub artifact_uri: String,
+    pub artifact_digest: String,
+    pub recorded_sequence: i64,
+    pub valid: bool,
+    pub invalidated_sequence: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CycleClosureSnapshot {
+    pub published_commit_sha: String,
+    pub publication_attestation_uri: String,
+    pub publication_attestation_digest: String,
+    pub review_sequence: i64,
+    pub closed_sequence: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -998,6 +1140,8 @@ pub struct CycleSnapshot {
     pub title: String,
     pub path: String,
     pub phase: CyclePhase,
+    pub holistic_review: Option<CycleReviewSnapshot>,
+    pub closure: Option<CycleClosureSnapshot>,
     pub spec_revision: SpecRevisionSnapshot,
     /// Git commits attributed directly to this cycle; descendants are excluded.
     pub direct_git_commits: Vec<GitCommitSnapshot>,
@@ -1321,6 +1465,23 @@ pub(crate) enum Command {
         spec_revision_path: RevisionPath,
         reason: String,
     },
+    ReopenTask {
+        header: CommandHeader,
+        task_path: EntityPath,
+        reason: String,
+    },
+    RecordCycleReview {
+        header: CommandHeader,
+        cycle_path: EntityPath,
+        review: CycleReviewDefinition,
+    },
+    CloseCycle {
+        header: CommandHeader,
+        cycle_path: EntityPath,
+        published_commit_sha: String,
+        publication_attestation_uri: String,
+        publication_attestation_digest: String,
+    },
     CheckOutNextTask {
         header: CommandHeader,
         scope: Option<EntityPath>,
@@ -1407,6 +1568,9 @@ impl Command {
             | Self::SetEntityArchived { header, .. }
             | Self::AdoptSpecRevision { header, .. }
             | Self::RebaseCycle { header, .. }
+            | Self::ReopenTask { header, .. }
+            | Self::RecordCycleReview { header, .. }
+            | Self::CloseCycle { header, .. }
             | Self::CheckOutNextTask { header, .. }
             | Self::CheckInTask { header, .. }
             | Self::SetTaskState { header, .. }
@@ -1836,6 +2000,82 @@ impl RebaseCycleRequest {
         })
     }
 }
+
+impl ReopenTaskRequest {
+    pub(crate) fn normalize(self) -> Result<Command, ModelError> {
+        validate_text("reason", &self.reason, MAX_TEXT_BYTES)?;
+        let reason = self.reason.trim().to_owned();
+        Ok(Command::ReopenTask {
+            header: normalize_header(
+                self.command_id,
+                self.workspace_id,
+                self.actor_workspace_id,
+                self.expected_workspace_sequence,
+            )?,
+            task_path: parse_entity_path("task_path", self.task_path, EntityKind::Task)?,
+            reason,
+        })
+    }
+}
+
+impl RecordCycleReviewRequest {
+    pub(crate) fn normalize(self) -> Result<Command, ModelError> {
+        validate_text("artifact_uri", &self.artifact_uri, MAX_WORKSPACE_BYTES)?;
+        validate_sha256_digest("artifact_digest", &self.artifact_digest)?;
+        Ok(Command::RecordCycleReview {
+            header: normalize_header(
+                self.command_id,
+                self.workspace_id,
+                self.actor_workspace_id,
+                self.expected_workspace_sequence,
+            )?,
+            cycle_path: parse_entity_path("cycle_path", self.cycle_path, EntityKind::Cycle)?,
+            review: CycleReviewDefinition {
+                verdict: self.verdict,
+                reviewed_commit_sha: normalize_git_sha(
+                    "reviewed_commit_sha",
+                    &self.reviewed_commit_sha,
+                )?,
+                artifact_uri: self.artifact_uri,
+                artifact_digest: self.artifact_digest,
+            },
+        })
+    }
+}
+
+impl CloseCycleRequest {
+    pub(crate) fn normalize(self) -> Result<Command, ModelError> {
+        validate_text(
+            "publication_attestation_uri",
+            &self.publication_attestation_uri,
+            MAX_WORKSPACE_BYTES,
+        )?;
+        validate_sha256_digest(
+            "publication_attestation_digest",
+            &self.publication_attestation_digest,
+        )?;
+        Ok(Command::CloseCycle {
+            header: normalize_header(
+                self.command_id,
+                self.workspace_id,
+                self.actor_workspace_id,
+                self.expected_workspace_sequence,
+            )?,
+            cycle_path: parse_entity_path("cycle_path", self.cycle_path, EntityKind::Cycle)?,
+            published_commit_sha: normalize_git_sha(
+                "published_commit_sha",
+                &self.published_commit_sha,
+            )?,
+            publication_attestation_uri: self.publication_attestation_uri,
+            publication_attestation_digest: self.publication_attestation_digest,
+        })
+    }
+}
+
+const _: fn(ReopenTaskRequest) -> Result<Command, ModelError> = ReopenTaskRequest::normalize;
+const _: fn(RecordCycleReviewRequest) -> Result<Command, ModelError> =
+    RecordCycleReviewRequest::normalize;
+const _: fn(CloseCycleRequest) -> Result<Command, ModelError> = CloseCycleRequest::normalize;
 
 impl CheckOutNextTaskRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {

@@ -983,6 +983,8 @@ mod compact_read_tests {
             title: format!("title {path}"),
             path: path.into(),
             phase,
+            holistic_review: None,
+            closure: None,
             spec_revision: revision("P01/I01/V01"),
             direct_git_commits: vec![git(path)],
             tasks,

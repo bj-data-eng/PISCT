@@ -387,6 +387,7 @@ async fn git_commit_supersession_replaces_moves_and_retires_current_attribution(
             previous,
             replacement: Some(replacement),
             reason,
+            ..
         } if previous.entity_kind == EntityKind::Task
             && previous.commit.commit_sha == wrong_sha
             && replacement.entity_kind == EntityKind::Task

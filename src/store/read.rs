@@ -5,12 +5,14 @@ use turso::{Connection, Database, Value};
 use crate::{
     model::{
         CandidateSnapshot, CoordinationParticipantSnapshot, CoordinationRunSnapshot,
-        CoordinationRunStatus, CoordinationRunsResult, CyclePhase, CycleSnapshot, EntityKind,
+        CoordinationRunStatus, CoordinationRunsResult, CycleClosureSnapshot, CyclePhase,
+        CycleReviewInvalidationDefinition, CycleReviewSnapshot, CycleSnapshot, EntityKind,
         EventPayload, EventRecord, GitCommitAttributionDefinition, GitCommitDefinition,
-        GitCommitSnapshot, HandoffSnapshot, HandoffStatus, InitiativeSnapshot,
-        NormalizedReviewCommitsRequest, NormalizedTimelineRequest, ProjectSnapshot,
-        ReviewCommitsResult, RevisionOwnerKind, SequenceSnapshot, SpecRevisionSnapshot,
-        TaskSnapshot, TaskStatus, WorkQueue, WorkspaceCursor, WorkspaceSummary,
+        GitCommitSnapshot, HandoffSnapshot, HandoffStatus, HolisticReviewVerdict,
+        InitiativeSnapshot, NormalizedReviewCommitsRequest, NormalizedTimelineRequest,
+        ProjectSnapshot, ReviewCommitsResult, RevisionOwnerKind, SequenceSnapshot,
+        SpecRevisionSnapshot, TaskSnapshot, TaskStatus, WorkQueue, WorkspaceCursor,
+        WorkspaceSummary,
     },
     reference::{EntityPath, RevisionPath, SubjectPath},
     workflow::finalize_work_queue,
@@ -418,6 +420,8 @@ impl WorkQueueAssembly {
                 title: cycle.title,
                 path,
                 phase: CyclePhase::Planned,
+                holistic_review: cycle.holistic_review,
+                closure: cycle.closure,
                 spec_revision: revision,
                 direct_git_commits: self
                     .git_commits
@@ -1749,6 +1753,7 @@ pub(super) struct CycleContext {
     pub(super) initiative_id: String,
     pub(super) sequence_id: String,
     pub(super) spec_revision_id: String,
+    pub(super) closed: bool,
     pub(super) archived_entity: Option<ArchivedEntity>,
 }
 
@@ -1759,7 +1764,7 @@ pub(super) async fn require_cycle_context(
 ) -> Result<CycleContext, StoreError> {
     let mut rows = connection
         .query(
-            "SELECT c.project_id, c.initiative_id, c.sequence_id, c.spec_revision_id, c.archived, s.archived, i.archived, p.archived FROM coordination_cycles c JOIN coordination_sequences s ON s.entity_id = c.sequence_id AND s.workspace_id = c.workspace_id JOIN coordination_initiatives i ON i.entity_id = c.initiative_id AND i.workspace_id = c.workspace_id JOIN coordination_projects p ON p.entity_id = c.project_id AND p.workspace_id = c.workspace_id WHERE c.entity_id = ? AND c.workspace_id = ? LIMIT 1",
+            "SELECT c.project_id, c.initiative_id, c.sequence_id, c.spec_revision_id, c.closed, c.archived, s.archived, i.archived, p.archived FROM coordination_cycles c JOIN coordination_sequences s ON s.entity_id = c.sequence_id AND s.workspace_id = c.workspace_id JOIN coordination_initiatives i ON i.entity_id = c.initiative_id AND i.workspace_id = c.workspace_id JOIN coordination_projects p ON p.entity_id = c.project_id AND p.workspace_id = c.workspace_id WHERE c.entity_id = ? AND c.workspace_id = ? LIMIT 1",
             vec![
                 Value::Text(cycle_id.to_owned()),
                 Value::Text(workspace_id.to_owned()),
@@ -1778,22 +1783,22 @@ pub(super) async fn require_cycle_context(
     let project_id = row.get::<String>(0).map_err(StoreError::Backend)?;
     let initiative_id = row.get::<String>(1).map_err(StoreError::Backend)?;
     let sequence_id = row.get::<String>(2).map_err(StoreError::Backend)?;
-    let archived_entity = if row.get::<i64>(4).map_err(StoreError::Backend)? != 0 {
+    let archived_entity = if row.get::<i64>(5).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Cycle,
             entity_id: cycle_id.to_owned(),
         })
-    } else if row.get::<i64>(5).map_err(StoreError::Backend)? != 0 {
+    } else if row.get::<i64>(6).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Sequence,
             entity_id: sequence_id.clone(),
         })
-    } else if row.get::<i64>(6).map_err(StoreError::Backend)? != 0 {
+    } else if row.get::<i64>(7).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Initiative,
             entity_id: initiative_id.clone(),
         })
-    } else if row.get::<i64>(7).map_err(StoreError::Backend)? != 0 {
+    } else if row.get::<i64>(8).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Project,
             entity_id: project_id.clone(),
@@ -1806,6 +1811,7 @@ pub(super) async fn require_cycle_context(
         initiative_id,
         sequence_id,
         spec_revision_id: row.get::<String>(3).map_err(StoreError::Backend)?,
+        closed: row.get::<i64>(4).map_err(StoreError::Backend)? != 0,
         archived_entity,
     })
 }
@@ -1830,6 +1836,68 @@ pub(super) async fn cycle_is_complete(
     )
     .await?;
     Ok(total == completed)
+}
+
+pub(super) async fn cycle_all_tasks_completed(
+    connection: &Connection,
+    cycle_id: &str,
+) -> Result<bool, StoreError> {
+    let total = scalar_i64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_tasks WHERE cycle_id = ?",
+        vec![Value::Text(cycle_id.to_owned())],
+    )
+    .await?;
+    if total == 0 {
+        return Ok(false);
+    }
+    let incomplete = scalar_i64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_tasks WHERE cycle_id = ? AND status <> 'completed'",
+        vec![Value::Text(cycle_id.to_owned())],
+    )
+    .await?;
+    Ok(incomplete == 0)
+}
+
+pub(super) async fn current_review_invalidation(
+    connection: &Connection,
+    cycle_id: &str,
+) -> Result<Vec<CycleReviewInvalidationDefinition>, StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT recorded_sequence FROM coordination_cycle_reviews
+             WHERE cycle_id = ? AND valid = 1 LIMIT 1",
+            vec![Value::Text(cycle_id.to_owned())],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    let Some(row) = rows.next().await.map_err(StoreError::Backend)? else {
+        return Ok(Vec::new());
+    };
+    Ok(vec![CycleReviewInvalidationDefinition {
+        cycle_id: cycle_id.to_owned(),
+        review_sequence: row.get::<i64>(0).map_err(StoreError::Backend)?,
+    }])
+}
+
+pub(super) async fn current_cycle_review(
+    connection: &Connection,
+    cycle_id: &str,
+) -> Result<Option<CycleReviewSnapshot>, StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT verdict, reviewed_commit_sha, artifact_uri, artifact_digest,
+                    recorded_sequence, valid, invalidated_sequence
+             FROM coordination_cycle_reviews WHERE cycle_id = ? LIMIT 1",
+            vec![Value::Text(cycle_id.to_owned())],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    rows.next()
+        .await
+        .map_err(StoreError::Backend)?
+        .map_or(Ok(None), |row| decode_cycle_review(&row, 0).map(Some))
 }
 
 pub(super) async fn require_task_dependency(
@@ -1865,6 +1933,8 @@ pub(super) async fn require_task_dependency(
 pub(super) struct TaskStateRow {
     pub(super) status: TaskStatus,
     pub(super) checked_out_by_workspace_id: Option<String>,
+    pub(super) cycle_id: String,
+    pub(super) cycle_closed: bool,
     pub(super) archived_entity: Option<ArchivedEntity>,
 }
 
@@ -1875,7 +1945,7 @@ pub(super) async fn require_task_state(
 ) -> Result<TaskStateRow, StoreError> {
     let mut rows = connection
         .query(
-            "SELECT t.status, COALESCE(t.checked_out_by_workspace_id, ''), t.archived, t.cycle_id, c.archived, t.sequence_id, s.archived, t.initiative_id, i.archived, t.project_id, p.archived FROM coordination_tasks t JOIN coordination_cycles c ON c.entity_id = t.cycle_id AND c.workspace_id = t.workspace_id JOIN coordination_sequences s ON s.entity_id = t.sequence_id AND s.workspace_id = t.workspace_id JOIN coordination_initiatives i ON i.entity_id = t.initiative_id AND i.workspace_id = t.workspace_id JOIN coordination_projects p ON p.entity_id = t.project_id AND p.workspace_id = t.workspace_id WHERE t.entity_id = ? AND t.workspace_id = ? LIMIT 1",
+            "SELECT t.status, COALESCE(t.checked_out_by_workspace_id, ''), t.archived, t.cycle_id, c.closed, c.archived, t.sequence_id, s.archived, t.initiative_id, i.archived, t.project_id, p.archived FROM coordination_tasks t JOIN coordination_cycles c ON c.entity_id = t.cycle_id AND c.workspace_id = t.workspace_id JOIN coordination_sequences s ON s.entity_id = t.sequence_id AND s.workspace_id = t.workspace_id JOIN coordination_initiatives i ON i.entity_id = t.initiative_id AND i.workspace_id = t.workspace_id JOIN coordination_projects p ON p.entity_id = t.project_id AND p.workspace_id = t.workspace_id WHERE t.entity_id = ? AND t.workspace_id = ? LIMIT 1",
             vec![
                 Value::Text(task_id.to_owned()),
                 Value::Text(workspace_id.to_owned()),
@@ -1901,25 +1971,25 @@ pub(super) async fn require_task_state(
             entity_kind: EntityKind::Task,
             entity_id: task_id.to_owned(),
         })
-    } else if row.get::<i64>(4).map_err(StoreError::Backend)? != 0 {
+    } else if row.get::<i64>(5).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Cycle,
             entity_id: row.get::<String>(3).map_err(StoreError::Backend)?,
         })
-    } else if row.get::<i64>(6).map_err(StoreError::Backend)? != 0 {
+    } else if row.get::<i64>(7).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Sequence,
-            entity_id: row.get::<String>(5).map_err(StoreError::Backend)?,
+            entity_id: row.get::<String>(6).map_err(StoreError::Backend)?,
         })
-    } else if row.get::<i64>(8).map_err(StoreError::Backend)? != 0 {
+    } else if row.get::<i64>(9).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Initiative,
-            entity_id: row.get::<String>(7).map_err(StoreError::Backend)?,
+            entity_id: row.get::<String>(8).map_err(StoreError::Backend)?,
         })
-    } else if row.get::<i64>(10).map_err(StoreError::Backend)? != 0 {
+    } else if row.get::<i64>(11).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Project,
-            entity_id: row.get::<String>(9).map_err(StoreError::Backend)?,
+            entity_id: row.get::<String>(10).map_err(StoreError::Backend)?,
         })
     } else {
         None
@@ -1928,6 +1998,8 @@ pub(super) async fn require_task_state(
         status,
         checked_out_by_workspace_id: (!checked_out_by_workspace_id.is_empty())
             .then_some(checked_out_by_workspace_id),
+        cycle_id: row.get::<String>(3).map_err(StoreError::Backend)?,
+        cycle_closed: row.get::<i64>(4).map_err(StoreError::Backend)? != 0,
         archived_entity,
     })
 }
@@ -2035,7 +2107,8 @@ pub(super) async fn select_ready_task(
          JOIN coordination_initiatives i ON i.entity_id = t.initiative_id AND i.workspace_id = t.workspace_id
          JOIN coordination_projects p ON p.entity_id = t.project_id AND p.workspace_id = t.workspace_id
          WHERE t.workspace_id = ?
-           AND t.archived = 0 AND c.archived = 0 AND s.archived = 0 AND i.archived = 0 AND p.archived = 0
+           AND t.archived = 0 AND c.archived = 0 AND c.closed = 0
+           AND s.archived = 0 AND i.archived = 0 AND p.archived = 0
            AND t.status = 'pending'
            AND NOT EXISTS (
                SELECT 1 FROM coordination_task_dependencies d
@@ -2380,6 +2453,8 @@ struct CycleRow {
     code: String,
     ordinal: u32,
     title: String,
+    holistic_review: Option<CycleReviewSnapshot>,
+    closure: Option<CycleClosureSnapshot>,
     archived: bool,
     last_sequence: i64,
 }
@@ -2390,13 +2465,45 @@ async fn load_cycles(
 ) -> Result<Vec<CycleRow>, StoreError> {
     let mut rows = connection
         .query(
-            "SELECT entity_id, sequence_id, spec_revision_id, code, ordinal, title, archived, last_sequence FROM coordination_cycles WHERE workspace_id = ? ORDER BY sequence_id, ordinal, code, entity_id",
+            "SELECT c.entity_id, c.sequence_id, c.spec_revision_id, c.code, c.ordinal, c.title,
+                    c.archived, c.closed, c.close_sequence, c.close_review_sequence,
+                    c.published_commit_sha,
+                    c.publication_attestation_uri, c.publication_attestation_digest,
+                    c.last_sequence, r.verdict, r.reviewed_commit_sha, r.artifact_uri,
+                    r.artifact_digest, r.recorded_sequence, r.valid, r.invalidated_sequence
+             FROM coordination_cycles c
+             LEFT JOIN coordination_cycle_reviews r ON r.cycle_id = c.entity_id
+             WHERE c.workspace_id = ?
+             ORDER BY c.sequence_id, c.ordinal, c.code, c.entity_id",
             vec![Value::Text(workspace_id.to_owned())],
         )
         .await
         .map_err(StoreError::Backend)?;
     let mut result = Vec::new();
     while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
+        let closed = row.get::<i64>(7).map_err(StoreError::Backend)? != 0;
+        let holistic_review = if row
+            .get::<Option<String>>(14)
+            .map_err(StoreError::Backend)?
+            .is_none()
+        {
+            None
+        } else {
+            Some(decode_cycle_review(&row, 14)?)
+        };
+        let closure = if closed {
+            Some(CycleClosureSnapshot {
+                closed_sequence: row.get::<i64>(8).map_err(StoreError::Backend)?,
+                review_sequence: row.get::<i64>(9).map_err(StoreError::Backend)?,
+                published_commit_sha: row.get::<String>(10).map_err(StoreError::Backend)?,
+                publication_attestation_uri: row.get::<String>(11).map_err(StoreError::Backend)?,
+                publication_attestation_digest: row
+                    .get::<String>(12)
+                    .map_err(StoreError::Backend)?,
+            })
+        } else {
+            None
+        };
         result.push(CycleRow {
             entity_id: row.get::<String>(0).map_err(StoreError::Backend)?,
             sequence_id: row.get::<String>(1).map_err(StoreError::Backend)?,
@@ -2404,11 +2511,32 @@ async fn load_cycles(
             code: row.get::<String>(3).map_err(StoreError::Backend)?,
             ordinal: decode_ordinal(&row, 4)?,
             title: row.get::<String>(5).map_err(StoreError::Backend)?,
+            holistic_review,
+            closure,
             archived: row.get::<i64>(6).map_err(StoreError::Backend)? != 0,
-            last_sequence: row.get::<i64>(7).map_err(StoreError::Backend)?,
+            last_sequence: row.get::<i64>(13).map_err(StoreError::Backend)?,
         });
     }
     Ok(result)
+}
+
+fn decode_cycle_review(row: &turso::Row, start: usize) -> Result<CycleReviewSnapshot, StoreError> {
+    let verdict_text = row.get::<String>(start).map_err(StoreError::Backend)?;
+    let verdict = HolisticReviewVerdict::parse(&verdict_text).ok_or_else(|| {
+        StoreError::CorruptProjection(format!("cycle review has verdict '{verdict_text}'"))
+    })?;
+    let invalidated_sequence = row
+        .get::<Option<i64>>(start + 6)
+        .map_err(StoreError::Backend)?;
+    Ok(CycleReviewSnapshot {
+        verdict,
+        reviewed_commit_sha: row.get::<String>(start + 1).map_err(StoreError::Backend)?,
+        artifact_uri: row.get::<String>(start + 2).map_err(StoreError::Backend)?,
+        artifact_digest: row.get::<String>(start + 3).map_err(StoreError::Backend)?,
+        recorded_sequence: row.get::<i64>(start + 4).map_err(StoreError::Backend)?,
+        valid: row.get::<i64>(start + 5).map_err(StoreError::Backend)? != 0,
+        invalidated_sequence,
+    })
 }
 
 #[derive(Debug)]

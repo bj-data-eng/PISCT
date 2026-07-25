@@ -7,10 +7,11 @@ use crate::{
     history_import_store::resolve_repository_history_import,
     model::{
         CandidateDefinition, Command, CoordinationParticipantDefinition, CoordinationRunDefinition,
-        CoordinationRunStatus, CoordinationRunTransition, EntityDefinition, EntityFields,
-        EntityKind, EventPayload, GitCommitAttributionDefinition, HandoffDefinition, HandoffStatus,
-        HandoffTransition, NormalizedTaskInput, ProjectDefinition, RevisionOwnerKind,
-        SpecRevisionDefinition, TaskDefinition, TaskStatus, TaskTransition,
+        CoordinationRunStatus, CoordinationRunTransition, CycleReviewInvalidationDefinition,
+        EntityDefinition, EntityFields, EntityKind, EventPayload, GitCommitAttributionDefinition,
+        HandoffDefinition, HandoffStatus, HandoffTransition, HolisticReviewVerdict,
+        NormalizedTaskInput, ProjectDefinition, RevisionOwnerKind, SpecRevisionDefinition,
+        TaskDefinition, TaskStatus, TaskTransition,
     },
     reference::EntityPath,
 };
@@ -18,10 +19,12 @@ use crate::{
 use super::{
     StoreError,
     read::{
-        cycle_is_complete, ensure_active, ensure_active_ancestors, ensure_unique_code_for_update,
-        ensure_unique_entity, entity_path, require_active_entity_hierarchy, require_checked_out,
-        require_cycle_context, require_entity, require_git_commit_attribution, require_handoff,
-        require_project, require_project_for_entity, require_run, require_sequence_context,
+        CycleContext, TaskStateRow, current_cycle_review, current_review_invalidation,
+        cycle_all_tasks_completed, cycle_is_complete, ensure_active, ensure_active_ancestors,
+        ensure_unique_code_for_update, ensure_unique_entity, entity_path,
+        require_active_entity_hierarchy, require_checked_out, require_cycle_context,
+        require_entity, require_git_commit_attribution, require_handoff, require_project,
+        require_project_for_entity, require_run, require_sequence_context,
         require_sequence_spec_revision, require_task_dependency, require_task_state,
         resolve_entity_path, resolve_revision_path, resolve_scope_ids, scalar_exists,
         select_ready_task, validate_checkout_filters, workspace_sequence_on,
@@ -49,6 +52,10 @@ pub(super) async fn public_event_subject(
             .to_owned(),
         Command::AdoptSpecRevision { sequence_path, .. } => sequence_path.as_str().to_owned(),
         Command::RebaseCycle { cycle_path, .. } => cycle_path.as_str().to_owned(),
+        Command::ReopenTask { task_path, .. } => task_path.as_str().to_owned(),
+        Command::RecordCycleReview { cycle_path, .. } | Command::CloseCycle { cycle_path, .. } => {
+            cycle_path.as_str().to_owned()
+        }
         Command::CheckInTask { task_path, .. } | Command::SetTaskState { task_path, .. } => {
             task_path.as_str().to_owned()
         }
@@ -124,6 +131,9 @@ pub(super) async fn prepare_payload(
         Command::CreateCycle { .. } | Command::AddTask { .. } => {
             prepare_cycle_task_payload(connection, command).await
         }
+        Command::ReopenTask { .. }
+        | Command::RecordCycleReview { .. }
+        | Command::CloseCycle { .. } => prepare_cycle_lifecycle_payload(connection, command).await,
         Command::UpdateEntity { .. } | Command::SetEntityArchived { .. } => {
             prepare_entity_change_payload(connection, command).await
         }
@@ -303,6 +313,7 @@ async fn prepare_revision_publication_payload(
             Ok(EventPayload::RepositoryHistoryImported {
                 workspace_id: header.workspace_id().to_owned(),
                 preview_digest: preview_digest.clone(),
+                review_invalidations: Vec::new(),
                 import,
             })
         }
@@ -414,6 +425,7 @@ async fn prepare_cycle_task_payload(
             if let Some(archived) = context.archived_entity {
                 return Err(archived.into_error().with_hierarchy_path(&cycle_path));
             }
+            require_open_cycle(&context, &cycle_path)?;
             ensure_unique_entity(
                 connection,
                 "coordination_tasks",
@@ -423,12 +435,6 @@ async fn prepare_cycle_task_payload(
                 task.path.ordinal(),
             )
             .await?;
-            if cycle_is_complete(connection, cycle_id).await? {
-                return Err(StoreError::invalid_hierarchy_transition(
-                    &cycle_path,
-                    "is complete and cannot receive additional tasks",
-                ));
-            }
             let mut resolved = resolve_new_tasks(
                 connection,
                 workspace_id,
@@ -443,10 +449,208 @@ async fn prepare_cycle_task_payload(
                 task: resolved
                     .pop()
                     .expect("one normalized task produces one definition"),
+                review_invalidations: current_review_invalidation(connection, cycle_id).await?,
             })
         }
         _ => unreachable!("cycle and task commands are routed by prepare_payload"),
     }
+}
+
+async fn prepare_cycle_lifecycle_payload(
+    connection: &Connection,
+    command: &Command,
+) -> Result<EventPayload, StoreError> {
+    match command {
+        Command::ReopenTask { .. } => prepare_reopen_payload(connection, command).await,
+        Command::RecordCycleReview { .. } => prepare_review_payload(connection, command).await,
+        Command::CloseCycle { .. } => prepare_close_payload(connection, command).await,
+        _ => unreachable!("cycle lifecycle commands are routed by prepare_payload"),
+    }
+}
+
+async fn prepare_reopen_payload(
+    connection: &Connection,
+    command: &Command,
+) -> Result<EventPayload, StoreError> {
+    let Command::ReopenTask {
+        task_path, reason, ..
+    } = command
+    else {
+        unreachable!("reopen preparation receives a reopen command");
+    };
+    let workspace_id = command.header().workspace_id();
+    let task_entity = resolve_entity_path(connection, workspace_id, task_path).await?;
+    let task = require_task_state(connection, &task_entity.entity_id, workspace_id).await?;
+    if let Some(archived) = task.archived_entity {
+        return Err(archived.into_error().with_hierarchy_path(task_path));
+    }
+    let cycle_path = task_path.parent().expect("task path has a cycle parent");
+    let cycle = require_cycle_context(connection, &task.cycle_id, workspace_id).await?;
+    require_open_cycle(&cycle, &cycle_path)?;
+    if task.status != TaskStatus::Completed {
+        return Err(StoreError::invalid_hierarchy_transition(
+            task_path,
+            "must be completed before it can be reopened",
+        ));
+    }
+    let dependent_task_ids =
+        resolve_reopened_dependents(connection, &task_entity.entity_id, task_path, &cycle_path)
+            .await?;
+    Ok(EventPayload::TaskReopened {
+        task_id: task_entity.entity_id,
+        previous: TaskStatus::Completed,
+        dependent_task_ids,
+        reason: reason.clone(),
+        review_invalidations: current_review_invalidation(connection, &task.cycle_id).await?,
+    })
+}
+
+async fn resolve_reopened_dependents(
+    connection: &Connection,
+    task_id: &str,
+    task_path: &EntityPath,
+    cycle_path: &EntityPath,
+) -> Result<Vec<String>, StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT t.entity_id, t.code, t.status
+             FROM coordination_task_dependency_closure closure
+             JOIN coordination_tasks t ON t.entity_id = closure.task_id
+             WHERE closure.depends_on_task_id = ? AND t.archived = 0
+             ORDER BY t.ordinal, t.code, t.entity_id",
+            vec![Value::Text(task_id.to_owned())],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    let mut completed = Vec::new();
+    let mut conflicts = Vec::new();
+    while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
+        let entity_id = row.get::<String>(0).map_err(StoreError::Backend)?;
+        let code = row.get::<String>(1).map_err(StoreError::Backend)?;
+        let status_text = row.get::<String>(2).map_err(StoreError::Backend)?;
+        let status = TaskStatus::parse(&status_text).ok_or_else(|| {
+            StoreError::CorruptProjection(format!(
+                "dependent task '{entity_id}' has status '{status_text}'"
+            ))
+        })?;
+        match status {
+            TaskStatus::Completed => completed.push(entity_id),
+            TaskStatus::CheckedOut | TaskStatus::Blocked => {
+                conflicts.push(format!("{}/{}", cycle_path.as_str(), code));
+            }
+            TaskStatus::Pending => {}
+        }
+    }
+    if conflicts.is_empty() {
+        Ok(completed)
+    } else {
+        Err(StoreError::invalid_hierarchy_dependency(
+            task_path,
+            None,
+            format!(
+                "cannot reopen while active dependents are checked out or blocked: {}",
+                conflicts.join(", ")
+            ),
+        ))
+    }
+}
+
+async fn prepare_review_payload(
+    connection: &Connection,
+    command: &Command,
+) -> Result<EventPayload, StoreError> {
+    let Command::RecordCycleReview {
+        cycle_path, review, ..
+    } = command
+    else {
+        unreachable!("review preparation receives a review command");
+    };
+    let workspace_id = command.header().workspace_id();
+    let cycle = resolve_entity_path(connection, workspace_id, cycle_path).await?;
+    let context = require_cycle_context(connection, &cycle.entity_id, workspace_id).await?;
+    if let Some(archived) = context.archived_entity {
+        return Err(archived.into_error().with_hierarchy_path(cycle_path));
+    }
+    require_open_cycle(&context, cycle_path)?;
+    if !cycle_is_complete(connection, &cycle.entity_id).await? {
+        return Err(StoreError::invalid_hierarchy_transition(
+            cycle_path,
+            "requires a nonempty active roster with every active task completed",
+        ));
+    }
+    Ok(EventPayload::CycleReviewRecorded {
+        cycle_id: cycle.entity_id,
+        review: review.clone(),
+    })
+}
+
+async fn prepare_close_payload(
+    connection: &Connection,
+    command: &Command,
+) -> Result<EventPayload, StoreError> {
+    let Command::CloseCycle {
+        cycle_path,
+        published_commit_sha,
+        publication_attestation_uri,
+        publication_attestation_digest,
+        ..
+    } = command
+    else {
+        unreachable!("close preparation receives a close command");
+    };
+    let workspace_id = command.header().workspace_id();
+    let cycle = resolve_entity_path(connection, workspace_id, cycle_path).await?;
+    let context = require_cycle_context(connection, &cycle.entity_id, workspace_id).await?;
+    if let Some(archived) = context.archived_entity {
+        return Err(archived.into_error().with_hierarchy_path(cycle_path));
+    }
+    require_open_cycle(&context, cycle_path)?;
+    validate_closure_tasks(connection, &cycle.entity_id, cycle_path).await?;
+    let review = current_cycle_review(connection, &cycle.entity_id)
+        .await?
+        .filter(|review| review.valid && review.verdict == HolisticReviewVerdict::Clean)
+        .ok_or_else(|| {
+            StoreError::invalid_hierarchy_transition(
+                cycle_path,
+                "requires one current valid clean holistic review",
+            )
+        })?;
+    if review.reviewed_commit_sha != *published_commit_sha {
+        return Err(StoreError::invalid_hierarchy_transition(
+            cycle_path,
+            format!(
+                "published commit '{}' must equal reviewed commit '{}'",
+                published_commit_sha, review.reviewed_commit_sha
+            ),
+        ));
+    }
+    Ok(EventPayload::CycleClosed {
+        cycle_id: cycle.entity_id,
+        review_sequence: review.recorded_sequence,
+        published_commit_sha: published_commit_sha.clone(),
+        publication_attestation_uri: publication_attestation_uri.clone(),
+        publication_attestation_digest: publication_attestation_digest.clone(),
+    })
+}
+
+async fn validate_closure_tasks(
+    connection: &Connection,
+    cycle_id: &str,
+    cycle_path: &EntityPath,
+) -> Result<(), StoreError> {
+    if !cycle_is_complete(connection, cycle_id).await? {
+        return Err(StoreError::invalid_hierarchy_transition(
+            cycle_path,
+            "requires a nonempty active roster with every active task completed",
+        ));
+    }
+    if !cycle_all_tasks_completed(connection, cycle_id).await? {
+        return Err(StoreError::invalid_hierarchy_transition(
+            cycle_path,
+            "requires every active and archived task to be completed",
+        ));
+    }
+    Ok(())
 }
 
 async fn prepare_entity_change_payload(
@@ -496,12 +700,15 @@ async fn prepare_entity_change_payload(
                 &current.code,
             )
             .await?;
+            let review_invalidations =
+                review_invalidations_for_entity(connection, entity_kind, entity_id).await?;
             Ok(EventPayload::EntityUpdated {
                 entity_kind,
                 entity_id: entity_id.clone(),
                 parent_id: Some(entity.parent_id),
                 previous,
                 current,
+                review_invalidations,
             })
         }
         Command::SetEntityArchived {
@@ -527,11 +734,14 @@ async fn prepare_entity_change_payload(
             ensure_active_ancestors(connection, &entity, workspace_id)
                 .await
                 .map_err(|error| error.with_hierarchy_path(path))?;
+            let review_invalidations =
+                review_invalidations_for_entity(connection, entity_kind, entity_id).await?;
             Ok(EventPayload::EntityArchiveChanged {
                 entity_kind,
                 entity_id: entity_id.clone(),
                 archived: *archived,
                 reason: reason.clone(),
+                review_invalidations,
             })
         }
         _ => unreachable!("entity change commands are routed by prepare_payload"),
@@ -594,6 +804,7 @@ async fn prepare_revision_binding_payload(
             if let Some(archived) = context.archived_entity {
                 return Err(archived.into_error().with_hierarchy_path(cycle_path));
             }
+            require_open_cycle(&context, cycle_path)?;
             require_sequence_spec_revision(
                 connection,
                 &spec_revision_id,
@@ -611,17 +822,12 @@ async fn prepare_revision_binding_payload(
                     ),
                 ));
             }
-            if cycle_is_complete(connection, cycle_id).await? {
-                return Err(StoreError::invalid_hierarchy_transition(
-                    cycle_path,
-                    "is complete and retains the specification revision it executed against",
-                ));
-            }
             Ok(EventPayload::CycleRebased {
                 cycle_id: cycle_id.clone(),
                 previous_spec_revision_id: context.spec_revision_id,
                 spec_revision_id,
                 reason: reason.clone(),
+                review_invalidations: current_review_invalidation(connection, cycle_id).await?,
             })
         }
         _ => unreachable!("revision binding commands are routed by prepare_payload"),
@@ -669,6 +875,7 @@ async fn prepare_task_state_payload(
             if let Some(archived) = task.archived_entity {
                 return Err(archived.into_error().with_hierarchy_path(task_path));
             }
+            require_task_cycle_open(&task, task_path)?;
             if !matches!(task.status, TaskStatus::CheckedOut | TaskStatus::Blocked) {
                 return Err(StoreError::invalid_hierarchy_transition(
                     task_path,
@@ -698,6 +905,7 @@ async fn prepare_task_state_payload(
             if let Some(archived) = task.archived_entity {
                 return Err(archived.into_error().with_hierarchy_path(task_path));
             }
+            require_task_cycle_open(&task, task_path)?;
             let current = match transition {
                 TaskTransition::Complete => {
                     require_checked_out(&task, task_path)?;
@@ -736,6 +944,7 @@ async fn prepare_git_record_payload(
             require_active_entity_hierarchy(connection, entity_kind, entity_id, workspace_id)
                 .await
                 .map_err(|error| error.with_hierarchy_path(target_path))?;
+            require_entity_cycle_open(connection, entity_kind, entity_id, target_path).await?;
             let project =
                 require_project_for_entity(connection, entity_kind, entity_id, workspace_id)
                     .await?;
@@ -768,6 +977,12 @@ async fn prepare_git_record_payload(
                 entity_kind,
                 entity_id: entity_id.clone(),
                 commit: commit.clone(),
+                review_invalidations: review_invalidations_for_entity(
+                    connection,
+                    entity_kind,
+                    entity_id,
+                )
+                .await?,
             })
         }
         _ => unreachable!("Git record commands are routed by prepare_payload"),
@@ -852,6 +1067,7 @@ async fn prepare_git_supersession_payload(
                 previous,
                 replacement: resolved_replacement,
                 reason: reason.clone(),
+                review_invalidations: Vec::new(),
             })
         }
         _ => unreachable!("Git supersession commands are routed by prepare_payload"),
@@ -1222,6 +1438,103 @@ async fn prepare_handoff_state_payload(
         }
         _ => unreachable!("handoff state commands are routed by prepare_payload"),
     }
+}
+
+fn require_open_cycle(cycle: &CycleContext, cycle_path: &EntityPath) -> Result<(), StoreError> {
+    if cycle.closed {
+        Err(StoreError::invalid_hierarchy_transition(
+            cycle_path,
+            "is closed and cannot change execution state",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn require_task_cycle_open(task: &TaskStateRow, task_path: &EntityPath) -> Result<(), StoreError> {
+    if task.cycle_closed {
+        let cycle_path = task_path.parent().expect("task path has a cycle parent");
+        Err(StoreError::invalid_hierarchy_transition(
+            &cycle_path,
+            "is closed and cannot change task state",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+async fn entity_cycle_id(
+    connection: &Connection,
+    entity_kind: EntityKind,
+    entity_id: &str,
+) -> Result<Option<String>, StoreError> {
+    match entity_kind {
+        EntityKind::Cycle => Ok(Some(entity_id.to_owned())),
+        EntityKind::Task => {
+            let mut rows = connection
+                .query(
+                    "SELECT cycle_id FROM coordination_tasks WHERE entity_id = ? LIMIT 1",
+                    vec![Value::Text(entity_id.to_owned())],
+                )
+                .await
+                .map_err(StoreError::Backend)?;
+            rows.next().await.map_err(StoreError::Backend)?.map_or(
+                Err(StoreError::NotFound {
+                    entity_kind,
+                    entity_id: entity_id.to_owned(),
+                }),
+                |row| row.get::<String>(0).map(Some).map_err(StoreError::Backend),
+            )
+        }
+        EntityKind::Project | EntityKind::Initiative | EntityKind::Sequence => Ok(None),
+    }
+}
+
+async fn review_invalidations_for_entity(
+    connection: &Connection,
+    entity_kind: EntityKind,
+    entity_id: &str,
+) -> Result<Vec<CycleReviewInvalidationDefinition>, StoreError> {
+    let Some(cycle_id) = entity_cycle_id(connection, entity_kind, entity_id).await? else {
+        return Ok(Vec::new());
+    };
+    if scalar_exists(
+        connection,
+        "SELECT 1 FROM coordination_cycles WHERE entity_id = ? AND closed = 1 LIMIT 1",
+        vec![Value::Text(cycle_id.clone())],
+    )
+    .await?
+    {
+        return Ok(Vec::new());
+    }
+    current_review_invalidation(connection, &cycle_id).await
+}
+
+async fn require_entity_cycle_open(
+    connection: &Connection,
+    entity_kind: EntityKind,
+    entity_id: &str,
+    target_path: &EntityPath,
+) -> Result<(), StoreError> {
+    let Some(cycle_id) = entity_cycle_id(connection, entity_kind, entity_id).await? else {
+        return Ok(());
+    };
+    if scalar_exists(
+        connection,
+        "SELECT 1 FROM coordination_cycles WHERE entity_id = ? AND closed = 1 LIMIT 1",
+        vec![Value::Text(cycle_id)],
+    )
+    .await?
+    {
+        let cycle_path = target_path
+            .ancestor_or_self(EntityKind::Cycle)
+            .expect("cycle-scoped entity has a cycle path");
+        return Err(StoreError::invalid_hierarchy_transition(
+            &cycle_path,
+            "is closed and cannot receive new Git attribution",
+        ));
+    }
+    Ok(())
 }
 
 fn new_entity(code: &str, ordinal: u32, title: &str) -> EntityDefinition {

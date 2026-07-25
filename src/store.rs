@@ -23,7 +23,7 @@ use crate::{
         WorkspaceSummary,
     },
     reference::EntityPath,
-    schema_upgrade::upgrade_schema_seven_to_eight,
+    schema_upgrade::{upgrade_schema_eight_to_nine, upgrade_schema_seven_to_eight},
 };
 
 mod command;
@@ -124,8 +124,40 @@ CREATE TABLE IF NOT EXISTS coordination_cycles (
     ordinal INTEGER NOT NULL CHECK (ordinal > 0),
     title TEXT NOT NULL,
     archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1)),
+    close_sequence INTEGER,
+    close_review_sequence INTEGER,
+    published_commit_sha TEXT,
+    publication_attestation_uri TEXT,
+    publication_attestation_digest TEXT,
     last_sequence INTEGER NOT NULL,
-    UNIQUE (sequence_id, code)
+    UNIQUE (sequence_id, code),
+    CHECK (
+        (closed = 0 AND close_sequence IS NULL AND close_review_sequence IS NULL
+            AND published_commit_sha IS NULL
+            AND publication_attestation_uri IS NULL
+            AND publication_attestation_digest IS NULL)
+        OR
+        (closed = 1 AND close_sequence IS NOT NULL AND close_review_sequence IS NOT NULL
+            AND published_commit_sha IS NOT NULL
+            AND publication_attestation_uri IS NOT NULL
+            AND publication_attestation_digest IS NOT NULL)
+    )
+);
+CREATE TABLE IF NOT EXISTS coordination_cycle_reviews (
+    cycle_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    verdict TEXT NOT NULL CHECK (verdict IN ('clean', 'not_clean')),
+    reviewed_commit_sha TEXT NOT NULL,
+    artifact_uri TEXT NOT NULL,
+    artifact_digest TEXT NOT NULL,
+    recorded_sequence INTEGER NOT NULL,
+    valid INTEGER NOT NULL CHECK (valid IN (0, 1)),
+    invalidated_sequence INTEGER,
+    CHECK (
+        (valid = 1 AND invalidated_sequence IS NULL)
+        OR (valid = 0 AND invalidated_sequence IS NOT NULL)
+    )
 );
 CREATE TABLE IF NOT EXISTS coordination_tasks (
     entity_id TEXT PRIMARY KEY,
@@ -275,7 +307,7 @@ CREATE TABLE IF NOT EXISTS coordination_projection_meta (
     last_sequence INTEGER NOT NULL
 );
 INSERT OR IGNORE INTO coordination_projection_meta (singleton, last_sequence) VALUES (1, 0);
-INSERT OR REPLACE INTO telemetry_meta (key, value) VALUES ('schema_version', '8');
+INSERT OR REPLACE INTO telemetry_meta (key, value) VALUES ('schema_version', '9');
 ";
 
 const EVENT_COLUMNS: &str = "sequence, event_id, command_id, observed_at_ms, workspace_id, actor_workspace_id, subject_id, subject, kind, payload_json, command_json";
@@ -357,12 +389,16 @@ impl TelemetryStore {
                     |row| row.get::<String>(0).map_err(StoreError::Backend),
                 )?;
             match found.as_str() {
-                "7" => upgrade_schema_seven_to_eight(&database).await?,
-                "8" => {}
+                "7" => {
+                    upgrade_schema_seven_to_eight(&database).await?;
+                    upgrade_schema_eight_to_nine(&database).await?;
+                }
+                "8" => upgrade_schema_eight_to_nine(&database).await?,
+                "9" => {}
                 _ => {
                     return Err(StoreError::UnsupportedSchema {
                         found,
-                        expected: "8",
+                        expected: "9",
                     });
                 }
             }
@@ -529,6 +565,13 @@ impl TelemetryStore {
         let result = purge::count_purge_partition(&transaction, request).await?;
         purge::delete_purge_relationships(&transaction, request.workspace_id()).await?;
         purge::delete_purge_coordination(&transaction, request.workspace_id()).await?;
+        transaction
+            .execute(
+                "DELETE FROM coordination_cycle_reviews WHERE workspace_id = ?",
+                vec![Value::Text(request.workspace_id().to_owned())],
+            )
+            .await
+            .map_err(StoreError::Backend)?;
         purge::delete_purge_hierarchy(&transaction, request.workspace_id()).await?;
         purge::delete_purge_events_and_sync_marker(&transaction, request.workspace_id()).await?;
         audit_dependency_projection(&transaction).await?;

@@ -136,7 +136,7 @@ pub(crate) async fn upgrade_schema_seven_to_eight(database: &Database) -> Result
         .map_err(StoreError::Backend)?;
     match schema_version_on(&transaction).await?.as_str() {
         "7" => {}
-        "8" => return transaction.commit().await.map_err(StoreError::Backend),
+        "8" | "9" => return transaction.commit().await.map_err(StoreError::Backend),
         found => {
             return Err(StoreError::UnsupportedSchema {
                 found: found.to_owned(),
@@ -151,6 +151,53 @@ pub(crate) async fn upgrade_schema_seven_to_eight(database: &Database) -> Result
         .execute(
             "UPDATE telemetry_meta SET value = '8' WHERE key = 'schema_version'",
             Vec::<Value>::new(),
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    transaction.commit().await.map_err(StoreError::Backend)
+}
+
+pub(crate) async fn upgrade_schema_eight_to_nine(database: &Database) -> Result<(), StoreError> {
+    let mut connection = database.connect().map_err(StoreError::Backend)?;
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await
+        .map_err(StoreError::Backend)?;
+    match schema_version_on(&transaction).await?.as_str() {
+        "8" => {}
+        "9" => return transaction.commit().await.map_err(StoreError::Backend),
+        found => {
+            return Err(StoreError::UnsupportedSchema {
+                found: found.to_owned(),
+                expected: "9",
+            });
+        }
+    }
+    transaction
+        .execute_batch(
+            "ALTER TABLE coordination_cycles
+                 ADD COLUMN closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1));
+             ALTER TABLE coordination_cycles ADD COLUMN close_sequence INTEGER;
+             ALTER TABLE coordination_cycles ADD COLUMN close_review_sequence INTEGER;
+             ALTER TABLE coordination_cycles ADD COLUMN published_commit_sha TEXT;
+             ALTER TABLE coordination_cycles ADD COLUMN publication_attestation_uri TEXT;
+             ALTER TABLE coordination_cycles ADD COLUMN publication_attestation_digest TEXT;
+             CREATE TABLE coordination_cycle_reviews (
+                 cycle_id TEXT PRIMARY KEY,
+                 workspace_id TEXT NOT NULL,
+                 verdict TEXT NOT NULL CHECK (verdict IN ('clean', 'not_clean')),
+                 reviewed_commit_sha TEXT NOT NULL,
+                 artifact_uri TEXT NOT NULL,
+                 artifact_digest TEXT NOT NULL,
+                 recorded_sequence INTEGER NOT NULL,
+                 valid INTEGER NOT NULL CHECK (valid IN (0, 1)),
+                 invalidated_sequence INTEGER,
+                 CHECK (
+                     (valid = 1 AND invalidated_sequence IS NULL)
+                     OR (valid = 0 AND invalidated_sequence IS NOT NULL)
+                 )
+             );
+             UPDATE telemetry_meta SET value = '9' WHERE key = 'schema_version';",
         )
         .await
         .map_err(StoreError::Backend)?;
@@ -521,6 +568,30 @@ mod tests {
     };
 
     const SCHEMA_SEVEN_TASK_FIXTURE: &str = r"
+DROP TABLE coordination_cycle_reviews;
+ALTER TABLE coordination_cycles RENAME TO schema_nine_cycles;
+CREATE TABLE coordination_cycles (
+    entity_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    initiative_id TEXT NOT NULL,
+    sequence_id TEXT NOT NULL,
+    spec_revision_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+    title TEXT NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    last_sequence INTEGER NOT NULL,
+    UNIQUE (sequence_id, code)
+);
+INSERT INTO coordination_cycles (
+    entity_id, workspace_id, project_id, initiative_id, sequence_id,
+    spec_revision_id, code, ordinal, title, archived, last_sequence
+)
+SELECT entity_id, workspace_id, project_id, initiative_id, sequence_id,
+       spec_revision_id, code, ordinal, title, archived, last_sequence
+FROM schema_nine_cycles;
+DROP TABLE schema_nine_cycles;
 DROP TRIGGER coordination_task_dependencies_same_cycle;
 DROP TRIGGER coordination_task_dependencies_acyclic;
 DROP TRIGGER coordination_task_dependencies_close;
@@ -596,6 +667,33 @@ BEGIN
 END;
 UPDATE telemetry_meta SET value = '7' WHERE key = 'schema_version';";
 
+    const SCHEMA_EIGHT_CYCLE_FIXTURE: &str = r"
+DROP TABLE coordination_cycle_reviews;
+ALTER TABLE coordination_cycles RENAME TO schema_nine_cycles;
+CREATE TABLE coordination_cycles (
+    entity_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    initiative_id TEXT NOT NULL,
+    sequence_id TEXT NOT NULL,
+    spec_revision_id TEXT NOT NULL,
+    code TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+    title TEXT NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    last_sequence INTEGER NOT NULL,
+    UNIQUE (sequence_id, code)
+);
+INSERT INTO coordination_cycles (
+    entity_id, workspace_id, project_id, initiative_id, sequence_id,
+    spec_revision_id, code, ordinal, title, archived, last_sequence
+)
+SELECT entity_id, workspace_id, project_id, initiative_id, sequence_id,
+       spec_revision_id, code, ordinal, title, archived, last_sequence
+FROM schema_nine_cycles;
+DROP TABLE schema_nine_cycles;
+UPDATE telemetry_meta SET value = '8' WHERE key = 'schema_version';";
+
     struct IsolatedDatabase {
         directory: PathBuf,
         path: PathBuf,
@@ -626,9 +724,7 @@ UPDATE telemetry_meta SET value = '7' WHERE key = 'schema_version';";
     }
 
     async fn seed_schema_eight(path: &Path) -> SeedResult {
-        let store = TelemetryStore::open(path)
-            .await
-            .expect("fresh schema eight");
+        let store = TelemetryStore::open(path).await.expect("fresh schema nine");
         let workspace = "/schema-upgrade";
         let project = execute_project(&store, workspace).await;
         let initiative = store
@@ -883,6 +979,15 @@ UPDATE telemetry_meta SET value = '7' WHERE key = 'schema_version';";
             .expect("schema seven task fixture");
     }
 
+    async fn downgrade_to_schema_eight(path: &Path) {
+        let database = direct_database(path).await;
+        let connection = database.connect().expect("direct connection");
+        connection
+            .execute_batch(SCHEMA_EIGHT_CYCLE_FIXTURE)
+            .await
+            .expect("schema eight cycle fixture");
+    }
+
     async fn downgrade_events(connection: &Connection) {
         let mut rows = connection
             .query(
@@ -1070,6 +1175,108 @@ UPDATE telemetry_meta SET value = '7' WHERE key = 'schema_version';";
         }
     }
 
+    async fn cycle_columns(path: &Path) -> Vec<String> {
+        let database = direct_database(path).await;
+        let connection = database.connect().expect("column connection");
+        let mut rows = connection
+            .query(
+                "PRAGMA table_info(coordination_cycles)",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("cycle columns");
+        let mut columns = Vec::new();
+        while let Some(row) = rows.next().await.expect("column row") {
+            columns.push(row.get::<String>(1).expect("column name"));
+        }
+        columns
+    }
+
+    #[tokio::test]
+    async fn schema_nine_upgrade_preserves_schema_eight_data_and_leaves_cycles_open() {
+        let isolated = IsolatedDatabase::new();
+        let seed = seed_schema_eight(&isolated.path).await;
+        let before = event_metadata(&isolated.path).await;
+        downgrade_to_schema_eight(&isolated.path).await;
+        assert_eq!(schema_version(&isolated.path).await, "8");
+        assert!(
+            !cycle_columns(&isolated.path)
+                .await
+                .contains(&"closed".into())
+        );
+
+        let store = TelemetryStore::open(&isolated.path)
+            .await
+            .expect("schema eight to nine upgrade");
+        assert_eq!(schema_version(&isolated.path).await, "9");
+        assert_eq!(event_metadata(&isolated.path).await, before);
+        let columns = cycle_columns(&isolated.path).await;
+        for column in [
+            "closed",
+            "close_sequence",
+            "close_review_sequence",
+            "published_commit_sha",
+            "publication_attestation_uri",
+            "publication_attestation_digest",
+        ] {
+            assert!(columns.contains(&column.into()), "missing column {column}");
+        }
+        let queue = store
+            .work_queue_for_workspace("/schema-upgrade")
+            .await
+            .expect("migrated queue");
+        let cycle = &queue.projects[0].initiatives[0].sequences[0].cycles[0];
+        assert!(cycle.holistic_review.is_none());
+        assert!(cycle.closure.is_none());
+        let retry = store
+            .execute(&seed.retry.normalize().expect("retry command"))
+            .await
+            .expect("idempotent retry");
+        assert_eq!(retry.event.event_id, seed.retry_event_id);
+        drop(store);
+        TelemetryStore::open(&isolated.path)
+            .await
+            .expect("reopen schema nine");
+    }
+
+    #[tokio::test]
+    async fn schema_nine_upgrade_rolls_back_and_retries_after_failure() {
+        let isolated = IsolatedDatabase::new();
+        seed_schema_eight(&isolated.path).await;
+        downgrade_to_schema_eight(&isolated.path).await;
+        let before_events = event_metadata(&isolated.path).await;
+        let database = direct_database(&isolated.path).await;
+        let connection = database.connect().expect("failure fixture connection");
+        connection
+            .execute_batch("CREATE TABLE coordination_cycle_reviews (collision TEXT);")
+            .await
+            .expect("failure fixture");
+        drop(connection);
+        drop(database);
+
+        assert!(TelemetryStore::open(&isolated.path).await.is_err());
+        assert_eq!(schema_version(&isolated.path).await, "8");
+        assert_eq!(event_metadata(&isolated.path).await, before_events);
+        assert!(
+            !cycle_columns(&isolated.path)
+                .await
+                .contains(&"closed".into())
+        );
+
+        let database = direct_database(&isolated.path).await;
+        let connection = database.connect().expect("repair connection");
+        connection
+            .execute_batch("DROP TABLE coordination_cycle_reviews;")
+            .await
+            .expect("remove failure fixture");
+        drop(connection);
+        drop(database);
+        TelemetryStore::open(&isolated.path)
+            .await
+            .expect("retry schema nine upgrade");
+        assert_eq!(schema_version(&isolated.path).await, "9");
+    }
+
     #[tokio::test]
     async fn schema_eight_upgrade_preserves_raw_non_task_payload_and_kind() {
         let isolated = IsolatedDatabase::new();
@@ -1113,7 +1320,7 @@ UPDATE telemetry_meta SET value = '7' WHERE key = 'schema_version';";
         let store = TelemetryStore::open(&isolated.path)
             .await
             .expect("schema seven upgrade");
-        assert_eq!(schema_version(&isolated.path).await, "8");
+        assert_eq!(schema_version(&isolated.path).await, "9");
         assert_eq!(event_metadata(&isolated.path).await, before);
         let queue = store
             .work_queue_for_workspace("/schema-upgrade")
@@ -1177,7 +1384,7 @@ UPDATE telemetry_meta SET value = '7' WHERE key = 'schema_version';";
         drop(store);
         let reopened = TelemetryStore::open(&isolated.path)
             .await
-            .expect("restart-stable schema eight");
+            .expect("restart-stable schema nine");
         assert_eq!(
             reopened
                 .work_queue_for_workspace("/schema-upgrade")
@@ -1226,7 +1433,7 @@ UPDATE telemetry_meta SET value = '7' WHERE key = 'schema_version';";
         );
         let first = first.expect("first concurrent open");
         let second = second.expect("second concurrent open");
-        assert_eq!(schema_version(&isolated.path).await, "8");
+        assert_eq!(schema_version(&isolated.path).await, "9");
         assert_eq!(
             first
                 .work_queue_for_workspace("/schema-upgrade")
