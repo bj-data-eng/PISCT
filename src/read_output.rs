@@ -330,7 +330,7 @@ fn push_task(output: &mut String, queue: &WorkQueue, task: &TaskSnapshot) {
             String::from(task.status.as_str()),
             String::from(archive_state(task.archived)),
             queue_flags(queue, &task.path),
-            absent_or_field(task.checked_in_by_workspace_id.as_deref()),
+            absent_or_field(task.checked_out_by_workspace_id.as_deref()),
             field_list(&task.depends_on),
             encode_compact_field(&task.title),
         ],
@@ -884,7 +884,8 @@ mod compact_read_tests {
             title: format!("title {path}"),
             path: path.into(),
             status,
-            checked_in_by_workspace_id: (status == TaskStatus::CheckedIn).then(|| "worker".into()),
+            checked_out_by_workspace_id: (status == TaskStatus::CheckedOut)
+                .then(|| "worker".into()),
             blocked_reason: (status == TaskStatus::Blocked).then(|| " waiting\nnow ".into()),
             depends_on: if path.ends_with("T02") {
                 vec!["P01/I01/S01/C01/T01".into()]
@@ -912,7 +913,7 @@ mod compact_read_tests {
             spec_revision: "V01".into(),
             artifact_uri: "plans/spec.md".into(),
             direct_git_commits: vec![git(path)],
-            checked_in_by_workspace_id: None,
+            checked_out_by_workspace_id: None,
             blocked_reason: None,
         }
     }
@@ -929,7 +930,7 @@ mod compact_read_tests {
                 CyclePhase::InProgress,
                 false,
                 vec![
-                    task(first, TaskStatus::CheckedIn, false),
+                    task(first, TaskStatus::CheckedOut, false),
                     task(second, TaskStatus::Pending, false),
                     task(third, TaskStatus::Blocked, false),
                     task(completed, TaskStatus::Completed, false),
@@ -947,7 +948,7 @@ mod compact_read_tests {
             workspace_id: "workspace".into(),
             as_of_sequence: 21,
             projects: vec![project_fixture(cycles), empty_project_fixture()],
-            current: vec![item(first, TaskStatus::CheckedIn)],
+            current: vec![item(first, TaskStatus::CheckedOut)],
             ready: vec![item(second, TaskStatus::Pending)],
             blocked: vec![item(third, TaskStatus::Blocked)],
             next: Some(item(second, TaskStatus::Pending)),
@@ -1040,7 +1041,7 @@ mod compact_read_tests {
             "V\tP01/I01/V01\tplans/spec.md\tsha256:spec\n",
             "S\tP01/I01/S01\tactive\tP01/I01/V01\tsequence\n",
             "C\tP01/I01/S01/C01\tin_progress\tactive\tP01/I01/V01\ttitle P01/I01/S01/C01\n",
-            "T\tP01/I01/S01/C01/T01\tchecked_in\tactive\tcurrent\tworker\t\\N\ttitle P01/I01/S01/C01/T01\n",
+            "T\tP01/I01/S01/C01/T01\tchecked_out\tactive\tcurrent\tworker\t\\N\ttitle P01/I01/S01/C01/T01\n",
             "T\tP01/I01/S01/C01/T02\tpending\tactive\tready,next\t\\N\tP01/I01/S01/C01/T01\ttitle P01/I01/S01/C01/T02\n",
             "T\tP01/I01/S01/C01/T03\tblocked\tactive\tblocked\t\\N\t\\N\ttitle P01/I01/S01/C01/T03\n",
             "B\tP01/I01/S01/C01/T03\t\\swaiting\\nnow\\s\n",
@@ -1112,16 +1113,16 @@ mod compact_read_tests {
                 workspace_id: "workspace".into(),
                 actor_workspace_id: "actor".into(),
                 subject: "P01/I01".into(),
-                kind: EventKind::TaskCheckedIn,
+                kind: EventKind::TaskCheckedOut,
                 subject_id: "task-id".into(),
-                payload: EventPayload::TaskCheckedIn {
+                payload: EventPayload::TaskCheckedOut {
                     task_id: "task-id".into(),
                 },
             }],
         };
         assert_eq!(
             timeline.compact_read(),
-            "E\t3\ttask_checked_in\tP01/I01\tactor\t-12\n"
+            "E\t3\ttask_checked_out\tP01/I01\tactor\t-12\n"
         );
         assert_eq!(
             validate_commit_message("fix(api): reject invalid input").compact_read(),

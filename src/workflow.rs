@@ -36,7 +36,7 @@ pub(crate) fn finalize_work_queue(mut queue: WorkQueue) -> WorkQueue {
                             spec_revision: cycle.spec_revision.revision.clone(),
                             artifact_uri: cycle.spec_revision.artifact_uri.clone(),
                             direct_git_commits: task.direct_git_commits.clone(),
-                            checked_in_by_workspace_id: task.checked_in_by_workspace_id.clone(),
+                            checked_out_by_workspace_id: task.checked_out_by_workspace_id.clone(),
                             blocked_reason: task.blocked_reason.clone(),
                         };
 
@@ -45,7 +45,7 @@ pub(crate) fn finalize_work_queue(mut queue: WorkQueue) -> WorkQueue {
                                 current.push(item.clone());
                                 blocked.push(item);
                             }
-                            TaskStatus::CheckedIn => {
+                            TaskStatus::CheckedOut => {
                                 current.push(item);
                             }
                             TaskStatus::Pending if task.dependencies_satisfied => {
@@ -82,7 +82,7 @@ fn derive_cycle_phase(tasks: &[TaskSnapshot], archived: bool) -> CyclePhase {
     }
     if tasks
         .iter()
-        .any(|task| task.status == TaskStatus::Completed || task.status == TaskStatus::CheckedIn)
+        .any(|task| task.status == TaskStatus::Completed || task.status == TaskStatus::CheckedOut)
     {
         return CyclePhase::InProgress;
     }
@@ -120,7 +120,7 @@ mod tests {
             title: code.into(),
             path: format!("P01/I01/S01/C01/{code}"),
             status,
-            checked_in_by_workspace_id: None,
+            checked_out_by_workspace_id: None,
             blocked_reason: None,
             depends_on: Vec::new(),
             dependencies_satisfied: true,
@@ -199,17 +199,17 @@ mod tests {
     }
 
     #[test]
-    fn checked_in_task_remains_current_until_checkout() {
-        let mut checked_in = task("T01", 1, TaskStatus::CheckedIn);
-        checked_in.checked_in_by_workspace_id = Some("/workspace-a".into());
+    fn checkout_semantics_checked_out_task_remains_current_until_checkin() {
+        let mut checked_out = task("T01", 1, TaskStatus::CheckedOut);
+        checked_out.checked_out_by_workspace_id = Some("/workspace-a".into());
 
-        let result = finalize_work_queue(queue(vec![checked_in]));
+        let result = finalize_work_queue(queue(vec![checked_out]));
 
         assert!(result.ready.is_empty());
         assert_eq!(result.current.len(), 1);
-        assert_eq!(result.current[0].status, TaskStatus::CheckedIn);
+        assert_eq!(result.current[0].status, TaskStatus::CheckedOut);
         assert_eq!(
-            result.current[0].checked_in_by_workspace_id.as_deref(),
+            result.current[0].checked_out_by_workspace_id.as_deref(),
             Some("/workspace-a")
         );
         assert_eq!(

@@ -2166,7 +2166,7 @@ async fn apply_import_entity_update(
         ),
         EntityKind::Task => (
             "coordination_tasks",
-            ", status = ?, checked_in_by_workspace_id = NULL, blocked_reason = NULL",
+            ", status = ?, checked_out_by_workspace_id = NULL, blocked_reason = NULL",
             vec![Value::Text(
                 entity
                     .task_status
@@ -2347,7 +2347,7 @@ async fn insert_import_task(
         query_ancestry(connection, EntityKind::Task, parent_id).await?;
     connection
         .execute(
-            "INSERT INTO coordination_tasks (entity_id, workspace_id, project_id, initiative_id, sequence_id, cycle_id, code, ordinal, title, status, checked_in_by_workspace_id, blocked_reason, archived, last_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+            "INSERT INTO coordination_tasks (entity_id, workspace_id, project_id, initiative_id, sequence_id, cycle_id, code, ordinal, title, status, checked_out_by_workspace_id, blocked_reason, archived, last_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
             vec![
                 Value::Text(entity.entity_id.clone()),
                 Value::Text(workspace_id.to_owned()),

@@ -35,6 +35,7 @@ use crate::{
         WorkspaceCursor, WorkspacePurgeResult, WorkspaceSummary,
     },
     reference::{EntityPath, RevisionPath, SubjectPath},
+    schema_upgrade::upgrade_schema_seven_to_eight,
     workflow::finalize_work_queue,
 };
 
@@ -134,17 +135,17 @@ CREATE TABLE IF NOT EXISTS coordination_tasks (
     code TEXT NOT NULL,
     ordinal INTEGER NOT NULL CHECK (ordinal > 0),
     title TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('pending', 'checked_in', 'blocked', 'completed')),
-    checked_in_by_workspace_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'checked_out', 'blocked', 'completed')),
+    checked_out_by_workspace_id TEXT,
     blocked_reason TEXT,
     archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
     last_sequence INTEGER NOT NULL,
     UNIQUE (cycle_id, code),
     CHECK (
-        (status = 'pending' AND checked_in_by_workspace_id IS NULL AND blocked_reason IS NULL)
-        OR (status = 'checked_in' AND checked_in_by_workspace_id IS NOT NULL AND blocked_reason IS NULL)
-        OR (status = 'blocked' AND checked_in_by_workspace_id IS NOT NULL AND blocked_reason IS NOT NULL)
-        OR (status = 'completed' AND checked_in_by_workspace_id IS NULL AND blocked_reason IS NULL)
+        (status = 'pending' AND checked_out_by_workspace_id IS NULL AND blocked_reason IS NULL)
+        OR (status = 'checked_out' AND checked_out_by_workspace_id IS NOT NULL AND blocked_reason IS NULL)
+        OR (status = 'blocked' AND checked_out_by_workspace_id IS NOT NULL AND blocked_reason IS NOT NULL)
+        OR (status = 'completed' AND checked_out_by_workspace_id IS NULL AND blocked_reason IS NULL)
     )
 );
 CREATE TABLE IF NOT EXISTS coordination_task_dependencies (
@@ -272,7 +273,7 @@ CREATE TABLE IF NOT EXISTS coordination_projection_meta (
     last_sequence INTEGER NOT NULL
 );
 INSERT OR IGNORE INTO coordination_projection_meta (singleton, last_sequence) VALUES (1, 0);
-INSERT OR REPLACE INTO telemetry_meta (key, value) VALUES ('schema_version', '7');
+INSERT OR REPLACE INTO telemetry_meta (key, value) VALUES ('schema_version', '8');
 ";
 
 const EVENT_COLUMNS: &str = "sequence, event_id, command_id, observed_at_ms, workspace_id, actor_workspace_id, subject_id, subject, kind, payload_json, command_json";
@@ -379,11 +380,15 @@ impl TelemetryStore {
                     || Ok("<missing>".to_owned()),
                     |row| row.get::<String>(0).map_err(StoreError::Backend),
                 )?;
-            if found != "7" {
-                return Err(StoreError::UnsupportedSchema {
-                    found,
-                    expected: "7",
-                });
+            match found.as_str() {
+                "7" => upgrade_schema_seven_to_eight(&database).await?,
+                "8" => {}
+                _ => {
+                    return Err(StoreError::UnsupportedSchema {
+                        found,
+                        expected: "8",
+                    });
+                }
             }
         }
         connection
@@ -1014,14 +1019,14 @@ async fn public_event_subject(
             .to_owned(),
         Command::AdoptSpecRevision { sequence_path, .. } => sequence_path.as_str().to_owned(),
         Command::RebaseCycle { cycle_path, .. } => cycle_path.as_str().to_owned(),
-        Command::CheckOutTask { task_path, .. } | Command::SetTaskState { task_path, .. } => {
+        Command::CheckInTask { task_path, .. } | Command::SetTaskState { task_path, .. } => {
             task_path.as_str().to_owned()
         }
         Command::RecordGitCommit { target_path, .. } => target_path.as_str().to_owned(),
-        Command::CheckInNextTask { .. } => {
-            let EventPayload::TaskCheckedIn { task_id } = payload else {
+        Command::CheckOutNextTask { .. } => {
+            let EventPayload::TaskCheckedOut { task_id } = payload else {
                 return Err(StoreError::CorruptProjection(
-                    "check-in command produced an unexpected event payload".into(),
+                    "checkout command produced an unexpected event payload".into(),
                 ));
             };
             let entity =
@@ -1095,8 +1100,8 @@ async fn prepare_payload(
         Command::AdoptSpecRevision { .. } | Command::RebaseCycle { .. } => {
             prepare_revision_binding_payload(connection, command).await
         }
-        Command::CheckInNextTask { .. }
-        | Command::CheckOutTask { .. }
+        Command::CheckOutNextTask { .. }
+        | Command::CheckInTask { .. }
         | Command::SetTaskState { .. } => prepare_task_state_payload(connection, command).await,
         Command::RecordGitCommit { .. } => prepare_git_record_payload(connection, command).await,
         Command::SupersedeGitCommit { .. } => {
@@ -1599,9 +1604,9 @@ async fn prepare_task_state_payload(
 ) -> Result<EventPayload, StoreError> {
     let workspace_id = command.header().workspace_id();
     match command {
-        Command::CheckInNextTask { scope, .. } => {
+        Command::CheckOutNextTask { scope, .. } => {
             let ids = resolve_scope_ids(connection, workspace_id, scope.as_ref()).await?;
-            validate_check_in_filters(
+            validate_checkout_filters(
                 connection,
                 workspace_id,
                 scope.as_ref(),
@@ -1621,11 +1626,11 @@ async fn prepare_task_state_payload(
             )
             .await?
             .ok_or(StoreError::NoReadyTask)?;
-            Ok(EventPayload::TaskCheckedIn {
+            Ok(EventPayload::TaskCheckedOut {
                 task_id: candidate.task_id,
             })
         }
-        Command::CheckOutTask {
+        Command::CheckInTask {
             task_path, note, ..
         } => {
             let task_entity = resolve_entity_path(connection, workspace_id, task_path).await?;
@@ -1634,18 +1639,18 @@ async fn prepare_task_state_payload(
             if let Some(archived) = task.archived_entity {
                 return Err(archived.into_error().with_hierarchy_path(task_path));
             }
-            if !matches!(task.status, TaskStatus::CheckedIn | TaskStatus::Blocked) {
+            if !matches!(task.status, TaskStatus::CheckedOut | TaskStatus::Blocked) {
                 return Err(StoreError::invalid_hierarchy_transition(
                     task_path,
-                    "must be checked in or blocked before it can be checked out",
+                    "must be checked out or blocked before it can be checked in",
                 ));
             }
-            Ok(EventPayload::TaskCheckedOut {
+            Ok(EventPayload::TaskCheckin {
                 task_id: task_id.clone(),
                 previous: task.status,
-                checked_in_by_workspace_id: task.checked_in_by_workspace_id.ok_or_else(|| {
+                checked_out_by_workspace_id: task.checked_out_by_workspace_id.ok_or_else(|| {
                     StoreError::CorruptProjection(format!(
-                        "task '{task_id}' is checked in without a workspace owner"
+                        "task '{task_id}' is checked out without a workspace owner"
                     ))
                 })?,
                 note: note.clone(),
@@ -1665,11 +1670,11 @@ async fn prepare_task_state_payload(
             }
             let current = match transition {
                 TaskTransition::Complete => {
-                    require_checked_in(&task, task_path)?;
+                    require_checked_out(&task, task_path)?;
                     TaskStatus::Completed
                 }
                 TaskTransition::Block => {
-                    require_checked_in(&task, task_path)?;
+                    require_checked_out(&task, task_path)?;
                     TaskStatus::Blocked
                 }
             };
@@ -2315,7 +2320,7 @@ fn dependency_graph_has_cycle<'a>(edges: impl IntoIterator<Item = (&'a str, &'a 
     visited != indegree.len()
 }
 
-async fn apply_projection(
+pub(crate) async fn apply_projection(
     connection: &Connection,
     workspace_id: &str,
     actor_workspace_id: &str,
@@ -2377,8 +2382,8 @@ async fn apply_event_projection(
         | EventPayload::CycleRebased { .. } => {
             apply_entity_change_projection(connection, payload, sequence).await
         }
-        EventPayload::TaskCheckedIn { .. }
-        | EventPayload::TaskCheckedOut { .. }
+        EventPayload::TaskCheckedOut { .. }
+        | EventPayload::TaskCheckin { .. }
         | EventPayload::TaskStateChanged { .. } => {
             apply_task_state_projection(connection, actor_workspace_id, payload, sequence).await
         }
@@ -2736,27 +2741,27 @@ async fn apply_task_state_projection(
     sequence: i64,
 ) -> Result<(), StoreError> {
     match payload {
-        EventPayload::TaskCheckedIn { task_id } => {
-            connection
-                .execute(
-                    "UPDATE coordination_tasks SET status = 'checked_in', checked_in_by_workspace_id = ?, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
-                    vec![
-                        Value::Text(actor_workspace_id.to_owned()),
-                        Value::Integer(sequence),
-                        Value::Text(task_id.clone()),
-                    ],
-                )
-                .await
-                .map_err(StoreError::Backend)?;
+        EventPayload::TaskCheckedOut { task_id } => {
+            execute_task_update(
+                connection,
+                "UPDATE coordination_tasks SET status = 'checked_out', checked_out_by_workspace_id = ?, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
+                vec![
+                    Value::Text(actor_workspace_id.to_owned()),
+                    Value::Integer(sequence),
+                    Value::Text(task_id.clone()),
+                ],
+                task_id,
+            )
+            .await?;
         }
-        EventPayload::TaskCheckedOut { task_id, .. } => {
-            connection
-                .execute(
-                    "UPDATE coordination_tasks SET status = 'pending', checked_in_by_workspace_id = NULL, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
-                    vec![Value::Integer(sequence), Value::Text(task_id.clone())],
-                )
-                .await
-                .map_err(StoreError::Backend)?;
+        EventPayload::TaskCheckin { task_id, .. } => {
+            execute_task_update(
+                connection,
+                "UPDATE coordination_tasks SET status = 'pending', checked_out_by_workspace_id = NULL, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
+                vec![Value::Integer(sequence), Value::Text(task_id.clone())],
+                task_id,
+            )
+            .await?;
         }
         EventPayload::TaskStateChanged {
             task_id,
@@ -2765,34 +2770,53 @@ async fn apply_task_state_projection(
             ..
         } => {
             if *current == TaskStatus::Blocked {
-                connection
-                    .execute(
-                        "UPDATE coordination_tasks SET status = 'blocked', blocked_reason = ?, last_sequence = ? WHERE entity_id = ?",
-                        vec![
-                            note.clone().map_or(Value::Null, Value::Text),
-                            Value::Integer(sequence),
-                            Value::Text(task_id.clone()),
-                        ],
-                    )
-                    .await
-                    .map_err(StoreError::Backend)?;
+                execute_task_update(
+                    connection,
+                    "UPDATE coordination_tasks SET status = 'blocked', blocked_reason = ?, last_sequence = ? WHERE entity_id = ?",
+                    vec![
+                        note.clone().map_or(Value::Null, Value::Text),
+                        Value::Integer(sequence),
+                        Value::Text(task_id.clone()),
+                    ],
+                    task_id,
+                )
+                .await?;
             } else {
-                connection
-                    .execute(
-                        "UPDATE coordination_tasks SET status = ?, checked_in_by_workspace_id = NULL, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
-                        vec![
-                            Value::Text(current.as_str().to_owned()),
-                            Value::Integer(sequence),
-                            Value::Text(task_id.clone()),
-                        ],
-                    )
-                    .await
-                    .map_err(StoreError::Backend)?;
+                execute_task_update(
+                    connection,
+                    "UPDATE coordination_tasks SET status = ?, checked_out_by_workspace_id = NULL, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
+                    vec![
+                        Value::Text(current.as_str().to_owned()),
+                        Value::Integer(sequence),
+                        Value::Text(task_id.clone()),
+                    ],
+                    task_id,
+                )
+                .await?;
             }
         }
         _ => unreachable!("task state events are routed by apply_event_projection"),
     }
     Ok(())
+}
+
+async fn execute_task_update(
+    connection: &Connection,
+    sql: &str,
+    parameters: Vec<Value>,
+    task_id: &str,
+) -> Result<(), StoreError> {
+    let changed = connection
+        .execute(sql, parameters)
+        .await
+        .map_err(StoreError::Backend)?;
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::CorruptProjection(format!(
+            "task state event references missing task '{task_id}'"
+        )))
+    }
 }
 
 async fn apply_git_record_projection(
@@ -3282,7 +3306,7 @@ async fn rebuild_projection_if_needed(database: &Database) -> Result<(), StoreEr
     Ok(())
 }
 
-async fn audit_dependency_projection(connection: &Connection) -> Result<(), StoreError> {
+pub(crate) async fn audit_dependency_projection(connection: &Connection) -> Result<(), StoreError> {
     let mut rows = connection
         .query(
             "SELECT d.task_id, d.depends_on_task_id
@@ -3711,7 +3735,7 @@ impl WorkQueueAssembly {
                 title: task.title,
                 path: format!("{cycle_path}/{}", task.code),
                 status: task.status,
-                checked_in_by_workspace_id: task.checked_in_by_workspace_id,
+                checked_out_by_workspace_id: task.checked_out_by_workspace_id,
                 blocked_reason: task.blocked_reason,
                 depends_on: dependency_paths,
                 dependencies_satisfied,
@@ -5088,7 +5112,7 @@ async fn require_task_dependency(
 #[derive(Debug)]
 struct TaskStateRow {
     status: TaskStatus,
-    checked_in_by_workspace_id: Option<String>,
+    checked_out_by_workspace_id: Option<String>,
     archived_entity: Option<ArchivedEntity>,
 }
 
@@ -5099,7 +5123,7 @@ async fn require_task_state(
 ) -> Result<TaskStateRow, StoreError> {
     let mut rows = connection
         .query(
-            "SELECT t.status, COALESCE(t.checked_in_by_workspace_id, ''), t.archived, t.cycle_id, c.archived, t.sequence_id, s.archived, t.initiative_id, i.archived, t.project_id, p.archived FROM coordination_tasks t JOIN coordination_cycles c ON c.entity_id = t.cycle_id AND c.workspace_id = t.workspace_id JOIN coordination_sequences s ON s.entity_id = t.sequence_id AND s.workspace_id = t.workspace_id JOIN coordination_initiatives i ON i.entity_id = t.initiative_id AND i.workspace_id = t.workspace_id JOIN coordination_projects p ON p.entity_id = t.project_id AND p.workspace_id = t.workspace_id WHERE t.entity_id = ? AND t.workspace_id = ? LIMIT 1",
+            "SELECT t.status, COALESCE(t.checked_out_by_workspace_id, ''), t.archived, t.cycle_id, c.archived, t.sequence_id, s.archived, t.initiative_id, i.archived, t.project_id, p.archived FROM coordination_tasks t JOIN coordination_cycles c ON c.entity_id = t.cycle_id AND c.workspace_id = t.workspace_id JOIN coordination_sequences s ON s.entity_id = t.sequence_id AND s.workspace_id = t.workspace_id JOIN coordination_initiatives i ON i.entity_id = t.initiative_id AND i.workspace_id = t.workspace_id JOIN coordination_projects p ON p.entity_id = t.project_id AND p.workspace_id = t.workspace_id WHERE t.entity_id = ? AND t.workspace_id = ? LIMIT 1",
             vec![
                 Value::Text(task_id.to_owned()),
                 Value::Text(workspace_id.to_owned()),
@@ -5119,7 +5143,7 @@ async fn require_task_state(
     let status = TaskStatus::parse(&status_text).ok_or_else(|| {
         StoreError::CorruptProjection(format!("task '{task_id}' has status '{status_text}'"))
     })?;
-    let checked_in_by_workspace_id = row.get::<String>(1).map_err(StoreError::Backend)?;
+    let checked_out_by_workspace_id = row.get::<String>(1).map_err(StoreError::Backend)?;
     let archived_entity = if row.get::<i64>(2).map_err(StoreError::Backend)? != 0 {
         Some(ArchivedEntity {
             entity_kind: EntityKind::Task,
@@ -5150,23 +5174,23 @@ async fn require_task_state(
     };
     Ok(TaskStateRow {
         status,
-        checked_in_by_workspace_id: (!checked_in_by_workspace_id.is_empty())
-            .then_some(checked_in_by_workspace_id),
+        checked_out_by_workspace_id: (!checked_out_by_workspace_id.is_empty())
+            .then_some(checked_out_by_workspace_id),
         archived_entity,
     })
 }
 
-fn require_checked_in(task: &TaskStateRow, task_path: &EntityPath) -> Result<(), StoreError> {
-    if task.status != TaskStatus::CheckedIn {
+fn require_checked_out(task: &TaskStateRow, task_path: &EntityPath) -> Result<(), StoreError> {
+    if task.status != TaskStatus::CheckedOut {
         return Err(StoreError::invalid_hierarchy_transition(
             task_path,
-            "must be checked in before it can be completed or blocked",
+            "must be checked out before it can be completed or blocked",
         ));
     }
     Ok(())
 }
 
-async fn validate_check_in_filters(
+async fn validate_checkout_filters(
     connection: &Connection,
     workspace_id: &str,
     scope: Option<&EntityPath>,
@@ -5179,7 +5203,7 @@ async fn validate_check_in_filters(
         || initiative_id.is_some()
         || sequence_id.is_some()
         || cycle_id.is_some())
-    .then(|| scope.expect("resolved check-in filters require a canonical scope"));
+    .then(|| scope.expect("resolved checkout filters require a canonical scope"));
     if let Some(project_id) = project_id {
         let project =
             require_entity(connection, EntityKind::Project, project_id, workspace_id).await?;
@@ -5640,7 +5664,7 @@ struct TaskRow {
     ordinal: u32,
     title: String,
     status: TaskStatus,
-    checked_in_by_workspace_id: Option<String>,
+    checked_out_by_workspace_id: Option<String>,
     blocked_reason: Option<String>,
     archived: bool,
     last_sequence: i64,
@@ -5652,7 +5676,7 @@ async fn load_tasks(
 ) -> Result<Vec<TaskRow>, StoreError> {
     let mut rows = connection
         .query(
-            "SELECT entity_id, cycle_id, code, ordinal, title, status, COALESCE(checked_in_by_workspace_id, ''), COALESCE(blocked_reason, ''), archived, last_sequence FROM coordination_tasks WHERE workspace_id = ? ORDER BY cycle_id, ordinal, code, entity_id",
+            "SELECT entity_id, cycle_id, code, ordinal, title, status, COALESCE(checked_out_by_workspace_id, ''), COALESCE(blocked_reason, ''), archived, last_sequence FROM coordination_tasks WHERE workspace_id = ? ORDER BY cycle_id, ordinal, code, entity_id",
             vec![Value::Text(workspace_id.to_owned())],
         )
         .await
@@ -5666,7 +5690,7 @@ async fn load_tasks(
                 "task '{entity_id}' has unknown status '{status_text}'"
             ))
         })?;
-        let checked_in_by_workspace_id = row.get::<String>(6).map_err(StoreError::Backend)?;
+        let checked_out_by_workspace_id = row.get::<String>(6).map_err(StoreError::Backend)?;
         let blocked = row.get::<String>(7).map_err(StoreError::Backend)?;
         result.push(TaskRow {
             entity_id,
@@ -5675,8 +5699,8 @@ async fn load_tasks(
             ordinal: decode_ordinal(&row, 3)?,
             title: row.get::<String>(4).map_err(StoreError::Backend)?,
             status,
-            checked_in_by_workspace_id: (!checked_in_by_workspace_id.is_empty())
-                .then_some(checked_in_by_workspace_id),
+            checked_out_by_workspace_id: (!checked_out_by_workspace_id.is_empty())
+                .then_some(checked_out_by_workspace_id),
             blocked_reason: (!blocked.is_empty()).then_some(blocked),
             archived: row.get::<i64>(8).map_err(StoreError::Backend)? != 0,
             last_sequence: row.get::<i64>(9).map_err(StoreError::Backend)?,
@@ -6108,7 +6132,7 @@ fn format_transition_error(error: &StoreError, formatter: &mut fmt::Formatter<'_
 
 fn format_runtime_error(error: &StoreError, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     match error {
-        StoreError::NoReadyTask => formatter.write_str("no eligible task is ready to check in"),
+        StoreError::NoReadyTask => formatter.write_str("no eligible task is ready to check out"),
         StoreError::WriteContention { attempts } => write!(
             formatter,
             "local Turso write remained busy after {attempts} attempts"
@@ -6133,7 +6157,7 @@ impl std::error::Error for StoreError {}
 #[cfg(test)]
 mod tests {
     use crate::model::{
-        AdoptSpecRevisionRequest, CheckInNextTaskRequest, CheckOutTaskRequest,
+        AdoptSpecRevisionRequest, CheckInTaskRequest, CheckOutNextTaskRequest,
         CoordinationParticipantInput, CoordinationRunTransition, CoordinationRunsRequest,
         CreateCoordinationRunRequest, CreateCycleRequest, CreateInitiativeRequest,
         CreateProjectRequest, CreateSequenceRequest, EntityKind, GitCommitReplacementInput,
@@ -6149,6 +6173,21 @@ mod tests {
 
     fn digest(hex_digit: &str) -> String {
         format!("sha256:{}", hex_digit.repeat(64))
+    }
+
+    #[tokio::test]
+    async fn schema_eight_upgrade_fresh_database_starts_at_eight() {
+        let store = TelemetryStore::open_memory().await.expect("store");
+        let connection = store.database.connect().expect("connection");
+        let version = scalar_text(
+            &connection,
+            "SELECT value FROM telemetry_meta WHERE key = 'schema_version'",
+            Vec::new(),
+        )
+        .await
+        .expect("schema version");
+
+        assert_eq!(version, "8");
     }
 
     async fn create_fixture(store: &TelemetryStore, workspace: &str) -> (String, String, String) {
@@ -6333,7 +6372,7 @@ mod tests {
             .await
     }
 
-    async fn check_in_task(
+    async fn checkout_task(
         store: &TelemetryStore,
         workspace: &str,
         actor_workspace_id: &str,
@@ -6346,7 +6385,7 @@ mod tests {
             .as_of_sequence;
         store
             .execute(
-                &CheckInNextTaskRequest {
+                &CheckOutNextTaskRequest {
                     command_id: command_id.into(),
                     workspace_id: workspace.into(),
                     actor_workspace_id: Some(actor_workspace_id.into()),
@@ -6360,14 +6399,14 @@ mod tests {
             .expect("check in")
     }
 
-    fn check_out_task_command(
+    fn checkin_task_command(
         workspace: &str,
         task_id: &str,
         actor_workspace_id: &str,
         command_id: &str,
         cursor: i64,
     ) -> Command {
-        CheckOutTaskRequest {
+        CheckInTaskRequest {
             command_id: command_id.into(),
             workspace_id: workspace.into(),
             actor_workspace_id: Some(actor_workspace_id.into()),
@@ -7642,7 +7681,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn check_in_filter_under_archived_project_reports_the_archived_ancestor() {
+    async fn checkout_semantics_scope_under_archived_project_reports_ancestor() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-check-in-filter-archived-ancestor";
         let fixture = create_hierarchy_fixture(&store, workspace).await;
@@ -7660,7 +7699,7 @@ mod tests {
 
         let error = store
             .execute(
-                &CheckInNextTaskRequest {
+                &CheckOutNextTaskRequest {
                     command_id: "cmd-check-in-under-archived-project".into(),
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
@@ -8884,7 +8923,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn projection_rebuild_replays_current_events() {
+    async fn checkout_semantics_projection_rebuild_replays_current_events() {
         let root = std::env::temp_dir().join(format!("surgeist-replay-{}", Uuid::now_v7()));
         let database_path = root.join("telemetry.db");
         let workspace = "/repo-replay";
@@ -8896,7 +8935,7 @@ mod tests {
             .expect("queue")
             .as_of_sequence;
         create_cycle(&store, workspace, &sequence_id, cursor).await;
-        let check_in = check_in_task(
+        let check_in = checkout_task(
             &store,
             workspace,
             "/source-workspace",
@@ -8928,9 +8967,9 @@ mod tests {
             "P01/I01/S01"
         );
         let task = &queue.projects[0].initiatives[0].sequences[0].cycles[0].tasks[0];
-        assert_eq!(task.status, TaskStatus::CheckedIn);
+        assert_eq!(task.status, TaskStatus::CheckedOut);
         assert_eq!(
-            task.checked_in_by_workspace_id.as_deref(),
+            task.checked_out_by_workspace_id.as_deref(),
             Some("/source-workspace")
         );
         assert_eq!(task.blocked_reason, None);
@@ -8970,7 +9009,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn check_in_next_is_atomic_and_respects_dependencies() {
+    async fn checkout_semantics_next_is_atomic_and_respects_dependencies() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-check-in";
         let (_, _, sequence_id) = create_fixture(&store, workspace).await;
@@ -8986,7 +9025,7 @@ mod tests {
             .expect("queue");
         let check_in = store
             .execute(
-                &CheckInNextTaskRequest {
+                &CheckOutNextTaskRequest {
                     command_id: "cmd-check-in".into(),
                     workspace_id: workspace.into(),
                     actor_workspace_id: None,
@@ -9004,16 +9043,16 @@ mod tests {
             .await
             .expect("queue");
         assert_eq!(check_in.event.subject, after.current[0].path);
-        assert_eq!(after.current[0].status, TaskStatus::CheckedIn);
+        assert_eq!(after.current[0].status, TaskStatus::CheckedOut);
         assert_eq!(
-            after.current[0].checked_in_by_workspace_id.as_deref(),
+            after.current[0].checked_out_by_workspace_id.as_deref(),
             Some(workspace)
         );
         assert!(after.ready.is_empty());
     }
 
     #[tokio::test]
-    async fn pending_task_cannot_be_blocked_without_check_in() {
+    async fn checkout_semantics_pending_cannot_block_without_checkout() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-pending-block";
         let task_id = create_task_fixture(&store, workspace).await;
@@ -9048,11 +9087,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn coordinator_can_block_work_checked_in_by_another_workspace_domain() {
+    async fn checkout_semantics_block_retains_cross_domain_checkout() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-cross-domain";
         let task_id = create_task_fixture(&store, workspace).await;
-        let check_in = check_in_task(
+        let check_in = checkout_task(
             &store,
             workspace,
             "/source-workspace",
@@ -9084,17 +9123,17 @@ mod tests {
             .expect("blocked queue");
         assert_eq!(queue.current[0].status, TaskStatus::Blocked);
         assert_eq!(
-            queue.current[0].checked_in_by_workspace_id.as_deref(),
+            queue.current[0].checked_out_by_workspace_id.as_deref(),
             Some("/source-workspace")
         );
     }
 
     #[tokio::test]
-    async fn check_out_returns_blocked_work_to_pending_and_clears_occupancy() {
+    async fn checkout_semantics_checkin_clears_blocked_occupancy() {
         let store = TelemetryStore::open_memory().await.expect("store");
         let workspace = "/repo-check-out";
         let task_id = create_task_fixture(&store, workspace).await;
-        let check_in = check_in_task(
+        let check_in = checkout_task(
             &store,
             workspace,
             "/source-workspace",
@@ -9119,7 +9158,7 @@ mod tests {
             .expect("block task");
 
         let checked_out = store
-            .execute(&check_out_task_command(
+            .execute(&checkin_task_command(
                 workspace,
                 &task_id,
                 "/target-workspace",
@@ -9130,11 +9169,11 @@ mod tests {
             .expect("check out task");
         assert!(matches!(
             checked_out.event.payload,
-            EventPayload::TaskCheckedOut {
+            EventPayload::TaskCheckin {
                 previous: TaskStatus::Blocked,
-                ref checked_in_by_workspace_id,
+                ref checked_out_by_workspace_id,
                 ..
-            } if checked_in_by_workspace_id == "/source-workspace"
+            } if checked_out_by_workspace_id == "/source-workspace"
         ));
 
         let queue = store
@@ -9143,7 +9182,7 @@ mod tests {
             .expect("ready queue");
         assert!(queue.current.is_empty());
         assert_eq!(queue.ready[0].status, TaskStatus::Pending);
-        assert_eq!(queue.ready[0].checked_in_by_workspace_id, None);
+        assert_eq!(queue.ready[0].checked_out_by_workspace_id, None);
         assert_eq!(queue.ready[0].blocked_reason, None);
     }
 
@@ -9374,16 +9413,16 @@ mod tests {
             )
             .await
             .expect("Git attribution");
-        let checked_in =
-            check_in_task(store, workspace, "/purge-worker", "cmd-purge-check-in").await;
-        assert!(checked_in.workspace_sequence > recorded.workspace_sequence);
+        let checked_out =
+            checkout_task(store, workspace, "/purge-worker", "cmd-purge-check-in").await;
+        assert!(checked_out.workspace_sequence > recorded.workspace_sequence);
         store
             .execute(
                 &SetTaskStateRequest {
                     command_id: "cmd-purge-complete".into(),
                     workspace_id: workspace.into(),
                     actor_workspace_id: Some("/purge-worker".into()),
-                    expected_workspace_sequence: checked_in.workspace_sequence,
+                    expected_workspace_sequence: checked_out.workspace_sequence,
                     task_path: "P01/I01/S01/C01/T01".into(),
                     transition: TaskTransition::Complete,
                     note: None,

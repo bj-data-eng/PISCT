@@ -23,7 +23,7 @@ use crate::history_import::{
     RepositoryHistoryImportPreviewResult, RepositoryHistoryImportResult,
 };
 use crate::model::{
-    AddTaskRequest, AdoptSpecRevisionRequest, CheckInNextTaskRequest, CheckOutTaskRequest, Command,
+    AddTaskRequest, AdoptSpecRevisionRequest, CheckInTaskRequest, CheckOutNextTaskRequest, Command,
     CoordinationRunsRequest, CoordinationRunsResult, CreateCoordinationRunRequest,
     CreateCycleRequest, CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,
     DashboardInfo, EventPayload, GetWorkspacesRequest, IssueHandoffRequest, OpenDashboardRequest,
@@ -567,8 +567,8 @@ impl TelemetryService {
     }
 
     #[tool(
-        name = "check_in_next_task",
-        description = "Atomically check in the first eligible task in deterministic project hierarchy order, optionally within a project, initiative, sequence, or cycle.",
+        name = "check_out_next_task",
+        description = "Atomically check out the first eligible pending task in deterministic project hierarchy order, optionally within a canonical project, initiative, sequence, or cycle scope.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -576,17 +576,17 @@ impl TelemetryService {
             open_world_hint = false
         )
     )]
-    async fn check_in_next_task(
+    async fn check_out_next_task(
         &self,
-        Parameters(request): Parameters<CheckInNextTaskRequest>,
+        Parameters(request): Parameters<CheckOutNextTaskRequest>,
     ) -> Result<Json<RecordResult>, ToolHandlerError> {
         self.record(request.normalize().map_err(invalid_input)?)
             .await
     }
 
     #[tool(
-        name = "check_out_task",
-        description = "Check out a checked-in or blocked task, returning it to pending work without discarding its history.",
+        name = "check_in_task",
+        description = "Return a checked-out or blocked task to pending work without discarding its history.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -594,9 +594,9 @@ impl TelemetryService {
             open_world_hint = false
         )
     )]
-    async fn check_out_task(
+    async fn check_in_task(
         &self,
-        Parameters(request): Parameters<CheckOutTaskRequest>,
+        Parameters(request): Parameters<CheckInTaskRequest>,
     ) -> Result<Json<RecordResult>, ToolHandlerError> {
         self.record(request.normalize().map_err(invalid_input)?)
             .await
@@ -604,7 +604,7 @@ impl TelemetryService {
 
     #[tool(
         name = "set_task_state",
-        description = "Complete or block a checked-in task through its modeled transition rules.",
+        description = "Complete or block checked-out work through its modeled transition rules.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1161,7 +1161,7 @@ fn hierarchy_store_error(error: StoreError) -> ToolHandlerError {
         ),
         StoreError::NoReadyTask => domain_error(
             "no_ready_task",
-            "no eligible task is ready to check in",
+            "no eligible task is ready to check out",
             true,
             json!({}),
         ),
@@ -2933,8 +2933,8 @@ mod tests {
         (service, task_path, cycle.workspace_sequence)
     }
 
-    fn check_in_request(workspace: &str, cursor: i64, command_id: &str) -> CheckInNextTaskRequest {
-        CheckInNextTaskRequest {
+    fn checkout_request(workspace: &str, cursor: i64, command_id: &str) -> CheckOutNextTaskRequest {
+        CheckOutNextTaskRequest {
             command_id: command_id.into(),
             workspace_id: workspace.into(),
             actor_workspace_id: None,
@@ -3106,7 +3106,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn task_coordination_routes_expose_only_the_check_in_out_contract() {
+    async fn checkout_semantics_mcp_routes_expose_only_canonical_contract() {
         let service = TelemetryService::new(
             TelemetryStore::open_memory().await.expect("store"),
             DashboardInfo {
@@ -3116,33 +3116,53 @@ mod tests {
             },
         );
 
-        let check_in = service
+        let checkout = service
             .tool_router
             .map
-            .get("check_in_next_task")
-            .expect("check_in_next_task route");
-        let schema = check_in.attr.input_schema.as_ref();
+            .get("check_out_next_task")
+            .expect("check_out_next_task route");
+        let schema = checkout.attr.input_schema.as_ref();
         let properties = schema
             .get("properties")
             .and_then(serde_json::Value::as_object)
-            .expect("check-in properties");
+            .expect("checkout properties");
         assert!(properties.contains_key("actor_workspace_id"));
         assert!(!properties.contains_key("actor_id"));
         assert!(!properties.contains_key("lease_seconds"));
         let required = schema
             .get("required")
             .and_then(serde_json::Value::as_array)
-            .expect("required check-in fields");
+            .expect("required checkout fields");
         assert!(!required.iter().any(|field| field == "actor_workspace_id"));
 
-        let check_out = service
+        let checkin = service
             .tool_router
             .map
-            .get("check_out_task")
-            .expect("check_out_task route");
-        let annotations = check_out.attr.annotations.as_ref().expect("annotations");
+            .get("check_in_task")
+            .expect("check_in_task route");
+        let annotations = checkin.attr.annotations.as_ref().expect("annotations");
         assert_eq!(annotations.read_only_hint, Some(false));
         assert_eq!(annotations.idempotent_hint, Some(true));
+        let queue = service
+            .tool_router
+            .map
+            .get("get_work_queue")
+            .expect("get_work_queue route");
+        let queue_output =
+            serde_json::to_string(&queue.attr.output_schema).expect("queue output schema");
+        assert!(queue_output.contains("checked_out_by_workspace_id"));
+        assert_eq!(
+            checkout.attr.description.as_deref(),
+            Some(
+                "Atomically check out the first eligible pending task in deterministic project hierarchy order, optionally within a canonical project, initiative, sequence, or cycle scope."
+            )
+        );
+        assert_eq!(
+            checkin.attr.description.as_deref(),
+            Some(
+                "Return a checked-out or blocked task to pending work without discarding its history."
+            )
+        );
 
         let supersede = service
             .tool_router
@@ -3163,6 +3183,22 @@ mod tests {
 
         assert!(!service.tool_router.map.contains_key("claim_next_task"));
         assert!(!service.tool_router.map.contains_key("recover_task"));
+        let removed_reservation = ["check", "in", "next", "task"].join("_");
+        let removed_release = ["check", "out", "task"].join("_");
+        let removed_domain = ["checked", "in", "by", "workspace", "id"].join("_");
+        assert!(!queue_output.contains(&removed_domain));
+        assert!(
+            !service
+                .tool_router
+                .map
+                .contains_key(removed_reservation.as_str())
+        );
+        assert!(
+            !service
+                .tool_router
+                .map
+                .contains_key(removed_release.as_str())
+        );
     }
 
     #[tokio::test]
@@ -3389,7 +3425,7 @@ mod tests {
             .entity_id
             .clone();
         let Err(transition) = service
-            .check_out_task(Parameters(CheckOutTaskRequest {
+            .check_in_task(Parameters(CheckInTaskRequest {
                 command_id: "cmd-pending-check-out".into(),
                 workspace_id: workspace.into(),
                 actor_workspace_id: None,
@@ -3463,12 +3499,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn check_in_response_replays_identically_after_completion() {
+    async fn checkout_semantics_checkout_replays_identically_after_completion() {
         let workspace = "/mcp-check-in-complete";
         let (service, task_path, cursor) = service_with_task(workspace).await;
-        let request = check_in_request(workspace, cursor, "cmd-check-in-replay-complete");
+        let request = checkout_request(workspace, cursor, "cmd-check-in-replay-complete");
         let first = service
-            .check_in_next_task(Parameters(request.clone()))
+            .check_out_next_task(Parameters(request.clone()))
             .await
             .expect("check in");
         service
@@ -3485,23 +3521,23 @@ mod tests {
             .expect("complete");
 
         let replay = service
-            .check_in_next_task(Parameters(request))
+            .check_out_next_task(Parameters(request))
             .await
             .expect("replay check-in after completion");
         assert_eq!(first.0, replay.0);
     }
 
     #[tokio::test]
-    async fn check_in_response_replays_identically_after_checkout() {
+    async fn checkout_semantics_checkout_replays_identically_after_checkin() {
         let workspace = "/mcp-check-out";
         let (service, task_path, cursor) = service_with_task(workspace).await;
-        let request = check_in_request(workspace, cursor, "cmd-check-in-replay-check-out");
+        let request = checkout_request(workspace, cursor, "cmd-check-in-replay-check-out");
         let first = service
-            .check_in_next_task(Parameters(request.clone()))
+            .check_out_next_task(Parameters(request.clone()))
             .await
             .expect("check in");
         service
-            .check_out_task(Parameters(CheckOutTaskRequest {
+            .check_in_task(Parameters(CheckInTaskRequest {
                 command_id: "cmd-check-out".into(),
                 workspace_id: workspace.into(),
                 actor_workspace_id: None,
@@ -3513,21 +3549,21 @@ mod tests {
             .expect("check out");
 
         let replay = service
-            .check_in_next_task(Parameters(request))
+            .check_out_next_task(Parameters(request))
             .await
             .expect("replay check-in after check-out");
         assert_eq!(first.0, replay.0);
     }
 
     #[tokio::test]
-    async fn check_in_records_an_explicit_actor_workspace() {
+    async fn checkout_semantics_checkout_records_actor_workspace() {
         let workspace = "/mcp-target";
         let (service, _, cursor) = service_with_task(workspace).await;
-        let mut request = check_in_request(workspace, cursor, "cmd-cross-domain-check-in");
+        let mut request = checkout_request(workspace, cursor, "cmd-cross-domain-check-in");
         request.actor_workspace_id = Some("/mcp-source".into());
 
         let result = service
-            .check_in_next_task(Parameters(request))
+            .check_out_next_task(Parameters(request))
             .await
             .expect("cross-domain check in");
         assert_eq!(result.0.event.actor_workspace_id, "/mcp-source");
@@ -3538,7 +3574,7 @@ mod tests {
             .await
             .expect("queue");
         assert_eq!(
-            queue.current[0].checked_in_by_workspace_id.as_deref(),
+            queue.current[0].checked_out_by_workspace_id.as_deref(),
             Some("/mcp-source")
         );
     }

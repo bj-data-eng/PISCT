@@ -155,7 +155,7 @@ async fn history_import_startup_rejects_schema_six_without_migration() {
         error,
         StoreError::UnsupportedSchema {
             ref found,
-            expected: "7"
+            expected: "8"
         } if found == "6"
     ));
 
@@ -640,8 +640,8 @@ async fn preview_and_apply_import_one_truthful_event() {
     assert_eq!(events.len(), 2);
     assert!(events.iter().all(|event| !matches!(
         event.kind,
-        EventKind::TaskCheckedIn
-            | EventKind::TaskCheckedOut
+        EventKind::TaskCheckedOut
+            | EventKind::TaskCheckin
             | EventKind::TaskBlocked
             | EventKind::TaskCompleted
     )));

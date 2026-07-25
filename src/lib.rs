@@ -9,6 +9,7 @@ mod mcp;
 mod model;
 mod read_output;
 mod reference;
+mod schema_upgrade;
 mod sha256;
 mod store;
 mod workflow;
@@ -33,8 +34,8 @@ pub use history_import::{
 };
 pub use mcp::TelemetryService;
 pub use model::{
-    AddTaskRequest, AdoptSpecRevisionRequest, CandidateSnapshot, CheckInNextTaskRequest,
-    CheckOutTaskRequest, CoordinationParticipantInput, CoordinationParticipantSnapshot,
+    AddTaskRequest, AdoptSpecRevisionRequest, CandidateSnapshot, CheckInTaskRequest,
+    CheckOutNextTaskRequest, CoordinationParticipantInput, CoordinationParticipantSnapshot,
     CoordinationRunSnapshot, CoordinationRunStatus, CoordinationRunTransition,
     CoordinationRunsRequest, CoordinationRunsResult, CreateCoordinationRunRequest,
     CreateCycleRequest, CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,

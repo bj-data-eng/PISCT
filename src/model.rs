@@ -154,7 +154,7 @@ pub struct RebaseCycleRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
-pub struct CheckInNextTaskRequest {
+pub struct CheckOutNextTaskRequest {
     pub command_id: String,
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
@@ -164,7 +164,7 @@ pub struct CheckInNextTaskRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
-pub struct CheckOutTaskRequest {
+pub struct CheckInTaskRequest {
     pub command_id: String,
     pub workspace_id: String,
     pub actor_workspace_id: Option<String>,
@@ -512,7 +512,7 @@ pub enum HandoffTransition {
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
     Pending,
-    CheckedIn,
+    CheckedOut,
     Blocked,
     Completed,
 }
@@ -522,7 +522,7 @@ impl TaskStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
-            Self::CheckedIn => "checked_in",
+            Self::CheckedOut => "checked_out",
             Self::Blocked => "blocked",
             Self::Completed => "completed",
         }
@@ -531,7 +531,7 @@ impl TaskStatus {
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
             "pending" => Some(Self::Pending),
-            "checked_in" => Some(Self::CheckedIn),
+            "checked_out" => Some(Self::CheckedOut),
             "blocked" => Some(Self::Blocked),
             "completed" => Some(Self::Completed),
             _ => None,
@@ -693,13 +693,14 @@ pub(crate) enum EventPayload {
         spec_revision_id: String,
         reason: String,
     },
-    TaskCheckedIn {
-        task_id: String,
-    },
     TaskCheckedOut {
         task_id: String,
+    },
+    #[serde(rename = "task_checked_in")]
+    TaskCheckin {
+        task_id: String,
         previous: TaskStatus,
-        checked_in_by_workspace_id: String,
+        checked_out_by_workspace_id: String,
         note: Option<String>,
     },
     TaskStateChanged {
@@ -771,13 +772,13 @@ impl EventPayload {
             }
             Self::SequenceSpecRevisionAdopted { .. } => EventKind::SequenceSpecRevisionAdopted,
             Self::CycleRebased { .. } => EventKind::CycleRebased,
-            Self::TaskCheckedIn { .. } => EventKind::TaskCheckedIn,
             Self::TaskCheckedOut { .. } => EventKind::TaskCheckedOut,
+            Self::TaskCheckin { .. } => EventKind::TaskCheckin,
             Self::TaskStateChanged { current, .. } => match current {
-                TaskStatus::Pending => EventKind::TaskCheckedOut,
+                TaskStatus::Pending => EventKind::TaskCheckin,
                 TaskStatus::Blocked => EventKind::TaskBlocked,
                 TaskStatus::Completed => EventKind::TaskCompleted,
-                TaskStatus::CheckedIn => EventKind::TaskCheckedIn,
+                TaskStatus::CheckedOut => EventKind::TaskCheckedOut,
             },
             Self::GitCommitRecorded { .. } => EventKind::GitCommitRecorded,
             Self::GitCommitSuperseded { .. } => EventKind::GitCommitSuperseded,
@@ -812,8 +813,8 @@ impl EventPayload {
             Self::GitCommitSuperseded { previous, .. } => &previous.entity_id,
             Self::SequenceSpecRevisionAdopted { sequence_id, .. } => sequence_id,
             Self::CycleRebased { cycle_id, .. } => cycle_id,
-            Self::TaskCheckedIn { task_id, .. }
-            | Self::TaskCheckedOut { task_id, .. }
+            Self::TaskCheckedOut { task_id, .. }
+            | Self::TaskCheckin { task_id, .. }
             | Self::TaskStateChanged { task_id, .. } => task_id,
             Self::CoordinationRunCreated { run, .. } => &run.run_id,
             Self::CoordinationRunStateChanged { run_id, .. } => run_id,
@@ -840,8 +841,9 @@ pub enum EventKind {
     EntityRestored,
     SequenceSpecRevisionAdopted,
     CycleRebased,
-    TaskCheckedIn,
     TaskCheckedOut,
+    #[serde(rename = "task_checked_in")]
+    TaskCheckin,
     TaskBlocked,
     TaskCompleted,
     GitCommitRecorded,
@@ -871,8 +873,8 @@ impl EventKind {
             Self::EntityRestored => "entity_restored",
             Self::SequenceSpecRevisionAdopted => "sequence_spec_revision_adopted",
             Self::CycleRebased => "cycle_rebased",
-            Self::TaskCheckedIn => "task_checked_in",
             Self::TaskCheckedOut => "task_checked_out",
+            Self::TaskCheckin => "task_checked_in",
             Self::TaskBlocked => "task_blocked",
             Self::TaskCompleted => "task_completed",
             Self::GitCommitRecorded => "git_commit_recorded",
@@ -955,7 +957,7 @@ pub struct TaskSnapshot {
     pub title: String,
     pub path: String,
     pub status: TaskStatus,
-    pub checked_in_by_workspace_id: Option<String>,
+    pub checked_out_by_workspace_id: Option<String>,
     pub blocked_reason: Option<String>,
     pub depends_on: Vec<String>,
     pub dependencies_satisfied: bool,
@@ -1075,7 +1077,7 @@ pub struct WorkItemSnapshot {
     pub artifact_uri: String,
     /// Git commits attributed directly to the represented task.
     pub direct_git_commits: Vec<GitCommitSnapshot>,
-    pub checked_in_by_workspace_id: Option<String>,
+    pub checked_out_by_workspace_id: Option<String>,
     pub blocked_reason: Option<String>,
 }
 
@@ -1321,11 +1323,11 @@ pub(crate) enum Command {
         spec_revision_path: RevisionPath,
         reason: String,
     },
-    CheckInNextTask {
+    CheckOutNextTask {
         header: CommandHeader,
         scope: Option<EntityPath>,
     },
-    CheckOutTask {
+    CheckInTask {
         header: CommandHeader,
         task_path: EntityPath,
         note: Option<String>,
@@ -1407,8 +1409,8 @@ impl Command {
             | Self::SetEntityArchived { header, .. }
             | Self::AdoptSpecRevision { header, .. }
             | Self::RebaseCycle { header, .. }
-            | Self::CheckInNextTask { header, .. }
-            | Self::CheckOutTask { header, .. }
+            | Self::CheckOutNextTask { header, .. }
+            | Self::CheckInTask { header, .. }
             | Self::SetTaskState { header, .. }
             | Self::RecordGitCommit { header, .. }
             | Self::SupersedeGitCommit { header, .. }
@@ -1837,7 +1839,7 @@ impl RebaseCycleRequest {
     }
 }
 
-impl CheckInNextTaskRequest {
+impl CheckOutNextTaskRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
         let scope = self
             .scope
@@ -1852,7 +1854,7 @@ impl CheckInNextTaskRequest {
                 reason: "must identify a project, initiative, sequence, or cycle",
             });
         }
-        Ok(Command::CheckInNextTask {
+        Ok(Command::CheckOutNextTask {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
@@ -1864,13 +1866,13 @@ impl CheckInNextTaskRequest {
     }
 }
 
-impl CheckOutTaskRequest {
+impl CheckInTaskRequest {
     pub(crate) fn normalize(self) -> Result<Command, ModelError> {
         let task_path = parse_entity_path("task_path", self.task_path, EntityKind::Task)?;
         if let Some(note) = &self.note {
             validate_text("note", note, MAX_TEXT_BYTES)?;
         }
-        Ok(Command::CheckOutTask {
+        Ok(Command::CheckInTask {
             header: normalize_header(
                 self.command_id,
                 self.workspace_id,
@@ -2594,6 +2596,30 @@ mod tests {
 
     fn valid_digest() -> String {
         format!("sha256:{}", "a".repeat(64))
+    }
+
+    #[test]
+    fn checkout_semantics_task_status_uses_only_checked_out_spelling() {
+        assert_eq!(
+            TaskStatus::parse("checked_out").map(TaskStatus::as_str),
+            Some("checked_out")
+        );
+        let removed_status = ["checked", "in"].join("_");
+        assert_eq!(TaskStatus::parse(&removed_status), None);
+        assert!(serde_json::from_str::<TaskStatus>(&format!("\"{removed_status}\"")).is_err());
+        assert_eq!(
+            serde_json::to_string(&EventKind::TaskCheckin).expect("checkin event kind"),
+            "\"task_checked_in\""
+        );
+        let payload = EventPayload::TaskCheckin {
+            task_id: "task-id".into(),
+            previous: TaskStatus::CheckedOut,
+            checked_out_by_workspace_id: "/workspace".into(),
+            note: None,
+        };
+        let payload_json = serde_json::to_string(&payload).expect("checkin payload");
+        assert!(payload_json.contains("\"type\":\"task_checked_in\""));
+        assert!(payload_json.contains("\"checked_out_by_workspace_id\":\"/workspace\""));
     }
 
     fn purge_request(
