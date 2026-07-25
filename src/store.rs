@@ -1645,7 +1645,7 @@ async fn prepare_task_state_payload(
                     "must be checked out or blocked before it can be checked in",
                 ));
             }
-            Ok(EventPayload::TaskCheckin {
+            Ok(EventPayload::TaskCheckedIn {
                 task_id: task_id.clone(),
                 previous: task.status,
                 checked_out_by_workspace_id: task.checked_out_by_workspace_id.ok_or_else(|| {
@@ -2383,7 +2383,7 @@ async fn apply_event_projection(
             apply_entity_change_projection(connection, payload, sequence).await
         }
         EventPayload::TaskCheckedOut { .. }
-        | EventPayload::TaskCheckin { .. }
+        | EventPayload::TaskCheckedIn { .. }
         | EventPayload::TaskStateChanged { .. } => {
             apply_task_state_projection(connection, actor_workspace_id, payload, sequence).await
         }
@@ -2754,7 +2754,7 @@ async fn apply_task_state_projection(
             )
             .await?;
         }
-        EventPayload::TaskCheckin { task_id, .. } => {
+        EventPayload::TaskCheckedIn { task_id, .. } => {
             execute_task_update(
                 connection,
                 "UPDATE coordination_tasks SET status = 'pending', checked_out_by_workspace_id = NULL, blocked_reason = NULL, last_sequence = ? WHERE entity_id = ?",
@@ -9169,7 +9169,7 @@ mod tests {
             .expect("check out task");
         assert!(matches!(
             checked_out.event.payload,
-            EventPayload::TaskCheckin {
+            EventPayload::TaskCheckedIn {
                 previous: TaskStatus::Blocked,
                 ref checked_out_by_workspace_id,
                 ..

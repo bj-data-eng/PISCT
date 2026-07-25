@@ -209,8 +209,7 @@ fn transform_event(
     command_json: &str,
 ) -> Result<UpgradedEvent, StoreError> {
     let command_json = transform_command(sequence, command_json)?;
-    let (payload_json, payload) = transform_payload(sequence, stored_kind, payload_json)?;
-    let kind = payload.kind().as_str().to_owned();
+    let (kind, payload_json, payload) = transform_payload(sequence, stored_kind, payload_json)?;
     Ok(UpgradedEvent {
         sequence,
         workspace_id,
@@ -256,8 +255,13 @@ fn transform_payload(
     sequence: i64,
     stored_kind: &str,
     input: &str,
-) -> Result<(String, EventPayload), StoreError> {
+) -> Result<(String, String, EventPayload), StoreError> {
     let legacy: SchemaSevenPayload = decode_json(sequence, "event payload", input)?;
+    if matches!(legacy, SchemaSevenPayload::Other) {
+        let payload: EventPayload = decode_json(sequence, "event payload", input)?;
+        require_kind(sequence, stored_kind, payload.kind().as_str())?;
+        return Ok((stored_kind.to_owned(), input.to_owned(), payload));
+    }
     let mut value: JsonValue = decode_json(sequence, "event payload", input)?;
     let object = value
         .as_object_mut()
@@ -297,12 +301,13 @@ fn transform_payload(
             canonicalize_status(object, "previous", previous);
             canonicalize_status(object, "current", current);
         }
-        SchemaSevenPayload::Other => {}
+        SchemaSevenPayload::Other => unreachable!("handled before task payload transformation"),
     }
     let payload_json = serde_json::to_string(&value).map_err(StoreError::Serialize)?;
     let payload: EventPayload = decode_json(sequence, "canonical event payload", &payload_json)?;
-    if payload.kind().as_str() == canonical_kind(stored_kind, &payload) {
-        Ok((payload_json, payload))
+    let kind = payload.kind().as_str();
+    if kind == canonical_task_kind(&payload) {
+        Ok((kind.to_owned(), payload_json, payload))
     } else {
         Err(corrupt(sequence, "canonical event kind is inconsistent"))
     }
@@ -366,17 +371,17 @@ fn schema_seven_state_kind(status: SchemaSevenTaskStatus) -> &'static str {
     }
 }
 
-fn canonical_kind<'a>(stored_kind: &'a str, payload: &EventPayload) -> &'a str {
+fn canonical_task_kind(payload: &EventPayload) -> &'static str {
     match payload {
         EventPayload::TaskCheckedOut { .. } => "task_checked_out",
-        EventPayload::TaskCheckin { .. } => "task_checked_in",
+        EventPayload::TaskCheckedIn { .. } => "task_checked_in",
         EventPayload::TaskStateChanged { current, .. } => match current {
             TaskStatus::Pending => "task_checked_in",
             TaskStatus::CheckedOut => "task_checked_out",
             TaskStatus::Blocked => "task_blocked",
             TaskStatus::Completed => "task_completed",
         },
-        _ => stored_kind,
+        _ => unreachable!("only task lifecycle payloads are transformed"),
     }
 }
 
@@ -1014,6 +1019,90 @@ UPDATE telemetry_meta SET value = '7' WHERE key = 'schema_version';";
         metadata
     }
 
+    async fn event_kind_and_payload(path: &Path, kind: &str) -> (String, String) {
+        let database = direct_database(path).await;
+        let connection = database.connect().expect("event connection");
+        let mut rows = connection
+            .query(
+                "SELECT kind, payload_json FROM coordination_events
+                 WHERE kind = ? ORDER BY sequence LIMIT 1",
+                vec![Value::Text(kind.to_owned())],
+            )
+            .await
+            .expect("event query");
+        let row = rows
+            .next()
+            .await
+            .expect("event row query")
+            .expect("event row");
+        (
+            row.get(0).expect("event kind"),
+            row.get(1).expect("event payload"),
+        )
+    }
+
+    fn noncanonical_json(value: &JsonValue) -> String {
+        match value {
+            JsonValue::Object(object) => {
+                let fields = object
+                    .iter()
+                    .rev()
+                    .map(|(key, value)| {
+                        format!(
+                            "\n  {} : {}",
+                            serde_json::to_string(key).expect("JSON key"),
+                            noncanonical_json(value)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ,");
+                format!("{{{fields}\n}}")
+            }
+            JsonValue::Array(values) => {
+                let items = values
+                    .iter()
+                    .map(noncanonical_json)
+                    .collect::<Vec<_>>()
+                    .join(" , ");
+                format!("[ {items} ]")
+            }
+            scalar => serde_json::to_string(scalar).expect("JSON scalar"),
+        }
+    }
+
+    #[tokio::test]
+    async fn schema_eight_upgrade_preserves_raw_non_task_payload_and_kind() {
+        let isolated = IsolatedDatabase::new();
+        seed_schema_eight(&isolated.path).await;
+        downgrade_to_schema_seven(&isolated.path).await;
+        let (kind, canonical_payload) =
+            event_kind_and_payload(&isolated.path, "project_created").await;
+        let raw_payload =
+            noncanonical_json(&serde_json::from_str(&canonical_payload).expect("project payload"));
+        assert_ne!(raw_payload, canonical_payload);
+        let database = direct_database(&isolated.path).await;
+        let connection = database.connect().expect("event update connection");
+        connection
+            .execute(
+                "UPDATE coordination_events SET payload_json = ?
+                 WHERE kind = ?",
+                vec![Value::Text(raw_payload.clone()), Value::Text(kind.clone())],
+            )
+            .await
+            .expect("noncanonical project payload");
+        drop(connection);
+        drop(database);
+
+        let store = TelemetryStore::open(&isolated.path)
+            .await
+            .expect("schema seven upgrade");
+        assert_eq!(
+            event_kind_and_payload(&isolated.path, "project_created").await,
+            (kind, raw_payload)
+        );
+        drop(store);
+    }
+
     #[tokio::test]
     async fn schema_eight_upgrade_preserves_lifecycle_metadata_and_idempotency() {
         let isolated = IsolatedDatabase::new();
@@ -1073,7 +1162,7 @@ UPDATE telemetry_meta SET value = '7' WHERE key = 'schema_version';";
         );
         assert!(events.iter().any(|event| matches!(
             event.payload,
-            EventPayload::TaskCheckin {
+            EventPayload::TaskCheckedIn {
                 ref checked_out_by_workspace_id,
                 ref note,
                 ..

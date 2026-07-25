@@ -696,8 +696,7 @@ pub(crate) enum EventPayload {
     TaskCheckedOut {
         task_id: String,
     },
-    #[serde(rename = "task_checked_in")]
-    TaskCheckin {
+    TaskCheckedIn {
         task_id: String,
         previous: TaskStatus,
         checked_out_by_workspace_id: String,
@@ -773,9 +772,9 @@ impl EventPayload {
             Self::SequenceSpecRevisionAdopted { .. } => EventKind::SequenceSpecRevisionAdopted,
             Self::CycleRebased { .. } => EventKind::CycleRebased,
             Self::TaskCheckedOut { .. } => EventKind::TaskCheckedOut,
-            Self::TaskCheckin { .. } => EventKind::TaskCheckin,
+            Self::TaskCheckedIn { .. } => EventKind::TaskCheckedIn,
             Self::TaskStateChanged { current, .. } => match current {
-                TaskStatus::Pending => EventKind::TaskCheckin,
+                TaskStatus::Pending => EventKind::TaskCheckedIn,
                 TaskStatus::Blocked => EventKind::TaskBlocked,
                 TaskStatus::Completed => EventKind::TaskCompleted,
                 TaskStatus::CheckedOut => EventKind::TaskCheckedOut,
@@ -814,7 +813,7 @@ impl EventPayload {
             Self::SequenceSpecRevisionAdopted { sequence_id, .. } => sequence_id,
             Self::CycleRebased { cycle_id, .. } => cycle_id,
             Self::TaskCheckedOut { task_id, .. }
-            | Self::TaskCheckin { task_id, .. }
+            | Self::TaskCheckedIn { task_id, .. }
             | Self::TaskStateChanged { task_id, .. } => task_id,
             Self::CoordinationRunCreated { run, .. } => &run.run_id,
             Self::CoordinationRunStateChanged { run_id, .. } => run_id,
@@ -842,8 +841,7 @@ pub enum EventKind {
     SequenceSpecRevisionAdopted,
     CycleRebased,
     TaskCheckedOut,
-    #[serde(rename = "task_checked_in")]
-    TaskCheckin,
+    TaskCheckedIn,
     TaskBlocked,
     TaskCompleted,
     GitCommitRecorded,
@@ -874,7 +872,7 @@ impl EventKind {
             Self::SequenceSpecRevisionAdopted => "sequence_spec_revision_adopted",
             Self::CycleRebased => "cycle_rebased",
             Self::TaskCheckedOut => "task_checked_out",
-            Self::TaskCheckin => "task_checked_in",
+            Self::TaskCheckedIn => "task_checked_in",
             Self::TaskBlocked => "task_blocked",
             Self::TaskCompleted => "task_completed",
             Self::GitCommitRecorded => "git_commit_recorded",
@@ -2608,10 +2606,14 @@ mod tests {
         assert_eq!(TaskStatus::parse(&removed_status), None);
         assert!(serde_json::from_str::<TaskStatus>(&format!("\"{removed_status}\"")).is_err());
         assert_eq!(
-            serde_json::to_string(&EventKind::TaskCheckin).expect("checkin event kind"),
+            serde_json::to_string(&EventKind::TaskCheckedIn).expect("checkin event kind"),
             "\"task_checked_in\""
         );
-        let payload = EventPayload::TaskCheckin {
+        assert_eq!(
+            serde_json::from_str::<EventKind>("\"task_checked_in\"").expect("checkin event kind"),
+            EventKind::TaskCheckedIn
+        );
+        let payload = EventPayload::TaskCheckedIn {
             task_id: "task-id".into(),
             previous: TaskStatus::CheckedOut,
             checked_out_by_workspace_id: "/workspace".into(),

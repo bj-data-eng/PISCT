@@ -641,7 +641,7 @@ async fn preview_and_apply_import_one_truthful_event() {
     assert!(events.iter().all(|event| !matches!(
         event.kind,
         EventKind::TaskCheckedOut
-            | EventKind::TaskCheckin
+            | EventKind::TaskCheckedIn
             | EventKind::TaskBlocked
             | EventKind::TaskCompleted
     )));
