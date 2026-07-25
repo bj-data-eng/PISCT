@@ -56,7 +56,7 @@ worker inventing one during coding.
 
 If evidence exposes more than one independently releasable initiative, split at a
 durable ownership, public-contract, or phase boundary before writing detailed
-specification sections. Do not split merely to reduce line count.
+specification clauses. Do not split merely to reduce line count.
 
 ## 3. Classify The Written Artifact
 

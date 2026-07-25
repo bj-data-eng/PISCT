@@ -12,7 +12,7 @@ The plugin separates role prompts so a focused task does not load the complete d
 | --- | --- |
 | `$surgeist-agent:workflow` | End-to-end coordination, landing, publication, and root integration. |
 | `$surgeist-agent:investigation` | Standalone read-only source investigation and diagnosis. |
-| `$surgeist-agent:coordination` | Live MCP hierarchy, queue, check-in/out, Git attribution, handoffs, and dashboard. |
+| `$surgeist-agent:coordination` | Live MCP hierarchy, queue, task checkout/check-in, Git attribution, handoffs, and dashboard. |
 | `$surgeist-agent:history-import` | Retrospective atomic hierarchy and Git-attribution migration. |
 | `$surgeist-agent:worker` | One bounded implementation or fix assignment. |
 | `$surgeist-agent:review` | One read-only planning, task, holistic, adjudication, or root review. |
@@ -57,6 +57,16 @@ Changing an entity's path is limited to an unused path under the same parent and
 
 Specifications are immutable revisions owned by either a project or an initiative. Revision paths append a terminal version component: `P01/V01` or `P01/I01/V01`. A sequence adopts one exact revision owned by its own initiative or by its containing project, and every cycle records the revision it currently targets. `create_sequence`, `adopt_spec_revision`, and `rebase_cycle` all enforce this same ownership rule; revisions from sibling initiatives or other projects are rejected. Publishing a new revision does not recreate execution entities. `adopt_spec_revision` changes the sequence default; `rebase_cycle` updates an incomplete cycle while retaining its cycle and tasks. Completed cycles keep the revision they executed against.
 
+Canonical initiative documents live under
+`plans/Pnn-<project-slug>/initiatives/`. Every initiative has a telemetry
+sequence entity; a separate sequence document is required only for multi-cycle
+or cross-repository sequencing. Every P/I/S/C/T planning document has one
+unnumbered H1 carrying its flattened owner identity and ISO 2145-numbered body
+headings: one-based consecutive siblings, one component per heading depth, no
+leading zero, and no terminal full stop. Planning and evidence cite exact
+clause numbers; task identities remain cycle-plan headings and telemetry paths,
+not separate task plan files.
+
 ## Cross-Project Coordination
 
 Projects are autonomous. Ordinary hierarchy writes never require a root decision. A workspace is one self-contained storage and concurrency partition: every coordination-run owner and participant must be a project registered in that run's workspace. Root/intercrate coordination registers root and every participating leaf as separate projects in one shared coordination workspace. The same repository may be registered independently in different workspaces, but only once within each workspace.
@@ -77,11 +87,16 @@ The default database path is:
 
 Set `SURGEIST_TELEMETRY_DB` to select another local file.
 
-Schema v7 is the only accepted local database schema; startup does not migrate
-or adapt earlier event shapes. It contains:
+Schema `8` is the current local database schema. Fresh databases are created at
+`8`; startup upgrades schema `7` atomically in one transaction and rejects
+other versions. The upgrade transforms typed checkout/check-in event kinds and
+payloads, idempotent command receipts, and the task projection, then verifies
+replay before commit. Malformed or inconsistent data rolls back the complete
+upgrade. Old spellings exist only in the private schema `7` decoder and its
+explicit migration fixtures. Schema `8` contains:
 
 - `coordination_events`: authoritative append-only events and idempotent command records.
-- `coordination_*` projection tables: projects, current hierarchy, revisions, status, acyclic task dependencies, check-ins, runs, handoffs, and candidates.
+- `coordination_*` projection tables: projects, current hierarchy, revisions, status, acyclic task dependencies, checkouts, runs, handoffs, and candidates.
 - `coordination_git_commits`: current commit-to-entity attributions used to assemble review scopes.
 - `coordination_projection_meta`: the last event applied to the projection.
 
@@ -91,7 +106,8 @@ Events and projection changes commit in one Turso transaction. A repository-hist
 
 Every mutation includes `expected_workspace_sequence`. Use `get_workspace_cursor` for mechanical writes whose order was already decided against one validated projection; read `get_work_queue` again before scheduling, eligibility, dependency, recovery, or review-gate decisions. A stale command is rejected with the current sequence instead of applying a decision against outdated state. Within one workspace, reusing the same `command_id` with identical input returns the original event and its original workspace cursor; different input is rejected. The same `command_id` may be used independently in another workspace. Mutation responses contain only that immutable event and cursor, so retries remain identical after later state changes.
 
-`check_in_next_task` checks in the first eligible task atomically. Eligibility requires:
+`check_out_next_task` reserves the first eligible pending task atomically.
+Eligibility requires:
 
 - Active project, initiative, sequence, cycle, and task.
 - Pending state.
@@ -99,7 +115,19 @@ Every mutation includes `expected_workspace_sequence`. Use `get_workspace_cursor
 - Every declared dependency is another task in the same cycle.
 - Deterministic hierarchy order.
 
-Check-in has no timer or transient worker owner. It records the stable workspace domain coordinating the work and remains current until the coordinator completes, blocks, or checks out the task. Blocking retains the recorded check-in domain. Completion clears it. `check_out_task` returns checked-in or blocked work to pending and clears its occupancy and blocker without deleting history.
+Checkout produces status `checked_out`, records the stable coordinating
+workspace domain in `checked_out_by_workspace_id`, and emits
+`TaskCheckedOut` / `task_checked_out`. It has no timer, lease, expiration, or
+transient worker identity and remains occupied through implementation, fixes,
+task review, and coordinator acceptance. Blocking retains the checkout domain;
+completion clears it. A failed assignment continues under the same checkout
+after its resources and full commit SHAs are reconciled.
+
+`check_in_task` returns checked-out or blocked work to pending only after the
+coordinator proves that no active assignment or unintegrated commit remains.
+It emits `TaskCheckedIn` / `task_checked_in` and clears checkout and blocker
+projection fields without deleting history. No reclaim or recovery command
+exists.
 
 Every mutation may omit `actor_workspace_id`; it then defaults to the target `workspace_id`. For an authorized cross-domain write, the coordinator supplies its own source workspace ID while the command still targets the owning workspace and project. This records which crate domain changed which project without treating a transient worker as an actor. The field is provenance, not authentication; authorization remains coordinator policy.
 
@@ -215,7 +243,7 @@ I	<path>	<active-or-archived>	<title>
 V	<revision-path>	<artifact-uri>	<artifact-digest>
 S	<path>	<active-or-archived>	<adopted-revision-path>	<title>
 C	<path>	<phase>	<active-or-archived>	<bound-revision-path>	<title>
-T	<path>	<status>	<active-or-archived>	<queue-flags-or-\N>	<check-in-workspace-or-\N>	<dependencies-or-\N>	<title>
+T	<path>	<status>	<active-or-archived>	<queue-flags-or-\N>	<checkout-workspace-or-\N>	<dependencies-or-\N>	<title>
 B	<task-path>	<blocked-reason>
 
 get_review_commits
@@ -296,9 +324,9 @@ nested by order: `NOTE`, `PART`, and `HAND` belong to the preceding `RUN`, while
 | `set_entity_archived` | Archive or restore an entity while retaining history. |
 | `adopt_spec_revision` | Change the revision a sequence adopts for future planning. |
 | `rebase_cycle` | Rebind an incomplete cycle without recreating it. |
-| `check_in_next_task` | Atomically check in the next eligible task. |
-| `check_out_task` | Return checked-in or blocked work to pending. |
-| `set_task_state` | Complete or block a checked-in task. |
+| `check_out_next_task` | Atomically reserve the next eligible pending task. |
+| `check_in_task` | Return checked-out or blocked work to pending. |
+| `set_task_state` | Complete or block a checked-out task. |
 | `record_git_commit` | Attribute a full Git commit ID to any hierarchy entity. |
 | `supersede_git_commit` | Retire a current Git attribution and optionally replace its SHA or hierarchy target. |
 | `get_review_commits` | Aggregate commits for a task or a recursively inclusive parent scope. |
@@ -329,10 +357,10 @@ create_sequence
 create_cycle
 ```
 
-Each ordinary coordination mutation response contains the immutable event, actor workspace, and workspace cursor. Hierarchy and revision events expose a canonical subject path; coordination runs, handoffs, and candidates retain their own opaque IDs. Check-in and check-out responses intentionally do not embed a mutable task snapshot. Expected domain failures are visible tool results with stable `code`, `message`, `retryable`, and `details` fields; protocol errors are reserved for internal failures. Coordinators read a fresh scoped queue before and after every state-dependent decision:
+Each ordinary coordination mutation response contains the immutable event, actor workspace, and workspace cursor. Hierarchy and revision events expose a canonical subject path; coordination runs, handoffs, and candidates retain their own opaque IDs. Checkout and check-in responses intentionally do not embed a mutable task snapshot. Expected domain failures are visible tool results with stable `code`, `message`, `retryable`, and `details` fields; protocol errors are reserved for internal failures. Only the coordinator writes coordination state. It reads a fresh scoped queue, verifies dependency eligibility, hierarchy scope, and assignment isolation, and rereads after every state-dependent decision:
 
 ```text
-get_work_queue → check_in_next_task → get_work_queue → set_task_state/check_out_task → get_work_queue
+get_work_queue → check_out_next_task → get_work_queue → set_task_state/check_in_task → get_work_queue
 ```
 
 Coordinators and read-only agents read the projection through MCP. They do not query Turso or reconstruct current state from the raw ledger.

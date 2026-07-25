@@ -53,7 +53,7 @@ Return the applicable canonical contract without restating the workflow, brainst
 - **Planning, task, holistic-cycle, adjudication, or root-integration review:** dispatch the exact custom reviewer profile; its assignment is governed by `$surgeist-agent:review`. The coordinator consumes the verdict and remains responsible for the next transition.
 - **Whole-crate mechanical review after an initiative's final published cycle:** dispatch `surgeist-sprawl-reviewer`; its assignment and opportunity contract are governed by `$surgeist-agent:sprawl-review`.
 - **Retrospective repository-history migration or reconciliation:** use `$surgeist-agent:history-import` without loading live scheduling or the delivery gate unless the request also advances those workflows.
-- **Coordination status, hierarchy, queue, check-in, check-out, Git scope, timeline, handoff, workspace, project, or dashboard:** use `$surgeist-agent:coordination` without loading the full delivery gate unless the request actually advances that gate.
+- **Coordination status, hierarchy, queue, task checkout, check-in, Git scope, timeline, handoff, workspace, project, or dashboard:** use `$surgeist-agent:coordination` without loading the full delivery gate unless the request actually advances that gate.
 - **Creating, replacing, or normalizing a repository `AGENTS.md`:** use `$surgeist-agent:agents-template`; it owns the repository-guide layouts and their deterministic validation.
 - **Composing, creating, amending, or validating an authored commit:** use `$surgeist-agent:git-commits`; it owns commit-message structure but grants no Git mutation or publication authority.
 - **Classifying or applying the version change that closes a completed initiative:** use `$surgeist-agent:versioning`; it owns SemVer impact, the version-only closure commit, Cargo lockfile synchronization, and plugin-manifest version synchronization without defining CI or registry publication.
@@ -69,15 +69,31 @@ Return the applicable canonical contract without restating the workflow, brainst
 - Never edit implementation in the wrong repository. Repository ownership is independent of the current Codex project, task, thread, or parent workspace: root coordinates integration and each leaf implements its own domain.
 - Resolve design choices automatically from stated behavior, source evidence, repository precedent, and Surgeist invariants. Ask the user only when materially different product outcomes remain equally supported and choosing one requires authority the user has not delegated; ask one bounded question, never a routine preference menu.
 - Detailed desired-state decisions belong in the active
-  `plans/Pnn-<project-slug>/specs/` packet; ordered future-cycle boundaries
+  `plans/Pnn-<project-slug>/initiatives/` packet; ordered future-cycle boundaries
   belong in that packet's `sequences/`; executable work belongs only in its
   current just-in-time plan under `cycles/`. Never pre-author later detailed
   cycle plans.
 - Treat GPT-5.6 Ultra as the coordinator's parallel operating mode, not as a child-agent model slug or permission to broaden scope. Prefer GPT-5.6 Sol with Ultra for a demanding multi-task coordinator when the current surface and account expose it. The custom profiles own every child's model and reasoning effort; never override them from a spawn call, let a child inherit Ultra, or allow recursive delegation.
 - Spawn the smallest useful independent wave, normally two or three assignments. A larger wave is allowed only when every task is projection-eligible, dependency-independent, isolated in a disjoint repository or agent-owned worktree, and assigned explicit non-overlapping write ownership. Server support for more writers is capacity, not a scheduling target. Any uncertain dependency, overlapping write set, shared mutable generator, or integration-order hazard serializes the affected work.
-- Never spawn implementation before the coordinator atomically checks in its exact projection task. Keep that task checked in through implementation, fixes, independent task review, and coordinator acceptance; mark it complete only after `TASK_CLEAN` and fresh acceptance evidence. A dependency becomes eligible only after this completed state.
-- The coordinator is the only coordination-plane writer. `actor_workspace_id` is the stable source crate/workspace domain, not a worker or session identity. A failed worker does not require a plane ownership transfer: freeze overlaps, reconcile its resources and SHAs, keep the task checked in, and assign a fresh zero-history worker. Check out only when no active assignment or unintegrated commit remains.
-- Keep Ultra's coordinator context centered on decisions, projection snapshots, canonical revisions, and final evidence. Move noisy exploration, focused commands, and bounded review work to children; require distilled contract-shaped results instead of raw logs. Write every child prompt once in outcome-first form: checked-in hierarchy identity, goal, success criteria, exact local context, constraints and authority, required evidence/output, and stop rule. Never paste the whole skill or unrelated history into an assignment.
+- Never spawn implementation before the coordinator reads a fresh scoped queue,
+  verifies dependencies, scope, and isolation, then atomically reserves its exact
+  pending task with `check_out_next_task`. The schema `8` reservation is
+  `checked_out`, records `checked_out_by_workspace_id`, and emits
+  `TaskCheckedOut` / `task_checked_out`. Keep it checked out through
+  implementation, fixes, independent task review, and coordinator acceptance;
+  mark it complete only after `TASK_CLEAN` and fresh acceptance evidence. A
+  dependency becomes eligible only after this completed state.
+- The coordinator is the only coordination-plane writer. `actor_workspace_id`
+  and `checked_out_by_workspace_id` are stable source and coordinating workspace
+  domains, never worker or session identities. A failed worker does not require a
+  plane ownership transfer: freeze overlaps, reconcile its resources and SHAs,
+  keep the task checked out, and assign a fresh zero-history worker. Use
+  `check_in_task` only to return checked-out or blocked work to pending after
+  proving no active assignment or unintegrated commit remains; the return emits
+  `TaskCheckedIn` / `task_checked_in`. Follow
+  `get_work_queue -> check_out_next_task -> get_work_queue ->
+  set_task_state/check_in_task -> get_work_queue`.
+- Keep Ultra's coordinator context centered on decisions, projection snapshots, canonical revisions, and final evidence. Move noisy exploration, focused commands, and bounded review work to children; require distilled contract-shaped results instead of raw logs. Write every child prompt once in outcome-first form: checked-out hierarchy identity, goal, success criteria, exact local context, constraints and authority, required evidence/output, and stop rule. Never paste the whole skill or unrelated history into an assignment.
 - Use GPT-5.6 Terra at `high` reasoning for every planning, task, holistic, adjudication, root-integration, and initiative sprawl review. Do not dispatch another model as a reviewer.
 - Every subagent assignment uses a newly spawned zero-history identity with `fork_context: false`. This includes specification, sequence, and cycle-plan review; implementation; fixes; task review; re-review; adjudication; holistic review; initiative sprawl review; and root-integration review. Give it only task-local artifacts and record the returned agent ID. A completed identity receives no follow-up task and serves no later assignment; message only a still-running assignment, interrupt only active work that must stop, and close completed agents after consuming their result.
 - Custom-agent selection is mandatory: use `surgeist-planning-reviewer` for specification, sequence, and cycle-plan review; `surgeist-worker` for implementation, fixes, and authorized diagnostic instrumentation; `surgeist-task-reviewer` for task review and re-review; `surgeist-adjudicator` for disputed-finding adjudication; `surgeist-holistic-reviewer` for implementation-cycle holistic review; `surgeist-sprawl-reviewer` for the whole-crate initiative-closure review; and `surgeist-root-integration-reviewer` for root-integration review. Select the named custom profile for each new zero-history assignment; never substitute `default`, `worker`, `explorer`, or another generic profile. If a required profile is unavailable, return a tooling blocker.

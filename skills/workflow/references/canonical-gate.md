@@ -18,7 +18,7 @@
 - **Specification:** the reviewed initiative-wide desired-state contract: resolved architecture, public API and type model, behavior and error matrices, and code/test outlines.
 - **Implementation sequence:** the reviewed ordering contract for a multi-cycle or cross-repository initiative. It names cycle boundaries and dependencies but contains no executable task plans.
 - **Cycle plan:** the reviewed, just-in-time executable contract for exactly one current cycle.
-- **Planning packet:** the exact reviewed specification sections, required implementation-sequence entries, and current cycle plan supplied to a worker or reviewer. A one-task brief replaces this packet only under the exception below.
+- **Planning packet:** the exact reviewed specification clauses, required implementation-sequence entries, and current cycle plan supplied to a worker or reviewer. A one-task brief replaces this packet only under the exception below.
 - **Reviewed revision:** a planning artifact's path plus the normalized semantic-content SHA-256 inspected by its reviewer and its commit SHA when committed. For a cycle plan, hash normalized content after replacing the one Header status value with the literal `<administrative-status>`; record the actual status separately. Status-only transitions therefore preserve the reviewed semantic revision.
 - **Cycle:** one bounded implementation effort in one repository, from its recorded base through any current-cycle planning changes, tasks, review fixes, and integration commits.
 - **Cycle base:** the commit immediately before the cycle's changes on the final upstream base.
@@ -75,7 +75,7 @@ Branches and worktrees do not change the completion contract. They are temporary
 ### 2.1 Coordination Plane
 
 Load `$surgeist-agent:coordination` for the hierarchy, workspace-domain
-identity, mutation cursor, check-in/check-out, Git attribution, and handoff rules.
+identity, mutation cursor, checkout/check-in, Git attribution, and handoff rules.
 That focused skill is the single authority for coordination-plane operations.
 
 Use the plane for every persisted planning pipeline, implementation cycle,
@@ -87,7 +87,7 @@ direct Turso access, plan checkboxes, chat history, or an ad hoc ledger.
 
 The coordinator alone writes the plane. Workers and reviewers are read-only and
 return their full commit SHAs or verdict evidence to the coordinator. Compare each
-fresh projection to the reviewed planning artifacts before a check-in or state
+fresh projection to the reviewed planning artifacts before a checkout or state
 transition. A hierarchy mismatch is a coordination defect, not permission to
 reinterpret a plan.
 
@@ -134,7 +134,7 @@ the repository:
 plans/
 `-- P01-<project-slug>/
     |-- P01-<artifact-slug>.<ext>                     # project evidence
-    |-- specs/
+    |-- initiatives/
     |   `-- P01-I01-<initiative-slug>.md              # initiative specification
     |-- sequences/
     |   `-- P01-I01-S01-<sequence-slug>.md            # implementation sequence
@@ -177,25 +177,42 @@ ordered headings inside the cycle plan and telemetry paths, not separate plan
 files. Do not place project artifacts directly under `plans/`, create alternate
 planning directories inside a project packet, or create per-task plan files.
 
+Every Markdown planning document owned by a `P`, `I`, `S`, `C`, or `T` path
+uses ISO 2145 division numbering. Its H1 is unnumbered and starts with the exact
+flattened canonical owner identity. H2 divisions are `1`, `2`, `3`, and so on;
+each deeper heading appends its one-based sibling position within its parent,
+such as `4.1`, `4.2`, and `4.2.1`. Arabic components have no leading zero, a
+full stop separates components but never terminates the designation, siblings
+are consecutive, and heading depth equals designation depth. Unnumbered body
+headings and mnemonic section identifiers are forbidden. Specifications,
+sequences, cycle plans, reviews, handoffs, and completion reports cite exact
+clause numbers. These clauses never change `P/I/S/C/T/V` telemetry paths,
+flattened filenames, or the prohibition on separate task plan files.
+
+Validate planning documents with the dependency-free
+`scripts/validate_plan_document.py`; it ignores fenced-code headings, validates
+file/H1 identity and clause depth/order, and resolves local planning paths and
+their adjacent SHA-256 digests.
+
 Revisions do not create versioned filenames. Normalize and hash a project index
 or initiative specification, publish `P01/V01` or `P01/I01/V01` and later
 immutable specification revisions against that stable artifact lineage, then
 bind sequences and cycles to the exact revision path. A semantic specification
 edit advances `V`. Sequence and cycle-plan reviews retain their stable filename
-and use the reviewed path/digest identity from Section 1; a status-only
+and use the reviewed path/digest identity from clause `1`; a status-only
 cycle-plan transition uses its normalized-status rule and does not change that
 semantic revision.
 
 ### 3.2 Specification
 
 Write the specification first at
-`<design-owning-repo>/plans/Pnn-<project-slug>/specs/Pnn-Inn-<initiative-slug>.md`
+`<design-owning-repo>/plans/Pnn-<project-slug>/initiatives/Pnn-Inn-<initiative-slug>.md`
 using the exact canonical project and initiative codes. A single-crate
 initiative is designed in that crate repo. A cross-crate initiative is designed
 in the root coordination repo; do not copy an authoritative spec into leaf
 repos.
 
-The specification settles the initiative before executable planning. It contains only the material sections applicable to the work:
+The specification settles the initiative before executable planning. It contains only the material clauses applicable to the work:
 
 - outcome, non-goals, ownership, current evidence, constraints, and architectural boundaries;
 - public front-door API, compatibility classification, semantic types and phases, invariants, conversions, state transitions, commands/events, errors, and capability contracts;
@@ -203,7 +220,7 @@ The specification settles the initiative before executable planning. It contains
 - concrete module/API/code outlines and named test outlines detailed enough that workers need not redesign while coding;
 - docs/examples, MSRV, dependency, generated-artifact, root-integration,
   migration, and anticipated SemVer implications;
-- stable section identifiers and finite initiative acceptance criteria.
+- ISO 2145 clause numbers and finite initiative acceptance criteria.
 
 The specification owns decisions, not execution. Exclude task ordering, commit choreography, copied workflow gates, review templates, execution logs, contingency catalogs, and broad future roadmaps. There is no minimum length. About 1,000–1,200 physical lines is normal for a genuinely detailed initiative; 3,000 physical lines is a hard ceiling, never a target. If a coherent desired state cannot fit, partition the project into bounded initiatives along a durable ownership, phase, or API boundary and use the optional project index to map them. Never split one initiative into an unmodeled chain of spec files merely to evade the ceiling.
 
@@ -218,7 +235,7 @@ boundaries. Only a one-cycle, single-repository initiative skips this artifact
 and proceeds directly from specification to cycle plan while retaining its
 required `S01` telemetry entity.
 
-For each ordered cycle, record a stable cycle ID, owning repository, bounded outcome, exact specification sections, prerequisites, entry state, exit evidence, and cross-repository or root handoff. The sequence expresses dependency order only. It contains no task steps, code outline, test outline, exact commands, commit plan, review template, execution status, or detailed future-cycle plan.
+For each ordered cycle, record a stable cycle ID, owning repository, bounded outcome, exact specification clauses, prerequisites, entry state, exit evidence, and cross-repository or root handoff. The sequence expresses dependency order only. It contains no task steps, code outline, test outline, exact commands, commit plan, review template, execution status, or detailed future-cycle plan.
 
 An implementation sequence is at most 400 physical lines. If the ordered initiative cannot fit, split the initiative at a durable phase boundary and give each phase its own specification and sequence instead of expanding the document. Obtain a separate clean sequence review from a newly spawned `surgeist-planning-reviewer` before writing the first cycle plan.
 
@@ -230,15 +247,15 @@ Use the sequence and cycle codes from the coordination path; a one-cycle
 initiative uses `S01/C01`. A cycle plan is a finite executable bridge from the
 reviewed desired state to code and has exactly this shape:
 
-1. **Header:** title, cycle ID, owning repository, status (`draft`, `reviewed`, `in_progress`, `complete`, or `superseded`), cycle base, exact reviewed specification path/revision and section IDs, exact reviewed sequence path/revision and entry when present, and bounded outcome.
+1. **Header:** title, cycle ID, owning repository, status (`draft`, `reviewed`, `in_progress`, `complete`, or `superseded`), cycle base, exact reviewed specification path/revision and clause numbers, exact reviewed sequence path/revision and entry when present, and bounded outcome.
 2. **Boundary:** explicit non-goals plus only the current-state evidence, assumptions, constraints, ownership, and resolved decisions needed for this cycle.
-3. **Impacts:** one compact record covering public API and anticipated SemVer classification, dependencies/features, generated artifacts, docs/examples, MSRV, root follow-up, and confirmation that owned code remains free of `unsafe`; write `none` or `unchanged` rather than adding empty sections.
+3. **Impacts:** one compact record covering public API and anticipated SemVer classification, dependencies/features, generated artifacts, docs/examples, MSRV, root follow-up, and confirmation that owned code remains free of `unsafe`; write `none` or `unchanged` rather than adding empty clauses.
 4. **Tasks:** a small ordered sequence. Each task records files/area, intended behavior/outcome, RED evidence, acceptance criteria, exact commands, dependencies, and intended commit.
 5. **Completion:** observable cycle acceptance, exact final command list, required handoff, and any genuine unresolved blocker.
 
-One cycle contains at most eight tasks and its plan at most 400 physical lines. The cycle plan contains no detailed design rationale and no later-cycle task detail; future work remains one bounded entry in the reviewed sequence. Reference exact specification and sequence sections instead of copying them. Task names state bounded outcomes; verbs such as “improve,” “refactor,” or “handle edge cases” require an explicit object and observable limit.
+One cycle contains at most eight tasks and its plan at most 400 physical lines. The cycle plan contains no detailed design rationale and no later-cycle task detail; future work remains one bounded entry in the reviewed sequence. Reference exact specification and sequence clauses instead of copying them. Task names state bounded outcomes; verbs such as “improve,” “refactor,” or “handle edge cases” require an explicit object and observable limit.
 
-Planning stops when a competent worker can start without inventing a product or architecture decision and completion is objectively observable. Give each worker and reviewer the current cycle plan plus only the exact referenced specification sections and sequence entry needed for that assignment. Do not hand them an entire large spec by default. Planning references are one hop: a cycle plan may point to exact spec/sequence sections, but those sections may not delegate required decisions to another planning document.
+Planning stops when a competent worker can start without inventing a product or architecture decision and completion is objectively observable. Give each worker and reviewer the current cycle plan plus only the exact referenced specification clauses and sequence entry needed for that assignment. Do not hand them an entire large spec by default. Planning references are one hop: a cycle plan may point to exact spec/sequence clauses, but those clauses may not delegate required decisions to another planning document.
 
 Obtain a separate clean cycle-plan review from a newly spawned `surgeist-planning-reviewer` before implementation. Write a later cycle plan only after the preceding cycle is landed, published, remotely verified, and handed off; then record the new cycle base and confirm the reviewed specification and sequence remain valid. Never pre-author later detailed cycle plans.
 
@@ -284,12 +301,16 @@ diagnosis gate. After three consecutive failed corrections for the same symptom,
 reopen ownership, model, architecture, and specification assumptions before
 another correction.
 
-Before each implementation spawn, the coordinator reads `get_work_queue`, confirms
-that the task is eligible inside the coordinator envelope, independently checks its
-write ownership and isolation, and atomically checks it in with
-`check_in_next_task`. Keep the check-in through implementation, any fix spans,
-task review, and the coordinator's acceptance rerun. Check-in has no timer,
-expiration, or transient worker owner.
+Before each implementation spawn, the coordinator reads a fresh
+`get_work_queue`, confirms that the pending task is dependency-eligible inside
+the coordinator envelope, independently checks its write ownership and
+isolation, and atomically reserves it with `check_out_next_task`. Schema `8`
+records status `checked_out`, field `checked_out_by_workspace_id`, and event
+`TaskCheckedOut` / `task_checked_out`. Keep the checkout through
+implementation, any fix spans, task review, and the coordinator's acceptance
+rerun. Checkout has no timer, lease, expiration, or transient worker identity.
+The state-dependent sequence is `get_work_queue -> check_out_next_task ->
+get_work_queue -> set_task_state/check_in_task -> get_work_queue`.
 
 ### 4.1 Failed Assignment Continuation
 
@@ -298,15 +319,18 @@ confirm no process still owns its resources. Reconcile its worktree, branch, ref
 commits, staged and unstaged changes, and untracked files without resetting,
 cleaning, deleting, or overwriting uncertain state. Record every attributable full
 SHA, preserve dirty evidence in place, and give one fresh zero-history worker the
-original task contract plus the reconciled state. The task remains checked in to
+original task contract plus the reconciled state. The task remains checked out to
 the same stable workspace domain; no ownership transition or recovery command is
 needed. Review the complete accumulated task range after replacement work.
 
-Check out only when abandoning or rescheduling the task after proving there is no
-active assignment or unintegrated commit. A wait timeout or slow command alone is
-not a failed-worker trigger and never authorizes evidence disposal.
+Use `check_in_task` only when abandoning or rescheduling checked-out or blocked
+work after proving there is no active assignment or unintegrated commit. It
+returns the task to pending and emits `TaskCheckedIn` / `task_checked_in`. A
+wait timeout or slow command alone is not a failed-worker trigger and never
+authorizes evidence disposal.
 
-To form a concurrent wave, check in each task separately against a newly read cursor.
+To form a concurrent wave, check out each task separately against a fresh queue
+read and cursor.
 Projection eligibility is necessary but not sufficient: every member must also be
 dependency-independent, use a disjoint repository or agent-owned worktree, have an
 explicit non-overlapping write set, and avoid a shared mutable generator or
@@ -327,7 +351,7 @@ For each cycle-plan task, or for the one-task brief:
 4. The worker runs focused tests plus applicable format, Clippy, feature, snapshot, generator, API, semver, dependency, and MSRV checks. The worker reviews the diff, commits one logical task point, and reports every full commit SHA, its exact assignment span, command results, and status. The coordinator resolves each SHA as a commit in the registered repository, records it at the narrowest hierarchy scope, then appends that span to the task's ordered range. An erroneous attribution is corrected through the procedure in `$surgeist-agent:coordination`, never by layering another unexplained SHA.
 5. Read `get_review_commits` for the task and resolve every current attribution in Git. Require those attributions to equal every commit in the current ordered task range exactly; corrected or retired attributions remain timeline evidence and must not appear in this current projection. Spawn a new separate `surgeist-task-reviewer` with that projection result, the task rubric, and the exact ordered task range. Any `NOT CLEAN` result goes to another newly spawned `surgeist-worker` for a focused fix, new evidence, and another logical commit; attribute and append its assignment span, then use a newly spawned `surgeist-task-reviewer` to re-review the entire updated ordered task range.
 6. The coordinator independently confirms status, reruns the task's acceptance commands, and reads the projection again. Only then set the task to `completed`; any declared dependent remains ineligible until this transition succeeds.
-7. If work cannot continue, set the task to `blocked` with the canonical blocker reference or check it out only after proving that no active assignment or unintegrated commit remains.
+7. If work cannot continue, set the task to `blocked` with the canonical blocker reference or check it in only after proving that no active assignment or unintegrated commit remains.
 
 “Applicable” is not discretionary: use the exact planning-packet or brief command set. At minimum, Rust source/test work runs owning-package tests, format check, and the complete Clippy matrix with warnings denied. That matrix enables `clippy::too_many_lines` at a maximum threshold of 100 with no allowance or expectation in Surgeist-owned source. Split a longer function; never treat its warning as an accepted review observation. Feature work runs every supported affected combination; public API work runs configured API/semver checks; dependency work runs configured policy/MSRV checks; generated/snapshot work runs its authoritative refresh and check commands.
 
@@ -446,7 +470,7 @@ Root is the known-good compatibility pinboard. Begin only from a complete crate 
 
    Require the fetched ref tip and freshly queried tip to match; retry the provenance snapshot up to three times if leaf `main` moves normally. A rewind or sidegrade is a remote-history blocker. Successful ancestry from the candidate to the freshly fetched authoritative tip is the fetchability proof; local object presence alone is not. Record candidate SHA separately from current leaf-main SHA; later descendants are not promoted implicitly. Compare-and-delete the provenance ref after the final post-publication reachability check.
 3. At candidate `C`, read its committed `AGENTS.md`, README/task runner, CI, manifest/features, and referenced policy. Require the report's exact command list to cover that policy plus this skill; otherwise reject the candidate back to the leaf. Do not substitute later leaf-tip policy. Root relies on complete leaf focused evidence and independently runs root workspace gates at `C`; rerun a leaf-only matrix only when the handoff directive or root integration environment names the exact additional platform-dependent command in the reviewed root cycle plan.
-4. Inspect root status, current pointer, candidate range, API delta, dependency implications, and cross-crate compatibility. Complete the Section 3 planning pipeline for the root cycle: reuse the exact reviewed root specification and sequence when they already contain this promotion, or author and review the required root specification, sequence when multi-cycle or cross-repository, and current root cycle plan. Classify the pointer move as descendant advance, rewind, or sidegrade and justify the exact candidate. Rewind/sidegrade requires explicit user authorization. Candidate age alone never invalidates a pin; current compatibility evidence decides.
+4. Inspect root status, current pointer, candidate range, API delta, dependency implications, and cross-crate compatibility. Complete the clause `3` planning pipeline for the root cycle: reuse the exact reviewed root specification and sequence when they already contain this promotion, or author and review the required root specification, sequence when multi-cycle or cross-repository, and current root cycle plan. Classify the pointer move as descendant advance, rewind, or sidegrade and justify the exact candidate. Rewind/sidegrade requires explicit user authorization. Candidate age alone never invalidates a pin; current compatibility evidence decides.
 5. The root coordinator may perform mechanical submodule checkout, root-owned generator execution, pointer/artifact staging, and fixes limited to those mechanical operations. Generated outputs from an unchanged root-owned generator use the `surgeist-root-integration-reviewer`, not an implementation worker. Any root Rust, facade, adapter, manifest, build/generator logic, or behavior-test change uses the implementation-cycle `surgeist-worker` and `surgeist-task-reviewer` gate.
 6. Check out the exact candidate detached and update only the intended gitlink; never use remote-tracking checkout or `submodule update --remote`. Run the full root API artifact refresh after the pushed source is visible, then the full generator `--check`; targeted generation is iteration-only. Never hand-edit generated artifacts.
 7. Commit logical root planning, implementation, pointer, and generated-output changes on the candidate branch so an exact root range exists.
@@ -506,7 +530,7 @@ Use the blocker handoff. Routine commit timing, branch disposal, merge method, p
 Every implementation completion report must include:
 
 - owning repository and objective;
-- exact specification path, reviewed revision, and section IDs; implementation-sequence path, reviewed revision, and cycle entry when present; and current cycle-plan path and reviewed revision; or the full normalized one-task brief plus identifier and SHA-256 digest;
+- exact specification path, reviewed revision, and clause numbers; implementation-sequence path, reviewed revision, and cycle entry when present; and current cycle-plan path and reviewed revision; or the full normalized one-task brief plus identifier and SHA-256 digest;
 - final cycle base and head SHA;
 - logical commits and ordered task ranges;
 - RED and GREEN evidence for behavior changes;

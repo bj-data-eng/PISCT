@@ -16,7 +16,7 @@
 - Use stable repository identities, full Git SHAs, exact commands, and stable handoff IDs. Include an absolute repository path when sender and receiver share a filesystem; otherwise include the authoritative remote URL.
 - Root sends leaf implementation to a coordinator or worker whose assignment names that leaf as its owning repository and grants it write scope inside the immutable coordinator envelope. The execution surface may be a standalone Codex project, another task, or an authorized parent workspace; merely naming a leaf directory never transfers repository ownership.
 - A leaf returns a published candidate; it never changes root pointers or sibling code.
-- Root may coordinate independent leaf directives concurrently. Each leaf still runs its own complete task, review, landing, and publication gate; task-level concurrency is allowed only under the check-in, isolation, and dependency rules in `canonical-gate.md` and `$surgeist-agent:coordination`.
+- Root may coordinate independent leaf directives concurrently. Each leaf still runs its own complete task, review, landing, and publication gate; task-level concurrency is allowed only under the checkout, isolation, and dependency rules in `canonical-gate.md` and `$surgeist-agent:coordination`.
 - Root chooses compatibility pins deliberately. A pointer need not follow every later leaf commit, but the selected SHA must remain fetchable and reviewed.
 - If cross-project messaging is unavailable, produce the complete directive/report for the receiving coordinator. Do not cross the repository boundary as a workaround.
 
@@ -43,7 +43,7 @@ SHA; it does not replace the contract text.
    handoff lifecycle. Clear it only after the recorded resolution is verified.
 4. After the recipient has published and remotely verified its candidate, record
    the full commit ID and report artifact with `publish_candidate`.
-5. The receiving coordinator validates the candidate under Section 7 before using
+5. The receiving coordinator validates the candidate under clause `7` before using
    `set_handoff_state` to accept, reject, integrate, or supersede it. A projection
    state never substitutes for candidate fetchability, Git ancestry, review, or
    command evidence.
@@ -71,7 +71,7 @@ publication_required: true
 coordinator_envelope: <fixed user-defined/discussed goal, repositories, deliverables, and allowed mutation classes>
 
 objective: <observable outcome>
-source_specification: <absolute path, reviewed revision, and exact section IDs; or none only for an eligible one-task brief>
+source_specification: <absolute path, reviewed revision, and exact clause numbers; or none only for an eligible one-task brief>
 source_sequence: <absolute path, reviewed revision, and exact cycle entry; or none only for an eligible one-task brief>
 requested_cycle_path: <complete canonical hierarchy cycle path>
 crate_cycle_plan_required: <yes, or no only for an eligible one-task brief>
@@ -169,7 +169,7 @@ commits:
 - <SHA subject>
 
 objective_result: <what now works>
-specification: <absolute path, reviewed revision, and exact section IDs; or not applicable for a one-task brief>
+specification: <absolute path, reviewed revision, and exact clause numbers; or not applicable for a one-task brief>
 implementation_sequence: <absolute path, reviewed revision, and cycle entry; or not applicable for a one-cycle single-repository initiative or one-task brief>
 cycle_plan: <absolute path and reviewed revision, or one-task brief id and SHA-256 digest>
 one_task_brief_text: <full normalized brief when used; otherwise not applicable>
@@ -274,7 +274,7 @@ root_repository: <root repository identity and absolute path when shared>
 root_cycle_base_sha: <full SHA>
 root_cycle_head_sha: <full immutable root candidate SHA>
 root_remote_main_at_readback_sha: <candidate or later descendant>
-specification: <absolute path, reviewed revision, and exact section IDs>
+specification: <absolute path, reviewed revision, and exact clause numbers>
 implementation_sequence: <absolute path, reviewed revision, and root cycle entry>
 cycle_plan: <absolute reviewed root cycle-plan path and reviewed revision>
 logical_commits:
@@ -337,7 +337,7 @@ Reject a handoff as incomplete when any applies:
 - the candidate is only on a feature branch;
 - local/remote `main` equality was asserted without readback, or candidate ancestry was omitted when remote main later advanced;
 - command names or results are summarized rather than listed;
-- a required planning artifact path, reviewed revision, exact specification sections, or sequence cycle entry is omitted;
+- a required planning artifact path, reviewed revision, exact specification clauses, or sequence cycle entry is omitted;
 - review says “approved with” an actionable issue, or actionable content appears under a `CLEAN` token;
 - holistic review lacks the exact cycle range;
 - a final-initiative candidate omits the complete sprawl-review scope, report

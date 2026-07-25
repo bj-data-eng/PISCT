@@ -1,6 +1,6 @@
 ---
 name: coordination
-description: "Use for live Surgeist coordination-plane work: workspace discovery, hierarchy and queue reads, coordinator check-in or check-out, specification revisions, Git attribution, timelines, handoffs, projects, and the local dashboard. Use history-import for retrospective bulk migration; do not load the full delivery workflow for a status or telemetry operation."
+description: "Use for live Surgeist coordination-plane work: workspace discovery, hierarchy and queue reads, coordinator task checkout or check-in, specification revisions, Git attribution, timelines, handoffs, projects, and the local dashboard. Use history-import for retrospective bulk migration; do not load the full delivery workflow for a status or telemetry operation."
 ---
 
 # Surgeist Coordination Plane
@@ -14,7 +14,7 @@ database access.
 
 - Canonical specifications, sequences, cycle plans, and one-task briefs own
   semantic intent, acceptance criteria, dependencies, and invalidation.
-- The MCP projection owns current hierarchy, eligibility, check-ins, blockers,
+- The MCP projection owns current hierarchy, eligibility, checkouts, blockers,
   handoffs, and deterministic next work.
 - The append-only event ledger is audit evidence. Agents never replay it to
   reconstruct current state.
@@ -170,25 +170,38 @@ For retrospective bulk hierarchy and attribution migration, use
 `$surgeist-agent:history-import`. Do not approximate a backfill with synthetic
 live task transitions or hundreds of individual attribution writes.
 
-## Check-In And Check-Out
+## Checkout And Check-In
 
-`check_in_next_task` atomically selects the first eligible pending task in
-hierarchy order. Eligibility requires active ancestors and all declared
-dependencies completed.
+Read a fresh scoped `get_work_queue`, verify dependency eligibility and the
+coordinator envelope, then use `check_out_next_task` to atomically reserve the
+first eligible pending task in deterministic hierarchy order. The reserved
+status is `checked_out`, its stable coordinating workspace domain is
+`checked_out_by_workspace_id`, and the reservation event is
+`TaskCheckedOut` / `task_checked_out`.
 
-A check-in has no timer, lease, expiration, or transient worker owner. It records
-the stable coordinating workspace domain and remains current until the
-coordinator completes, blocks, or checks out the task. A failed worker does not
-change plane ownership: stop overlapping work, reconcile its worktree and full
-commit SHAs, then assign a fresh worker while the task stays checked in.
+A checkout has no timer, lease, expiration, or transient worker identity. It
+remains current until the coordinator completes, blocks, or checks in the task.
+A failed worker does not change plane ownership: stop overlapping work,
+reconcile its worktree and full commit SHAs, then assign a fresh worker while
+the task stays checked out.
 
-Use `set_task_state` only to complete or block checked-in work. Blocking retains
-the check-in domain; completion clears it and may make dependents eligible. Use
-`check_out_task` to return checked-in or blocked work to pending only after
-proving there is no active assignment or unintegrated commit. No reclaim or
-recovery command exists.
+Use `set_task_state` only to complete or block checked-out work. Blocking
+retains the checkout domain; completion clears it and may make dependents
+eligible. Use `check_in_task` to return checked-out or blocked work to pending
+only after proving there is no active assignment or unintegrated commit. It
+emits `TaskCheckedIn` / `task_checked_in` and clears checkout and blocker
+projection fields without deleting history. No reclaim or recovery command
+exists.
 
-For a concurrent wave, check in each task separately against a fresh cursor.
+The live contract is schema `8`. Its state-dependent sequence is:
+
+```text
+get_work_queue -> check_out_next_task -> get_work_queue
+-> set_task_state/check_in_task -> get_work_queue
+```
+
+For a concurrent wave, check out each task separately against a fresh queue
+read and cursor.
 Projection eligibility is necessary but not sufficient: tasks must also be
 dependency-independent, isolated, and have non-overlapping write ownership.
 

@@ -29,7 +29,7 @@ this review protocol merely because they are authoritative.
 - For an implementation review, also give the read-only `get_review_commits` result for the exact hierarchy scope: task for a task reviewer, cycle for a holistic reviewer, and the root cycle for root-integration review. This is the current attribution projection; corrected and retired records remain only in timeline audit history. The reviewer resolves every returned full SHA in Git and requires the set and hierarchy scopes to match the assigned exact range. Missing, unresolved, extra, or differently scoped attribution is `NOT CLEAN`. Projection order never replaces Git topology.
 - A specification reviewer is separate from the specification author/coordinator.
 - An implementation-sequence reviewer is separate from the sequence author/coordinator and receives the exact reviewed specification revision.
-- A cycle-plan reviewer is separate from the cycle-plan author/coordinator and receives the exact reviewed specification sections and required sequence entry.
+- A cycle-plan reviewer is separate from the cycle-plan author/coordinator and receives the exact reviewed specification clauses and required sequence entry.
 - A task reviewer is a separate agent from its implementation worker and coordinator.
 - A root-integration reviewer is a new identity separate from the coordinator, every task reviewer, implementation workers, and holistic reviewer, and receives the complete root range and root rubric.
 - A holistic reviewer is a clean-context agent that did not coordinate, implement, task-review, adjudicate, or perform root-integration review in that cycle. A planning-only reviewer remains eligible under a new identity when given only the current cycle plan, its exact specification/sequence sources, exact range, command evidence, and canonical verdict artifacts—not narrative worker/reviewer summaries.
@@ -120,7 +120,7 @@ Inputs: repository, proposed sequence path and normalized-content revision, exac
 
 Return `CLEAN` only when all items pass:
 
-1. **Source integrity:** the sequence cites the exact clean specification revision and every cycle cites exact applicable specification sections.
+1. **Source integrity:** the sequence cites the exact clean specification revision and every cycle cites exact applicable specification clauses.
 2. **Complete decomposition:** ordered cycles cover the specified initiative once, with no gap, duplicate outcome, hidden implementation increment, or oversized cycle.
 3. **Dependency correctness:** ordering follows real technical dependencies; independent work is not serialized without reason and dependent work is not scheduled prematurely.
 4. **Ownership:** every cycle names one owning repository and preserves crate, root-integration, API-artifact, and adapter boundaries.
@@ -132,11 +132,11 @@ Review the sequence as an ordering contract. Findings change decomposition or de
 
 ## 5. Cycle-Plan Review Rubric
 
-Inputs: repository, proposed cycle-plan path and normalized-content revision, baseline source at `cycle_base` (not implementation results), exact reviewed specification sections/revision, exact reviewed sequence entry/revision when required, user objective, and upstream/root constraints.
+Inputs: repository, proposed cycle-plan path and normalized-content revision, baseline source at `cycle_base` (not implementation results), exact reviewed specification clauses/revision, exact reviewed sequence entry/revision when required, user objective, and upstream/root constraints.
 
 Return `CLEAN` only when all items pass:
 
-1. **Source integrity:** the header identifies the exact reviewed specification sections, required sequence entry, owning repository, current cycle ID, and cycle base; the plan neither contradicts nor silently expands them.
+1. **Source integrity:** the header identifies the exact reviewed specification clauses, required sequence entry, owning repository, current cycle ID, and cycle base; the plan neither contradicts nor silently expands them.
 2. **Finite outcome:** success and non-goals bound exactly the next ready implementation cycle.
 3. **Sufficient context:** evidence, assumptions, constraints, ownership, and resolved decisions are only those needed for this cycle.
 4. **Executable tasks:** at most eight ordered tasks give each worker a bounded outcome, RED evidence, acceptance, commands, dependency, and intended commit without prescribing obvious keystrokes.
