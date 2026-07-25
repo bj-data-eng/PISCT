@@ -120,7 +120,12 @@
       entity.spec_revisions : [];
     if (revisions.length === 0) return null;
     return revisions.reduce(function (latest, revision) {
-      return revision.published_sequence > latest.published_sequence ?
+      var laterSequence =
+        revision.published_sequence > latest.published_sequence;
+      var laterOrdinal =
+        revision.published_sequence === latest.published_sequence &&
+        Number(revision.revision.slice(1)) > Number(latest.revision.slice(1));
+      return laterSequence || laterOrdinal ?
         revision : latest;
     }).revision;
   }

@@ -52,16 +52,39 @@ test("tracked schema-eight fixture has exact duplicate multi-workspace routes an
   );
 });
 
-test("selects only the latest directly owned revision by publication order", () => {
-  const entity = {
-    spec_revisions: [
-      { revision: "V03", published_sequence: 14 },
-      { revision: "V01", published_sequence: 18 },
-      { revision: "V02", published_sequence: 16 }
-    ]
-  };
+test("selects the latest directly owned revision by sequence then numeric ordinal", () => {
+  const equalSequenceOrders = [
+    ["V01", "V02", "V03"],
+    ["V01", "V03", "V02"],
+    ["V02", "V01", "V03"],
+    ["V02", "V03", "V01"],
+    ["V03", "V01", "V02"],
+    ["V03", "V02", "V01"]
+  ];
+  for (const order of equalSequenceOrders) {
+    const entity = {
+      spec_revisions: order.map((revision) => ({
+        revision,
+        published_sequence: 74
+      }))
+    };
+    const before = JSON.stringify(entity);
 
-  assert.equal(routing.latestDirectRevision(entity), "V01");
+    assert.equal(routing.latestDirectRevision(entity), "V03");
+    assert.equal(JSON.stringify(entity), before);
+  }
+  assert.equal(routing.latestDirectRevision({
+    spec_revisions: [
+      { revision: "V99", published_sequence: 74 },
+      { revision: "V100", published_sequence: 74 }
+    ]
+  }), "V100");
+  assert.equal(routing.latestDirectRevision({
+    spec_revisions: [
+      { revision: "V100", published_sequence: 74 },
+      { revision: "V01", published_sequence: 75 }
+    ]
+  }), "V01");
   assert.equal(routing.latestDirectRevision({ spec_revisions: [] }), null);
   assert.equal(routing.latestDirectRevision({}), null);
 });
