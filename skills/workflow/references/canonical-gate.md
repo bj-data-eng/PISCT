@@ -438,10 +438,12 @@ An initiative reaches `SPRAWL_REVIEWED` only when all of these are true:
    `main`.
 
 Mechanical opportunities do not reopen a closed cycle and do not block
-closure after disposition. `COMPLETE_WITH_ESCALATIONS` returns every escalation
-to the normal planning and implementation gate. After the resulting cycle is
-published, rerun the whole-crate review with another fresh reviewer against the
-new final SHA; do not retain the earlier result as the closure report.
+initiative completion or versioning after disposition.
+`COMPLETE_WITH_ESCALATIONS` blocks both and returns every escalation to the
+normal planning and implementation gate. Plan, review, implement, publish,
+authoritatively read back, and explicitly close the corrective new cycle before
+rerunning the whole-crate review with another fresh reviewer against the new
+final SHA; do not retain the earlier result as initiative-completion evidence.
 
 The report commit is coordinator-owned retained evidence. It receives
 deterministic path, content, digest, commit-message, attribution, and publication

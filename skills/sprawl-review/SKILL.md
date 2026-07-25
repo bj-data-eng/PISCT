@@ -206,8 +206,9 @@ inspection found no evidence-backed mechanical opportunity.
 
 The coordinator, not this reviewer:
 
-1. routes every escalation through the normal planning, implementation, task
-   review, holistic review, publication, and fresh sprawl-review sequence;
+1. routes every correctness escalation through a new cycle that is planned,
+   reviewed, implemented, published, authoritatively read back, and explicitly
+   closed before a fresh sprawl review;
 2. writes the completed report at
    `plans/Pnn-<project-slug>/Pnn-Inn-sprawl-review.md`;
 3. preserves the returned scope, inventory, commands, reconciliation, and
@@ -265,5 +266,5 @@ Use `None.` for empty reconciliation or opportunity sections. Do not add dates,
 status codes, revision suffixes, alternate headings, or hierarchy entities.
 
 The routine creates evidence and intake, not automatic implementation authority.
-No opportunity alone blocks closure once its disposition is retained. An
-escalation or incomplete review does.
+No opportunity alone blocks initiative completion or versioning once its
+disposition is retained. A correctness escalation or incomplete review does.
