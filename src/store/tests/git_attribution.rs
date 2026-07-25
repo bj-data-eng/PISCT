@@ -1,15 +1,320 @@
 use turso::Value;
 
 use crate::model::{
-    EntityKind, EventPayload, GitCommitReplacementInput, RecordGitCommitRequest,
-    ReviewCommitsRequest, SupersedeGitCommitRequest, TimelineRequest,
+    CheckOutNextTaskRequest, CloseCycleRequest, CreateCycleRequest, EntityKind, EventPayload,
+    GitCommitReplacementInput, HolisticReviewVerdict, RecordCycleReviewRequest,
+    RecordGitCommitRequest, ReviewCommitsRequest, SetTaskStateRequest, SupersedeGitCommitRequest,
+    TaskDefinitionInput, TaskTransition, TimelineRequest,
 };
 
 use super::super::{StoreError, TelemetryStore, rebuild_projection_if_needed};
 
 use super::support::{
-    HierarchyFixture, create_cycle, create_fixture, create_hierarchy_fixture, set_archived,
+    HierarchyFixture, create_cycle, create_fixture, create_hierarchy_fixture, digest, set_archived,
 };
+
+struct ReviewedCyclePair {
+    source_cycle_id: String,
+    replacement_cycle_id: String,
+    cursor: i64,
+    commit_sha: String,
+}
+
+async fn complete_cycle_task(
+    store: &TelemetryStore,
+    workspace: &str,
+    cycle_path: &str,
+    cursor: i64,
+    suffix: &str,
+) -> i64 {
+    let checkout = store
+        .execute(
+            &CheckOutNextTaskRequest {
+                command_id: format!("checkout-{suffix}"),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: cursor,
+                scope: Some(cycle_path.into()),
+            }
+            .normalize()
+            .expect("checkout command"),
+        )
+        .await
+        .expect("checkout");
+    store
+        .execute(
+            &SetTaskStateRequest {
+                command_id: format!("complete-{suffix}"),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: checkout.workspace_sequence,
+                task_path: checkout.event.subject,
+                transition: TaskTransition::Complete,
+                note: None,
+            }
+            .normalize()
+            .expect("complete command"),
+        )
+        .await
+        .expect("complete")
+        .workspace_sequence
+}
+
+async fn setup_reviewed_cycle_pair(store: &TelemetryStore, workspace: &str) -> ReviewedCyclePair {
+    let (_, _, sequence) = create_fixture(store, workspace).await;
+    let mut cursor = store
+        .work_queue_for_workspace(workspace)
+        .await
+        .expect("queue")
+        .as_of_sequence;
+    for code in ["C01", "C02"] {
+        let cycle_path = format!("{sequence}/{code}");
+        cursor = store
+            .execute(
+                &CreateCycleRequest {
+                    command_id: format!("create-{code}"),
+                    workspace_id: workspace.into(),
+                    actor_workspace_id: None,
+                    expected_workspace_sequence: cursor,
+                    path: cycle_path.clone(),
+                    title: format!("Reviewed {code}"),
+                    tasks: vec![TaskDefinitionInput {
+                        path: format!("{cycle_path}/T01"),
+                        title: "Reviewed task".into(),
+                        depends_on: Vec::new(),
+                    }],
+                }
+                .normalize()
+                .expect("cycle command"),
+            )
+            .await
+            .expect("cycle")
+            .workspace_sequence;
+        cursor = complete_cycle_task(store, workspace, &cycle_path, cursor, code).await;
+    }
+    let commit_sha = "d".repeat(40);
+    cursor = store
+        .execute(
+            &RecordGitCommitRequest {
+                command_id: "record-reviewed-source".into(),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: cursor,
+                target_path: format!("{sequence}/C01/T01"),
+                repository: workspace.into(),
+                commit_sha: commit_sha.clone(),
+            }
+            .normalize()
+            .expect("record command"),
+        )
+        .await
+        .expect("record commit")
+        .workspace_sequence;
+    for code in ["C01", "C02"] {
+        cursor = store
+            .execute(
+                &RecordCycleReviewRequest {
+                    command_id: format!("review-{code}"),
+                    workspace_id: workspace.into(),
+                    actor_workspace_id: None,
+                    expected_workspace_sequence: cursor,
+                    cycle_path: format!("{sequence}/{code}"),
+                    verdict: HolisticReviewVerdict::Clean,
+                    reviewed_commit_sha: commit_sha.clone(),
+                    artifact_uri: format!("reviews/{code}.json"),
+                    artifact_digest: digest("e"),
+                }
+                .normalize()
+                .expect("review command"),
+            )
+            .await
+            .expect("review")
+            .workspace_sequence;
+    }
+    let queue = store
+        .work_queue_for_workspace(workspace)
+        .await
+        .expect("reviewed queue");
+    let cycles = &queue.projects[0].initiatives[0].sequences[0].cycles;
+    ReviewedCyclePair {
+        source_cycle_id: cycles[0].entity_id.clone(),
+        replacement_cycle_id: cycles[1].entity_id.clone(),
+        cursor,
+        commit_sha,
+    }
+}
+
+async fn close_reviewed_cycle(
+    store: &TelemetryStore,
+    workspace: &str,
+    cycle_path: &str,
+    commit_sha: &str,
+    cursor: i64,
+    suffix: &str,
+) -> i64 {
+    store
+        .execute(
+            &CloseCycleRequest {
+                command_id: format!("close-{suffix}"),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: cursor,
+                cycle_path: cycle_path.into(),
+                published_commit_sha: commit_sha.into(),
+                publication_attestation_uri: format!("attestations/{suffix}.json"),
+                publication_attestation_digest: digest("f"),
+            }
+            .normalize()
+            .expect("close command"),
+        )
+        .await
+        .expect("close cycle")
+        .workspace_sequence
+}
+
+async fn move_reviewed_attribution(
+    store: &TelemetryStore,
+    workspace: &str,
+    pair: &ReviewedCyclePair,
+    cursor: i64,
+    suffix: &str,
+) -> crate::model::RecordResult {
+    store
+        .execute(
+            &SupersedeGitCommitRequest {
+                command_id: format!("move-reviewed-{suffix}"),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: cursor,
+                repository: workspace.into(),
+                commit_sha: pair.commit_sha.clone(),
+                replacement: Some(GitCommitReplacementInput {
+                    target_path: "P01/I01/S01/C02/T01".into(),
+                    commit_sha: pair.commit_sha.clone(),
+                }),
+                reason: "Correct the reviewed cycle attribution".into(),
+            }
+            .normalize()
+            .expect("supersession command"),
+        )
+        .await
+        .expect("supersede attribution")
+}
+
+async fn rebuild_and_assert_review_validity(
+    store: &TelemetryStore,
+    workspace: &str,
+    expected: [bool; 2],
+) {
+    let connection = store.database.connect().expect("connection");
+    connection
+        .execute(
+            "UPDATE coordination_projection_meta SET last_sequence = 0 WHERE singleton = 1",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("invalidate projection cursor");
+    drop(connection);
+    rebuild_projection_if_needed(&store.database)
+        .await
+        .expect("rebuild projection");
+    let queue = store
+        .work_queue_for_workspace(workspace)
+        .await
+        .expect("rebuilt queue");
+    let cycles = &queue.projects[0].initiatives[0].sequences[0].cycles;
+    for (cycle, valid) in cycles.iter().zip(expected) {
+        assert_eq!(cycle.holistic_review.as_ref().expect("review").valid, valid);
+    }
+}
+
+#[tokio::test]
+async fn supersession_invalidates_both_open_reviewed_cycles_once_and_replays() {
+    let store = TelemetryStore::open_memory().await.expect("store");
+    let workspace = "/supersession-open-open";
+    let pair = setup_reviewed_cycle_pair(&store, workspace).await;
+    let moved = move_reviewed_attribution(&store, workspace, &pair, pair.cursor, "open-open").await;
+    let EventPayload::GitCommitSuperseded {
+        review_invalidations,
+        ..
+    } = &moved.event.payload
+    else {
+        panic!("wrong event payload");
+    };
+    assert_eq!(
+        review_invalidations
+            .iter()
+            .map(|invalidation| invalidation.cycle_id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            pair.source_cycle_id.as_str(),
+            pair.replacement_cycle_id.as_str()
+        ]
+    );
+    rebuild_and_assert_review_validity(&store, workspace, [false, false]).await;
+}
+
+#[tokio::test]
+async fn supersession_from_closed_to_open_invalidates_only_open_review_and_replays() {
+    let store = TelemetryStore::open_memory().await.expect("store");
+    let workspace = "/supersession-closed-open";
+    let pair = setup_reviewed_cycle_pair(&store, workspace).await;
+    let cursor = close_reviewed_cycle(
+        &store,
+        workspace,
+        "P01/I01/S01/C01",
+        &pair.commit_sha,
+        pair.cursor,
+        "source",
+    )
+    .await;
+    let moved = move_reviewed_attribution(&store, workspace, &pair, cursor, "closed-open").await;
+    let EventPayload::GitCommitSuperseded {
+        review_invalidations,
+        ..
+    } = &moved.event.payload
+    else {
+        panic!("wrong event payload");
+    };
+    assert_eq!(review_invalidations.len(), 1);
+    assert_eq!(review_invalidations[0].cycle_id, pair.replacement_cycle_id);
+    rebuild_and_assert_review_validity(&store, workspace, [true, false]).await;
+}
+
+#[tokio::test]
+async fn supersession_between_closed_cycles_preserves_both_reviews_and_replays() {
+    let store = TelemetryStore::open_memory().await.expect("store");
+    let workspace = "/supersession-closed-closed";
+    let pair = setup_reviewed_cycle_pair(&store, workspace).await;
+    let cursor = close_reviewed_cycle(
+        &store,
+        workspace,
+        "P01/I01/S01/C01",
+        &pair.commit_sha,
+        pair.cursor,
+        "source",
+    )
+    .await;
+    let cursor = close_reviewed_cycle(
+        &store,
+        workspace,
+        "P01/I01/S01/C02",
+        &pair.commit_sha,
+        cursor,
+        "replacement",
+    )
+    .await;
+    let moved = move_reviewed_attribution(&store, workspace, &pair, cursor, "closed-closed").await;
+    let EventPayload::GitCommitSuperseded {
+        review_invalidations,
+        ..
+    } = &moved.event.payload
+    else {
+        panic!("wrong event payload");
+    };
+    assert!(review_invalidations.is_empty());
+    rebuild_and_assert_review_validity(&store, workspace, [true, true]).await;
+}
 
 #[tokio::test]
 async fn archived_target_rejects_commit_attribution_with_exact_diagnostic() {

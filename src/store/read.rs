@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use turso::{Connection, Database, Value};
 
@@ -1879,6 +1879,44 @@ pub(super) async fn current_review_invalidation(
         cycle_id: cycle_id.to_owned(),
         review_sequence: row.get::<i64>(0).map_err(StoreError::Backend)?,
     }])
+}
+
+pub(super) async fn current_review_invalidations_for_cycles(
+    connection: &Connection,
+    workspace_id: &str,
+    cycle_ids: &HashSet<String>,
+) -> Result<Vec<CycleReviewInvalidationDefinition>, StoreError> {
+    if cycle_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rows = connection
+        .query(
+            "SELECT c.entity_id, r.recorded_sequence
+             FROM coordination_cycles c
+             JOIN coordination_sequences s ON s.entity_id = c.sequence_id
+             JOIN coordination_initiatives i ON i.entity_id = c.initiative_id
+             JOIN coordination_projects p ON p.entity_id = c.project_id
+             JOIN coordination_cycle_reviews r ON r.cycle_id = c.entity_id
+             WHERE c.workspace_id = ? AND c.closed = 0 AND r.valid = 1
+             ORDER BY p.ordinal, p.code, p.entity_id,
+                      i.ordinal, i.code, i.entity_id,
+                      s.ordinal, s.code, s.entity_id,
+                      c.ordinal, c.code, c.entity_id",
+            vec![Value::Text(workspace_id.to_owned())],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    let mut invalidations = Vec::new();
+    while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
+        let cycle_id = row.get::<String>(0).map_err(StoreError::Backend)?;
+        if cycle_ids.contains(&cycle_id) {
+            invalidations.push(CycleReviewInvalidationDefinition {
+                cycle_id,
+                review_sequence: row.get::<i64>(1).map_err(StoreError::Backend)?,
+            });
+        }
+    }
+    Ok(invalidations)
 }
 
 pub(super) async fn current_cycle_review(

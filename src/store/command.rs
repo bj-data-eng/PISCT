@@ -4,6 +4,9 @@ use turso::{Connection, Value};
 use uuid::Uuid;
 
 use crate::{
+    history_import::{
+        ImportOperation, ResolvedRepositoryHistoryImport, ResolvedRepositoryHistoryOperation,
+    },
     history_import_store::resolve_repository_history_import,
     model::{
         CandidateDefinition, Command, CoordinationParticipantDefinition, CoordinationRunDefinition,
@@ -20,11 +23,11 @@ use super::{
     StoreError,
     read::{
         CycleContext, TaskStateRow, current_cycle_review, current_review_invalidation,
-        cycle_all_tasks_completed, cycle_is_complete, ensure_active, ensure_active_ancestors,
-        ensure_unique_code_for_update, ensure_unique_entity, entity_path,
-        require_active_entity_hierarchy, require_checked_out, require_cycle_context,
-        require_entity, require_git_commit_attribution, require_handoff, require_project,
-        require_project_for_entity, require_run, require_sequence_context,
+        current_review_invalidations_for_cycles, cycle_all_tasks_completed, cycle_is_complete,
+        ensure_active, ensure_active_ancestors, ensure_unique_code_for_update,
+        ensure_unique_entity, entity_path, require_active_entity_hierarchy, require_checked_out,
+        require_cycle_context, require_entity, require_git_commit_attribution, require_handoff,
+        require_project, require_project_for_entity, require_run, require_sequence_context,
         require_sequence_spec_revision, require_task_dependency, require_task_state,
         resolve_entity_path, resolve_revision_path, resolve_scope_ids, scalar_exists,
         select_ready_task, validate_checkout_filters, workspace_sequence_on,
@@ -310,10 +313,12 @@ async fn prepare_revision_publication_payload(
                     "applicable import preview did not contain a resolved plan".into(),
                 )
             })?;
+            let review_invalidations =
+                review_invalidations_for_import(connection, header.workspace_id(), &import).await?;
             Ok(EventPayload::RepositoryHistoryImported {
                 workspace_id: header.workspace_id().to_owned(),
                 preview_digest: preview_digest.clone(),
-                review_invalidations: Vec::new(),
+                review_invalidations,
                 import,
             })
         }
@@ -1063,11 +1068,18 @@ async fn prepare_git_supersession_payload(
             } else {
                 None
             };
+            let review_invalidations = review_invalidations_for_git_supersession(
+                connection,
+                workspace_id,
+                &previous,
+                resolved_replacement.as_ref(),
+            )
+            .await?;
             Ok(EventPayload::GitCommitSuperseded {
                 previous,
                 replacement: resolved_replacement,
                 reason: reason.clone(),
-                review_invalidations: Vec::new(),
+                review_invalidations,
             })
         }
         _ => unreachable!("Git supersession commands are routed by prepare_payload"),
@@ -1488,6 +1500,110 @@ async fn entity_cycle_id(
         }
         EntityKind::Project | EntityKind::Initiative | EntityKind::Sequence => Ok(None),
     }
+}
+
+async fn review_invalidations_for_import(
+    connection: &Connection,
+    workspace_id: &str,
+    import: &ResolvedRepositoryHistoryImport,
+) -> Result<Vec<CycleReviewInvalidationDefinition>, StoreError> {
+    let task_cycles = import
+        .operations
+        .iter()
+        .filter_map(|operation| match operation {
+            ResolvedRepositoryHistoryOperation::Entity { entity, .. }
+                if entity.entity_kind == EntityKind::Task =>
+            {
+                entity
+                    .parent_id
+                    .as_ref()
+                    .map(|cycle_id| (entity.entity_id.clone(), cycle_id.clone()))
+            }
+            _ => None,
+        })
+        .collect::<HashMap<_, _>>();
+    let mut cycle_ids = HashSet::new();
+    for operation in &import.operations {
+        match operation {
+            ResolvedRepositoryHistoryOperation::Entity { operation, entity }
+                if *operation != ImportOperation::Reuse =>
+            {
+                match entity.entity_kind {
+                    EntityKind::Cycle => {
+                        cycle_ids.insert(entity.entity_id.clone());
+                    }
+                    EntityKind::Task => {
+                        cycle_ids.insert(entity.parent_id.clone().ok_or_else(|| {
+                            StoreError::CorruptProjection(
+                                "imported task operation has no cycle parent".into(),
+                            )
+                        })?);
+                    }
+                    EntityKind::Project | EntityKind::Initiative | EntityKind::Sequence => {}
+                }
+            }
+            ResolvedRepositoryHistoryOperation::TaskDependencies {
+                operation, task_id, ..
+            } if *operation != ImportOperation::Reuse => {
+                let cycle_id =
+                    imported_or_projected_task_cycle(connection, &task_cycles, task_id).await?;
+                cycle_ids.insert(cycle_id);
+            }
+            ResolvedRepositoryHistoryOperation::GitCommit {
+                operation,
+                attribution,
+            } if *operation != ImportOperation::Reuse => {
+                if let Some(cycle_id) = match attribution.entity_kind {
+                    EntityKind::Cycle => Some(attribution.entity_id.clone()),
+                    EntityKind::Task => Some(
+                        imported_or_projected_task_cycle(
+                            connection,
+                            &task_cycles,
+                            &attribution.entity_id,
+                        )
+                        .await?,
+                    ),
+                    EntityKind::Project | EntityKind::Initiative | EntityKind::Sequence => None,
+                } {
+                    cycle_ids.insert(cycle_id);
+                }
+            }
+            _ => {}
+        }
+    }
+    current_review_invalidations_for_cycles(connection, workspace_id, &cycle_ids).await
+}
+
+async fn imported_or_projected_task_cycle(
+    connection: &Connection,
+    task_cycles: &HashMap<String, String>,
+    task_id: &str,
+) -> Result<String, StoreError> {
+    if let Some(cycle_id) = task_cycles.get(task_id) {
+        return Ok(cycle_id.clone());
+    }
+    entity_cycle_id(connection, EntityKind::Task, task_id)
+        .await?
+        .ok_or_else(|| {
+            StoreError::CorruptProjection(format!("task import operation '{task_id}' has no cycle"))
+        })
+}
+
+async fn review_invalidations_for_git_supersession(
+    connection: &Connection,
+    workspace_id: &str,
+    previous: &GitCommitAttributionDefinition,
+    replacement: Option<&GitCommitAttributionDefinition>,
+) -> Result<Vec<CycleReviewInvalidationDefinition>, StoreError> {
+    let mut cycle_ids = HashSet::new();
+    for attribution in [Some(previous), replacement].into_iter().flatten() {
+        if let Some(cycle_id) =
+            entity_cycle_id(connection, attribution.entity_kind, &attribution.entity_id).await?
+        {
+            cycle_ids.insert(cycle_id);
+        }
+    }
+    current_review_invalidations_for_cycles(connection, workspace_id, &cycle_ids).await
 }
 
 async fn review_invalidations_for_entity(

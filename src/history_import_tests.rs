@@ -2,6 +2,9 @@ use std::{path::Path, process::Command};
 
 use uuid::Uuid;
 
+use crate::model::{
+    CloseCycleRequest, EventPayload, HolisticReviewVerdict, RecordCycleReviewRequest,
+};
 use crate::{
     ApplyRepositoryHistoryImportRequest, AuthoredRepositoryHistoryImport, CreateInitiativeRequest,
     CreateProjectRequest, EventKind, HistoryCycleInput, HistoryGitCommitInput,
@@ -155,7 +158,7 @@ async fn history_import_startup_rejects_schema_six_without_migration() {
         error,
         StoreError::UnsupportedSchema {
             ref found,
-            expected: "8"
+            expected: "9"
         } if found == "6"
     ));
 
@@ -321,22 +324,591 @@ fn manifest(repository: &Path, commit_sha: &str) -> AuthoredRepositoryHistoryImp
 }
 
 fn matching_manifest(repository: &Path, commit_sha: &str) -> AuthoredRepositoryHistoryImport {
-    let mut authored = manifest(repository, commit_sha);
-    let initiative = &mut authored.projects[0].initiatives[0];
-    initiative.action = ImportAction::Match;
-    initiative.current_path = Some(initiative.path.clone());
-    initiative.spec_revisions[0].action = ImmutableImportAction::Match;
-    let sequence = &mut initiative.sequences[0];
-    sequence.action = ImportAction::Match;
-    sequence.current_path = Some(sequence.path.clone());
-    let cycle = &mut sequence.cycles[0];
-    cycle.action = ImportAction::Match;
-    cycle.current_path = Some(cycle.path.clone());
-    let task = &mut cycle.tasks[0];
-    task.action = ImportAction::Match;
-    task.current_path = Some(task.path.clone());
-    authored.git_commits[0].action = ImmutableImportAction::Match;
+    matching_version(manifest(repository, commit_sha))
+}
+
+fn matching_version(
+    mut authored: AuthoredRepositoryHistoryImport,
+) -> AuthoredRepositoryHistoryImport {
+    for project in &mut authored.projects {
+        project.action = ImportAction::Match;
+        project.current_path = Some(project.path.clone());
+        for revision in &mut project.spec_revisions {
+            revision.action = ImmutableImportAction::Match;
+        }
+        for initiative in &mut project.initiatives {
+            initiative.action = ImportAction::Match;
+            initiative.current_path = Some(initiative.path.clone());
+            for revision in &mut initiative.spec_revisions {
+                revision.action = ImmutableImportAction::Match;
+            }
+            for sequence in &mut initiative.sequences {
+                sequence.action = ImportAction::Match;
+                sequence.current_path = Some(sequence.path.clone());
+                for cycle in &mut sequence.cycles {
+                    cycle.action = ImportAction::Match;
+                    cycle.current_path = Some(cycle.path.clone());
+                    for task in &mut cycle.tasks {
+                        task.action = ImportAction::Match;
+                        task.current_path = Some(task.path.clone());
+                    }
+                }
+            }
+        }
+    }
+    for commit in &mut authored.git_commits {
+        commit.action = ImmutableImportAction::Match;
+    }
     authored
+}
+
+fn two_cycle_manifest(repository: &Path, commit_sha: &str) -> AuthoredRepositoryHistoryImport {
+    let mut authored = manifest(repository, commit_sha);
+    let first = &mut authored.projects[0].initiatives[0].sequences[0].cycles[0];
+    first.tasks.push(HistoryTaskInput {
+        action: ImportAction::Create,
+        current_path: None,
+        path: "P01/I01/S01/C01/T02".into(),
+        title: "Historical dependent".into(),
+        state: ImportedTaskState::Completed,
+        archived: false,
+        depends_on: vec!["P01/I01/S01/C01/T01".into()],
+    });
+    let mut second = first.clone();
+    second.path = "P01/I01/S01/C02".into();
+    second.title = "Second historical cycle".into();
+    for task in &mut second.tasks {
+        task.path = task.path.replace("/C01/", "/C02/");
+        task.depends_on = task
+            .depends_on
+            .iter()
+            .map(|path| path.replace("/C01/", "/C02/"))
+            .collect();
+    }
+    authored.projects[0].initiatives[0].sequences[0]
+        .cycles
+        .push(second);
+    authored
+}
+
+async fn record_import_review(
+    store: &TelemetryStore,
+    workspace: &str,
+    cycle_path: &str,
+    cursor: i64,
+    suffix: &str,
+) -> i64 {
+    store
+        .execute(
+            &RecordCycleReviewRequest {
+                command_id: format!("review-import-{suffix}"),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: cursor,
+                cycle_path: cycle_path.into(),
+                verdict: HolisticReviewVerdict::Clean,
+                reviewed_commit_sha: "f".repeat(40),
+                artifact_uri: format!("reviews/{suffix}.json"),
+                artifact_digest: format!("sha256:{}", "b".repeat(64)),
+            }
+            .normalize()
+            .expect("review command"),
+        )
+        .await
+        .expect("record review")
+        .workspace_sequence
+}
+
+async fn close_import_cycle(
+    store: &TelemetryStore,
+    workspace: &str,
+    cycle_path: &str,
+    cursor: i64,
+    suffix: &str,
+) -> i64 {
+    store
+        .execute(
+            &CloseCycleRequest {
+                command_id: format!("close-import-{suffix}"),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: cursor,
+                cycle_path: cycle_path.into(),
+                published_commit_sha: "f".repeat(40),
+                publication_attestation_uri: format!("attestations/{suffix}.json"),
+                publication_attestation_digest: format!("sha256:{}", "c".repeat(64)),
+            }
+            .normalize()
+            .expect("close command"),
+        )
+        .await
+        .expect("close cycle")
+        .workspace_sequence
+}
+
+async fn seed_imported_history(
+    store: &TelemetryStore,
+    workspace: &str,
+    repository: &Path,
+    commit_sha: &str,
+    two_cycles: bool,
+) -> AuthoredRepositoryHistoryImport {
+    store
+        .execute(
+            &CreateProjectRequest {
+                command_id: format!("register-{workspace}"),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: 0,
+                path: "P01".into(),
+                title: "Repository history".into(),
+                repository: repository.to_string_lossy().into_owned(),
+            }
+            .normalize()
+            .expect("project command"),
+        )
+        .await
+        .expect("project");
+    let authored = if two_cycles {
+        two_cycle_manifest(repository, commit_sha)
+    } else {
+        manifest(repository, commit_sha)
+    };
+    apply_manifest(store, workspace, "seed-imported-history", authored.clone()).await;
+    matching_version(authored)
+}
+
+async fn assert_closed_import_rejected(
+    store: &TelemetryStore,
+    workspace: &str,
+    manifest: AuthoredRepositoryHistoryImport,
+    expected_location: &str,
+) {
+    let before = store
+        .work_queue_for_workspace(workspace)
+        .await
+        .expect("queue before rejection");
+    let event_count = store.recent_events(100).await.expect("events").len();
+    let preview = store
+        .preview_repository_history_import(
+            &PreviewRepositoryHistoryImportRequest {
+                workspace_id: workspace.into(),
+                format: None,
+                manifest: manifest.clone(),
+            }
+            .normalize()
+            .expect("preview request"),
+        )
+        .await
+        .expect("preview");
+    assert!(!preview.applicable, "closed subtree preview was applicable");
+    assert!(preview.issues.iter().any(|issue| {
+        issue.code == crate::ImportIssueCode::ActionConflict
+            && issue.location == expected_location
+            && issue.message.contains("closed")
+    }));
+    let error = store
+        .execute(
+            &ApplyRepositoryHistoryImportRequest {
+                command_id: "reject-closed-import".into(),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: before.as_of_sequence,
+                preview_digest: format!("sha256:{}", "0".repeat(64)),
+                manifest,
+            }
+            .normalize()
+            .expect("apply request"),
+        )
+        .await
+        .expect_err("closed subtree apply");
+    assert!(matches!(
+        error,
+        StoreError::RepositoryHistoryImportRejected(issues)
+            if issues.iter().any(|issue| issue.message.contains("closed"))
+    ));
+    assert_eq!(
+        store
+            .work_queue_for_workspace(workspace)
+            .await
+            .expect("queue after rejection"),
+        before
+    );
+    assert_eq!(
+        store.recent_events(100).await.expect("events").len(),
+        event_count
+    );
+}
+
+async fn close_seeded_cycle(store: &TelemetryStore, workspace: &str) -> i64 {
+    let queue = store
+        .work_queue_for_workspace(workspace)
+        .await
+        .expect("seeded queue");
+    let cycle_path = queue.projects[0].initiatives[0].sequences[0].cycles[0]
+        .path
+        .clone();
+    let reviewed = record_import_review(
+        store,
+        workspace,
+        &cycle_path,
+        queue.as_of_sequence,
+        "closed",
+    )
+    .await;
+    close_import_cycle(store, workspace, &cycle_path, reviewed, "closed").await
+}
+
+#[tokio::test]
+async fn closed_history_import_reuses_exact_subtree_without_effects() {
+    let (repository, commits) = temporary_repository_with_commits(2);
+    let workspace = "/history-import-closed-reuse";
+    let store = TelemetryStore::open_memory().await.expect("store");
+    let matching = seed_imported_history(&store, workspace, &repository, &commits[0], true).await;
+    close_seeded_cycle(&store, workspace).await;
+
+    let preview = store
+        .preview_repository_history_import(
+            &PreviewRepositoryHistoryImportRequest {
+                workspace_id: workspace.into(),
+                format: None,
+                manifest: matching.clone(),
+            }
+            .normalize()
+            .expect("preview request"),
+        )
+        .await
+        .expect("preview");
+    assert!(preview.applicable, "issues: {:?}", preview.issues);
+    assert_eq!(preview.effects.entities_created, 0);
+    assert_eq!(preview.effects.entities_updated, 0);
+    assert_eq!(preview.effects.git_commits_created, 0);
+    let applied = store
+        .execute(
+            &ApplyRepositoryHistoryImportRequest {
+                command_id: "apply-closed-exact-reuse".into(),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: preview.based_on_workspace_sequence,
+                preview_digest: preview.preview_digest.expect("digest"),
+                manifest: matching,
+            }
+            .normalize()
+            .expect("apply request"),
+        )
+        .await
+        .expect("apply exact reuse");
+    let EventPayload::RepositoryHistoryImported {
+        review_invalidations,
+        ..
+    } = &applied.event.payload
+    else {
+        panic!("wrong import event");
+    };
+    assert!(review_invalidations.is_empty());
+    let queue = store
+        .work_queue_for_workspace(workspace)
+        .await
+        .expect("queue after exact reuse");
+    let cycle = &queue.projects[0].initiatives[0].sequences[0].cycles[0];
+    assert!(cycle.closure.is_some());
+    assert!(cycle.holistic_review.as_ref().expect("review").valid);
+
+    std::fs::remove_dir_all(repository).expect("remove repository");
+}
+
+#[tokio::test]
+async fn closed_history_import_rejects_task_creation_in_preview_and_apply() {
+    let (repository, commits) = temporary_repository_with_commits(2);
+    let workspace = "/history-import-closed-task-create";
+    let store = TelemetryStore::open_memory().await.expect("store");
+    let mut authored =
+        seed_imported_history(&store, workspace, &repository, &commits[0], true).await;
+    close_seeded_cycle(&store, workspace).await;
+    authored.projects[0].initiatives[0].sequences[0].cycles[0]
+        .tasks
+        .push(HistoryTaskInput {
+            action: ImportAction::Create,
+            current_path: None,
+            path: "P01/I01/S01/C01/T03".into(),
+            title: "Late historical task".into(),
+            state: ImportedTaskState::Completed,
+            archived: false,
+            depends_on: Vec::new(),
+        });
+
+    assert_closed_import_rejected(
+        &store,
+        workspace,
+        authored,
+        "projects[0].initiatives[0].sequences[0].cycles[0].tasks[2]",
+    )
+    .await;
+    std::fs::remove_dir_all(repository).expect("remove repository");
+}
+
+#[tokio::test]
+async fn closed_history_import_rejects_cycle_and_task_updates() {
+    let (repository, commits) = temporary_repository_with_commits(2);
+    for (workspace, location, mutate_cycle) in [
+        (
+            "/history-import-closed-cycle-update",
+            "projects[0].initiatives[0].sequences[0].cycles[0]",
+            true,
+        ),
+        (
+            "/history-import-closed-task-update",
+            "projects[0].initiatives[0].sequences[0].cycles[0].tasks[0]",
+            false,
+        ),
+    ] {
+        let store = TelemetryStore::open_memory().await.expect("store");
+        let mut authored =
+            seed_imported_history(&store, workspace, &repository, &commits[0], true).await;
+        close_seeded_cycle(&store, workspace).await;
+        let cycle = &mut authored.projects[0].initiatives[0].sequences[0].cycles[0];
+        if mutate_cycle {
+            cycle.action = ImportAction::Update;
+            cycle.title = "Changed closed cycle".into();
+        } else {
+            cycle.tasks[0].action = ImportAction::Update;
+            cycle.tasks[0].title = "Changed closed task".into();
+        }
+        assert_closed_import_rejected(&store, workspace, authored, location).await;
+    }
+    std::fs::remove_dir_all(repository).expect("remove repository");
+}
+
+#[tokio::test]
+async fn closed_history_import_rejects_dependency_and_attribution_changes() {
+    let (repository, commits) = temporary_repository_with_commits(2);
+    for (workspace, location, change_dependency) in [
+        (
+            "/history-import-closed-dependency",
+            "projects[0].initiatives[0].sequences[0].cycles[0].tasks[1]",
+            true,
+        ),
+        (
+            "/history-import-closed-attribution",
+            "git_commits[1]",
+            false,
+        ),
+    ] {
+        let store = TelemetryStore::open_memory().await.expect("store");
+        let mut authored =
+            seed_imported_history(&store, workspace, &repository, &commits[0], true).await;
+        close_seeded_cycle(&store, workspace).await;
+        if change_dependency {
+            let task = &mut authored.projects[0].initiatives[0].sequences[0].cycles[0].tasks[1];
+            task.action = ImportAction::Update;
+            task.depends_on.clear();
+        } else {
+            authored.git_commits.push(HistoryGitCommitInput {
+                action: ImmutableImportAction::Create,
+                target_path: "P01/I01/S01/C01/T01".into(),
+                repository: repository.to_string_lossy().into_owned(),
+                commit_sha: commits[1].clone(),
+            });
+        }
+        assert_closed_import_rejected(&store, workspace, authored, location).await;
+    }
+    std::fs::remove_dir_all(repository).expect("remove repository");
+}
+
+async fn reset_projection_cursor(database_path: &Path) {
+    let database = turso::Builder::new_local(database_path.to_string_lossy().as_ref())
+        .experimental_multiprocess_wal(true)
+        .build()
+        .await
+        .expect("open raw database");
+    let connection = database.connect().expect("connection");
+    connection
+        .execute(
+            "UPDATE coordination_projection_meta SET last_sequence = 0 WHERE singleton = 1",
+            Vec::<turso::Value>::new(),
+        )
+        .await
+        .expect("invalidate projection");
+}
+
+#[tokio::test]
+async fn history_import_invalidates_multiple_open_reviews_once_and_replays() {
+    let (repository, commits) = temporary_repository_with_commits(2);
+    let root = std::env::temp_dir().join(format!("surgeist-import-reviews-{}", Uuid::now_v7()));
+    let database_path = root.join("telemetry.db");
+    let workspace = "/history-import-multiple-reviews";
+    let store = TelemetryStore::open(&database_path).await.expect("store");
+    let mut authored =
+        seed_imported_history(&store, workspace, &repository, &commits[0], true).await;
+    let queue = store
+        .work_queue_for_workspace(workspace)
+        .await
+        .expect("seeded queue");
+    let cycles = &queue.projects[0].initiatives[0].sequences[0].cycles;
+    let expected_cycle_ids = [cycles[0].entity_id.clone(), cycles[1].entity_id.clone()];
+    let mut cursor = queue.as_of_sequence;
+    for (index, cycle) in cycles.iter().enumerate() {
+        cursor = record_import_review(
+            &store,
+            workspace,
+            &cycle.path,
+            cursor,
+            &format!("multi-{index}"),
+        )
+        .await;
+    }
+    for cycle in &mut authored.projects[0].initiatives[0].sequences[0].cycles {
+        cycle.tasks[0].action = ImportAction::Update;
+        cycle.tasks[0].title.push_str(" revised");
+    }
+    let preview = store
+        .preview_repository_history_import(
+            &PreviewRepositoryHistoryImportRequest {
+                workspace_id: workspace.into(),
+                format: None,
+                manifest: authored.clone(),
+            }
+            .normalize()
+            .expect("preview request"),
+        )
+        .await
+        .expect("preview");
+    assert!(preview.applicable, "issues: {:?}", preview.issues);
+    let applied = store
+        .execute(
+            &ApplyRepositoryHistoryImportRequest {
+                command_id: "apply-multiple-review-invalidations".into(),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: cursor,
+                preview_digest: preview.preview_digest.expect("digest"),
+                manifest: authored,
+            }
+            .normalize()
+            .expect("apply request"),
+        )
+        .await
+        .expect("apply");
+    let EventPayload::RepositoryHistoryImported {
+        review_invalidations,
+        ..
+    } = &applied.event.payload
+    else {
+        panic!("wrong import event");
+    };
+    assert_eq!(
+        review_invalidations
+            .iter()
+            .map(|invalidation| invalidation.cycle_id.as_str())
+            .collect::<Vec<_>>(),
+        expected_cycle_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    );
+    let expected = store
+        .work_queue_for_workspace(workspace)
+        .await
+        .expect("invalidated queue");
+    for cycle in &expected.projects[0].initiatives[0].sequences[0].cycles {
+        let review = cycle.holistic_review.as_ref().expect("review");
+        assert!(!review.valid);
+        assert_eq!(
+            review.invalidated_sequence,
+            Some(applied.workspace_sequence)
+        );
+    }
+    drop(store);
+    reset_projection_cursor(&database_path).await;
+    let reopened = TelemetryStore::open(&database_path)
+        .await
+        .expect("reopen store");
+    assert_eq!(
+        reopened
+            .work_queue_for_workspace(workspace)
+            .await
+            .expect("replayed queue"),
+        expected
+    );
+    drop(reopened);
+    std::fs::remove_dir_all(repository).expect("remove repository");
+    std::fs::remove_dir_all(root).expect("remove database root");
+}
+
+#[tokio::test]
+async fn history_import_apply_rechecks_closure_after_preview() {
+    let (repository, commits) = temporary_repository_with_commits(2);
+    let workspace = "/history-import-close-after-preview";
+    let store = TelemetryStore::open_memory().await.expect("store");
+    let mut authored =
+        seed_imported_history(&store, workspace, &repository, &commits[0], false).await;
+    let queue = store
+        .work_queue_for_workspace(workspace)
+        .await
+        .expect("seeded queue");
+    let cycle_path = queue.projects[0].initiatives[0].sequences[0].cycles[0]
+        .path
+        .clone();
+    let reviewed = record_import_review(
+        &store,
+        workspace,
+        &cycle_path,
+        queue.as_of_sequence,
+        "before-close",
+    )
+    .await;
+    authored.projects[0].initiatives[0].sequences[0].cycles[0].tasks[0].action =
+        ImportAction::Update;
+    authored.projects[0].initiatives[0].sequences[0].cycles[0].tasks[0]
+        .title
+        .push_str(" revised");
+    let preview = store
+        .preview_repository_history_import(
+            &PreviewRepositoryHistoryImportRequest {
+                workspace_id: workspace.into(),
+                format: None,
+                manifest: authored.clone(),
+            }
+            .normalize()
+            .expect("preview request"),
+        )
+        .await
+        .expect("preview");
+    assert!(preview.applicable, "issues: {:?}", preview.issues);
+    let closed =
+        close_import_cycle(&store, workspace, &cycle_path, reviewed, "after-preview").await;
+    let before = store
+        .work_queue_for_workspace(workspace)
+        .await
+        .expect("closed queue");
+    let error = store
+        .execute(
+            &ApplyRepositoryHistoryImportRequest {
+                command_id: "apply-after-cycle-close".into(),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: closed,
+                preview_digest: preview.preview_digest.expect("digest"),
+                manifest: authored,
+            }
+            .normalize()
+            .expect("apply request"),
+        )
+        .await
+        .expect_err("apply after close");
+    assert!(matches!(
+        error,
+        StoreError::RepositoryHistoryImportRejected(issues)
+            if issues.iter().any(|issue| issue.message.contains("closed"))
+    ));
+    assert_eq!(
+        store
+            .work_queue_for_workspace(workspace)
+            .await
+            .expect("queue after rejection"),
+        before
+    );
+    std::fs::remove_dir_all(repository).expect("remove repository");
 }
 
 async fn apply_manifest(

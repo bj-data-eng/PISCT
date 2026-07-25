@@ -108,6 +108,7 @@ struct ProjectionState {
     revisions_by_owner: HashMap<(String, String), String>,
     dependencies: HashMap<String, Vec<String>>,
     attributions: HashMap<(String, String), AttributionState>,
+    closed_cycle_ids: HashSet<String>,
     foreign_paths: HashSet<String>,
     latest_observed_at_ms: i64,
 }
@@ -525,6 +526,15 @@ impl Resolver<'_> {
         if !self.validate_project_repository_transition(kind, input, existing.as_ref(), location) {
             return None;
         }
+        if !self.validate_closed_subtree_action(
+            kind,
+            parent,
+            input.action,
+            existing.as_ref(),
+            location,
+        ) {
+            return None;
+        }
         let operation = match input.action {
             ImportAction::Create => ImportOperation::Create,
             ImportAction::Match => ImportOperation::Reuse,
@@ -642,6 +652,32 @@ impl Resolver<'_> {
             return None;
         }
         Some(EntityResolution { desired, existing })
+    }
+
+    fn validate_closed_subtree_action(
+        &mut self,
+        kind: EntityKind,
+        parent: Option<&EntityState>,
+        action: ImportAction,
+        existing: Option<&EntityState>,
+        location: &str,
+    ) -> bool {
+        let cycle_id = match kind {
+            EntityKind::Cycle => existing.map(|entity| entity.id.as_str()),
+            EntityKind::Task => parent.map(|entity| entity.id.as_str()),
+            EntityKind::Project | EntityKind::Initiative | EntityKind::Sequence => None,
+        };
+        if action == ImportAction::Match
+            || cycle_id.is_none_or(|cycle_id| !self.state.closed_cycle_ids.contains(cycle_id))
+        {
+            return true;
+        }
+        self.issue(
+            ImportIssueCode::ActionConflict,
+            location,
+            "closed cycle subtrees permit only exact match and reuse operations",
+        );
+        false
     }
 
     fn validate_project_repository_transition(
@@ -804,6 +840,19 @@ impl Resolver<'_> {
             else {
                 continue;
             };
+            if input.action == ImmutableImportAction::Create
+                && target
+                    .cycle_id
+                    .as_ref()
+                    .is_some_and(|cycle_id| self.state.closed_cycle_ids.contains(cycle_id))
+            {
+                self.issue(
+                    ImportIssueCode::ActionConflict,
+                    &location,
+                    "closed cycle subtrees permit only exact Git attribution matches",
+                );
+                continue;
+            }
             let Some(project) = self.state.entities.get(&target.project_id) else {
                 self.issue(
                     ImportIssueCode::UnknownRepository,
@@ -1690,13 +1739,16 @@ async fn load_cycle_state(
 ) -> Result<(), StoreError> {
     let mut rows = connection
         .query(
-            "SELECT entity_id, project_id, initiative_id, sequence_id, spec_revision_id, code, ordinal, title, archived FROM coordination_cycles WHERE workspace_id = ? ORDER BY ordinal, code, entity_id",
+            "SELECT entity_id, project_id, initiative_id, sequence_id, spec_revision_id, code, ordinal, title, archived, closed FROM coordination_cycles WHERE workspace_id = ? ORDER BY ordinal, code, entity_id",
             vec![Value::Text(workspace_id.to_owned())],
         )
         .await
         .map_err(StoreError::Backend)?;
     while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
         let id = row.get::<String>(0).map_err(StoreError::Backend)?;
+        if row.get::<i64>(9).map_err(StoreError::Backend)? != 0 {
+            state.closed_cycle_ids.insert(id.clone());
+        }
         let project_id = row.get::<String>(1).map_err(StoreError::Backend)?;
         let initiative_id = row.get::<String>(2).map_err(StoreError::Backend)?;
         let sequence_id = row.get::<String>(3).map_err(StoreError::Backend)?;
@@ -1932,6 +1984,104 @@ async fn prepare_repository_history_import_dependencies(
     Ok(())
 }
 
+async fn validate_import_projection_closed_subtrees(
+    connection: &Connection,
+    import: &ResolvedRepositoryHistoryImport,
+) -> Result<(), StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT entity_id FROM coordination_cycles WHERE closed = 1",
+            Vec::<Value>::new(),
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    let mut closed_cycle_ids = HashSet::new();
+    while let Some(row) = rows.next().await.map_err(StoreError::Backend)? {
+        closed_cycle_ids.insert(row.get::<String>(0).map_err(StoreError::Backend)?);
+    }
+    if closed_cycle_ids.is_empty() {
+        return Ok(());
+    }
+    let task_cycles = import
+        .operations
+        .iter()
+        .filter_map(|operation| match operation {
+            ResolvedRepositoryHistoryOperation::Entity { entity, .. }
+                if entity.entity_kind == EntityKind::Task =>
+            {
+                entity
+                    .parent_id
+                    .as_ref()
+                    .map(|cycle_id| (entity.entity_id.clone(), cycle_id.clone()))
+            }
+            _ => None,
+        })
+        .collect::<HashMap<_, _>>();
+    for operation in &import.operations {
+        let cycle_id = match operation {
+            ResolvedRepositoryHistoryOperation::Entity { operation, entity }
+                if *operation != ImportOperation::Reuse =>
+            {
+                match entity.entity_kind {
+                    EntityKind::Cycle => Some(entity.entity_id.clone()),
+                    EntityKind::Task => entity.parent_id.clone(),
+                    EntityKind::Project | EntityKind::Initiative | EntityKind::Sequence => None,
+                }
+            }
+            ResolvedRepositoryHistoryOperation::TaskDependencies {
+                operation, task_id, ..
+            } if *operation != ImportOperation::Reuse => {
+                Some(import_projection_task_cycle(connection, &task_cycles, task_id).await?)
+            }
+            ResolvedRepositoryHistoryOperation::GitCommit {
+                operation,
+                attribution,
+            } if *operation != ImportOperation::Reuse => match attribution.entity_kind {
+                EntityKind::Cycle => Some(attribution.entity_id.clone()),
+                EntityKind::Task => Some(
+                    import_projection_task_cycle(connection, &task_cycles, &attribution.entity_id)
+                        .await?,
+                ),
+                EntityKind::Project | EntityKind::Initiative | EntityKind::Sequence => None,
+            },
+            _ => None,
+        };
+        if cycle_id.is_some_and(|cycle_id| closed_cycle_ids.contains(&cycle_id)) {
+            return Err(StoreError::CorruptProjection(
+                "history import event changes a closed cycle subtree".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn import_projection_task_cycle(
+    connection: &Connection,
+    task_cycles: &HashMap<String, String>,
+    task_id: &str,
+) -> Result<String, StoreError> {
+    if let Some(cycle_id) = task_cycles.get(task_id) {
+        return Ok(cycle_id.clone());
+    }
+    let mut rows = connection
+        .query(
+            "SELECT cycle_id FROM coordination_tasks WHERE entity_id = ? LIMIT 1",
+            vec![Value::Text(task_id.to_owned())],
+        )
+        .await
+        .map_err(StoreError::Backend)?;
+    rows.next()
+        .await
+        .map_err(StoreError::Backend)?
+        .ok_or_else(|| {
+            StoreError::CorruptProjection(format!(
+                "history import references missing task '{task_id}'"
+            ))
+        })?
+        .get::<String>(0)
+        .map_err(StoreError::Backend)
+}
+
 pub(crate) async fn apply_repository_history_import_projection(
     connection: &Connection,
     workspace_id: &str,
@@ -1939,6 +2089,7 @@ pub(crate) async fn apply_repository_history_import_projection(
     import: &ResolvedRepositoryHistoryImport,
     sequence: i64,
 ) -> Result<(), StoreError> {
+    validate_import_projection_closed_subtrees(connection, import).await?;
     prepare_repository_history_import_dependencies(connection, import).await?;
     for operation in &import.operations {
         match operation {
