@@ -115,6 +115,69 @@
       subjectIds.includes(event.subject);
   }
 
+  function latestDirectRevision(entity) {
+    var revisions = Array.isArray(entity && entity.spec_revisions) ?
+      entity.spec_revisions : [];
+    if (revisions.length === 0) return null;
+    return revisions.reduce(function (latest, revision) {
+      return revision.published_sequence > latest.published_sequence ?
+        revision : latest;
+    }).revision;
+  }
+
+  function statusPresentation(value) {
+    var presentations = {
+      pending: { label: "Pending", variant: "pending" },
+      checked_out: { label: "In Progress", variant: "in_progress" },
+      blocked: { label: "Blocked", variant: "blocked" },
+      completed: { label: "Completed", variant: "completed" }
+    };
+    return presentations[value] || {
+      label: String(value || "Unknown").replaceAll("_", " "),
+      variant: String(value || "").toLowerCase()
+    };
+  }
+
+  function syncWorkspaceDisclosure(disclosure, workspaces, resolvedScope) {
+    workspaces.forEach(function (workspace) {
+      if (!disclosure.has(workspace.workspace_id)) {
+        disclosure.set(
+          workspace.workspace_id,
+          resolvedScope.kind === "project" &&
+            resolvedScope.workspaceId === workspace.workspace_id
+        );
+      }
+    });
+  }
+
+  function revealWorkspace(disclosure, workspaceId) {
+    disclosure.set(workspaceId, true);
+  }
+
+  function toggleWorkspaceDisclosure(disclosure, workspaceId) {
+    disclosure.set(workspaceId, !disclosure.get(workspaceId));
+  }
+
+  function setAllWorkspaceDisclosure(disclosure, workspaces, expanded) {
+    workspaces.forEach(function (workspace) {
+      disclosure.set(workspace.workspace_id, expanded);
+    });
+  }
+
+  function workspaceDisclosureLabel(disclosure, workspaces) {
+    var anyExpanded = workspaces.some(function (workspace) {
+      return disclosure.get(workspace.workspace_id) === true;
+    });
+    return anyExpanded ? "Collapse All" : "Expand All";
+  }
+
+  function workspaceProjectListId(workspaceId) {
+    var scalars = Array.from(String(workspaceId), function (character) {
+      return character.codePointAt(0).toString(16);
+    });
+    return "workspace-projects-" + scalars.join("-");
+  }
+
   return {
     compareText: compareText,
     readUrlState: readUrlState,
@@ -123,6 +186,14 @@
     isProjectActive: isProjectActive,
     scopeStateKey: scopeStateKey,
     coordinationRunMatches: coordinationRunMatches,
-    activityEventMatches: activityEventMatches
+    activityEventMatches: activityEventMatches,
+    latestDirectRevision: latestDirectRevision,
+    statusPresentation: statusPresentation,
+    syncWorkspaceDisclosure: syncWorkspaceDisclosure,
+    revealWorkspace: revealWorkspace,
+    toggleWorkspaceDisclosure: toggleWorkspaceDisclosure,
+    setAllWorkspaceDisclosure: setAllWorkspaceDisclosure,
+    workspaceDisclosureLabel: workspaceDisclosureLabel,
+    workspaceProjectListId: workspaceProjectListId
   };
 }));

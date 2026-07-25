@@ -12,10 +12,18 @@ const apiNames = [
   "compareText",
   "coordinationRunMatches",
   "isProjectActive",
+  "latestDirectRevision",
   "readUrlState",
   "resolveScope",
+  "revealWorkspace",
   "scopeStateKey",
-  "serializeUrl"
+  "serializeUrl",
+  "setAllWorkspaceDisclosure",
+  "statusPresentation",
+  "syncWorkspaceDisclosure",
+  "toggleWorkspaceDisclosure",
+  "workspaceDisclosureLabel",
+  "workspaceProjectListId"
 ];
 
 const workspaces = [
@@ -33,7 +41,7 @@ function queryValues(href, name) {
   return new URL(href).searchParams.getAll(name);
 }
 
-test("exports exactly one frozen eight-function API", () => {
+test("exports exactly one frozen sixteen-function API", () => {
   assert.equal(Object.isFrozen(routing), true);
   assert.deepEqual(Object.keys(routing).sort(), apiNames);
   for (const value of Object.values(routing)) assert.equal(typeof value, "function");

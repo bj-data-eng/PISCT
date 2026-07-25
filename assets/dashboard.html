@@ -260,6 +260,13 @@
       color: var(--gray-700);
     }
 
+    .rail-summary {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
     .rail-title {
       margin: 0;
       font-size: 11px;
@@ -281,6 +288,23 @@
       font-variant-numeric: tabular-nums;
     }
 
+    .rail-toggle {
+      min-height: 24px;
+      padding: 0 6px;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--gray-700);
+      cursor: pointer;
+      font-size: 10px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .rail-toggle:hover {
+      background: var(--gray-100);
+      color: var(--gray-1000);
+    }
+
     .workspace-list {
       min-height: 0;
       margin-top: 4px;
@@ -296,10 +320,18 @@
       min-width: 0;
     }
 
+    .workspace-row {
+      min-width: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 28px;
+      align-items: center;
+      gap: 2px;
+    }
+
     .workspace-button {
       width: 100%;
       min-width: 0;
-      min-height: 46px;
+      min-height: 42px;
       padding: 5px 6px;
       display: grid;
       grid-template-columns: 28px minmax(0, 1fr) auto;
@@ -322,8 +354,39 @@
       background: var(--background-100);
     }
 
-    .workspace-group[data-active="true"] > .workspace-button:not([aria-current="page"]) {
+    .workspace-group[data-active="true"] .workspace-scope-button:not([aria-current="page"]) {
       color: var(--gray-1000);
+    }
+
+    .workspace-disclosure {
+      width: 28px;
+      height: 32px;
+      padding: 0;
+      display: grid;
+      place-items: center;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--gray-700);
+      cursor: pointer;
+    }
+
+    .workspace-disclosure:hover {
+      background: var(--gray-100);
+      color: var(--gray-1000);
+    }
+
+    .workspace-disclosure::before {
+      width: 7px;
+      height: 7px;
+      border-right: 1.5px solid currentColor;
+      border-bottom: 1.5px solid currentColor;
+      content: "";
+      transform: rotate(-45deg);
+      transition: transform 160ms ease;
+    }
+
+    .workspace-disclosure[aria-expanded="true"]::before {
+      transform: rotate(45deg) translate(-1px, -1px);
     }
 
     .project-list {
@@ -332,6 +395,10 @@
       display: grid;
       gap: 2px;
       border-left: 1px solid var(--gray-300);
+    }
+
+    .project-list[hidden] {
+      display: none;
     }
 
     .project-button {
@@ -495,43 +562,6 @@
       white-space: nowrap;
     }
 
-    .scope-tabs {
-      height: 26px;
-      padding: 2px;
-      display: inline-grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 2px;
-      border: 1px solid var(--gray-300);
-      border-radius: var(--radius);
-      background: var(--gray-100);
-    }
-
-    .scope-tab {
-      min-width: 66px;
-      padding: 0 8px;
-      border-radius: 4px;
-      background: transparent;
-      color: var(--gray-700);
-      cursor: pointer;
-      font-size: 10px;
-      font-weight: 600;
-    }
-
-    .scope-tab:hover:not(:disabled) {
-      color: var(--gray-1000);
-    }
-
-    .scope-tab[aria-selected="true"] {
-      background: var(--background-100);
-      color: var(--gray-1000);
-      box-shadow: 0 0 0 1px var(--gray-300);
-    }
-
-    .scope-tab:disabled {
-      cursor: default;
-      opacity: 0.45;
-    }
-
     .cursor {
       min-height: 26px;
       padding: 0 8px;
@@ -668,74 +698,6 @@
       background: var(--gray-100);
     }
 
-    .next-surface {
-      min-height: 62px;
-      display: grid;
-      grid-template-columns: 138px minmax(0, 1fr);
-      border-color: var(--gray-400);
-    }
-
-    .next-header {
-      min-height: 100%;
-      padding: 8px 12px;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 5px;
-      border-right: 1px solid var(--gray-200);
-      background: var(--background-200);
-    }
-
-    .next-label {
-      color: var(--gray-800);
-      font-size: 12px;
-      font-weight: 600;
-    }
-
-    .next-body {
-      min-height: 60px;
-      padding: 9px 12px;
-      display: grid;
-      grid-template-columns: minmax(180px, 0.8fr) minmax(180px, 1.2fr);
-      align-content: center;
-      align-items: center;
-      gap: 3px 14px;
-      border-left: 3px solid var(--gray-1000);
-    }
-
-    .next-body.empty {
-      border-left-color: var(--gray-400);
-    }
-
-    .next-path {
-      margin: 0;
-      color: var(--gray-1000);
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 600;
-      overflow-wrap: anywhere;
-    }
-
-    .next-title {
-      margin: 0;
-      color: var(--gray-900);
-      font-size: 13px;
-      font-weight: 550;
-      line-height: 1.35;
-    }
-
-    .metadata-row {
-      margin-top: 1px;
-      grid-column: 1 / -1;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 5px 12px;
-      color: var(--gray-700);
-      font-size: 10px;
-    }
-
     .mono {
       font-family: var(--mono);
     }
@@ -758,7 +720,8 @@
     }
 
     .badge.green,
-    .badge.complete {
+    .badge.complete,
+    .badge.completed {
       border-color: var(--green-300);
       background: var(--green-100);
       color: var(--green-800);
@@ -1517,11 +1480,6 @@
         justify-content: flex-start;
       }
 
-      .scope-tabs {
-        order: 3;
-        width: 100%;
-      }
-
       .metrics {
         margin-top: 10px;
       }
@@ -1543,32 +1501,6 @@
       .primary-column,
       .secondary-column {
         gap: 12px;
-      }
-
-      .next-surface {
-        min-height: 0;
-        display: block;
-      }
-
-      .next-header {
-        min-height: 34px;
-        padding: 0 10px;
-        flex-direction: row;
-        justify-content: space-between;
-        border-right: 0;
-        border-bottom: 1px solid var(--gray-200);
-      }
-
-      .next-body {
-        min-height: 68px;
-        padding: 8px 10px;
-        grid-template-columns: minmax(0, 1fr);
-        gap: 2px;
-      }
-
-      .next-title,
-      .metadata-row {
-        grid-column: 1;
       }
 
       .sequence-row {
@@ -1743,8 +1675,11 @@
   <div class="app-frame">
     <aside class="workspace-rail" aria-label="Workspace and project navigation">
       <div class="rail-heading">
-        <h2 class="rail-title">Workspaces</h2>
-        <span id="projectCount" class="rail-count">0</span>
+        <div class="rail-summary">
+          <h2 class="rail-title">Workspaces</h2>
+          <span id="workspaceCount" class="rail-count">0</span>
+        </div>
+        <button id="toggleWorkspaces" class="rail-toggle" type="button">Expand All</button>
       </div>
       <nav id="projectList" class="workspace-list" aria-label="Workspaces and projects"></nav>
       <div class="rail-footer">
@@ -1762,10 +1697,6 @@
             <p id="pagePath" class="page-path">Loading projection</p>
           </div>
           <div class="page-meta">
-            <div id="scopeTabs" class="scope-tabs" role="tablist" aria-label="Coordination scope">
-              <button id="scopeTabWorkspace" class="scope-tab" type="button" role="tab" aria-selected="true">Workspace</button>
-              <button id="scopeTabProject" class="scope-tab" type="button" role="tab" aria-selected="false">Project</button>
-            </div>
             <span id="generatedAt">Not loaded</span>
             <span class="cursor">Cursor <strong id="cursorValue">0</strong></span>
           </div>
@@ -1800,14 +1731,6 @@
 
         <div class="content-grid">
           <div class="primary-column">
-            <section class="surface next-surface" aria-labelledby="nextHeading">
-              <div class="next-header">
-                <span id="nextHeading" class="next-label">Next Eligible Work</span>
-                <span id="nextStatus" class="badge green">Ready</span>
-              </div>
-              <div id="nextWork" class="next-body"></div>
-            </section>
-
             <section class="surface" aria-labelledby="hierarchyHeading">
               <div class="section-header">
                 <div class="section-heading">
@@ -1886,7 +1809,7 @@
         signature: "",
         workspaceId: requestedUrlState.workspaceId,
         projectPath: requestedUrlState.projectPath,
-        lastProjectByWorkspace: new Map(),
+        workspaceDisclosure: new Map(),
         queueView: requestedUrlState.queueView,
         activityFilter: "all",
         activityLimit: 8,
@@ -1901,12 +1824,10 @@
         connectionBadge: document.getElementById("connectionBadge"),
         connectionLabel: document.getElementById("connectionLabel"),
         refreshButton: document.getElementById("refreshButton"),
-        projectCount: document.getElementById("projectCount"),
+        workspaceCount: document.getElementById("workspaceCount"),
+        toggleWorkspaces: document.getElementById("toggleWorkspaces"),
         projectList: document.getElementById("projectList"),
         scopeEyebrow: document.getElementById("scopeEyebrow"),
-        scopeTabs: document.getElementById("scopeTabs"),
-        scopeTabWorkspace: document.getElementById("scopeTabWorkspace"),
-        scopeTabProject: document.getElementById("scopeTabProject"),
         scopeMetrics: document.getElementById("scopeMetrics"),
         pageTitle: document.getElementById("pageTitle"),
         pagePath: document.getElementById("pagePath"),
@@ -1918,8 +1839,6 @@
         metricTasks: document.getElementById("metricTasks"),
         metricReady: document.getElementById("metricReady"),
         metricBlocked: document.getElementById("metricBlocked"),
-        nextStatus: document.getElementById("nextStatus"),
-        nextWork: document.getElementById("nextWork"),
         hierarchyCount: document.getElementById("hierarchyCount"),
         toggleHierarchy: document.getElementById("toggleHierarchy"),
         hierarchy: document.getElementById("hierarchy"),
@@ -1986,15 +1905,9 @@
       }
 
       function revealSelectedProject() {
-        const selected = refs.projectList.querySelector('.workspace-button[aria-current="page"]');
-        if (!selected || refs.projectList.scrollWidth <= refs.projectList.clientWidth) return;
-        const listBounds = refs.projectList.getBoundingClientRect();
-        const buttonBounds = selected.getBoundingClientRect();
-        if (buttonBounds.left < listBounds.left) {
-          refs.projectList.scrollLeft -= listBounds.left - buttonBounds.left;
-        } else if (buttonBounds.right > listBounds.right) {
-          refs.projectList.scrollLeft += buttonBounds.right - listBounds.right;
-        }
+        const selected = refs.projectList.querySelector('.project-button[aria-current="page"]');
+        if (!selected) return;
+        selected.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
 
       function formatTime(milliseconds) {
@@ -2102,7 +2015,12 @@
       }
 
       function makeBadge(value, variant) {
-        return node("span", "badge " + (variant || String(value || "").toLowerCase()), label(value));
+        const presentation = routing.statusPresentation(value);
+        return node(
+          "span",
+          "badge " + (variant || presentation.variant),
+          variant ? label(value) : presentation.label
+        );
       }
 
       function setConnection(mode, text) {
@@ -2113,24 +2031,29 @@
       function renderProjects() {
         const queues = workspaceQueues();
         const resolvedScope = currentResolvedScope();
-        refs.projectCount.textContent = String(queues.length);
+        refs.workspaceCount.textContent = String(queues.length);
         const selectionChanged =
           state.workspaceId !== resolvedScope.workspaceId ||
           state.projectPath !== resolvedScope.projectPath;
         state.workspaceId = resolvedScope.workspaceId;
         state.projectPath = resolvedScope.projectPath;
-        if (resolvedScope.kind === "project") {
-          state.lastProjectByWorkspace.set(
-            resolvedScope.workspaceId,
-            resolvedScope.projectPath
-          );
-        }
+        routing.syncWorkspaceDisclosure(
+          state.workspaceDisclosure,
+          queues,
+          resolvedScope
+        );
         updateUrl(resolvedScope);
         if (!queues.length) {
+          refs.toggleWorkspaces.hidden = true;
           empty(refs.projectList, "No workspaces");
           return;
         }
 
+        refs.toggleWorkspaces.hidden = false;
+        refs.toggleWorkspaces.textContent = routing.workspaceDisclosureLabel(
+          state.workspaceDisclosure,
+          queues
+        );
         refs.projectList.replaceChildren(...queues.map((queue) => {
           const projects = list(queue.projects).slice().sort((left, right) =>
             Number(left.ordinal || 0) - Number(right.ordinal || 0) ||
@@ -2138,13 +2061,17 @@
             String(left.path).localeCompare(String(right.path))
           );
           const group = node("div", "workspace-group");
+          const row = node("div", "workspace-row");
           const workspaceActive = queue.workspace_id === state.workspaceId;
+          const expanded = state.workspaceDisclosure.get(queue.workspace_id) === true;
+          const projectListId = routing.workspaceProjectListId(queue.workspace_id);
           group.dataset.active = String(workspaceActive);
 
-          const workspaceButton = node("button", "workspace-button");
+          const workspaceButton = node("button", "workspace-button workspace-scope-button");
           workspaceButton.type = "button";
           workspaceButton.dataset.workspaceId = queue.workspace_id;
           workspaceButton.setAttribute("aria-current", workspaceActive && !state.projectPath ? "page" : "false");
+          workspaceButton.setAttribute("aria-label", "Select workspace " + queue.workspace_id);
           workspaceButton.title = queue.workspace_id;
           const workspaceAvatar = node("span", "workspace-avatar", workspaceInitials(queue.workspace_id));
           workspaceAvatar.setAttribute("aria-hidden", "true");
@@ -2167,13 +2094,36 @@
             render();
           });
 
+          const disclosure = node("button", "workspace-disclosure");
+          disclosure.type = "button";
+          disclosure.setAttribute("aria-expanded", String(expanded));
+          disclosure.setAttribute("aria-controls", projectListId);
+          disclosure.setAttribute(
+            "aria-label",
+            (expanded ? "Collapse" : "Expand") + " projects for " + queue.workspace_id
+          );
+          disclosure.addEventListener("click", () => {
+            routing.toggleWorkspaceDisclosure(
+              state.workspaceDisclosure,
+              queue.workspace_id
+            );
+            renderProjects();
+          });
+
           const projectList = node("div", "project-list");
+          projectList.id = projectListId;
+          projectList.hidden = !expanded;
+          projectList.setAttribute("role", "group");
           projectList.setAttribute("aria-label", workspaceName(queue.workspace_id) + " projects");
           projectList.append(...projects.map((project) => {
             const button = node("button", "workspace-button project-button");
             button.type = "button";
             button.dataset.workspaceId = queue.workspace_id;
             button.dataset.projectPath = project.path;
+            button.setAttribute(
+              "aria-label",
+              "Select project " + project.path + " in workspace " + queue.workspace_id
+            );
             button.setAttribute(
               "aria-current",
               routing.isProjectActive(
@@ -2199,14 +2149,18 @@
             button.addEventListener("click", () => {
               state.workspaceId = queue.workspace_id;
               state.projectPath = project.path;
-              state.lastProjectByWorkspace.set(queue.workspace_id, project.path);
+              routing.revealWorkspace(
+                state.workspaceDisclosure,
+                queue.workspace_id
+              );
               state.activityLimit = 8;
               updateUrl();
               render();
             });
             return button;
           }));
-          group.append(workspaceButton, projectList);
+          row.append(workspaceButton, disclosure);
+          group.append(row, projectList);
           return group;
         }));
         if (selectionChanged) state.activityLimit = 8;
@@ -2226,11 +2180,6 @@
               : scope.project.code + " · " + scope.project.repository + " · workspace " + scope.queue.workspace_id)
           : "No coordination scope selected";
         refs.cursorValue.textContent = String(scope ? scope.queue.as_of_sequence : 0);
-        refs.scopeTabWorkspace.setAttribute("aria-selected", String(isWorkspace));
-        refs.scopeTabWorkspace.tabIndex = isWorkspace ? 0 : -1;
-        refs.scopeTabProject.setAttribute("aria-selected", String(Boolean(scope) && !isWorkspace));
-        refs.scopeTabProject.tabIndex = scope && !isWorkspace ? 0 : -1;
-        refs.scopeTabProject.disabled = !scope || scope.projects.length === 0;
         refs.scopeMetrics.setAttribute("aria-label", isWorkspace ? "Workspace summary" : "Project summary");
         document.title = scope ? name + " · Surgeist" : "Surgeist Coordination";
       }
@@ -2244,35 +2193,6 @@
         refs.metricReady.textContent = String(list(queue && queue.ready).length);
         refs.metricBlocked.textContent = String(list(queue && queue.blocked).length);
         refs.hierarchyCount.textContent = plural(counts.tasks, "task");
-      }
-
-      function renderNext(queue) {
-        const item = queue && queue.next;
-        refs.nextWork.replaceChildren();
-        if (!isRecord(item)) {
-          refs.nextWork.className = "next-body empty";
-          refs.nextStatus.className = "badge";
-          refs.nextStatus.textContent = list(queue && queue.blocked).length ? "Blocked" : "Clear";
-          refs.nextWork.append(
-            node("p", "next-path", "No eligible task"),
-            node("p", "next-title", list(queue && queue.blocked).length ? "Blocked work requires resolution" : "The ready queue is empty")
-          );
-          return;
-        }
-        refs.nextWork.className = "next-body";
-        refs.nextStatus.className = "badge green";
-        refs.nextStatus.textContent = "Ready";
-        const metadata = node("div", "metadata-row");
-        metadata.append(
-          node("span", "", "Spec " + item.spec_revision),
-          node("span", "", plural(list(item.direct_git_commits).length, "commit")),
-          node("span", "mono", item.spec_revision_path)
-        );
-        refs.nextWork.append(
-          node("p", "next-path", item.path),
-          node("p", "next-title", item.title),
-          metadata
-        );
       }
 
       function renderQueue(queue) {
@@ -2304,12 +2224,12 @@
           const body = node("div", "queue-item-main");
           const metadata = node("div", "queue-meta");
           metadata.append(
-            node("span", "", "Spec " + item.spec_revision),
+            node("span", "revision-label", item.spec_revision),
             node("span", "", plural(list(item.direct_git_commits).length, "commit"))
           );
-          if (item.checked_in_by_workspace_id) {
-            const domain = node("span", "", "Domain " + workspaceName(item.checked_in_by_workspace_id));
-            domain.title = item.checked_in_by_workspace_id;
+          if (item.checked_out_by_workspace_id) {
+            const domain = node("span", "", "Domain " + workspaceName(item.checked_out_by_workspace_id));
+            domain.title = item.checked_out_by_workspace_id;
             metadata.append(domain);
           }
           if (item.blocked_reason) metadata.append(node("span", "", item.blocked_reason));
@@ -2334,11 +2254,11 @@
           plural(list(task.depends_on).length, "dependency", "dependencies"),
           plural(list(task.direct_git_commits).length, "commit")
         ];
-        if (task.checked_in_by_workspace_id) {
-          evidenceParts.push("domain " + workspaceName(task.checked_in_by_workspace_id));
+        if (task.checked_out_by_workspace_id) {
+          evidenceParts.push("domain " + workspaceName(task.checked_out_by_workspace_id));
         }
         const evidence = node("div", "task-evidence", evidenceParts.join(" · "));
-        if (task.checked_in_by_workspace_id) evidence.title = task.checked_in_by_workspace_id;
+        if (task.checked_out_by_workspace_id) evidence.title = task.checked_out_by_workspace_id;
         row.append(code, copy, makeBadge(task.status), evidence);
         return row;
       }
@@ -2380,7 +2300,9 @@
           node("p", "entity-name", entity.code + "  " + entity.title),
           node("p", "entity-path", entity.path)
         );
-        summary.append(chevron, heading, marker, metadata);
+        summary.append(chevron, heading);
+        if (marker) summary.append(marker);
+        summary.append(metadata);
         details.append(summary, children);
         details.addEventListener("toggle", () => {
           if (details.open) state.collapsedEntities.delete(key);
@@ -2393,7 +2315,7 @@
       function cycleDetails(cycle) {
         const metadata = node("div", "cycle-summary-meta");
         metadata.append(
-          node("span", "", "Spec " + cycle.spec_revision.revision),
+          node("span", "revision-label", cycle.spec_revision.revision),
           node("span", "", plural(list(cycle.tasks).length, "task")),
           node("span", "", plural(list(cycle.direct_git_commits).length, "commit"))
         );
@@ -2432,6 +2354,7 @@
       }
 
       function initiativeDetails(initiative) {
+        const revision = routing.latestDirectRevision(initiative);
         const metadata = node("div", "entity-stats");
         metadata.append(
           node("span", "", plural(list(initiative.sequences).length, "sequence")),
@@ -2444,13 +2367,14 @@
         return hierarchyDetails(
           "initiative",
           initiative,
-          node("span", "revision-label", plural(list(initiative.spec_revisions).length, "revision")),
+          revision ? node("span", "revision-label", revision) : null,
           metadata,
           children
         );
       }
 
       function projectDetails(project) {
+        const revision = routing.latestDirectRevision(project);
         const counts = hierarchyCounts(project);
         const metadata = node("div", "entity-stats");
         metadata.append(
@@ -2464,7 +2388,7 @@
         return hierarchyDetails(
           "project",
           project,
-          node("span", "revision-label", plural(list(project.spec_revisions).length, "revision")),
+          revision ? node("span", "revision-label", revision) : null,
           metadata,
           children
         );
@@ -2724,7 +2648,6 @@
         const queue = selectedQueue(scope);
         renderPageHeader(scope);
         renderMetrics(scope, queue);
-        renderNext(queue);
         renderQueue(queue);
         renderHierarchy(scope);
         renderCoordination(scope);
@@ -2774,27 +2697,17 @@
 
       refs.refreshButton.addEventListener("click", () => refresh(true));
 
-      refs.scopeTabWorkspace.addEventListener("click", () => {
-        const scope = selectedScope();
-        if (!scope) return;
-        state.workspaceId = scope.queue.workspace_id;
-        state.projectPath = null;
-        state.activityLimit = 8;
-        updateUrl();
-        render();
-      });
-
-      refs.scopeTabProject.addEventListener("click", () => {
-        const scope = selectedScope();
-        if (!scope || !scope.projects.length) return;
-        const remembered = state.lastProjectByWorkspace.get(scope.queue.workspace_id);
-        const project = scope.projects.find((item) => item.path === remembered) || scope.projects[0];
-        state.workspaceId = scope.queue.workspace_id;
-        state.projectPath = project.path;
-        state.lastProjectByWorkspace.set(scope.queue.workspace_id, project.path);
-        state.activityLimit = 8;
-        updateUrl();
-        render();
+      refs.toggleWorkspaces.addEventListener("click", () => {
+        const queues = workspaceQueues();
+        const expand =
+          routing.workspaceDisclosureLabel(state.workspaceDisclosure, queues) ===
+          "Expand All";
+        routing.setAllWorkspaceDisclosure(
+          state.workspaceDisclosure,
+          queues,
+          expand
+        );
+        renderProjects();
       });
 
       for (const tab of refs.queueTabs.querySelectorAll("[role=tab]")) {

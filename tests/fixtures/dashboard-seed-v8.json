@@ -1,0 +1,239 @@
+{
+  "schema_version": 8,
+  "workspaces": [
+    {
+      "workspace_id": "dashboard-alpha",
+      "projects": [
+        {
+          "path": "P01",
+          "title": "Alpha Planning",
+          "repository": "fixture://dashboard-alpha/P01",
+          "spec_revisions": [
+            {
+              "revision_path": "P01/V02",
+              "artifact_uri": "fixture://dashboard-alpha/P01/V02",
+              "artifact_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "revision_path": "P01/V01",
+              "artifact_uri": "fixture://dashboard-alpha/P01/V01",
+              "artifact_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ],
+          "initiative": {
+            "path": "P01/I01",
+            "title": "Alpha Planning Initiative",
+            "spec_revisions": [
+              {
+                "revision_path": "P01/I01/V02",
+                "artifact_uri": "fixture://dashboard-alpha/P01/I01/V02",
+                "artifact_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              {
+                "revision_path": "P01/I01/V01",
+                "artifact_uri": "fixture://dashboard-alpha/P01/I01/V01",
+                "artifact_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+              }
+            ],
+            "sequence": {
+              "path": "P01/I01/S01",
+              "title": "Alpha Planning Sequence",
+              "spec_revision_path": "P01/I01/V02",
+              "cycle": {
+                "path": "P01/I01/S01/C01",
+                "title": "Alpha Planning Cycle",
+                "tasks": [
+                  {
+                    "path": "P01/I01/S01/C01/T01",
+                    "title": "Pending alpha planning task",
+                    "depends_on": []
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "path": "P02",
+          "title": "Alpha Delivery",
+          "repository": "fixture://dashboard-alpha/P02",
+          "spec_revisions": [
+            {
+              "revision_path": "P02/V02",
+              "artifact_uri": "fixture://dashboard-alpha/P02/V02",
+              "artifact_digest": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+            },
+            {
+              "revision_path": "P02/V01",
+              "artifact_uri": "fixture://dashboard-alpha/P02/V01",
+              "artifact_digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            }
+          ],
+          "initiative": {
+            "path": "P02/I01",
+            "title": "Alpha Delivery Initiative",
+            "spec_revisions": [
+              {
+                "revision_path": "P02/I01/V02",
+                "artifact_uri": "fixture://dashboard-alpha/P02/I01/V02",
+                "artifact_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              },
+              {
+                "revision_path": "P02/I01/V01",
+                "artifact_uri": "fixture://dashboard-alpha/P02/I01/V01",
+                "artifact_digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+              }
+            ],
+            "sequence": {
+              "path": "P02/I01/S01",
+              "title": "Alpha Delivery Sequence",
+              "spec_revision_path": "P02/I01/V02",
+              "cycle": {
+                "path": "P02/I01/S01/C01",
+                "title": "Alpha Delivery Cycle",
+                "tasks": [
+                  {
+                    "path": "P02/I01/S01/C01/T01",
+                    "title": "Checked-out alpha delivery task",
+                    "depends_on": []
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "task_path": "P02/I01/S01/C01/T01",
+          "status": "checked_out"
+        }
+      ]
+    },
+    {
+      "workspace_id": "dashboard-beta",
+      "projects": [
+        {
+          "path": "P01",
+          "title": "Beta Planning",
+          "repository": "fixture://dashboard-beta/P01",
+          "spec_revisions": [
+            {
+              "revision_path": "P01/V02",
+              "artifact_uri": "fixture://dashboard-beta/P01/V02",
+              "artifact_digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+            },
+            {
+              "revision_path": "P01/V01",
+              "artifact_uri": "fixture://dashboard-beta/P01/V01",
+              "artifact_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+            }
+          ],
+          "initiative": {
+            "path": "P01/I01",
+            "title": "Beta Planning Initiative",
+            "spec_revisions": [
+              {
+                "revision_path": "P01/I01/V02",
+                "artifact_uri": "fixture://dashboard-beta/P01/I01/V02",
+                "artifact_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+              },
+              {
+                "revision_path": "P01/I01/V01",
+                "artifact_uri": "fixture://dashboard-beta/P01/I01/V01",
+                "artifact_digest": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+              }
+            ],
+            "sequence": {
+              "path": "P01/I01/S01",
+              "title": "Beta Planning Sequence",
+              "spec_revision_path": "P01/I01/V02",
+              "cycle": {
+                "path": "P01/I01/S01/C01",
+                "title": "Beta Planning Cycle",
+                "tasks": [
+                  {
+                    "path": "P01/I01/S01/C01/T01",
+                    "title": "Blocked beta planning task",
+                    "depends_on": []
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "path": "P02",
+          "title": "Beta Delivery",
+          "repository": "fixture://dashboard-beta/P02",
+          "spec_revisions": [
+            {
+              "revision_path": "P02/V02",
+              "artifact_uri": "fixture://dashboard-beta/P02/V02",
+              "artifact_digest": "sha256:6666666666666666666666666666666666666666666666666666666666666666"
+            },
+            {
+              "revision_path": "P02/V01",
+              "artifact_uri": "fixture://dashboard-beta/P02/V01",
+              "artifact_digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ],
+          "initiative": {
+            "path": "P02/I01",
+            "title": "Beta Delivery Initiative",
+            "spec_revisions": [
+              {
+                "revision_path": "P02/I01/V02",
+                "artifact_uri": "fixture://dashboard-beta/P02/I01/V02",
+                "artifact_digest": "sha256:8888888888888888888888888888888888888888888888888888888888888888"
+              },
+              {
+                "revision_path": "P02/I01/V01",
+                "artifact_uri": "fixture://dashboard-beta/P02/I01/V01",
+                "artifact_digest": "sha256:9999999999999999999999999999999999999999999999999999999999999999"
+              }
+            ],
+            "sequence": {
+              "path": "P02/I01/S01",
+              "title": "Beta Delivery Sequence",
+              "spec_revision_path": "P02/I01/V02",
+              "cycle": {
+                "path": "P02/I01/S01/C01",
+                "title": "Beta Delivery Cycle",
+                "tasks": [
+                  {
+                    "path": "P02/I01/S01/C01/T01",
+                    "title": "Completed beta delivery prerequisite",
+                    "depends_on": []
+                  },
+                  {
+                    "path": "P02/I01/S01/C01/T02",
+                    "title": "Checked-out beta delivery task",
+                    "depends_on": [
+                      "P02/I01/S01/C01/T01"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "transitions": [
+        {
+          "task_path": "P01/I01/S01/C01/T01",
+          "status": "blocked",
+          "note": "Waiting for fixture dependency"
+        },
+        {
+          "task_path": "P02/I01/S01/C01/T01",
+          "status": "completed"
+        },
+        {
+          "task_path": "P02/I01/S01/C01/T02",
+          "status": "checked_out"
+        }
+      ]
+    }
+  ]
+}

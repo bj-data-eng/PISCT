@@ -354,4 +354,43 @@ mod tests {
 
         assert!(helper_index < application_index);
     }
+
+    #[test]
+    fn dashboard_has_workspace_accordion_without_removed_scope_surfaces() {
+        for removed in [
+            r#"id="scopeTabs""#,
+            r#"id="scopeTabWorkspace""#,
+            r#"id="scopeTabProject""#,
+            r#"id="nextHeading""#,
+            r#"id="nextStatus""#,
+            r#"id="nextWork""#,
+            "Next Eligible Work",
+            "renderNext(",
+        ] {
+            assert!(
+                !DASHBOARD_HTML.contains(removed),
+                "removed dashboard surface remains: {removed}"
+            );
+        }
+
+        assert!(DASHBOARD_HTML.contains(r#"id="toggleWorkspaces""#));
+        assert!(DASHBOARD_HTML.contains(r#"node("button", "workspace-disclosure")"#));
+        assert!(DASHBOARD_HTML.contains(r#"disclosure.setAttribute("aria-expanded""#));
+        assert!(DASHBOARD_HTML.contains(r#"disclosure.setAttribute("aria-controls""#));
+        assert!(DASHBOARD_HTML.contains("checked_out_by_workspace_id"));
+        assert!(!DASHBOARD_HTML.contains("checked_in_by_workspace_id"));
+    }
+
+    #[test]
+    fn dashboard_uses_bare_revision_and_checked_out_presentations() {
+        assert!(DASHBOARD_HTML.contains(r"statusPresentation(value)"));
+        assert!(DASHBOARD_HTML.contains(r"latestDirectRevision(project)"));
+        assert!(DASHBOARD_HTML.contains(r"latestDirectRevision(initiative)"));
+        assert!(
+            DASHBOARD_HTML
+                .contains(r#"node("span", "revision-label", cycle.spec_revision.revision)"#)
+        );
+        assert!(!DASHBOARD_HTML.contains(r#""Spec " +"#));
+        assert!(!DASHBOARD_HTML.contains(r#""revision")"#));
+    }
 }
