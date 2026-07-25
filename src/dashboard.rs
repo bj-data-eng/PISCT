@@ -378,7 +378,7 @@ mod tests {
         assert!(DASHBOARD_HTML.contains(r#"disclosure.setAttribute("aria-expanded""#));
         assert!(DASHBOARD_HTML.contains(r#"disclosure.setAttribute("aria-controls""#));
         assert!(DASHBOARD_HTML.contains("checked_out_by_workspace_id"));
-        assert!(!DASHBOARD_HTML.contains("checked_in_by_workspace_id"));
+        assert!(!DASHBOARD_HTML.contains(concat!("checked_", "in_by_workspace_id")));
     }
 
     #[test]
