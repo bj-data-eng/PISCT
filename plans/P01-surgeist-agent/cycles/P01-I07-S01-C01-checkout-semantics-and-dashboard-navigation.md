@@ -107,7 +107,7 @@
   - Record failures caused by absent canonical types/routes and schema
     transformation before making them pass.
   - Run
-    `rg -n 'CheckInNextTask|CheckOutTask|CheckedIn|checked_in_by_workspace_id|check_in_next_task|check_out_task' src --glob '!schema_upgrade.rs'`
+    `rg --pcre2 -n 'CheckInNextTask|CheckOutTask|\bCheckedIn\b|\bchecked_in\b|checked_in_by_workspace_id|check_in_next_task|check_out_task' src --glob '!schema_upgrade.rs'`
     and retain its baseline matches as stale-name RED evidence.
 - Acceptance:
   - Every transition, dependency, actor-domain, stale cursor, archive,
@@ -124,7 +124,7 @@
   - `cargo test --offline --locked --lib checkout_semantics_`
   - `cargo test --offline --locked --lib schema_eight_upgrade_`
   - `cargo test --offline --locked --all-targets`
-  - `! rg -n 'CheckInNextTask|CheckOutTask|CheckedIn|checked_in_by_workspace_id|check_in_next_task|check_out_task' src --glob '!schema_upgrade.rs'`
+  - `! rg --pcre2 -n 'CheckInNextTask|CheckOutTask|\bCheckedIn\b|\bchecked_in\b|checked_in_by_workspace_id|check_in_next_task|check_out_task' src --glob '!schema_upgrade.rs'`
   - `cargo fmt --check`
   - `cargo clippy --offline --locked --all-targets -- -F unsafe-code -F clippy::too_many_lines -D warnings`
   - `git diff --check`
@@ -248,7 +248,7 @@
     changes where such assertions exist.
   - Run focused MCP/server-instruction tests.
   - Run
-    `rg -n 'check_in_next_task|check_out_task|checked_in_by_workspace_id|CheckInNextTask|CheckOutTask|CheckedIn' README.md skills .codex/agents`
+    `rg --pcre2 -n 'check_in_next_task|check_out_task|checked_in_by_workspace_id|CheckInNextTask|CheckOutTask|\bCheckedIn\b|\bchecked_in\b' README.md skills .codex/agents`
     and
     `rg -n 'plans/Pnn-<project-slug>/specs/|/specs/Pnn-Inn|section IDs' skills/workflow`
     to retain exact stale-contract RED evidence.
@@ -274,7 +274,7 @@
   - `python3 /Users/codex/.codex/skills/.system/skill-creator/scripts/quick_validate.py skills/coordination`
   - `python3 /Users/codex/.codex/skills/.system/skill-creator/scripts/quick_validate.py skills/workflow`
   - `python3 skills/workflow/scripts/validate_plan_document.py plans/P01-surgeist-agent/P01-checkout-dashboard-directive.md plans/P01-surgeist-agent/initiatives/P01-I07-checkout-semantics-and-dashboard-navigation.md plans/P01-surgeist-agent/cycles/P01-I07-S01-C01-checkout-semantics-and-dashboard-navigation.md`
-  - `! rg -n 'check_in_next_task|check_out_task|checked_in_by_workspace_id|CheckInNextTask|CheckOutTask|CheckedIn' README.md skills .codex/agents`
+  - `! rg --pcre2 -n 'check_in_next_task|check_out_task|checked_in_by_workspace_id|CheckInNextTask|CheckOutTask|\bCheckedIn\b|\bchecked_in\b' README.md skills .codex/agents`
   - `! rg -n 'plans/Pnn-<project-slug>/specs/|/specs/Pnn-Inn|section IDs' skills/workflow`
   - `cargo fmt --check`
   - `cargo clippy --offline --locked --all-targets -- -F unsafe-code -F clippy::too_many_lines -D warnings`
@@ -312,8 +312,8 @@ git diff --check
 python3 /Users/codex/.codex/skills/.system/skill-creator/scripts/quick_validate.py skills/coordination
 python3 /Users/codex/.codex/skills/.system/skill-creator/scripts/quick_validate.py skills/workflow
 python3 skills/workflow/scripts/validate_plan_document.py plans/P01-surgeist-agent/P01-checkout-dashboard-directive.md plans/P01-surgeist-agent/initiatives/P01-I07-checkout-semantics-and-dashboard-navigation.md plans/P01-surgeist-agent/cycles/P01-I07-S01-C01-checkout-semantics-and-dashboard-navigation.md
-! rg -n 'CheckInNextTask|CheckOutTask|CheckedIn|checked_in_by_workspace_id|check_in_next_task|check_out_task' src --glob '!schema_upgrade.rs'
-! rg -n 'check_in_next_task|check_out_task|checked_in_by_workspace_id|CheckInNextTask|CheckOutTask|CheckedIn' README.md skills .codex/agents
+! rg --pcre2 -n 'CheckInNextTask|CheckOutTask|\bCheckedIn\b|\bchecked_in\b|checked_in_by_workspace_id|check_in_next_task|check_out_task' src --glob '!schema_upgrade.rs'
+! rg --pcre2 -n 'check_in_next_task|check_out_task|checked_in_by_workspace_id|CheckInNextTask|CheckOutTask|\bCheckedIn\b|\bchecked_in\b' README.md skills .codex/agents
 ! rg -n 'plans/Pnn-<project-slug>/specs/|/specs/Pnn-Inn|section IDs' skills/workflow
 ```
 
