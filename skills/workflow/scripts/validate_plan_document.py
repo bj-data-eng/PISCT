@@ -7,19 +7,25 @@ import argparse
 import hashlib
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 
 HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*$")
+SETEXT_HEADING_RE = re.compile(r"^[ ]{0,3}(?:=+|-+)[ \t]*$")
 NUMBERED_HEADING_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)*)[ \t]+(.+)$")
 IDENTITY_RE = re.compile(
     r"^(P(\d{2,})(?:-I(\d{2,}))?(?:-S(\d{2,}))?"
     r"(?:-C(\d{2,}))?(?:-T(\d{2,}))?)-"
     r"([a-z0-9]+(?:-[a-z0-9]+)*)$"
 )
-PLAN_PATH_RE = re.compile(r"plans/[A-Za-z0-9_.<>/-]+\.md")
+PLAN_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.<>:/-])([A-Za-z0-9_.<>:/-]*plans/"
+    r"[A-Za-z0-9_.<>/-]+\.md)"
+)
 DIGEST_RE = re.compile(r"sha256:([0-9a-f]{64})")
-FENCE_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
+FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
+FENCE_CLOSE_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})[ \t]*$")
 
 
 def unfenced_lines(text: str) -> list[tuple[int, str]]:
@@ -28,15 +34,20 @@ def unfenced_lines(text: str) -> list[tuple[int, str]]:
     fence_char: str | None = None
     fence_length = 0
     for line_number, line in enumerate(text.splitlines(), 1):
-        match = FENCE_RE.match(line)
         if fence_char is None:
+            match = FENCE_OPEN_RE.match(line)
             if match:
                 fence_char = match.group(1)[0]
                 fence_length = len(match.group(1))
             else:
                 result.append((line_number, line))
             continue
-        if match and match.group(1)[0] == fence_char and len(match.group(1)) >= fence_length:
+        match = FENCE_CLOSE_RE.match(line)
+        if (
+            match
+            and match.group(1)[0] == fence_char
+            and len(match.group(1)) >= fence_length
+        ):
             fence_char = None
             fence_length = 0
     return result
@@ -81,7 +92,19 @@ def validate_headings(path: Path, text: str) -> list[str]:
     """Validate one unnumbered H1 and ISO 2145 body-heading hierarchy."""
     identity, errors = document_identity(path)
     headings: list[tuple[int, int, str]] = []
-    for line_number, line in unfenced_lines(text):
+    lines = unfenced_lines(text)
+    for index, (line_number, line) in enumerate(lines):
+        if index and SETEXT_HEADING_RE.fullmatch(line):
+            previous_number, previous_line = lines[index - 1]
+            if (
+                previous_number == line_number - 1
+                and previous_line.strip()
+                and not HEADING_RE.fullmatch(previous_line)
+                and not previous_line.startswith(("    ", "\t"))
+            ):
+                errors.append(
+                    f"{path}:{line_number}: setext-style heading is noncanonical"
+                )
         match = HEADING_RE.match(line)
         if match:
             title = re.sub(r"[ \t]+#+[ \t]*$", "", match.group(2))
@@ -137,12 +160,32 @@ def validate_headings(path: Path, text: str) -> list[str]:
 def validate_references(path: Path, text: str, repository: Path) -> list[str]:
     """Validate unfenced local plan paths and adjacent SHA-256 references."""
     errors: list[str] = []
+    plans_root = (repository.resolve() / "plans").resolve()
     last_reference: Path | None = None
     last_reference_line = 0
     for line_number, line in unfenced_lines(text):
         paths = [value for value in PLAN_PATH_RE.findall(line) if "<" not in value]
         for value in paths:
-            last_reference = repository / value
+            candidate = repository / value
+            try:
+                resolved = candidate.resolve()
+                resolved.relative_to(plans_root)
+                contained = (
+                    value.startswith("plans/")
+                    and Path(value).as_posix() == value
+                    and ".." not in Path(value).parts
+                )
+            except (OSError, RuntimeError, ValueError):
+                contained = False
+            if not contained:
+                errors.append(
+                    f"{path}:{line_number}: referenced path is outside "
+                    f"canonical plans/: {value}"
+                )
+                last_reference = None
+                last_reference_line = 0
+                continue
+            last_reference = resolved
             last_reference_line = line_number
             if not last_reference.is_file():
                 errors.append(f"{path}:{line_number}: referenced path does not exist: {value}")
@@ -174,7 +217,42 @@ def validate_document(path: Path, repository: Path, check_references: bool = Tru
     return errors
 
 
-def run_self_test() -> list[str]:
+def run_fence_self_test() -> list[str]:
+    cases = {
+        "backtick suffix": (
+            "```text\n```not-a-closer\n## code\n```\noutside\n",
+            [(5, "outside")],
+        ),
+        "tilde suffix": (
+            "~~~text\n~~~not-a-closer\n## code\n~~~\noutside\n",
+            [(5, "outside")],
+        ),
+        "matching marker": (
+            "~~~~text\n````\n## code\n~~~~\noutside\n",
+            [(5, "outside")],
+        ),
+        "minimum closing length": (
+            "````text\n```\n## code\n````\noutside\n",
+            [(5, "outside")],
+        ),
+        "longer closing fence": (
+            "```text\n## code\n````\noutside\n",
+            [(4, "outside")],
+        ),
+        "space-only closing suffix": (
+            "~~~text\n## code\n~~~  \noutside\n",
+            [(4, "outside")],
+        ),
+    }
+    failures: list[str] = []
+    for name, (text, expected) in cases.items():
+        actual = unfenced_lines(text)
+        if actual != expected:
+            failures.append(f"self-test {name!r}: expected {expected!r}, got {actual!r}")
+    return failures
+
+
+def run_heading_self_test() -> list[str]:
     root = Path("/tmp/plans/P01-demo")
     path = root / "initiatives/P01-I01-example.md"
     cases = {
@@ -197,13 +275,72 @@ def run_self_test() -> list[str]:
         ),
         "leading zero": ("# P01-I01 Example\n\n## 01 First\n", False, path),
         "terminal full stop": ("# P01-I01 Example\n\n## 1. First\n", False, path),
+        "setext body": ("# P01-I01 Example\n\n1 First\n-------\n", False, path),
     }
     failures: list[str] = []
     for name, (text, expected_valid, case_path) in cases.items():
         actual_valid = not validate_headings(case_path, text)
         if actual_valid != expected_valid:
             failures.append(f"self-test {name!r}: expected valid={expected_valid}")
+    setext_cases = {
+        "setext title diagnostic": (
+            "P01-I01 Example\n=================\n\n## 1 First\n",
+            2,
+        ),
+        "setext body diagnostic": (
+            "# P01-I01 Example\n\n1 First\n-------\n",
+            4,
+        ),
+    }
+    for name, (text, line_number) in setext_cases.items():
+        expected = f"{path}:{line_number}: setext-style heading is noncanonical"
+        if expected not in validate_headings(path, text):
+            failures.append(f"self-test {name!r}: missing {expected!r}")
     return failures
+
+
+def run_reference_self_test() -> list[str]:
+    failures: list[str] = []
+    with tempfile.TemporaryDirectory() as temporary:
+        repository = Path(temporary)
+        plan = repository / "plans/P01-demo/initiatives/P01-I01-example.md"
+        plan.parent.mkdir(parents=True)
+        plan.write_text("# P01-I01 Example\n", encoding="utf-8")
+        outside = repository / "README.md"
+        outside.write_text("outside\n", encoding="utf-8")
+        source = repository / "plans/P01-demo/P01-source.md"
+        digest = hashlib.sha256(plan.read_bytes()).hexdigest()
+        valid_text = f"`plans/P01-demo/initiatives/{plan.name}`\n\nsha256:{digest}\n"
+        if validate_references(source, valid_text, repository):
+            failures.append("self-test 'canonical planning reference': expected valid=True")
+        invalid_cases = {
+            "traversal non-planning target": (
+                f"`plans/../README.md`\n\n"
+                f"sha256:{hashlib.sha256(outside.read_bytes()).hexdigest()}\n"
+            ),
+            "absolute planning escape": f"`{plan}`\n\nsha256:{digest}\n",
+        }
+        link = repository / "plans/link.md"
+        try:
+            link.symlink_to(outside)
+        except OSError:
+            pass
+        else:
+            invalid_cases["symlink planning escape"] = (
+                f"`plans/link.md`\n\n"
+                f"sha256:{hashlib.sha256(outside.read_bytes()).hexdigest()}\n"
+            )
+        for name, text in invalid_cases.items():
+            errors = validate_references(source, text, repository)
+            if not any("outside canonical plans/" in error for error in errors):
+                failures.append(
+                    f"self-test {name!r}: missing canonical plans containment error"
+                )
+    return failures
+
+
+def run_self_test() -> list[str]:
+    return run_fence_self_test() + run_heading_self_test() + run_reference_self_test()
 
 
 def repository_root(start: Path) -> Path:
