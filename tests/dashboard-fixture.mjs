@@ -38,7 +38,8 @@ async function waitForExit(child, milliseconds, label) {
   );
 }
 
-async function buildBinary() {
+async function buildBinary(lifecycle) {
+  lifecycle.throwIfInterrupted();
   const child = spawn(
     "cargo",
     ["build", "--offline", "--locked", "--quiet", "--bin", "surgeist-agent-mcp"],
@@ -47,6 +48,7 @@ async function buildBinary() {
       stdio: ["ignore", "ignore", "pipe"]
     }
   );
+  lifecycle.trackBuild(child);
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => {
@@ -56,10 +58,12 @@ async function buildBinary() {
   try {
     result = await waitForExit(child, CHILD_TIMEOUT_MS, "fixture build");
   } catch (error) {
-    child.kill("SIGTERM");
-    await waitForExit(child, REQUEST_TIMEOUT_MS, "terminated fixture build");
+    await lifecycle.stopBuild(child);
     throw error;
+  } finally {
+    lifecycle.untrackBuild(child);
   }
+  lifecycle.throwIfInterrupted();
   const [code, signal] = result;
   if (code !== 0) {
     throw new Error(
@@ -71,6 +75,7 @@ async function buildBinary() {
 class McpClient {
   constructor(child) {
     this.child = child;
+    this.closePromise = undefined;
     this.nextId = 1;
     this.pending = new Map();
     this.stderr = "";
@@ -155,34 +160,44 @@ class McpClient {
   }
 
   async close() {
-    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
-    this.child.stdin.end();
+    if (!this.closePromise) this.closePromise = this.closeOnce();
+    return this.closePromise;
+  }
+
+  async closeOnce() {
     try {
-      await waitForExit(this.child, REQUEST_TIMEOUT_MS, "stdio MCP");
-    } catch (error) {
-      this.child.kill("SIGTERM");
-      await waitForExit(this.child, REQUEST_TIMEOUT_MS, "terminated stdio MCP");
-      throw error;
+      if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+      this.child.stdin.end();
+      try {
+        await waitForExit(this.child, REQUEST_TIMEOUT_MS, "stdio MCP");
+      } catch (error) {
+        this.child.kill("SIGTERM");
+        try {
+          await waitForExit(this.child, REQUEST_TIMEOUT_MS, "terminated stdio MCP");
+        } catch {
+          this.child.kill("SIGKILL");
+          await waitForExit(this.child, REQUEST_TIMEOUT_MS, "killed stdio MCP");
+        }
+        throw error;
+      }
     } finally {
       this.lines.close();
     }
   }
 }
 
-async function startMcp(environment) {
+async function startMcp(environment, lifecycle) {
+  lifecycle.throwIfInterrupted();
   const child = spawn(BINARY, ["serve"], {
     cwd: REPOSITORY,
     env: environment,
     stdio: ["pipe", "pipe", "pipe"]
   });
   const client = new McpClient(child);
-  try {
-    await client.initialize();
-    return client;
-  } catch (error) {
-    await client.close().catch(() => {});
-    throw error;
-  }
+  lifecycle.trackMcp(client);
+  await client.initialize();
+  lifecycle.throwIfInterrupted();
+  return client;
 }
 
 function commandHeader(workspaceId, cursor, commandId) {
@@ -261,23 +276,27 @@ async function seedWorkspace(client, workspace) {
   }
 }
 
-async function seedDatabase(environment, seed) {
-  const client = await startMcp(environment);
+async function seedDatabase(environment, seed, lifecycle) {
+  const client = await startMcp(environment, lifecycle);
   try {
     for (const workspace of seed.workspaces) {
       await seedWorkspace(client, workspace);
     }
   } finally {
     await client.close();
+    lifecycle.untrackMcp(client);
   }
 }
 
-async function startDashboard(environment) {
+async function startDashboard(environment, lifecycle) {
+  lifecycle.throwIfInterrupted();
   const child = spawn(BINARY, ["dashboard"], {
     cwd: REPOSITORY,
     env: environment,
     stdio: ["ignore", "pipe", "pipe"]
   });
+  const dashboard = { child, url: undefined };
+  lifecycle.trackDashboard(dashboard);
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (chunk) => {
@@ -285,7 +304,7 @@ async function startDashboard(environment) {
   });
   const lines = readline.createInterface({ input: child.stdout });
   try {
-    const url = await withTimeout(
+    dashboard.url = await withTimeout(
       new Promise((resolve, reject) => {
         lines.on("line", (line) => {
           if (/^http:\/\/127\.0\.0\.1:\d+\/$/.test(line)) resolve(line);
@@ -301,18 +320,21 @@ async function startDashboard(environment) {
       REQUEST_TIMEOUT_MS,
       "dashboard URL timed out"
     );
-    return { child, url };
-  } catch (error) {
-    child.kill("SIGTERM");
-    await waitForExit(child, REQUEST_TIMEOUT_MS, "terminated dashboard startup");
-    throw error;
+    lifecycle.throwIfInterrupted();
+    return dashboard;
   } finally {
     lines.close();
   }
 }
 
 async function stopDashboard(dashboard) {
-  if (!dashboard || dashboard.child.exitCode !== null) return;
+  if (
+    !dashboard ||
+    dashboard.child.exitCode !== null ||
+    dashboard.child.signalCode !== null
+  ) {
+    return;
+  }
   dashboard.child.kill("SIGINT");
   try {
     const [code, signal] = await waitForExit(
@@ -323,7 +345,12 @@ async function stopDashboard(dashboard) {
     if (code !== 0) throw new Error(`dashboard stopped with ${signal || code}`);
   } catch (error) {
     dashboard.child.kill("SIGTERM");
-    await waitForExit(dashboard.child, REQUEST_TIMEOUT_MS, "terminated dashboard");
+    try {
+      await waitForExit(dashboard.child, REQUEST_TIMEOUT_MS, "terminated dashboard");
+    } catch {
+      dashboard.child.kill("SIGKILL");
+      await waitForExit(dashboard.child, REQUEST_TIMEOUT_MS, "killed dashboard");
+    }
     throw error;
   }
 }
@@ -391,6 +418,7 @@ async function verifyDashboard(url) {
 }
 
 async function databaseWasRemoved(databasePath) {
+  if (!databasePath) return true;
   try {
     await access(databasePath);
     return false;
@@ -399,16 +427,173 @@ async function databaseWasRemoved(databasePath) {
   }
 }
 
-async function waitForTerminationSignal() {
-  await new Promise((resolve) => {
-    const finish = () => {
-      process.removeListener("SIGINT", finish);
-      process.removeListener("SIGTERM", finish);
-      resolve();
-    };
-    process.once("SIGINT", finish);
-    process.once("SIGTERM", finish);
-  });
+class FixtureInterrupted extends Error {
+  constructor(signal) {
+    super(`fixture interrupted by ${signal}`);
+    this.name = "FixtureInterrupted";
+    this.signal = signal;
+  }
+}
+
+class FixtureLifecycle {
+  constructor() {
+    this.buildChild = undefined;
+    this.buildStopPromise = undefined;
+    this.cleanupPromise = undefined;
+    this.dashboard = undefined;
+    this.databasePath = undefined;
+    this.fixtureDirectory = undefined;
+    this.fixtureDirectoryPromise = undefined;
+    this.interruptedSignal = undefined;
+    this.mcpClients = new Set();
+    this.signalHandlersInstalled = false;
+    this.signalExitCode = undefined;
+    this.resolveInterruption = undefined;
+    this.interruption = new Promise((resolve) => {
+      this.resolveInterruption = resolve;
+    });
+    this.onSigint = () => this.interrupt("SIGINT", 130);
+    this.onSigterm = () => this.interrupt("SIGTERM", 143);
+  }
+
+  installSignalHandlers() {
+    assert.equal(this.signalHandlersInstalled, false);
+    process.on("SIGINT", this.onSigint);
+    process.on("SIGTERM", this.onSigterm);
+    this.signalHandlersInstalled = true;
+  }
+
+  removeSignalHandlers() {
+    if (!this.signalHandlersInstalled) return;
+    process.removeListener("SIGINT", this.onSigint);
+    process.removeListener("SIGTERM", this.onSigterm);
+    this.signalHandlersInstalled = false;
+  }
+
+  interrupt(signal, exitCode) {
+    if (this.interruptedSignal) return;
+    this.interruptedSignal = signal;
+    this.signalExitCode = exitCode;
+    this.resolveInterruption();
+    void this.cleanup().catch(() => {});
+  }
+
+  throwIfInterrupted() {
+    if (this.interruptedSignal) {
+      throw new FixtureInterrupted(this.interruptedSignal);
+    }
+  }
+
+  async waitForInterruption() {
+    await this.interruption;
+    this.throwIfInterrupted();
+  }
+
+  async createFixtureDirectory() {
+    this.throwIfInterrupted();
+    this.fixtureDirectoryPromise = mkdtemp(
+      path.join(tmpdir(), "surgeist-dashboard-v8-")
+    );
+    try {
+      this.fixtureDirectory = await this.fixtureDirectoryPromise;
+      this.databasePath = path.join(this.fixtureDirectory, "dashboard.db");
+      this.throwIfInterrupted();
+      return {
+        databasePath: this.databasePath,
+        fixtureDirectory: this.fixtureDirectory
+      };
+    } finally {
+      this.fixtureDirectoryPromise = undefined;
+    }
+  }
+
+  trackBuild(child) {
+    this.buildChild = child;
+  }
+
+  untrackBuild(child) {
+    if (this.buildChild === child) this.buildChild = undefined;
+  }
+
+  async stopBuild(child = this.buildChild) {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    if (!this.buildStopPromise) {
+      this.buildStopPromise = (async () => {
+        child.kill("SIGTERM");
+        try {
+          await waitForExit(child, REQUEST_TIMEOUT_MS, "terminated fixture build");
+        } catch {
+          child.kill("SIGKILL");
+          await waitForExit(child, REQUEST_TIMEOUT_MS, "killed fixture build");
+        }
+      })();
+    }
+    await this.buildStopPromise;
+  }
+
+  trackMcp(client) {
+    this.mcpClients.add(client);
+  }
+
+  untrackMcp(client) {
+    this.mcpClients.delete(client);
+  }
+
+  trackDashboard(dashboard) {
+    this.dashboard = dashboard;
+  }
+
+  async cleanResources() {
+    const failures = [];
+    if (this.fixtureDirectoryPromise) {
+      try {
+        await this.fixtureDirectoryPromise;
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    try {
+      await stopDashboard(this.dashboard);
+      this.dashboard = undefined;
+    } catch (error) {
+      failures.push(error);
+    }
+    for (const client of this.mcpClients) {
+      try {
+        await client.close();
+        this.mcpClients.delete(client);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    try {
+      await this.stopBuild();
+      this.buildChild = undefined;
+    } catch (error) {
+      failures.push(error);
+    }
+    try {
+      if (this.fixtureDirectory) {
+        await withTimeout(
+          rm(this.fixtureDirectory, { recursive: true, force: true }),
+          REQUEST_TIMEOUT_MS,
+          `fixture directory cleanup timed out after ${REQUEST_TIMEOUT_MS}ms`
+        );
+      }
+      assert.equal(await databaseWasRemoved(this.databasePath), true);
+    } catch (error) {
+      failures.push(error);
+    }
+    console.log("CLEANED");
+    if (failures.length > 0) {
+      throw new AggregateError(failures, "fixture cleanup failed");
+    }
+  }
+
+  cleanup() {
+    if (!this.cleanupPromise) this.cleanupPromise = this.cleanResources();
+    return this.cleanupPromise;
+  }
 }
 
 async function main() {
@@ -417,23 +602,26 @@ async function main() {
     throw new Error("usage: node tests/dashboard-fixture.mjs [verify|serve]");
   }
 
-  const seed = JSON.parse(await readFile(SEED_PATH, "utf8"));
-  assert.equal(seed.schema_version, 8);
-  await buildBinary();
-
-  const fixtureDirectory = await mkdtemp(path.join(tmpdir(), "surgeist-dashboard-v8-"));
-  const databasePath = path.join(fixtureDirectory, "dashboard.db");
-  const environment = {
-    ...process.env,
-    SURGEIST_TELEMETRY_DB: databasePath,
-    SURGEIST_DASHBOARD_ADDR: "127.0.0.1:0"
-  };
-  let dashboard;
+  const lifecycle = new FixtureLifecycle();
+  lifecycle.installSignalHandlers();
   let failure;
   try {
-    await seedDatabase(environment, seed);
-    dashboard = await startDashboard(environment);
+    const seed = JSON.parse(await readFile(SEED_PATH, "utf8"));
+    assert.equal(seed.schema_version, 8);
+    lifecycle.throwIfInterrupted();
+    await buildBinary(lifecycle);
+    const { databasePath } = await lifecycle.createFixtureDirectory();
+    const environment = {
+      ...process.env,
+      SURGEIST_TELEMETRY_DB: databasePath,
+      SURGEIST_DASHBOARD_ADDR: "127.0.0.1:0"
+    };
+
+    await seedDatabase(environment, seed, lifecycle);
+    lifecycle.throwIfInterrupted();
+    const dashboard = await startDashboard(environment, lifecycle);
     await verifyDashboard(dashboard.url);
+    lifecycle.throwIfInterrupted();
     if (mode === "verify") {
       console.log("VERIFIED dashboard-alpha dashboard-beta pending checked_out blocked completed");
     } else {
@@ -443,27 +631,25 @@ async function main() {
       browserUrl.searchParams.set("view", "current");
       console.log(`DASHBOARD_URL=${dashboard.url}`);
       console.log(`BROWSER_URL=${browserUrl.href}`);
-      await waitForTerminationSignal();
+      await lifecycle.waitForInterruption();
     }
   } catch (error) {
-    failure = error;
+    if (!(error instanceof FixtureInterrupted) && !lifecycle.interruptedSignal) {
+      failure = error;
+    }
   } finally {
-    let cleanupFailure;
     try {
-      await stopDashboard(dashboard);
+      await lifecycle.cleanup();
     } catch (error) {
-      cleanupFailure = error;
+      failure = failure || error;
+    } finally {
+      lifecycle.removeSignalHandlers();
     }
-    try {
-      await rm(fixtureDirectory, { recursive: true, force: true });
-      assert.equal(await databaseWasRemoved(databasePath), true);
-      console.log("CLEANED");
-    } catch (error) {
-      cleanupFailure = cleanupFailure || error;
-    }
-    failure = failure || cleanupFailure;
   }
   if (failure) throw failure;
+  if (lifecycle.signalExitCode !== undefined) {
+    process.exitCode = lifecycle.signalExitCode;
+  }
 }
 
 main().catch((error) => {
