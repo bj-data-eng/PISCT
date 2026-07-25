@@ -12,7 +12,7 @@ The plugin separates role prompts so a focused task does not load the complete d
 | --- | --- |
 | `$surgeist-agent:workflow` | End-to-end coordination, landing, publication, and root integration. |
 | `$surgeist-agent:investigation` | Standalone read-only source investigation and diagnosis. |
-| `$surgeist-agent:coordination` | Live MCP hierarchy, queue, task checkout/check-in, Git attribution, handoffs, and dashboard. |
+| `$surgeist-agent:coordination` | Live MCP hierarchy, queue, task lifecycle, cycle review/closure, Git attribution, handoffs, and dashboard. |
 | `$surgeist-agent:history-import` | Retrospective atomic hierarchy and Git-attribution migration. |
 | `$surgeist-agent:worker` | One bounded implementation or fix assignment. |
 | `$surgeist-agent:review` | One read-only planning, task, holistic, adjudication, or root review. |
@@ -55,7 +55,7 @@ The numeric suffix of each code is its ordinal. Codes use at least two digits, l
 
 Changing an entity's path is limited to an unused path under the same parent and hierarchy kind. Its new numeric code determines its order without renumbering siblings. The server retains lifecycle identity internally; hierarchy UUIDs are never part of the MCP contract.
 
-Specifications are immutable revisions owned by either a project or an initiative. Revision paths append a terminal version component: `P01/V01` or `P01/I01/V01`. A sequence adopts one exact revision owned by its own initiative or by its containing project, and every cycle records the revision it currently targets. `create_sequence`, `adopt_spec_revision`, and `rebase_cycle` all enforce this same ownership rule; revisions from sibling initiatives or other projects are rejected. Publishing a new revision does not recreate execution entities. `adopt_spec_revision` changes the sequence default; `rebase_cycle` updates an incomplete cycle while retaining its cycle and tasks. Completed cycles keep the revision they executed against.
+Specifications are immutable revisions owned by either a project or an initiative. Revision paths append a terminal version component: `P01/V01` or `P01/I01/V01`. A sequence adopts one exact revision owned by its own initiative or by its containing project, and every cycle records the revision it currently targets. `create_sequence`, `adopt_spec_revision`, and `rebase_cycle` all enforce this same ownership rule; revisions from sibling initiatives or other projects are rejected. Publishing a new revision does not recreate execution entities. `adopt_spec_revision` changes the sequence default; `rebase_cycle` updates an open cycle while retaining its cycle and tasks and invalidating any current holistic review. A closed cycle cannot be rebased.
 
 Canonical initiative documents live under
 `plans/Pnn-<project-slug>/initiatives/`. Every initiative has a telemetry
@@ -87,17 +87,23 @@ The default database path is:
 
 Set `SURGEIST_TELEMETRY_DB` to select another local file.
 
-Schema `8` is the current local database schema. Fresh databases are created at
-`8`; startup upgrades schema `7` atomically in one transaction and rejects
-other versions. The upgrade transforms typed checkout/check-in event kinds and
-payloads, idempotent command receipts, and the task projection, then verifies
-replay before commit. Malformed or inconsistent data rolls back the complete
-upgrade. Old spellings exist only in the private schema `7` decoder and its
-explicit migration fixtures. Schema `8` contains:
+Schema `9` is the local database contract. Fresh databases are created at `9`.
+The schema-8-to-9 migration was one atomic transaction: it added terminal cycle
+closure fields and the current cycle-review projection, preserved every ledger,
+hierarchy, dependency, Git-attribution, run, handoff, and candidate row, left
+every existing cycle open, verified replay, and changed the schema version only
+at commit. Any failure rolled back the complete migration. This is migration
+history; schema `9` is the only live contract.
 
+The persistence inventory is:
+
+- `telemetry_meta`: schema version and local store metadata.
 - `coordination_events`: authoritative append-only events and idempotent command records.
-- `coordination_*` projection tables: projects, current hierarchy, revisions, status, acyclic task dependencies, checkouts, runs, handoffs, and candidates.
+- `coordination_projects`, `coordination_initiatives`, `coordination_spec_revisions`, `coordination_sequences`, `coordination_cycles`, and `coordination_tasks`: current hierarchy, revision binding, closure, status, checkout, blocker, and archive projection.
+- `coordination_cycle_reviews`: the current holistic-review evidence and its validity; every earlier review remains in the event ledger.
+- `coordination_task_dependencies` and `coordination_task_dependency_closure`: current same-cycle acyclic dependency edges and audited transitive closure.
 - `coordination_git_commits`: current commit-to-entity attributions used to assemble review scopes.
+- `coordination_runs`, `coordination_run_participants`, `coordination_handoffs`, and `coordination_candidates`: current cross-project coordination and handoff projection.
 - `coordination_projection_meta`: the last event applied to the projection.
 
 Events and projection changes commit in one Turso transaction. A repository-history import likewise commits as one event and one complete projection transaction. The projection can be rebuilt by replaying the event ledger without consulting Git.
@@ -130,6 +136,70 @@ projection fields without deleting history. No reclaim or recovery command
 exists.
 
 Every mutation may omit `actor_workspace_id`; it then defaults to the target `workspace_id`. For an authorized cross-domain write, the coordinator supplies its own source workspace ID while the command still targets the owning workspace and project. This records which crate domain changed which project without treating a transient worker as an actor. The field is provenance, not authentication; authorization remains coordinator policy.
+
+## Task Reopening And Cycle Closure
+
+Task completion is a derived, reversible execution state; it does not close a
+cycle. An open cycle derives `complete` only when it has at least one active task
+and every active task is completed. `add_task` may append a pending task to an
+open complete cycle. `reopen_task` requires a non-empty reason and returns one
+completed task plus every active, transitively dependent completed task to
+pending atomically. Either mutation makes the cycle incomplete and invalidates
+its current holistic review in the same event/projection transaction.
+
+Reopening rejects the complete mutation when an active transitive dependent is
+`checked_out` or `blocked`; the coordinator must reconcile that active work
+first. Pending dependents remain pending and archived dependents remain
+unchanged. Task identities, dependency edges, immutable event history, direct
+Git attribution, and every earlier holistic-review event remain intact.
+
+The lifecycle mutations and immutable events are:
+
+```text
+add_task(
+  command_id, workspace_id, actor_workspace_id?,
+  expected_workspace_sequence, path, title, depends_on[]
+) -> TaskAdded / task_added
+
+reopen_task(
+  command_id, workspace_id, actor_workspace_id?,
+  expected_workspace_sequence, task_path, reason
+) -> TaskReopened / task_reopened
+
+record_cycle_review(
+  command_id, workspace_id, actor_workspace_id?,
+  expected_workspace_sequence, cycle_path, verdict,
+  reviewed_commit_sha, artifact_uri, artifact_digest
+) -> CycleReviewRecorded / cycle_review_recorded
+
+close_cycle(
+  command_id, workspace_id, actor_workspace_id?,
+  expected_workspace_sequence, cycle_path, published_commit_sha,
+  publication_attestation_uri, publication_attestation_digest
+) -> CycleClosed / cycle_closed
+```
+
+`record_cycle_review` accepts exactly `clean` or `not_clean` after an active open
+cycle has at least one active task and all active work is complete. It records
+evidence only; it does not close the cycle. A later review replaces the current
+projection while the ledger retains every review event.
+
+`close_cycle` is allowed only after the canonical coordinator has a current
+valid `clean` review of the exact head, publishes that head, proves through a
+fresh authoritative remote-`main` readback that publication succeeded, and
+retains the publication-attestation URI and canonical SHA-256 digest. The
+published commit must equal the reviewed commit, and every task row, including
+archived tasks, must be completed. Closure changes no task, dependency, event,
+review, or Git-attribution history.
+
+A closed cycle is immutable for execution: it rejects task addition or
+reopening, rebasing, checkout/check-in/state changes, new direct Git
+attribution, another review, and another close. Audited administration remains:
+`update_entity` may correct a closed cycle or task identity, archive/restore may
+change its presentation, and `supersede_git_commit` may correct an existing
+attribution with its immutable reason trail. An archived closed cycle presents
+as `archived` and returns to `closed` when restored. Later source work belongs
+in a new cycle; no command reopens or appends to a closed cycle.
 
 ## Guarded Workspace Purge
 
@@ -208,6 +278,10 @@ A create operation omits `current_path`; match and update operations provide the
 
 Preview returns `based_on_workspace_sequence`, a SHA-256 `preview_digest`, and a deterministic path-only effect plan. Apply requires the unchanged format `3` manifest, that exact cursor, and that exact digest; it repeats resolution and Git verification inside the write transaction, emits one `repository_history_imported` event containing the resolved timestamps, and applies the complete projection atomically. Ledger replay uses the persisted resolved event and never consults Git or the authored manifest.
 
+A closed cycle is a read-only import subtree. Preview and apply permit only exact
+reuse of that cycle, its tasks, dependency declarations, and current Git
+attributions; any create or update in the subtree rejects the complete import.
+
 For an uncertain apply result, reuse the workspace-scoped `command_id` only with a byte-identical request. The store checks that command before cursor or Git preparation, so an identical retry returns the original event, timestamps, digest, and cursor even if the repository was removed and the workspace cursor advanced. Reusing the command ID with any differing payload returns an idempotency conflict before Git or writes.
 
 ## MCP Tools
@@ -242,7 +316,7 @@ P	<path>	<active-or-archived>	<repository>	<title>
 I	<path>	<active-or-archived>	<title>
 V	<revision-path>	<artifact-uri>	<artifact-digest>
 S	<path>	<active-or-archived>	<adopted-revision-path>	<title>
-C	<path>	<phase>	<active-or-archived>	<bound-revision-path>	<title>
+C	<path>	<phase>	<review-state>	<active-or-archived>	<bound-revision-path>	<title>
 T	<path>	<status>	<active-or-archived>	<queue-flags-or-\N>	<checkout-workspace-or-\N>	<dependencies-or-\N>	<title>
 B	<task-path>	<blocked-reason>
 
@@ -278,6 +352,30 @@ ERR	<code>	<line-or-\N>	<message>
 
 open_dashboard
 URL	<dashboard-url>
+```
+
+The seven `C` fields are positional and exact. `review-state` is
+`unreviewed`, `clean`, `not_clean`, or `invalidated`; phase independently
+distinguishes `complete`, `closed`, and `archived`. Detailed lifecycle evidence
+is JSON-only. In queue JSON, `holistic_review` and `closure` occur after
+`phase` and are either `null` or have these exact shapes:
+
+```text
+holistic_review:
+  verdict: clean | not_clean
+  reviewed_commit_sha: string
+  artifact_uri: string
+  artifact_digest: string
+  recorded_sequence: integer
+  valid: boolean
+  invalidated_sequence: integer | null
+
+closure:
+  published_commit_sha: string
+  publication_attestation_uri: string
+  publication_attestation_digest: string
+  review_sequence: integer
+  closed_sequence: integer
 ```
 
 `open_dashboard` only presents the service-owned loopback URL and supplies the
@@ -319,11 +417,14 @@ nested by order: `NOTE`, `PART`, and `HAND` belong to the preceding `RUN`, while
 | `publish_spec_revision` | Publish an immutable artifact revision and digest. |
 | `create_sequence` | Create a sequence bound to an exact specification revision. |
 | `create_cycle` | Create a cycle, optionally with ordered tasks and dependencies. |
-| `add_task` | Add a task to an incomplete cycle. |
+| `add_task` | Add a pending task to an open cycle, including an open complete cycle, and invalidate its current review. |
 | `update_entity` | Move an entity to an unused same-parent canonical path, retitle it, or both. |
 | `set_entity_archived` | Archive or restore an entity while retaining history. |
 | `adopt_spec_revision` | Change the revision a sequence adopts for future planning. |
-| `rebase_cycle` | Rebind an incomplete cycle without recreating it. |
+| `rebase_cycle` | Rebind an open cycle without recreating it and invalidate its current review. |
+| `reopen_task` | Return one completed task and its active completed transitive dependents to pending atomically. |
+| `record_cycle_review` | Record `clean` or `not_clean` holistic-review artifact evidence for a complete open cycle. |
+| `close_cycle` | Explicitly close a fully completed cycle against its current valid clean review and publication attestation. |
 | `check_out_next_task` | Atomically reserve the next eligible pending task. |
 | `check_in_task` | Return checked-out or blocked work to pending. |
 | `set_task_state` | Complete or block a checked-out task. |
@@ -398,7 +499,11 @@ Non-loopback dashboard addresses are rejected. The dashboard's read-only HTTP
 surface is `/` and `/dashboard` for the page, `/dashboard-routing.js` for its
 static dependency-free routing helper, `/api/snapshot` for projection data, and
 `/healthz` for health checks. The page refreshes every two seconds and renders
-all dynamic values through DOM `textContent`.
+all dynamic values through DOM `textContent`. Its dense read-only hierarchy
+distinguishes `complete`, valid `clean` and `not_clean` reviews, invalidated
+reviews, `closed`, and archived-closed state. Closed cycles remain inspectable
+with their tasks, Git review scope, holistic-review evidence, and publication
+attestation; the dashboard provides no lifecycle mutation controls.
 
 ## Verification
 

@@ -51,7 +51,7 @@ Return the applicable canonical contract without restating the workflow, brainst
 - **Implementation:** load the canonical gate, invariants, and review rubrics and execute the complete code gate. Every implementation child is governed by `$surgeist-agent:worker`.
 - **Diagnosis or bug fix:** also load `references/debugging-and-testing.md`. Complete its root-cause gate before planning or changing behavior.
 - **Planning, task, holistic-cycle, adjudication, or root-integration review:** dispatch the exact custom reviewer profile; its assignment is governed by `$surgeist-agent:review`. The coordinator consumes the verdict and remains responsible for the next transition.
-- **Whole-crate mechanical review after an initiative's final published cycle:** dispatch `surgeist-sprawl-reviewer`; its assignment and opportunity contract are governed by `$surgeist-agent:sprawl-review`.
+- **Whole-crate mechanical review after an initiative's final published and closed cycle:** dispatch `surgeist-sprawl-reviewer`; its assignment and opportunity contract are governed by `$surgeist-agent:sprawl-review`.
 - **Retrospective repository-history migration or reconciliation:** use `$surgeist-agent:history-import` without loading live scheduling or the delivery gate unless the request also advances those workflows.
 - **Coordination status, hierarchy, queue, task checkout, check-in, Git scope, timeline, handoff, workspace, project, or dashboard:** use `$surgeist-agent:coordination` without loading the full delivery gate unless the request actually advances that gate.
 - **Creating, replacing, or normalizing a repository `AGENTS.md`:** use `$surgeist-agent:agents-template`; it owns the repository-guide layouts and their deterministic validation.
@@ -77,7 +77,7 @@ Return the applicable canonical contract without restating the workflow, brainst
 - Spawn the smallest useful independent wave, normally two or three assignments. A larger wave is allowed only when every task is projection-eligible, dependency-independent, isolated in a disjoint repository or agent-owned worktree, and assigned explicit non-overlapping write ownership. Server support for more writers is capacity, not a scheduling target. Any uncertain dependency, overlapping write set, shared mutable generator, or integration-order hazard serializes the affected work.
 - Never spawn implementation before the coordinator reads a fresh scoped queue,
   verifies dependencies, scope, and isolation, then atomically reserves its exact
-  pending task with `check_out_next_task`. The schema `8` reservation is
+  pending task with `check_out_next_task`. The schema `9` reservation is
   `checked_out`, records `checked_out_by_workspace_id`, and emits
   `TaskCheckedOut` / `task_checked_out`. Keep it checked out through
   implementation, fixes, independent task review, and coordinator acceptance;
@@ -103,20 +103,26 @@ Return the applicable canonical contract without restating the workflow, brainst
 - Every implementation change uses a `surgeist-worker` profile governed by `$surgeist-agent:worker`, test-first evidence where behavior changes, a separate `surgeist-task-reviewer`, and a distinct fresh `surgeist-holistic-reviewer`. Those correctness reviewer profiles are governed by `$surgeist-agent:review`; the initiative sprawl reviewer is governed only by `$surgeist-agent:sprawl-review`.
 - Every correctness review uses the applicable canonical rubric. Any actionable correctness finding at any severity is `NOT CLEAN` and blocks normal progress until resolved and re-reviewed. A mechanical opportunity from the sprawl review is retained and dispositioned rather than treated as a defect; an escalation from that review blocks closure and returns to the normal implementation gate. Only the canonical, explicitly authorized red-pointer exception can produce its named special state; it never counts as clean completion.
 - A holistic review covers the exact implementation-cycle commit range as an integrated result, not individual plan steps. It may inspect surrounding code needed to evaluate that range.
+- Task completion is derived and reversible; it does not close a cycle. Follow
+  `references/canonical-gate.md` to record every holistic verdict, reopen the
+  smallest completed owning task or add bounded integration work after a
+  finding, repeat invalidated gates, and close only after clean-reviewed
+  publication and authoritative remote-`main` readback. Never append to or
+  reopen a closed cycle.
 - Every coordinator- or worker-authored commit message is composed and validated with `$surgeist-agent:git-commits`. Existing history and Git-generated merge subjects are not retroactively rewritten for normalization.
-- Branches, worktrees, safety refs, and provenance refs are temporary implementation details. Standard completion lands the reviewed range on local `main`, reruns required gates there, pushes to the upstream remote configured for `main`, reads that remote branch back, proves local `main`, its tracking ref, and observed remote `main` agree, and safely removes every agent-created temporary resource.
+- Branches, worktrees, safety refs, and provenance refs are temporary implementation details. Standard completion lands the reviewed range on local `main`, reruns required gates there, pushes to the upstream remote configured for `main`, reads that remote branch back, proves local `main`, its tracking ref, and observed remote `main` agree, retains the publication attestation, closes the cycle, and safely removes every agent-created temporary resource.
 - Do not ask the user to choose routine branch, merge, PR, commit, or cleanup options. Make the canonical transition automatically. Never perform a non-fast-forward or history-rewriting push.
 - A crate candidate is not ready for root until its final SHA is on the crate's remote `main` and fetchable. Root does not promote unpushed or feature-branch-only work.
 - Never claim complete, fixed, clean, integrated, or published without fresh command and Git evidence.
 
 ## Completion Boundary
 
-For crate implementation, completion ends after the crate's reviewed cycle is landed and verified on remote `main`, followed by a complete candidate handoff. Root pointer promotion is a separate root cycle unless it was explicitly included in scope.
+For crate implementation, completion ends after the crate's reviewed cycle is landed and verified on remote `main`, explicitly closed with its publication attestation, and followed by a complete candidate handoff. Root pointer promotion is a separate root cycle unless it was explicitly included in scope.
 
-For root integration, completion ends only after the reviewed root integration range, root checks, root `main` push, remote readback, and a promotion report all succeed.
+For root integration, completion ends only after the reviewed root integration range, root checks, root `main` push, remote readback, explicit cycle closure, and a promotion report all succeed.
 
-When that published cycle is the initiative's final cycle, initiative completion
-also requires the whole-crate review defined by
+When that published and closed cycle is the initiative's final cycle, initiative
+completion also requires the whole-crate review defined by
 `$surgeist-agent:sprawl-review`, followed by the version-only closure defined by
 `$surgeist-agent:versioning`.
 

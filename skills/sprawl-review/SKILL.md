@@ -1,6 +1,6 @@
 ---
 name: sprawl-review
-description: Use after the final published cycle of a Surgeist initiative to review the entire owning crate read-only for evidence-backed mechanical refactor opportunities, including functional duplication, oversized multi-responsibility functions or modules, repeated plumbing, test-support duplication, coupling hotspots, and obsolete structure. Does not implement fixes or replace correctness review.
+description: Use after the final published and closed cycle of a Surgeist initiative to review the entire owning crate read-only for evidence-backed mechanical refactor opportunities, including functional duplication, oversized multi-responsibility functions or modules, repeated plumbing, test-support duplication, coupling hotspots, and obsolete structure. Does not implement fixes or replace correctness review.
 ---
 
 # Surgeist Sprawl Review
@@ -20,7 +20,7 @@ retain and disposition before initiative versioning.
   supported. Missing an optional inventory aid does not block source inspection;
   missing required gate evidence, repository content, or the assigned SHA does.
 - This is not another task or holistic correctness verdict. Mechanical
-  opportunities do not reopen completed cycles and never produce `NOT CLEAN`.
+  opportunities do not reopen closed cycles and never produce `NOT CLEAN`.
 - A suspected correctness, safety, persistence, concurrency, security, or public
   contract defect is not a refactor opportunity. Return it separately as an
   escalation so the coordinator can route it through the normal implementation

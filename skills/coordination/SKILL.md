@@ -1,6 +1,6 @@
 ---
 name: coordination
-description: "Use for live Surgeist coordination-plane work: workspace discovery, hierarchy and queue reads, coordinator task checkout or check-in, specification revisions, Git attribution, timelines, handoffs, projects, and the local dashboard. Use history-import for retrospective bulk migration; do not load the full delivery workflow for a status or telemetry operation."
+description: "Use for live Surgeist coordination-plane work: workspace discovery, hierarchy and queue reads, coordinator task checkout, check-in or reopening, cycle review and closure, specification revisions, Git attribution, timelines, handoffs, projects, and the local dashboard. Use history-import for retrospective bulk migration; do not load the full delivery workflow for a status or telemetry operation."
 ---
 
 # Surgeist Coordination Plane
@@ -15,7 +15,8 @@ database access.
 - Canonical specifications, sequences, cycle plans, and one-task briefs own
   semantic intent, acceptance criteria, dependencies, and invalidation.
 - The MCP projection owns current hierarchy, eligibility, checkouts, blockers,
-  handoffs, and deterministic next work.
+  current cycle-review validity, explicit closure, handoffs, and deterministic
+  next work.
 - The append-only event ledger is audit evidence. Agents never replay it to
   reconstruct current state.
 - Git owns commits, ancestry, ranges, diffs, and repository truth.
@@ -163,8 +164,8 @@ Every task dependency is a complete task path in the same cycle. A dependency
 from another cycle is invalid in both live writes and history imports.
 
 Use `adopt_spec_revision` to change a sequence default and `rebase_cycle` to
-retarget an incomplete cycle. Neither operation recreates cycle or task identity.
-Completed cycles retain the revision they executed.
+retarget an open cycle. Neither operation recreates cycle or task identity.
+Rebasing invalidates a current holistic review. A closed cycle rejects rebasing.
 
 For retrospective bulk hierarchy and attribution migration, use
 `$surgeist-agent:history-import`. Do not approximate a backfill with synthetic
@@ -193,7 +194,7 @@ emits `TaskCheckedIn` / `task_checked_in` and clears checkout and blocker
 projection fields without deleting history. No reclaim or recovery command
 exists.
 
-The live contract is schema `8`. Its state-dependent sequence is:
+The live contract is schema `9`. Its state-dependent sequence is:
 
 ```text
 get_work_queue -> check_out_next_task -> get_work_queue
@@ -204,6 +205,36 @@ For a concurrent wave, check out each task separately against a fresh queue
 read and cursor.
 Projection eligibility is necessary but not sufficient: tasks must also be
 dependency-independent, isolated, and have non-overlapping write ownership.
+
+## Reopening, Review, And Closure
+
+Task completion is derived and reversible; it never closes a cycle. `add_task`
+may append pending work to an open complete cycle. `reopen_task` requires a
+reason and atomically returns the named completed task and every active
+completed transitive dependent to pending. Reconcile a checked-out or blocked
+active dependent first because it rejects the complete mutation. Both commands
+invalidate the current review without deleting event, dependency, review, or
+Git-attribution history. Reread the affected projection after the write.
+
+Use `record_cycle_review` only after an active open cycle has non-empty active
+work and every active task is complete. It records one current `clean` or
+`not_clean` verdict with the exact reviewed commit and retained artifact URI and
+digest; recording evidence does not close the cycle. Use `close_cycle` only
+after the canonical workflow has published the exact current valid
+clean-reviewed head, every task including archived work is complete,
+authoritative remote-`main` readback is proven, and the publication-attestation
+URI and digest are retained.
+
+A closed cycle rejects execution, roster, rebasing, new direct Git attribution,
+review, and closure writes. Administrative identity/archive correction and
+audited supersession of an existing attribution remain allowed. Later source
+work uses a new cycle; never reopen or append to a closed one.
+
+For holistic findings, cycle-plan status, task and holistic re-review, landing,
+publication retry, authoritative remote readback, and closure ordering, invoke
+`$surgeist-agent:workflow`; `skills/workflow/references/canonical-gate.md` is
+the sole procedure owner. Do not reproduce that procedure in a focused
+coordination operation.
 
 ## Git Attribution And Review Scope
 
@@ -219,6 +250,11 @@ Workers report SHAs; they do not record them. Recursive `get_review_commits`
 already exposes descendant commits to a parent scope, so never duplicate one SHA
 at an ancestor. Resolve every returned SHA in Git and establish topology there;
 the projection is an index, not range proof.
+
+`record_git_commit` rejects a closed cycle or task beneath it.
+`supersede_git_commit` may retire, replace, or move an existing current
+attribution from or into a closed cycle as an audited administrative correction;
+it invalidates only an affected reviewed open cycle.
 
 Before recording, resolve the full object ID in the registered repository with
 `git cat-file -e '<sha>^{commit}'` and verify its intended hierarchy scope. If an
