@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPOSITORY = path.resolve(SCRIPT_DIR, "..");
-const SEED_PATH = path.join(SCRIPT_DIR, "fixtures", "dashboard-seed-v8.json");
+const SEED_PATH = path.join(SCRIPT_DIR, "fixtures", "dashboard-seed-v9.json");
 const BINARY = path.join(
   REPOSITORY,
   "target",
@@ -247,11 +247,13 @@ async function seedWorkspace(client, workspace) {
       spec_revision_path: sequence.spec_revision_path,
       title: sequence.title
     });
-    await mutate("create_cycle", {
-      path: sequence.cycle.path,
-      title: sequence.cycle.title,
-      tasks: sequence.cycle.tasks
-    });
+    for (const cycle of [sequence.cycle, ...(sequence.additional_cycles || [])]) {
+      await mutate("create_cycle", {
+        path: cycle.path,
+        title: cycle.title,
+        tasks: cycle.tasks
+      });
+    }
   }
 
   for (const transition of workspace.transitions) {
@@ -272,6 +274,34 @@ async function seedWorkspace(client, workspace) {
       });
     } else {
       assert.equal(transition.status, "checked_out");
+    }
+  }
+
+  for (const lifecycle of workspace.lifecycle) {
+    if (lifecycle.review) {
+      await mutate("record_cycle_review", {
+        cycle_path: lifecycle.cycle_path,
+        ...lifecycle.review
+      });
+    }
+    if (lifecycle.reopen_task_path) {
+      await mutate("reopen_task", {
+        task_path: lifecycle.reopen_task_path,
+        reason: "Dashboard fixture review invalidation"
+      });
+    }
+    if (lifecycle.closure) {
+      await mutate("close_cycle", {
+        cycle_path: lifecycle.cycle_path,
+        ...lifecycle.closure
+      });
+    }
+    if (lifecycle.archive) {
+      await mutate("set_entity_archived", {
+        path: lifecycle.cycle_path,
+        archived: true,
+        reason: "Dashboard fixture archived closure"
+      });
     }
   }
 }
@@ -375,6 +405,17 @@ function projectAt(snapshot, workspaceId, projectPath) {
   return project;
 }
 
+function cycleAt(snapshot, workspaceId, cyclePath) {
+  const projectPath = cyclePath.split("/")[0];
+  const project = projectAt(snapshot, workspaceId, projectPath);
+  const cycles = project.initiatives.flatMap((initiative) =>
+    initiative.sequences.flatMap((sequence) => sequence.cycles)
+  );
+  const cycle = cycles.find((item) => item.path === cyclePath);
+  assert.ok(cycle, `cycle ${workspaceId}/${cyclePath}`);
+  return cycle;
+}
+
 async function verifyDashboard(url) {
   const response = await fetch(new URL("/api/snapshot", url), {
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
@@ -393,19 +434,51 @@ async function verifyDashboard(url) {
   }
 
   const statuses = new Set(allTasks(snapshot).map((task) => task.status));
-  assert.deepEqual(
-    [...statuses].sort(),
-    ["blocked", "checked_out", "completed", "pending"]
-  );
+  assert.deepEqual([...statuses].sort(), ["completed", "pending"]);
   const selected = projectAt(snapshot, "dashboard-beta", "P02");
   const initiative = selected.initiatives[0];
   const sequence = initiative.sequences[0];
-  const checkedOut = sequence.cycles[0].tasks.find(
-    (task) => task.status === "checked_out"
-  );
-  assert.equal(checkedOut.checked_out_by_workspace_id, "dashboard-beta");
   assert.equal(sequence.adopted_spec_revision.revision, "V02");
   assert.equal(sequence.cycles[0].spec_revision.revision, "V02");
+
+  const complete = cycleAt(snapshot, "dashboard-alpha", "P01/I01/S01/C01");
+  assert.equal(complete.phase, "complete");
+  assert.equal(complete.holistic_review, null);
+  assert.equal(complete.closure, null);
+
+  const clean = cycleAt(snapshot, "dashboard-alpha", "P01/I01/S01/C02");
+  assert.equal(clean.phase, "complete");
+  assert.equal(clean.holistic_review.verdict, "clean");
+  assert.equal(clean.holistic_review.valid, true);
+  assert.equal(clean.holistic_review.invalidated_sequence, null);
+  assert.equal(clean.closure, null);
+
+  const notClean = cycleAt(snapshot, "dashboard-alpha", "P01/I01/S01/C03");
+  assert.equal(notClean.phase, "complete");
+  assert.equal(notClean.holistic_review.verdict, "not_clean");
+  assert.equal(notClean.holistic_review.valid, true);
+  assert.equal(notClean.closure, null);
+
+  const invalidated = cycleAt(snapshot, "dashboard-alpha", "P02/I01/S01/C01");
+  assert.equal(invalidated.phase, "planned");
+  assert.equal(invalidated.holistic_review.verdict, "clean");
+  assert.equal(invalidated.holistic_review.valid, false);
+  assert.equal(typeof invalidated.holistic_review.invalidated_sequence, "number");
+  assert.equal(invalidated.closure, null);
+
+  const closed = cycleAt(snapshot, "dashboard-beta", "P01/I01/S01/C01");
+  assert.equal(closed.phase, "closed");
+  assert.equal(closed.holistic_review.verdict, "clean");
+  assert.equal(closed.holistic_review.valid, true);
+  assert.equal(closed.closure.published_commit_sha, "4".repeat(40));
+  assert.equal(closed.closure.review_sequence, closed.holistic_review.recorded_sequence);
+
+  const archivedClosed = cycleAt(snapshot, "dashboard-beta", "P02/I01/S01/C01");
+  assert.equal(archivedClosed.phase, "archived");
+  assert.equal(archivedClosed.archived, true);
+  assert.equal(archivedClosed.holistic_review.verdict, "clean");
+  assert.equal(archivedClosed.holistic_review.valid, true);
+  assert.equal(archivedClosed.closure.published_commit_sha, "5".repeat(40));
 
   const latestProjectRevision = selected.spec_revisions.reduce((latest, revision) =>
     revision.published_sequence > latest.published_sequence ? revision : latest
@@ -492,7 +565,7 @@ class FixtureLifecycle {
   async createFixtureDirectory() {
     this.throwIfInterrupted();
     this.fixtureDirectoryPromise = mkdtemp(
-      path.join(tmpdir(), "surgeist-dashboard-v8-")
+      path.join(tmpdir(), "surgeist-dashboard-v9-")
     );
     try {
       this.fixtureDirectory = await this.fixtureDirectoryPromise;
@@ -607,7 +680,7 @@ async function main() {
   let failure;
   try {
     const seed = JSON.parse(await readFile(SEED_PATH, "utf8"));
-    assert.equal(seed.schema_version, 8);
+    assert.equal(seed.schema_version, 9);
     lifecycle.throwIfInterrupted();
     await buildBinary(lifecycle);
     const { databasePath } = await lifecycle.createFixtureDirectory();
@@ -623,7 +696,9 @@ async function main() {
     await verifyDashboard(dashboard.url);
     lifecycle.throwIfInterrupted();
     if (mode === "verify") {
-      console.log("VERIFIED dashboard-alpha dashboard-beta pending checked_out blocked completed");
+      console.log(
+        "VERIFIED dashboard-alpha dashboard-beta complete clean not_clean invalidated closed archived_closed"
+      );
     } else {
       const browserUrl = new URL(dashboard.url);
       browserUrl.searchParams.set("workspace", "dashboard-beta");

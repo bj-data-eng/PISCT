@@ -23,12 +23,13 @@ use crate::history_import::{
     RepositoryHistoryImportPreviewResult, RepositoryHistoryImportResult,
 };
 use crate::model::{
-    AddTaskRequest, AdoptSpecRevisionRequest, CheckInTaskRequest, CheckOutNextTaskRequest, Command,
-    CoordinationRunsRequest, CoordinationRunsResult, CreateCoordinationRunRequest,
-    CreateCycleRequest, CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,
-    DashboardInfo, EventPayload, GetWorkspacesRequest, IssueHandoffRequest, OpenDashboardRequest,
-    PublishCandidateRequest, PublishSpecRevisionRequest, PurgeWorkspaceRequest, RebaseCycleRequest,
-    RecordGitCommitRequest, RecordResult, ReviewCommitsRequest, ReviewCommitsResult,
+    AddTaskRequest, AdoptSpecRevisionRequest, CheckInTaskRequest, CheckOutNextTaskRequest,
+    CloseCycleRequest, Command, CoordinationRunsRequest, CoordinationRunsResult,
+    CreateCoordinationRunRequest, CreateCycleRequest, CreateInitiativeRequest,
+    CreateProjectRequest, CreateSequenceRequest, DashboardInfo, EventPayload, GetWorkspacesRequest,
+    IssueHandoffRequest, OpenDashboardRequest, PublishCandidateRequest, PublishSpecRevisionRequest,
+    PurgeWorkspaceRequest, RebaseCycleRequest, RecordCycleReviewRequest, RecordGitCommitRequest,
+    RecordResult, ReopenTaskRequest, ReviewCommitsRequest, ReviewCommitsResult,
     SetCoordinationRunStateRequest, SetEntityArchivedRequest, SetHandoffBlockedRequest,
     SetHandoffStateRequest, SetTaskStateRequest, SupersedeGitCommitRequest, TimelineRequest,
     TimelineResult, UpdateEntityRequest, WorkQueue, WorkQueueRequest, WorkspaceCursor,
@@ -64,7 +65,12 @@ const SERVER_INSTRUCTIONS: &str = concat!(
     "attribute completed Git commits to the narrowest owning entity with ",
     "record_git_commit. Correct an erroneous current attribution with ",
     "supersede_git_commit; audit history remains immutable while review projections ",
-    "expose only its optional replacement. Domain failures return structured code, ",
+    "expose only its optional replacement. Task completion does not close a cycle; ",
+    "appending or reopening work invalidates its current holistic review. Use ",
+    "record_cycle_review to record clean or not_clean evidence after active tasks ",
+    "complete. Use close_cycle only when a current valid clean review covers the exact ",
+    "published commit and the coordinator supplies its publication attestation; closed ",
+    "cycles are terminal for execution. Domain failures return structured code, ",
     "message, retryable, and details fields; protocol errors indicate internal failure. ",
     "command_id idempotency is scoped to one workspace. Use coordination runs only for ",
     "explicit cross-project work, with the owner and every participant registered in ",
@@ -561,6 +567,60 @@ impl TelemetryService {
     async fn rebase_cycle(
         &self,
         Parameters(request): Parameters<RebaseCycleRequest>,
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
+            .await
+    }
+
+    #[tool(
+        name = "reopen_task",
+        description = "Reopen one completed task at its canonical path, atomically returning it and every active completed transitive dependent to pending and invalidating the current cycle review.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn reopen_task(
+        &self,
+        Parameters(request): Parameters<ReopenTaskRequest>,
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
+            .await
+    }
+
+    #[tool(
+        name = "record_cycle_review",
+        description = "Record the current holistic review verdict and immutable artifact evidence for one complete open cycle at its canonical path.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn record_cycle_review(
+        &self,
+        Parameters(request): Parameters<RecordCycleReviewRequest>,
+    ) -> Result<Json<RecordResult>, ToolHandlerError> {
+        self.record(request.normalize().map_err(invalid_input)?)
+            .await
+    }
+
+    #[tool(
+        name = "close_cycle",
+        description = "Close one fully completed cycle at its canonical path against its current valid clean review and matching coordinator-supplied publication attestation.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn close_cycle(
+        &self,
+        Parameters(request): Parameters<CloseCycleRequest>,
     ) -> Result<Json<RecordResult>, ToolHandlerError> {
         self.record(request.normalize().map_err(invalid_input)?)
             .await
@@ -2176,9 +2236,10 @@ mod tests {
 
     use crate::history_import::{AuthoredRepositoryHistoryImport, IMPORT_FORMAT_VERSION};
     use crate::model::{
-        CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,
-        PublishSpecRevisionRequest, PurgeWorkspaceRequest, SetTaskStateRequest,
-        TaskDefinitionInput, TaskTransition, WorkspacePurgeResult,
+        CloseCycleRequest, CreateInitiativeRequest, CreateProjectRequest, CreateSequenceRequest,
+        PublishSpecRevisionRequest, PurgeWorkspaceRequest, RecordCycleReviewRequest,
+        ReopenTaskRequest, SetTaskStateRequest, TaskDefinitionInput, TaskTransition,
+        WorkspacePurgeResult,
     };
 
     use super::*;
@@ -2974,6 +3035,392 @@ mod tests {
             violations.is_empty(),
             "registered tool schemas are not fully inlined:\n{}",
             violations.join("\n")
+        );
+    }
+
+    async fn empty_service() -> TelemetryService {
+        TelemetryService::new(
+            TelemetryStore::open_memory().await.expect("store"),
+            DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn cycle_lifecycle_tool_roster_is_exact() {
+        let service = empty_service().await;
+        let actual = service
+            .tool_router
+            .map
+            .keys()
+            .map(std::convert::AsRef::as_ref)
+            .collect::<BTreeSet<_>>();
+        let expected = [
+            "add_task",
+            "adopt_spec_revision",
+            "apply_repository_history_import",
+            "check_in_task",
+            "check_out_next_task",
+            "close_cycle",
+            "create_coordination_run",
+            "create_cycle",
+            "create_initiative",
+            "create_project",
+            "create_sequence",
+            "get_coordination_runs",
+            "get_review_commits",
+            "get_timeline",
+            "get_work_queue",
+            "get_workspace_cursor",
+            "get_workspaces",
+            "issue_handoff",
+            "launch_dashboard",
+            "open_dashboard",
+            "preview_repository_history_import",
+            "publish_candidate",
+            "publish_spec_revision",
+            "purge_workspace",
+            "rebase_cycle",
+            "record_cycle_review",
+            "record_git_commit",
+            "reopen_task",
+            "set_coordination_run_state",
+            "set_entity_archived",
+            "set_handoff_blocked",
+            "set_handoff_state",
+            "set_task_state",
+            "supersede_git_commit",
+            "update_entity",
+            "validate_commit_message",
+        ]
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+        assert_eq!(actual, expected);
+        for obsolete in ["reopen_cycle", "review_cycle", "complete_cycle"] {
+            assert!(!service.tool_router.map.contains_key(obsolete));
+        }
+    }
+
+    fn assert_lifecycle_tool_schema(
+        service: &TelemetryService,
+        name: &str,
+        properties: &[&str],
+        required: &[&str],
+    ) {
+        let route = service.tool_router.map.get(name).expect("lifecycle route");
+        assert_eq!(
+            schema_field_names(route.attr.input_schema.as_ref(), "properties"),
+            properties.iter().copied().map(str::to_owned).collect(),
+            "{name} properties"
+        );
+        assert_eq!(
+            schema_field_names(route.attr.input_schema.as_ref(), "required"),
+            required.iter().copied().map(str::to_owned).collect(),
+            "{name} required fields"
+        );
+        let schema = JsonValue::Object(route.attr.input_schema.as_ref().clone());
+        assert!(!schema.to_string().contains("\"$ref\""), "{name}");
+        let annotations = route.attr.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(false), "{name}");
+        assert_eq!(annotations.destructive_hint, Some(false), "{name}");
+        assert_eq!(annotations.idempotent_hint, Some(true), "{name}");
+        assert_eq!(annotations.open_world_hint, Some(false), "{name}");
+    }
+
+    #[tokio::test]
+    async fn cycle_lifecycle_tool_schemas_and_annotations_are_exact() {
+        let service = empty_service().await;
+        assert_lifecycle_tool_schema(
+            &service,
+            "reopen_task",
+            &[
+                "actor_workspace_id",
+                "command_id",
+                "expected_workspace_sequence",
+                "reason",
+                "task_path",
+                "workspace_id",
+            ],
+            &[
+                "command_id",
+                "expected_workspace_sequence",
+                "reason",
+                "task_path",
+                "workspace_id",
+            ],
+        );
+        assert_lifecycle_tool_schema(
+            &service,
+            "record_cycle_review",
+            &[
+                "actor_workspace_id",
+                "artifact_digest",
+                "artifact_uri",
+                "command_id",
+                "cycle_path",
+                "expected_workspace_sequence",
+                "reviewed_commit_sha",
+                "verdict",
+                "workspace_id",
+            ],
+            &[
+                "artifact_digest",
+                "artifact_uri",
+                "command_id",
+                "cycle_path",
+                "expected_workspace_sequence",
+                "reviewed_commit_sha",
+                "verdict",
+                "workspace_id",
+            ],
+        );
+        assert_lifecycle_tool_schema(
+            &service,
+            "close_cycle",
+            &[
+                "actor_workspace_id",
+                "command_id",
+                "cycle_path",
+                "expected_workspace_sequence",
+                "publication_attestation_digest",
+                "publication_attestation_uri",
+                "published_commit_sha",
+                "workspace_id",
+            ],
+            &[
+                "command_id",
+                "cycle_path",
+                "expected_workspace_sequence",
+                "publication_attestation_digest",
+                "publication_attestation_uri",
+                "published_commit_sha",
+                "workspace_id",
+            ],
+        );
+        let review = service
+            .tool_router
+            .map
+            .get("record_cycle_review")
+            .expect("review route");
+        assert_schema_enum_equals(
+            schema_property(
+                &JsonValue::Object(review.attr.input_schema.as_ref().clone()),
+                "verdict",
+                "record_cycle_review",
+            ),
+            &["clean", "not_clean"],
+            "holistic review verdict",
+        );
+    }
+
+    #[tokio::test]
+    async fn cycle_lifecycle_descriptions_and_instructions_are_exact() {
+        let service = empty_service().await;
+        assert_eq!(
+            service
+                .tool_router
+                .map
+                .get("reopen_task")
+                .and_then(|route| route.attr.description.as_deref()),
+            Some(
+                "Reopen one completed task at its canonical path, atomically returning it and every active completed transitive dependent to pending and invalidating the current cycle review."
+            )
+        );
+        assert_eq!(
+            service
+                .tool_router
+                .map
+                .get("record_cycle_review")
+                .and_then(|route| route.attr.description.as_deref()),
+            Some(
+                "Record the current holistic review verdict and immutable artifact evidence for one complete open cycle at its canonical path."
+            )
+        );
+        assert_eq!(
+            service
+                .tool_router
+                .map
+                .get("close_cycle")
+                .and_then(|route| route.attr.description.as_deref()),
+            Some(
+                "Close one fully completed cycle at its canonical path against its current valid clean review and matching coordinator-supplied publication attestation."
+            )
+        );
+
+        let instructions = service.get_info().instructions.expect("instructions");
+        for lifecycle_fact in [
+            "completion does not close a cycle",
+            "record_cycle_review",
+            "close_cycle",
+            "publication attestation",
+        ] {
+            assert!(
+                instructions.contains(lifecycle_fact),
+                "instructions omitted {lifecycle_fact}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn work_queue_schema_exposes_exact_cycle_review_and_closure_shapes() {
+        let service = TelemetryService::new(
+            TelemetryStore::open_memory().await.expect("store"),
+            DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        );
+        let route = service
+            .tool_router
+            .map
+            .get("get_work_queue")
+            .expect("queue route");
+        let output = JsonValue::Object(
+            route
+                .attr
+                .output_schema
+                .as_ref()
+                .expect("queue output")
+                .as_ref()
+                .clone(),
+        );
+        let project = schema_array_items(schema_property(&output, "projects", "queue"), "projects");
+        let initiative = schema_array_items(
+            schema_property(project, "initiatives", "project"),
+            "initiatives",
+        );
+        let sequence = schema_array_items(
+            schema_property(initiative, "sequences", "initiative"),
+            "sequences",
+        );
+        let cycle = schema_array_items(schema_property(sequence, "cycles", "sequence"), "cycles");
+        let review = schema_non_null_variant(
+            schema_property(cycle, "holistic_review", "cycle"),
+            "holistic_review",
+        );
+        let closure =
+            schema_non_null_variant(schema_property(cycle, "closure", "cycle"), "closure");
+        assert_eq!(
+            review["properties"]
+                .as_object()
+                .expect("review properties")
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            [
+                "artifact_digest",
+                "artifact_uri",
+                "invalidated_sequence",
+                "recorded_sequence",
+                "reviewed_commit_sha",
+                "valid",
+                "verdict",
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert_schema_enum_equals(
+            schema_property(review, "verdict", "cycle review"),
+            &["clean", "not_clean"],
+            "cycle review verdict",
+        );
+        assert_eq!(
+            closure["properties"]
+                .as_object()
+                .expect("closure properties")
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            [
+                "closed_sequence",
+                "publication_attestation_digest",
+                "publication_attestation_uri",
+                "published_commit_sha",
+                "review_sequence",
+            ]
+            .into_iter()
+            .collect()
+        );
+    }
+
+    #[tokio::test]
+    async fn cycle_lifecycle_failures_name_canonical_paths_without_internal_ids() {
+        let workspace = "/mcp-cycle-lifecycle-errors";
+        let (service, task_path, cursor) = service_with_task(workspace).await;
+        let cycle_path = task_path
+            .rsplit_once('/')
+            .expect("task parent")
+            .0
+            .to_owned();
+        let queue = service
+            .store
+            .work_queue_for_workspace(workspace)
+            .await
+            .expect("queue");
+        let internal_cycle_id = &queue.projects[0].initiatives[0].sequences[0].cycles[0].entity_id;
+
+        let Err(reopen) = service
+            .reopen_task(Parameters(ReopenTaskRequest {
+                command_id: "cmd-reopen-pending".into(),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: cursor,
+                task_path: task_path.clone(),
+                reason: "Review follow-up".into(),
+            }))
+            .await
+        else {
+            panic!("pending task reopened");
+        };
+        let reopen = visible_failure(reopen);
+        assert_eq!(reopen["code"], "invalid_transition");
+        assert_eq!(reopen["details"]["path"], task_path);
+
+        let Err(review) = service
+            .record_cycle_review(Parameters(RecordCycleReviewRequest {
+                command_id: "cmd-review-incomplete".into(),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: cursor,
+                cycle_path: cycle_path.clone(),
+                verdict: crate::model::HolisticReviewVerdict::Clean,
+                reviewed_commit_sha: "a".repeat(40),
+                artifact_uri: "artifact://review".into(),
+                artifact_digest: format!("sha256:{}", "b".repeat(64)),
+            }))
+            .await
+        else {
+            panic!("incomplete cycle reviewed");
+        };
+        let review = visible_failure(review);
+        assert_eq!(review["code"], "invalid_transition");
+        assert_eq!(review["details"]["path"], cycle_path);
+
+        let Err(closure) = service
+            .close_cycle(Parameters(CloseCycleRequest {
+                command_id: "cmd-close-incomplete".into(),
+                workspace_id: workspace.into(),
+                actor_workspace_id: None,
+                expected_workspace_sequence: cursor,
+                cycle_path: cycle_path.clone(),
+                published_commit_sha: "a".repeat(40),
+                publication_attestation_uri: "artifact://publication".into(),
+                publication_attestation_digest: format!("sha256:{}", "c".repeat(64)),
+            }))
+            .await
+        else {
+            panic!("incomplete cycle closed");
+        };
+        let closure = visible_failure(closure);
+        assert_eq!(closure["code"], "invalid_transition");
+        assert_eq!(closure["details"]["path"], cycle_path);
+        assert!(
+            !format!("{reopen}{review}{closure}").contains(internal_cycle_id),
+            "lifecycle failure leaked an internal cycle ID"
         );
     }
 

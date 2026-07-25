@@ -9,9 +9,10 @@ use crate::history_import::{
     ImportEffectCounts, RepositoryHistoryImportPlanOperation, RepositoryHistoryImportPreviewResult,
 };
 use crate::model::{
-    CoordinationRunSnapshot, CoordinationRunsResult, DashboardInfo, InitiativeSnapshot,
-    ProjectSnapshot, ReadFormat, ReviewCommitsResult, SequenceSnapshot, SpecRevisionSnapshot,
-    TaskSnapshot, TimelineResult, WorkQueue, WorkspaceCursor, WorkspacesResult,
+    CoordinationRunSnapshot, CoordinationRunsResult, CycleSnapshot, DashboardInfo,
+    InitiativeSnapshot, ProjectSnapshot, ReadFormat, ReviewCommitsResult, SequenceSnapshot,
+    SpecRevisionSnapshot, TaskSnapshot, TimelineResult, WorkQueue, WorkspaceCursor,
+    WorkspacesResult,
 };
 
 pub trait CompactRead {
@@ -310,6 +311,7 @@ fn push_sequence(output: &mut String, queue: &WorkQueue, sequence: &SequenceSnap
                 String::from("C"),
                 encode_compact_field(&cycle.path),
                 String::from(cycle.phase.as_str()),
+                String::from(cycle_review_state(cycle)),
                 String::from(archive_state(cycle.archived)),
                 encode_compact_field(&cycle.spec_revision.path),
                 encode_compact_field(&cycle.title),
@@ -318,6 +320,14 @@ fn push_sequence(output: &mut String, queue: &WorkQueue, sequence: &SequenceSnap
         for task in &cycle.tasks {
             push_task(output, queue, task);
         }
+    }
+}
+
+fn cycle_review_state(cycle: &CycleSnapshot) -> &'static str {
+    match cycle.holistic_review.as_ref() {
+        None => "unreviewed",
+        Some(review) if !review.valid => "invalidated",
+        Some(review) => review.verdict.as_str(),
     }
 }
 
@@ -671,14 +681,15 @@ mod compact_read_tests {
     };
     use crate::model::{
         CandidateSnapshot, CoordinationParticipantSnapshot, CoordinationRunSnapshot,
-        CoordinationRunStatus, CoordinationRunsRequest, CoordinationRunsResult, CyclePhase,
-        CycleSnapshot, DashboardInfo, EntityKind, EventKind, EventPayload, EventRecord,
-        GetWorkspacesRequest, GitCommitSnapshot, HandoffSnapshot, HandoffStatus,
-        InitiativeSnapshot, OpenDashboardRequest, ProjectSnapshot, ReadFormat,
-        ReviewCommitsRequest, ReviewCommitsResult, RevisionOwnerKind, SequenceSnapshot,
-        SpecRevisionSnapshot, TaskSnapshot, TaskStatus, TimelineRequest, TimelineResult,
-        WorkItemSnapshot, WorkQueue, WorkQueueRequest, WorkspaceCursor, WorkspaceCursorRequest,
-        WorkspaceSummary, WorkspacesResult,
+        CoordinationRunStatus, CoordinationRunsRequest, CoordinationRunsResult,
+        CycleClosureSnapshot, CyclePhase, CycleReviewSnapshot, CycleSnapshot, DashboardInfo,
+        EntityKind, EventKind, EventPayload, EventRecord, GetWorkspacesRequest, GitCommitSnapshot,
+        HandoffSnapshot, HandoffStatus, HolisticReviewVerdict, InitiativeSnapshot,
+        OpenDashboardRequest, ProjectSnapshot, ReadFormat, ReviewCommitsRequest,
+        ReviewCommitsResult, RevisionOwnerKind, SequenceSnapshot, SpecRevisionSnapshot,
+        TaskSnapshot, TaskStatus, TimelineRequest, TimelineResult, WorkItemSnapshot, WorkQueue,
+        WorkQueueRequest, WorkspaceCursor, WorkspaceCursorRequest, WorkspaceSummary,
+        WorkspacesResult,
     };
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
@@ -994,6 +1005,22 @@ mod compact_read_tests {
         }
     }
 
+    fn review(
+        verdict: HolisticReviewVerdict,
+        valid: bool,
+        invalidated_sequence: Option<i64>,
+    ) -> CycleReviewSnapshot {
+        CycleReviewSnapshot {
+            verdict,
+            reviewed_commit_sha: "0123456789012345678901234567890123456789".into(),
+            artifact_uri: "artifact://review".into(),
+            artifact_digest: "sha256:review".into(),
+            recorded_sequence: 20,
+            valid,
+            invalidated_sequence,
+        }
+    }
+
     fn project_fixture(cycles: Vec<CycleSnapshot>) -> ProjectSnapshot {
         ProjectSnapshot {
             code: "P01".into(),
@@ -1042,15 +1069,15 @@ mod compact_read_tests {
             "I\tP01/I01\tarchived\tinitiative\n",
             "V\tP01/I01/V01\tplans/spec.md\tsha256:spec\n",
             "S\tP01/I01/S01\tactive\tP01/I01/V01\tsequence\n",
-            "C\tP01/I01/S01/C01\tin_progress\tactive\tP01/I01/V01\ttitle P01/I01/S01/C01\n",
+            "C\tP01/I01/S01/C01\tin_progress\tunreviewed\tactive\tP01/I01/V01\ttitle P01/I01/S01/C01\n",
             "T\tP01/I01/S01/C01/T01\tchecked_out\tactive\tcurrent\tworker\t\\N\ttitle P01/I01/S01/C01/T01\n",
             "T\tP01/I01/S01/C01/T02\tpending\tactive\tready,next\t\\N\tP01/I01/S01/C01/T01\ttitle P01/I01/S01/C01/T02\n",
             "T\tP01/I01/S01/C01/T03\tblocked\tactive\tblocked\t\\N\t\\N\ttitle P01/I01/S01/C01/T03\n",
             "B\tP01/I01/S01/C01/T03\t\\swaiting\\nnow\\s\n",
             "T\tP01/I01/S01/C01/T04\tcompleted\tactive\t\\N\t\\N\t\\N\ttitle P01/I01/S01/C01/T04\n",
-            "C\tP01/I01/S01/C02\tarchived\tactive\tP01/I01/V01\ttitle P01/I01/S01/C02\n",
+            "C\tP01/I01/S01/C02\tarchived\tunreviewed\tactive\tP01/I01/V01\ttitle P01/I01/S01/C02\n",
             "T\tP01/I01/S01/C02/T01\tpending\tarchived\t\\N\t\\N\t\\N\ttitle P01/I01/S01/C02/T01\n",
-            "C\tP01/I01/S01/C03\tarchived\tarchived\tP01/I01/V01\ttitle P01/I01/S01/C03\n",
+            "C\tP01/I01/S01/C03\tarchived\tunreviewed\tarchived\tP01/I01/V01\ttitle P01/I01/S01/C03\n",
             "P\tP02\tactive\t/repo-two\tsecond project\n",
         );
         let json = serde_json::to_value(&queue).expect("serialize full queue");
@@ -1070,6 +1097,68 @@ mod compact_read_tests {
         );
         assert_eq!(queue.compact_read(), expected);
         assert!(!expected.contains("0123456789012345678901234567890123456789"));
+    }
+
+    #[test]
+    fn compact_cycle_records_expose_exact_review_state_as_seven_fields() {
+        let mut queue = queue_fixture();
+        let cycles = &mut queue.projects[0].initiatives[0].sequences[0].cycles;
+        cycles[0].holistic_review = Some(review(HolisticReviewVerdict::Clean, true, None));
+        cycles[1].holistic_review = Some(review(HolisticReviewVerdict::NotClean, true, None));
+        cycles[2].holistic_review = Some(review(HolisticReviewVerdict::Clean, false, Some(23)));
+        cycles.push(cycle_fixture(
+            "P01/I01/S01/C04",
+            CyclePhase::Complete,
+            false,
+            Vec::new(),
+        ));
+
+        let compact = queue.compact_read();
+        let records = compact
+            .lines()
+            .filter(|line| line.starts_with("C\t"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            records,
+            [
+                "C\tP01/I01/S01/C01\tin_progress\tclean\tactive\tP01/I01/V01\ttitle P01/I01/S01/C01",
+                "C\tP01/I01/S01/C02\tarchived\tnot_clean\tactive\tP01/I01/V01\ttitle P01/I01/S01/C02",
+                "C\tP01/I01/S01/C03\tarchived\tinvalidated\tarchived\tP01/I01/V01\ttitle P01/I01/S01/C03",
+                "C\tP01/I01/S01/C04\tcomplete\tunreviewed\tactive\tP01/I01/V01\ttitle P01/I01/S01/C04",
+            ]
+        );
+        assert!(records.iter().all(|record| record.split('\t').count() == 7));
+    }
+
+    #[test]
+    fn cycle_json_orders_nullable_review_and_closure_evidence_after_phase() {
+        let mut cycle = cycle_fixture("P01/I01/S01/C01", CyclePhase::Closed, false, Vec::new());
+        cycle.holistic_review = Some(review(HolisticReviewVerdict::Clean, true, None));
+        cycle.closure = Some(CycleClosureSnapshot {
+            published_commit_sha: "a".repeat(40),
+            publication_attestation_uri: "artifact://publication".into(),
+            publication_attestation_digest: format!("sha256:{}", "b".repeat(64)),
+            review_sequence: 21,
+            closed_sequence: 22,
+        });
+
+        let json = serde_json::to_string(&cycle).expect("serialize cycle");
+        let phase = json.find("\"phase\"").expect("phase");
+        let review = json.find("\"holistic_review\"").expect("review");
+        let closure = json.find("\"closure\"").expect("closure");
+        let revision = json.find("\"spec_revision\"").expect("revision");
+        assert!(phase < review && review < closure && closure < revision);
+        assert!(json.contains(
+            r#""holistic_review":{"verdict":"clean","reviewed_commit_sha":"0123456789012345678901234567890123456789","artifact_uri":"artifact://review","artifact_digest":"sha256:review","recorded_sequence":20,"valid":true,"invalidated_sequence":null}"#
+        ));
+        assert!(json.contains(
+            r#""closure":{"published_commit_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","publication_attestation_uri":"artifact://publication","publication_attestation_digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","review_sequence":21,"closed_sequence":22}"#
+        ));
+
+        cycle.holistic_review = None;
+        cycle.closure = None;
+        let json = serde_json::to_string(&cycle).expect("serialize null evidence");
+        assert!(json.contains(r#""holistic_review":null,"closure":null"#));
     }
 
     #[test]

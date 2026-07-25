@@ -754,6 +754,32 @@
       color: var(--gray-700);
     }
 
+    .badge.closed,
+    .badge.review-clean {
+      border-color: var(--blue-300);
+      background: var(--blue-100);
+      color: var(--blue-900);
+    }
+
+    .badge.review-not-clean {
+      border-color: var(--red-300);
+      background: var(--red-100);
+      color: var(--red-800);
+    }
+
+    .badge.review-invalidated {
+      border-color: var(--amber-300);
+      border-style: dashed;
+      background: var(--amber-100);
+      color: var(--amber-800);
+    }
+
+    .badge.archived_closed {
+      border-color: var(--gray-500);
+      background: var(--gray-200);
+      color: var(--gray-800);
+    }
+
     .queue-tabs {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1151,6 +1177,14 @@
       white-space: nowrap;
     }
 
+    .cycle-lifecycle {
+      min-width: 0;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 4px;
+    }
+
     .tasks-table {
       border-top: 1px solid var(--gray-200);
       background: var(--background-100);
@@ -1532,6 +1566,10 @@
       .cycle-summary-meta {
         grid-column: 2 / -1;
         white-space: normal;
+      }
+
+      .cycle-lifecycle {
+        justify-content: flex-start;
       }
 
       .hierarchy-collapse > summary .entity-stats {
@@ -2331,7 +2369,26 @@
         const rows = list(cycle.tasks).map(taskRow);
         if (rows.length) tasks.append(...rows);
         else tasks.append(node("div", "empty-state", "No tasks defined"));
-        return hierarchyDetails("cycle", cycle, makeBadge(cycle.phase), metadata, tasks);
+        return hierarchyDetails("cycle", cycle, cycleLifecycleMarkers(cycle), metadata, tasks);
+      }
+
+      function cycleLifecycleMarkers(cycle) {
+        const markers = node("div", "cycle-lifecycle");
+        if (cycle.phase === "archived" && cycle.closure) {
+          markers.append(makeBadge("archived_closed"));
+        } else {
+          markers.append(makeBadge(cycle.phase));
+        }
+        const review = cycle.holistic_review;
+        if (!review) return markers;
+        if (!review.valid) {
+          markers.append(makeBadge("review_invalidated", "review-invalidated"));
+        } else if (review.verdict === "clean") {
+          markers.append(makeBadge("clean", "review-clean"));
+        } else {
+          markers.append(makeBadge("not_clean", "review-not-clean"));
+        }
+        return markers;
       }
 
       function sequenceDetails(sequence) {

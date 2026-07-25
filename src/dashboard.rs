@@ -7,7 +7,7 @@ use tokio::{
 };
 
 use crate::{
-    model::{DashboardInfo, DashboardSnapshot},
+    model::{DashboardInfo, DashboardSnapshot, WorkQueueRequest},
     store::{StoreError, TelemetryStore, now_ms},
 };
 
@@ -204,11 +204,19 @@ async fn write_dashboard_routing(
 async fn dashboard_snapshot(store: &TelemetryStore) -> Result<DashboardSnapshot, StoreError> {
     let mut workspaces = Vec::new();
     for workspace in store.workspace_summaries(100).await? {
-        workspaces.push(
-            store
-                .work_queue_for_workspace(&workspace.workspace_id)
-                .await?,
-        );
+        let request = WorkQueueRequest {
+            workspace_id: workspace.workspace_id,
+            scope: None,
+            include_archived: Some(true),
+            format: None,
+        }
+        .normalize()
+        .map_err(|error| {
+            StoreError::CorruptProjection(format!(
+                "persisted dashboard workspace identifier is invalid: {error}"
+            ))
+        })?;
+        workspaces.push(store.work_queue(&request).await?);
     }
 
     Ok(DashboardSnapshot {
@@ -392,5 +400,30 @@ mod tests {
         );
         assert!(!DASHBOARD_HTML.contains(r#""Spec " +"#));
         assert!(!DASHBOARD_HTML.contains(r#""revision")"#));
+    }
+
+    #[test]
+    fn dashboard_distinguishes_cycle_completion_review_and_closure_states() {
+        for source in [
+            "function cycleLifecycleMarkers(cycle)",
+            r#"makeBadge("archived_closed")"#,
+            r#"makeBadge("clean", "review-clean")"#,
+            r#"makeBadge("not_clean", "review-not-clean")"#,
+            r#"makeBadge("review_invalidated", "review-invalidated")"#,
+            r#""cycle-lifecycle""#,
+        ] {
+            assert!(
+                DASHBOARD_HTML.contains(source),
+                "dashboard omitted lifecycle source: {source}"
+            );
+        }
+        assert!(
+            DASHBOARD_HTML
+                .contains(r#"node("span", "revision-label", cycle.spec_revision.revision)"#),
+            "stable cycle revision pill changed"
+        );
+        assert!(!DASHBOARD_HTML.contains("reopen_task("));
+        assert!(!DASHBOARD_HTML.contains("record_cycle_review("));
+        assert!(!DASHBOARD_HTML.contains("close_cycle("));
     }
 }

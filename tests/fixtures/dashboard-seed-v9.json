@@ -1,5 +1,5 @@
 {
-  "schema_version": 8,
+  "schema_version": 9,
   "workspaces": [
     {
       "workspace_id": "dashboard-alpha",
@@ -49,7 +49,31 @@
                     "depends_on": []
                   }
                 ]
-              }
+              },
+              "additional_cycles": [
+                {
+                  "path": "P01/I01/S01/C02",
+                  "title": "Alpha Planning Clean Cycle",
+                  "tasks": [
+                    {
+                      "path": "P01/I01/S01/C02/T01",
+                      "title": "Clean reviewed alpha planning task",
+                      "depends_on": []
+                    }
+                  ]
+                },
+                {
+                  "path": "P01/I01/S01/C03",
+                  "title": "Alpha Planning Not-Clean Cycle",
+                  "tasks": [
+                    {
+                      "path": "P01/I01/S01/C03/T01",
+                      "title": "Not-clean reviewed alpha planning task",
+                      "depends_on": []
+                    }
+                  ]
+                }
+              ]
             }
           }
         },
@@ -105,8 +129,57 @@
       ],
       "transitions": [
         {
+          "task_path": "P01/I01/S01/C01/T01",
+          "status": "completed"
+        },
+        {
+          "task_path": "P01/I01/S01/C02/T01",
+          "status": "completed"
+        },
+        {
+          "task_path": "P01/I01/S01/C03/T01",
+          "status": "completed"
+        },
+        {
           "task_path": "P02/I01/S01/C01/T01",
-          "status": "checked_out"
+          "status": "completed"
+        }
+      ],
+      "lifecycle": [
+        {
+          "cycle_path": "P01/I01/S01/C01",
+          "expected_state": "complete"
+        },
+        {
+          "cycle_path": "P01/I01/S01/C02",
+          "expected_state": "clean",
+          "review": {
+            "verdict": "clean",
+            "reviewed_commit_sha": "1111111111111111111111111111111111111111",
+            "artifact_uri": "fixture://dashboard-alpha/P01/C02/review",
+            "artifact_digest": "sha256:1212121212121212121212121212121212121212121212121212121212121212"
+          }
+        },
+        {
+          "cycle_path": "P01/I01/S01/C03",
+          "expected_state": "not_clean",
+          "review": {
+            "verdict": "not_clean",
+            "reviewed_commit_sha": "2222222222222222222222222222222222222222",
+            "artifact_uri": "fixture://dashboard-alpha/P01/C03/review",
+            "artifact_digest": "sha256:2323232323232323232323232323232323232323232323232323232323232323"
+          }
+        },
+        {
+          "cycle_path": "P02/I01/S01/C01",
+          "expected_state": "invalidated",
+          "review": {
+            "verdict": "clean",
+            "reviewed_commit_sha": "3333333333333333333333333333333333333333",
+            "artifact_uri": "fixture://dashboard-alpha/P02/C01/review",
+            "artifact_digest": "sha256:3434343434343434343434343434343434343434343434343434343434343434"
+          },
+          "reopen_task_path": "P02/I01/S01/C01/T01"
         }
       ]
     },
@@ -222,8 +295,7 @@
       "transitions": [
         {
           "task_path": "P01/I01/S01/C01/T01",
-          "status": "blocked",
-          "note": "Waiting for fixture dependency"
+          "status": "completed"
         },
         {
           "task_path": "P02/I01/S01/C01/T01",
@@ -231,7 +303,40 @@
         },
         {
           "task_path": "P02/I01/S01/C01/T02",
-          "status": "checked_out"
+          "status": "completed"
+        }
+      ],
+      "lifecycle": [
+        {
+          "cycle_path": "P01/I01/S01/C01",
+          "expected_state": "closed",
+          "review": {
+            "verdict": "clean",
+            "reviewed_commit_sha": "4444444444444444444444444444444444444444",
+            "artifact_uri": "fixture://dashboard-beta/P01/C01/review",
+            "artifact_digest": "sha256:4545454545454545454545454545454545454545454545454545454545454545"
+          },
+          "closure": {
+            "published_commit_sha": "4444444444444444444444444444444444444444",
+            "publication_attestation_uri": "fixture://dashboard-beta/P01/C01/publication",
+            "publication_attestation_digest": "sha256:4646464646464646464646464646464646464646464646464646464646464646"
+          }
+        },
+        {
+          "cycle_path": "P02/I01/S01/C01",
+          "expected_state": "archived_closed",
+          "review": {
+            "verdict": "clean",
+            "reviewed_commit_sha": "5555555555555555555555555555555555555555",
+            "artifact_uri": "fixture://dashboard-beta/P02/C01/review",
+            "artifact_digest": "sha256:5656565656565656565656565656565656565656565656565656565656565656"
+          },
+          "closure": {
+            "published_commit_sha": "5555555555555555555555555555555555555555",
+            "publication_attestation_uri": "fixture://dashboard-beta/P02/C01/publication",
+            "publication_attestation_digest": "sha256:5757575757575757575757575757575757575757575757575757575757575757"
+          },
+          "archive": true
         }
       ]
     }

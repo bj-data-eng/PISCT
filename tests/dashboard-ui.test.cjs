@@ -9,7 +9,7 @@ const routing = require("../assets/dashboard-routing.js");
 const dashboardPath = require.resolve("../assets/dashboard.html");
 const html = fs.readFileSync(dashboardPath, "utf8");
 const fixture = JSON.parse(
-  fs.readFileSync(require.resolve("./fixtures/dashboard-seed-v8.json"), "utf8")
+  fs.readFileSync(require.resolve("./fixtures/dashboard-seed-v9.json"), "utf8")
 );
 
 test("dashboard application script is syntactically valid", () => {
@@ -19,8 +19,8 @@ test("dashboard application script is syntactically valid", () => {
   assert.doesNotThrow(() => new vm.Script(application[1]));
 });
 
-test("tracked schema-eight fixture has exact duplicate multi-workspace routes and states", () => {
-  assert.equal(fixture.schema_version, 8);
+test("tracked schema-nine fixture has exact duplicate routes and lifecycle states", () => {
+  assert.equal(fixture.schema_version, 9);
   assert.deepEqual(
     fixture.workspaces.map((workspace) => workspace.workspace_id),
     ["dashboard-alpha", "dashboard-beta"]
@@ -45,10 +45,10 @@ test("tracked schema-eight fixture has exact duplicate multi-workspace routes an
   }
   assert.deepEqual(
     fixture.workspaces
-      .flatMap((workspace) => workspace.transitions)
-      .map((transition) => transition.status)
+      .flatMap((workspace) => workspace.lifecycle)
+      .map((lifecycle) => lifecycle.expected_state)
       .sort(),
-    ["blocked", "checked_out", "checked_out", "completed"]
+    ["archived_closed", "clean", "closed", "complete", "invalidated", "not_clean"]
   );
 });
 
@@ -221,4 +221,24 @@ test("dashboard emits only bare revision marker sources", () => {
   assert.equal(html.includes('"Spec " +'), false);
   assert.equal(html.includes('" revision"'), false);
   assert.equal(html.includes('" revisions"'), false);
+});
+
+test("dashboard renders exact read-only cycle lifecycle markers", () => {
+  for (const source of [
+    "function cycleLifecycleMarkers(cycle)",
+    'makeBadge("archived_closed")',
+    'makeBadge("clean", "review-clean")',
+    'makeBadge("not_clean", "review-not-clean")',
+    'makeBadge("review_invalidated", "review-invalidated")',
+    '"cycle-lifecycle"'
+  ]) {
+    assert.equal(html.includes(source), true, `missing lifecycle source: ${source}`);
+  }
+  assert.match(
+    html,
+    /hierarchyDetails\("cycle", cycle, cycleLifecycleMarkers\(cycle\), metadata, tasks\)/
+  );
+  for (const writeControl of ["reopen_task(", "record_cycle_review(", "close_cycle("]) {
+    assert.equal(html.includes(writeControl), false, `write control remains: ${writeControl}`);
+  }
 });

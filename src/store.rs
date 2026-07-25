@@ -613,6 +613,7 @@ impl TelemetryStore {
         Ok(preview)
     }
 
+    #[cfg(test)]
     pub(crate) async fn work_queue_for_workspace(
         &self,
         workspace_id: &str,
