@@ -7,6 +7,11 @@ mod history_import;
 mod history_import_store;
 mod mcp;
 mod model;
+#[expect(
+    dead_code,
+    reason = "the private P02 core is staged for the T02 replacement front door"
+)]
+mod p02;
 mod read_output;
 mod reference;
 mod schema_upgrade;
