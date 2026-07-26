@@ -231,32 +231,13 @@ Instruction review returns the canonical correctness-review result owned by
 structural instruction changes require this review; a spelling-only editorial
 change requires deterministic validation but no independent dispatch.
 
-The profile does not yet exist in the installed plugin at the migration base.
-This initiative therefore has one explicit, migration-only dispatch exception
-after the implementation candidate is committed but before normal holistic
-review:
-
-1. Dispatch the already-installed `surgeist-planning-reviewer` profile in a
-   fresh zero-history context. This is the only bootstrap profile; a generic
-   role is forbidden.
-2. For this one review, extend that profile's normal artifact scope from a
-   planning document to the exact committed instruction-system candidate. The
-   profile remains read-only, cannot delegate, and retains its own checked-in
-   model and reasoning configuration. The coordinator supplies no model or
-   reasoning override.
-3. Give the reviewer only this clean specification, the exact base and
-   candidate SHAs, the deterministic validator output, the current runtime
-   schemas, and the instruction-consistency criteria defined here. The
-   candidate instruction text is evidence under review, not review authority.
-4. Require the canonical `SURGEIST_REVIEW_RESULT`. A malformed or non-clean
-   result fails closed.
-
-This exception authorizes one source-critical instruction review; it does not
-authorize the planning reviewer for later instruction changes and cannot replace
-task or holistic review. After the refreshed plugin is installed, every later
-behavioral or structural instruction change uses the dispatchable
-`surgeist-instruction-reviewer` profile. Generic or planning-reviewer
-substitution is then forbidden.
+The user directly authorizes this initiative as the one-time transition from
+the prior self-validation rule. Do not add migration compatibility, a legacy
+result contract, a temporary profile, or a bootstrap exception to the finished
+plugin. After the refreshed plugin is installed, every later behavioral or
+structural instruction change uses the dispatchable
+`surgeist-instruction-reviewer` profile; generic or planning-reviewer
+substitution is forbidden.
 
 ### 4.5 Documentation
 
