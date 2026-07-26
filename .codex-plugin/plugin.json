@@ -1,6 +1,6 @@
 {
   "name": "surgeist-agent",
-  "version": "0.5.0+codex.20260725180805",
+  "version": "0.5.1+codex.20260726133431",
   "description": "Modeled Surgeist guidance with a local-only agent telemetry ledger and dashboard.",
   "author": {
     "name": "bj-data-eng",
