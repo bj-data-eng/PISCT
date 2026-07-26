@@ -91,11 +91,12 @@ structural questions, applicable lint families, exclusions, and required
 evidence. Partitions may overlap only for an explicit boundary or duplicate
 check. Their union must cover the complete inventory.
 
-Dispatch bounded leaves in waves as needed. Every leaf is fresh, uses
-`fork_context: false`, and receives no parent conversation history. After each
-wave, the parent verifies inventory union, resolves duplicate or contradictory
-candidate evidence against source, inspects cross-partition boundaries, and
-spawns another fresh leaf only for one named coverage or reconciliation gap.
+Dispatch bounded leaves in waves as needed. Every leaf uses the mandatory
+`surgeist-sprawl-sub-reviewer` profile with a fresh clean context and receives no
+parent conversation history. After each wave, the parent verifies inventory
+union, resolves duplicate or contradictory candidate evidence against source,
+inspects cross-partition boundaries, and dispatches another fresh leaf only for
+one named coverage or reconciliation gap.
 
 ## Use Clippy As Evidence
 

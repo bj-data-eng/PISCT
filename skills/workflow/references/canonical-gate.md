@@ -19,12 +19,12 @@
 - **Implementation sequence:** the reviewed ordering contract for a multi-cycle or cross-repository initiative. It names cycle boundaries and dependencies but contains no executable task plans.
 - **Cycle plan:** the reviewed, just-in-time executable contract for exactly one current cycle.
 - **Planning packet:** the exact reviewed specification clauses, required implementation-sequence entries, and current cycle plan supplied to a worker or reviewer. A one-task brief replaces this packet only under the exception below.
-- **Reviewed revision:** a planning artifact's path plus the normalized semantic-content SHA-256 inspected by its reviewer and its commit SHA when committed. For a cycle plan, hash normalized content after replacing the one Header status value with the literal `<administrative-status>`; record the actual status separately. Status-only transitions therefore preserve the reviewed semantic revision.
+- **Reviewed revision:** a planning artifact's path plus the normalized semantic-content SHA-256 inspected by its reviewer and its commit SHA when committed. Planning documents own semantic decisions and contain no mutable execution state.
 - **Cycle:** one bounded implementation effort in one repository, from its recorded base through any current-cycle planning changes, tasks, review fixes, and integration commits.
 - **Cycle base:** the commit immediately before the cycle's changes on the final upstream base.
 - **Cycle head:** the final reviewed commit that contains the cycle.
 - **Exact cycle range:** `cycle_base..cycle_head`.
-- **Task range:** an ordered list of one or more exact, non-overlapping full-SHA commit spans containing only one cycle-plan task's implementation and later fixes. The initial worker contributes one span; each later fix appends another. A task range may therefore be discontiguous and excludes intervening status commits and other tasks.
+- **Task range:** an ordered list of one or more exact, non-overlapping full-SHA commit spans containing only one cycle-plan task's implementation and later fixes. The initial worker contributes one span; each later fix appends another. A task range may therefore be discontiguous and excludes intervening non-task commits and other tasks.
 - **Clean review:** the canonical reviewer returned `CLEAN`, with no actionable finding and no material inspection limitation.
 - **Initiative sprawl review:** the required source-read-only whole-crate
   mechanical-opportunity review performed against the final published cycle
@@ -78,7 +78,10 @@ CYCLE_CLOSED -> SPRAWL_REVIEWED -> INITIATIVE_VERSIONED -> INITIATIVE_COMPLETE
 5. Never move, discard, stash, commit, or publish unowned changes. If isolation cannot preserve them, report a blocker.
 6. Record the canonical repository worktree that is authorized to land `main`; it may be used but is never a cleanup target. Record every temporary worktree, branch, safety ref, and provenance ref in a per-cycle resource ledger with unique resource ID, type, creator/coordinator, exact absolute path or ref, branch/starting SHA when applicable, creation command, expected contents, ownership-transfer state, and type-specific cleanup command.
 7. Record the initial cycle base before creating or materially changing this initiative's planning artifacts or implementation commits.
-8. Resolve the active planning packet from the explicit user request, reviewed artifact revisions, sequence state, and cycle-plan status. Never infer that unchecked boxes or the newest legacy filename make an artifact active.
+8. Resolve the active planning packet from the explicit user request, reviewed
+   artifact revisions, and current coordination projection. Never infer current
+   state from unchecked boxes, prose in a planning document, or the newest legacy
+   filename.
 
 Branches and worktrees do not change the completion contract. They are temporary execution mechanisms, never deliverables.
 
@@ -209,9 +212,9 @@ or initiative specification, publish `P01/V01` or `P01/I01/V01` and later
 immutable specification revisions against that stable artifact lineage, then
 bind sequences and cycles to the exact revision path. A semantic specification
 edit advances `V`. Sequence and cycle-plan reviews retain their stable filename
-and use the reviewed path/digest identity from clause `1`; a status-only
-cycle-plan transition uses its normalized-status rule and does not change that
-semantic revision.
+and use the reviewed path/digest identity from clause `1`. Administrative
+execution transitions affect only the coordination projection and never create a
+planning edit or semantic revision.
 
 ### 3.2 Specification
 
@@ -257,7 +260,7 @@ Use the sequence and cycle codes from the coordination path; a one-cycle
 initiative uses `S01/C01`. A cycle plan is a finite executable bridge from the
 reviewed desired state to code and has exactly this shape:
 
-1. **Header:** title, cycle ID, owning repository, status (`draft`, `reviewed`, `in_progress`, `complete`, or `superseded`), cycle base, exact reviewed specification path/revision and clause numbers, exact reviewed sequence path/revision and entry when present, and bounded outcome.
+1. **Header:** title, cycle ID, owning repository, cycle base, exact reviewed specification path/revision and clause numbers, exact reviewed sequence path/revision and entry when present, and bounded outcome.
 2. **Boundary:** explicit non-goals plus only the current-state evidence, assumptions, constraints, ownership, and resolved decisions needed for this cycle.
 3. **Impacts:** one compact record covering public API and anticipated SemVer classification, dependencies/features, generated artifacts, docs/examples, MSRV, root follow-up, and confirmation that owned code remains free of `unsafe`; write `none` or `unchanged` rather than adding empty clauses.
 4. **Tasks:** a small ordered sequence. Each task records files/area, intended behavior/outcome, RED evidence, acceptance criteria, exact commands, dependencies, and intended commit.
@@ -269,7 +272,22 @@ Planning stops when a competent worker can start without inventing a product or 
 
 Obtain a separate clean cycle-plan review from a newly spawned `surgeist-planning-reviewer` before implementation. Write a later cycle plan only after the preceding cycle is landed, published, remotely verified, explicitly closed, and handed off; then record the new cycle base and confirm the reviewed specification and sequence remain valid. Never pre-author later detailed cycle plans.
 
-Any non-status-only change to a reviewed planning artifact creates a new semantic revision and requires a fresh `surgeist-planning-reviewer` review of that artifact. Downstream reviews are invalidated only by material changes: specification changes to objective, boundary, ownership, API/model, behavior/error/test contract, or cycle decomposition invalidate the affected sequence and cycle-plan reviews; sequence changes to order, ownership, dependency, entry/exit evidence, or handoff invalidate affected cycle-plan reviews; cycle-plan changes to scope, task acceptance/order, dependency/feature/artifact handling, command set, landing, or handoff invalidate its review. If a material change alters the contract of an implemented or reviewed task, stop, return the cycle plan to `in_progress`, use a fresh `surgeist-worker` to reconcile it, append the fix span to that task's ordered range, rerun its acceptance evidence, and obtain a fresh `surgeist-task-reviewer` review of the complete ordered task range; invalidate and repeat the `surgeist-holistic-reviewer` review for any affected cycle. Invalidation is transitive through every gate that consumed the superseded revision.
+Any semantic change to a reviewed planning artifact creates a new immutable
+revision and requires a fresh `surgeist-planning-reviewer` review of that
+artifact. Downstream reviews are invalidated only by material changes:
+specification changes to objective, boundary, ownership, API/model,
+behavior/error/test contract, or cycle decomposition invalidate the affected
+sequence and cycle-plan reviews; sequence changes to order, ownership,
+dependency, entry/exit evidence, or handoff invalidate affected cycle-plan
+reviews; cycle-plan changes to scope, task acceptance/order,
+dependency/feature/artifact handling, command set, landing, or handoff invalidate
+its review. If a material change alters the contract of an implemented or
+reviewed task, stop, use a fresh `surgeist-worker` to reconcile it, append the fix
+span to that task's ordered range, rerun its acceptance evidence, and obtain a
+fresh `surgeist-task-reviewer` review of the complete ordered task range;
+invalidate and repeat the `surgeist-holistic-reviewer` review for any affected
+cycle. Invalidation is transitive through every gate that consumed the superseded
+revision.
 
 Mirror that revision transition without replacing execution identities. Publish
 the new immutable revision, use `adopt_spec_revision` to change the sequence
@@ -280,7 +298,11 @@ invalidates its current holistic review. It does not create replacement tasks or
 erase history. Never rebase a closed cycle. Projection rebasing never weakens
 the transitive invalidation and re-review rules above.
 
-Cycle-plan status transitions are administrative but auditable: `draft` before cycle-plan review, `reviewed` after its clean verdict, `in_progress` before the first implementation task, and `complete` in a separate coordinator-owned status-only planning commit after all task acceptance criteria and task reviews are clean but before final checks and holistic review. If holistic review or a final check fails, make a status-only `in_progress` commit before corrective implementation; after the fix is task-clean, make a new status-only `complete` commit before repeating final checks and holistic review. These administrative commits are part of the cycle range but not a task range and do not change the reviewed semantic revision. Publication is recorded in the handoff, so no post-publication status commit exists.
+The coordination projection alone owns pending, checked-out, blocked, completed,
+reviewed, published, and closed execution state. Checkout, check-in, correction,
+review, publication, and closure transitions create no planning edit, semantic
+revision, or dedicated commit. Existing historical planning text remains
+immutable evidence and is never consulted as current state.
 
 Legacy plans are inert evidence, not active planning packets. Never select,
 adopt, or reinterpret one implicitly. When the user explicitly asks to continue
@@ -295,7 +317,14 @@ The coordinator owns enforcement of the user-defined envelope, sequencing,
 evidence, and Git integration. It may not expand that envelope and does not
 implement code.
 
-Every assignment in this gate is a new zero-history spawn with `fork_context: false` and a newly returned agent identity. This applies to specification, sequence, and cycle-plan reviewers; workers; fixes; task reviewers; re-reviews; adjudicators; holistic reviewers; and root-integration reviewers. Never reactivate a completed identity with a follow-up task or reuse it for another assignment. A message may steer only its current running assignment; interrupt only active work that must stop. Close completed agents after consuming their result.
+Every assignment in this gate uses its mandatory named profile and a fresh
+clean-context identity. This applies to specification, sequence, and cycle-plan
+reviewers; workers; fixes; task reviewers; re-reviews; adjudicators; holistic
+reviewers; and root-integration reviewers. Never reactivate a completed identity
+with a follow-up task or reuse it for another assignment. Runtime dispatch,
+monitoring, cancellation, and cleanup must preserve that freshness,
+task-locality, bounded authority, and evidence without prescribing one invocation
+API.
 
 The coordinator may expand or replace a worker or reviewer assignment when concrete
 evidence shows more task-local inspection or work is necessary, but only inside the
@@ -379,10 +408,32 @@ If implementation began without its required reviewed planning packet or immutab
 
 After every task is clean:
 
-1. For a persisted cycle plan, make its separate status-only `complete` commit. Set `cycle_head` to the current commit, then attribute that commit and every other non-task commit in `cycle_base..cycle_head` directly to the cycle. Inspect `cycle_base..cycle_head` plus the resulting source.
-2. Run the repository's complete final command set and confirm a clean worktree. A source-changing formatter, generator, snapshot refresh, or fix returns the plan to `in_progress`; route the change through a newly spawned `surgeist-worker` and then a newly spawned `surgeist-task-reviewer`, restore `complete`, reset `cycle_head`, and repeat this step.
+1. Set `cycle_head` to the current commit, attribute every non-task commit in
+   `cycle_base..cycle_head` directly to the cycle, and inspect that exact range
+   plus the resulting source. The projection is the sole current execution state;
+   no planning edit or dedicated state commit precedes this gate.
+2. Run the repository's complete final command set and confirm a clean worktree.
+   A source-changing formatter, generator, snapshot refresh, or fix is
+   implementation work: route it through a fresh `surgeist-worker` and then a
+   fresh `surgeist-task-reviewer`, reset `cycle_head`, and repeat this step.
 3. Read `get_review_commits` for the cycle and resolve every current attribution in Git. Require those attributions to equal every commit in `cycle_base..cycle_head` exactly; corrected or retired attributions remain timeline evidence and must not appear in this current projection. Spawn a distinct, clean-context `surgeist-holistic-reviewer` who did not coordinate, implement, task-review, adjudicate, or perform root-integration review in the cycle. A planning-only reviewer role remains eligible only as prior experience under a different identity; this assignment still uses a new `surgeist-holistic-reviewer` identity and receives only the current cycle plan, its exact referenced specification/sequence sections and reviewed revisions, the exact range, scoped projection result, final command evidence, and task verdict artifacts—not worker or reviewer narrative summaries. Use the holistic rubric and exact cycle range. This gate remains distinct even for a one-task cycle. Retain the verdict artifact URI and digest, map reviewer `CLEAN` to `clean` or `NOT CLEAN` to `not_clean`, then call `record_cycle_review` against the exact reviewed `cycle_head` before taking the next transition.
-4. For a holistic finding, first return cycle-plan status to `in_progress`. Use `reopen_task` with a required reason for the smallest completed task that owns the finding; this atomically returns that task and every active transitively dependent completed task to pending. If the finding spans tasks, use `add_task` for one bounded integration-fix task only under the existing fewer-than-eight-task rule. At eight tasks, revise and re-review the cycle plan with a newly spawned `surgeist-planning-reviewer` to assign the finding to the smallest affected existing task, then use `reopen_task`; never create a ninth task or defer a correctness finding. Reconcile any checked-out or blocked dependent before reopening because the complete mutation otherwise rejects atomically. The reopen or append mutation invalidates the recorded holistic review while retaining every event, dependency, Git attribution, and earlier review. Route each pending task through a newly spawned `surgeist-worker`, append its fix span, and use a newly spawned `surgeist-task-reviewer` to re-review the complete updated ordered task range. Materially changed planning artifacts follow the transitive invalidation rules first. Restore status to `complete`, reset `cycle_head`, then repeat final checks and holistic review over the updated exact range.
+4. For a holistic finding, use `reopen_task` with a required reason for the
+   smallest completed task that owns the finding; this atomically returns that
+   task and every active transitively dependent completed task to pending. If the
+   finding spans tasks, use `add_task` for one bounded integration-fix task only
+   under the existing fewer-than-eight-task rule. At eight tasks, revise and
+   re-review the cycle plan with a fresh `surgeist-planning-reviewer` to assign
+   the finding to the smallest affected existing task, then use `reopen_task`;
+   never create a ninth task or defer a correctness finding. Reconcile any
+   checked-out or blocked dependent before reopening because the complete
+   mutation otherwise rejects atomically. The reopen or append mutation
+   invalidates the recorded holistic review while retaining every event,
+   dependency, Git attribution, and earlier review. Route each pending task
+   through a fresh `surgeist-worker`, append its fix span, and use a fresh
+   `surgeist-task-reviewer` to re-review the complete updated ordered task range.
+   Materially changed planning artifacts follow the transitive invalidation
+   rules first. Reset `cycle_head`, then repeat final checks and holistic review
+   over the updated exact range.
 5. Once the recorded holistic review is current, valid, and `CLEAN`, rerun the complete final command set and confirm the exact reviewed head and clean worktree. Any invalidating change requires a new holistic review and another `record_cycle_review`; never reopen or append to a closed cycle.
 
 Every final command set includes an unsafe-absence gate over all Surgeist-owned Rust source, not only the diff. Build an explicit owned-file manifest from tracked `*.rs`, non-ignored untracked `*.rs`, and any authoritative generated-Rust roots named by local policy; exclude dependency/vendor and build-cache roots. At root, build this manifest separately for root and every pinned Surgeist submodule. Run compiler-enforced `forbid(unsafe_code)` checks where configured and scan each manifest with:
@@ -531,11 +582,13 @@ implementation-owned generated logic always use `surgeist-worker`, except for
 the exact version-only initiative closure owned by
 `$surgeist-agent:versioning`. Independent review applies only to canonical
 planning artifacts, implementation/coding or root-integration ranges defined by
-this gate, and the required whole-crate sprawl review. Pure `AGENTS.md`, README,
-workflow-policy, reference, handoff, status-only, sprawl-report, version-only
-closure, and other non-code documentation changes use their named deterministic
-checks without a reviewer of the document change itself. Direct edits never
-waive applicable verification, landing, or publication requirements.
+this gate, the required whole-crate sprawl review, and behavioral or structural
+instruction-system changes. The latter use
+`$surgeist-agent:instruction-review`; editorial-only instruction changes use
+deterministic validation. Pure `AGENTS.md`, README, sprawl-report, version-only
+closure, and other non-instruction documentation changes use their named
+deterministic checks. Direct edits never waive applicable verification, landing,
+or publication requirements.
 
 ## 8. Genuine Blockers
 

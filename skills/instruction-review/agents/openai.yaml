@@ -1,0 +1,4 @@
+interface:
+  display_name: "Surgeist Instruction Review"
+  short_description: "Review instruction consistency read-only"
+  default_prompt: "Use $surgeist-agent:instruction-review to review this exact behavioral or structural instruction change read-only."

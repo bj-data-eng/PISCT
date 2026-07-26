@@ -115,35 +115,9 @@ The directive must contain enough domain detail for the crate coordinator to wri
 
 ## 3. Worker Result Inside One Repository
 
-Workers return this to their own coordinator:
-
-```text
-SURGEIST_TASK_RESULT
-task_path: <complete canonical hierarchy task path, or brief id>
-brief_sha256: <digest when using a one-task brief; otherwise not applicable>
-status: IMPLEMENTED | BLOCKED
-repository: <absolute path>
-assignment_base_sha: <full SHA>
-assignment_head_sha: <full SHA>
-assignment_span: <full base SHA>..<full head SHA>
-commits:
-- <SHA subject>
-
-red_evidence:
-- <command, failing assertion/reason, exit status>
-green_evidence:
-- <command, result, exit status>
-additional_checks:
-- <command, result, exit status>
-
-api_effect: <classification and entry points>
-dependency_feature_effect: <none or details>
-generated_artifact_effect: <none or details>
-unsafe_check: none introduced or retained
-diff_scope: <files and intent>
-git_status: <exact short status>
-blocker: <none or BLOCKER id>
-```
+Workers return the canonical result owned by
+[`skills/worker/SKILL.md`](../../worker/SKILL.md#return-contract). This handoff
+reference does not restate or reinterpret its fields.
 
 `IMPLEMENTED` means ready for task review, not complete. The coordinator verifies evidence, appends the assignment span to the task's ordered range, and sends that exact ordered range to a separate reviewer.
 

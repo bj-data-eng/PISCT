@@ -48,9 +48,9 @@ Return the applicable canonical contract without restating the workflow, brainst
 
 - **Standalone read-only investigation, explanation, or diagnosis:** use `$surgeist-agent:investigation`. During an active end-to-end workflow, follow the same bounded discovery rules directly.
 - **Design, specification, or implementation planning:** load `references/design-and-writing.md`, `references/canonical-gate.md`, `references/invariants.md`, and `references/review-rubrics.md`; resolve material design questions, then use the canonical pipeline `specification -> implementation sequence when multi-cycle or cross-repository -> current cycle plan`.
-- **Implementation:** load the canonical gate, invariants, and review rubrics and execute the complete code gate. Every implementation child is governed by `$surgeist-agent:worker`.
+- **Implementation:** load the canonical gate, invariants, and review rubrics and execute the complete code gate. Every implementation child is governed by `$surgeist-agent:worker`, including its canonical return contract.
 - **Diagnosis or bug fix:** also load `references/debugging-and-testing.md`. Complete its root-cause gate before planning or changing behavior.
-- **Planning, task, holistic-cycle, adjudication, or root-integration review:** dispatch the exact custom reviewer profile; its assignment is governed by `$surgeist-agent:review`. The coordinator consumes the verdict and remains responsible for the next transition.
+- **Planning, task, holistic-cycle, adjudication, or root-integration review:** dispatch the exact custom reviewer profile; its assignment and canonical result are governed by `$surgeist-agent:review`. The coordinator consumes the result and remains responsible for the next transition.
 - **Whole-crate mechanical review after an initiative's final published and closed cycle:** dispatch `surgeist-sprawl-reviewer`; its assignment, bounded leaf partitioning, conditional report, and opportunity contract are governed by `$surgeist-agent:sprawl-review`.
 - **Retrospective repository-history migration or reconciliation:** use `$surgeist-agent:history-import` without loading live scheduling or the delivery gate unless the request also advances those workflows.
 - **Coordination status, hierarchy, queue, task checkout, check-in, Git scope, timeline, handoff, workspace, project, or dashboard:** use `$surgeist-agent:coordination` without loading the full delivery gate unless the request actually advances that gate.
@@ -58,8 +58,8 @@ Return the applicable canonical contract without restating the workflow, brainst
 - **Composing, creating, amending, or validating an authored commit:** use `$surgeist-agent:git-commits`; it owns commit-message structure but grants no Git mutation or publication authority.
 - **Creating, evaluating, adopting, comparing, or revising Clippy policy:** use `$surgeist-agent:clippy`; it owns the four lint classes, per-crate baseline evidence, review-marker semantics, and toolchain catalog maintenance without replacing ordinary implementation, correctness review, or sprawl judgment.
 - **Classifying or applying the version change that closes a completed initiative:** use `$surgeist-agent:versioning`; it owns SemVer impact, the version-only closure commit, Cargo lockfile synchronization, and plugin-manifest version synchronization without defining CI or registry publication.
-- **Other authoritative guidance, requirements, or workflow writing:** also load `references/design-and-writing.md` and run its deterministic writing checks. Do not dispatch an independent reviewer unless the artifact is a canonical planning artifact or the same change includes an implementation/coding range.
-- **Editing this skill:** load `references/skill-maintenance.md` and follow its acceptance, minimal-edit, trace, and deterministic-validation protocol. Skill policy and reference edits do not receive an independent reviewer.
+- **Other authoritative guidance, requirements, or workflow writing:** also load `references/design-and-writing.md` and run its deterministic writing checks. Behavioral or structural instruction-system changes additionally require the focused instruction review below; editorial-only changes do not.
+- **Editing this skill or another instruction-system surface:** load `references/skill-maintenance.md`, follow its acceptance, minimal-edit, trace, and deterministic-validation protocol, then dispatch the mandatory `surgeist-instruction-reviewer` for behavioral or structural changes. That read-only assignment is governed by `$surgeist-agent:instruction-review`; editorial-only changes stop after deterministic validation.
 - **Cross-repo assignment, candidate return, or blocker:** also load `references/handoff-contracts.md`.
 - **Root integration, facade wiring, API refresh, or submodule promotion:** load all four references and execute the root promotion gate.
 
@@ -74,7 +74,9 @@ Return the applicable canonical contract without restating the workflow, brainst
   belong in that packet's `sequences/`; executable work belongs only in its
   current just-in-time plan under `cycles/`. Never pre-author later detailed
   cycle plans.
-- Treat GPT-5.6 Ultra as the coordinator's parallel operating mode, not as a child-agent model slug or permission to broaden scope. Prefer GPT-5.6 Sol with Ultra for a demanding multi-task coordinator when the current surface and account expose it. The custom profiles own every child's model and reasoning effort; never override them from a spawn call, let a child inherit Ultra, or allow recursive delegation.
+- Checked-in custom profiles own runtime configuration for every focused child
+  role. Select the required named profile without overriding its configuration or
+  permitting recursive delegation.
 - Spawn the smallest useful independent wave, normally two or three assignments. A larger wave is allowed only when every task is projection-eligible, dependency-independent, isolated in a disjoint repository or agent-owned worktree, and assigned explicit non-overlapping write ownership. Server support for more writers is capacity, not a scheduling target. Any uncertain dependency, overlapping write set, shared mutable generator, or integration-order hazard serializes the affected work.
 - Never spawn implementation before the coordinator reads a fresh scoped queue,
   verifies dependencies, scope, and isolation, then atomically reserves its exact
@@ -94,13 +96,31 @@ Return the applicable canonical contract without restating the workflow, brainst
   `TaskCheckedIn` / `task_checked_in`. Follow
   `get_work_queue -> check_out_next_task -> get_work_queue ->
   set_task_state/check_in_task -> get_work_queue`.
-- Keep Ultra's coordinator context centered on decisions, projection snapshots, canonical revisions, and final evidence. Move noisy exploration, focused commands, and bounded review work to children; require distilled contract-shaped results instead of raw logs. Write every child prompt once in outcome-first form: checked-out hierarchy identity, goal, success criteria, exact local context, constraints and authority, required evidence/output, and stop rule. Never paste the whole skill or unrelated history into an assignment.
-- Use GPT-5.6 Terra at `high` reasoning for every planning, task, holistic, adjudication, root-integration, initiative sprawl, and sprawl-partition review. Do not dispatch another model as a reviewer.
-- Every subagent assignment uses a newly spawned zero-history identity with `fork_context: false`. This includes specification, sequence, and cycle-plan review; implementation; fixes; task review; re-review; adjudication; holistic review; initiative sprawl review and its leaf partitions; and root-integration review. Give it only task-local artifacts and record the returned agent ID. A completed identity receives no follow-up task and serves no later assignment; message only a still-running assignment, interrupt only active work that must stop, and close completed agents after consuming their result.
-- Custom-agent selection is mandatory: use `surgeist-planning-reviewer` for specification, sequence, and cycle-plan review; `surgeist-worker` for implementation, fixes, and authorized diagnostic instrumentation; `surgeist-task-reviewer` for task review and re-review; `surgeist-adjudicator` for disputed-finding adjudication; `surgeist-holistic-reviewer` for implementation-cycle holistic review; `surgeist-sprawl-reviewer` for the whole-crate initiative-closure review; `surgeist-sprawl-sub-reviewer` only for a parent-assigned sprawl partition; and `surgeist-root-integration-reviewer` for root-integration review. Select the named custom profile for each new zero-history assignment; never substitute `default`, `worker`, `explorer`, or another generic profile. If a required profile is unavailable, return a tooling blocker.
-- **Coordinator spawn note:** select a custom profile with the `spawn_agent` call's `agent_type` field, set `fork_context` to `false`, provide a self-contained task-local `message`, and omit model or reasoning overrides so the selected profile owns them. For example: `{"agent_type":"surgeist-task-reviewer","fork_context":false,"message":"<task-local assignment>"}`. If the call rejects the exact installed profile name, treat that profile as unavailable; do not fall back to a generic role or merely name the role in the prompt.
-- **Coordinator heartbeat cadence:** after each successful subagent spawn, use `wait_agent` with `timeout_ms=900_000` for the coordinator's standard wait. The call returns immediately when the assignment finishes. If independent in-envelope work is ready, complete it before waiting; otherwise wait immediately. Never replace this with repeated short waits, inter-thread status checks, or conversation polling. After a timeout, process any available result and newly unblocked work before another 15-minute wait; when the same assignment still blocks the next gate, wait again instead of ending the coordinator turn.
-- Dispatch independent reviewers only for canonical planning artifacts, implementation/coding ranges, and the mandatory whole-crate initiative sprawl review. A coding range is an implementation change or root-integration range governed by `references/canonical-gate.md`; it excludes pure `AGENTS.md`, README, workflow-policy, reference, handoff, status-only, and other non-code documentation changes. Validate those excluded artifacts deterministically without a reviewer.
+- Keep the coordinator context centered on decisions, projection snapshots,
+  canonical revisions, and final evidence. Move noisy exploration, focused
+  commands, and bounded review work to children; require distilled
+  contract-shaped results instead of raw logs. Write every child prompt once in
+  outcome-first form: checked-out hierarchy identity, goal, success criteria,
+  exact local context, constraints and authority, required evidence/output, and
+  stop rule. Never paste the whole skill or unrelated history into an assignment.
+- Every child assignment uses a fresh clean-context identity. This includes
+  specification, sequence, and cycle-plan review; implementation; fixes; task
+  review; re-review; adjudication; holistic review; instruction review; initiative
+  sprawl review and its leaf partitions; and root-integration review. Give it only
+  task-local artifacts and retain its returned identity for evidence. A completed
+  identity receives no follow-up task and serves no later assignment.
+- Custom-profile selection is mandatory: use `surgeist-planning-reviewer` for specification, sequence, and cycle-plan review; `surgeist-worker` for implementation, fixes, and authorized diagnostic instrumentation; `surgeist-task-reviewer` for task review and re-review; `surgeist-adjudicator` for disputed-finding adjudication; `surgeist-holistic-reviewer` for implementation-cycle holistic review; `surgeist-instruction-reviewer` for behavioral or structural instruction-system review; `surgeist-sprawl-reviewer` for the whole-crate initiative-closure review; `surgeist-sprawl-sub-reviewer` only for a parent-assigned sprawl partition; and `surgeist-root-integration-reviewer` for root-integration review. Never substitute `default`, `worker`, `explorer`, or another generic profile. If a required profile is unavailable, return a tooling blocker.
+- Dispatch children through the active runtime's supported interface while
+  preserving the required profile, fresh context, task-local prompt, authority,
+  evidence, completion, cancellation, and non-delegation properties. Process a
+  completed result promptly; while an assignment remains active, continue
+  independent in-envelope work or monitor it through the runtime. Runtime
+  availability never permits generic-profile fallback.
+- Dispatch correctness reviewers for canonical planning artifacts and
+  implementation/coding ranges and dispatch the mandatory whole-crate initiative
+  sprawl review. Behavioral or structural instruction-system changes receive the
+  distinct instruction-consistency review; editorial-only instruction changes and
+  other non-code documentation use their deterministic checks.
 - The sprawl parent is the sole delegation exception: it may spawn only exact
   `surgeist-sprawl-sub-reviewer` leaves under
   `$surgeist-agent:sprawl-review`. Leaves are ephemeral read-only evidence

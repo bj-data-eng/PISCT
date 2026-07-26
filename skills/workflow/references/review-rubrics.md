@@ -11,20 +11,22 @@
 7. Holistic implementation-cycle review rubric
 8. Root integration and pointer-promotion rubric
 9. Finding resolution and adjudication
+10. Instruction consistency review rubric
 
 ## 1. Universal Review Protocol
 
 Every review is read-only and rubric-driven.
 
-Dispatch independent review only for canonical planning artifacts and
-implementation/coding ranges governed by `canonical-gate.md`. Pure guidance,
-requirements, workflow, reference, handoff, status-only, README, or `AGENTS.md`
-changes use the deterministic checks in `design-and-writing.md` and never enter
-this review protocol merely because they are authoritative.
+Dispatch correctness review for canonical planning artifacts and
+implementation/coding ranges governed by `canonical-gate.md`. Behavioral or
+structural instruction-system changes receive the distinct independent review in
+section `10`; editorial-only instruction changes use deterministic validation.
 
 - Give reviewers the scope envelope, repository path, exact scope, exact reviewed planning sources or brief, base/head SHAs when applicable, relevant commands, stop condition, and the applicable rubric.
 - Verify that every changed or proposed artifact belongs to the immutable coordinator envelope. A useful enforcement mechanism, mirror, script, policy edit, or cleanup is still out of scope when the user-defined/discussed goal did not authorize that artifact class.
-- Spawn every review assignment with `fork_context: false` and use its newly returned agent identity. A completed reviewer receives no follow-up and performs no later review; re-review and adjudication each use another new identity.
+- Give every review assignment a fresh clean-context identity. A completed
+  reviewer receives no follow-up and performs no later review; re-review and
+  adjudication each use another fresh identity.
 - Give reviewers only task-local artifacts. They inspect source, diffs, commits, tests, and generated output rather than trusting worker summaries or prior verdicts.
 - For an implementation review, also give the read-only `get_review_commits` result for the exact hierarchy scope: task for a task reviewer, cycle for a holistic reviewer, and the root cycle for root-integration review. This is the current attribution projection; corrected and retired records remain only in timeline audit history. The reviewer resolves every returned full SHA in Git and requires the set and hierarchy scopes to match the assigned exact range. Missing, unresolved, extra, or differently scoped attribution is `NOT CLEAN`. Projection order never replaces Git topology.
 - A specification reviewer is separate from the specification author/coordinator.
@@ -35,9 +37,13 @@ this review protocol merely because they are authoritative.
 - A holistic reviewer is a clean-context agent that did not coordinate, implement, task-review, adjudicate, or perform root-integration review in that cycle. A planning-only reviewer remains eligible under a new identity when given only the current cycle plan, its exact specification/sequence sources, exact range, command evidence, and canonical verdict artifacts—not narrative worker/reviewer summaries.
 - Reviewers inspect the exact range first, then affected direct callers/providers/public surfaces. They expand farther only from concrete evidence of a violated rubric item and name that trigger. Unrelated pre-existing defects never become findings against the cycle.
 - Any material inability to inspect required scope produces `NOT CLEAN`.
-- Any external software acquisition without explicit user permission is a Critical workflow finding. Evidence produced by that software is invalid until the exact agent-created installation is safely removed and the gate is rerun with authorized or already-present tooling.
-- Every actionable Critical, Important, or Minor finding blocks. Severity prioritizes remediation; it never grants permission to defer.
-- The default report ends after findings. When a non-blocking fact materially changes the next coordinator action, append an `OBSERVATIONS` section with at most three one-line entries; observations never change the verdict.
+- Any external software acquisition without explicit user permission meets the P0
+  workflow criteria. Evidence produced by that software is invalid until the
+  exact agent-created installation is safely removed and the gate is rerun with
+  authorized or already-present tooling.
+- Every actionable finding blocks. Severity prioritizes remediation; it never
+  grants permission to defer.
+- Omit non-actionable commentary from the result.
 
 An issue is **actionable** when evidence shows the reviewed scope introduced, retains, or fails to satisfy a concrete requirement, correctness property, boundary, test obligation, or quality invariant and a reasonable in-scope remediation exists.
 
@@ -45,54 +51,24 @@ An **observation** is optional future work, a preference with no violated contra
 
 Admit a finding only when it has a tight location, concrete evidence, a violated contract, material impact, and the smallest in-scope remediation. Consolidate findings with one cause. Never cap valid actionable findings. Stop review discovery when every rubric item has an evidence-backed decision; another pass requires new evidence, an invalidated gate, or an unresolved finding.
 
-## 2. Verdict And Finding Format
+## 2. Result And Severity Criteria
 
-Return exactly one verdict token at the top:
+The complete review result, finding order, legal values, and fail-closed rules are
+owned only by
+[`skills/review/SKILL.md`](../../review/SKILL.md#return-contract). This rubric
+defines acceptance criteria and severity meaning, not a second result format.
 
-```text
-VERDICT: CLEAN
-```
+- **P0 criteria:** likely corruption, security or safety violation, unusable core
+  behavior, forbidden unsafe, or a fundamental ownership boundary break.
+- **P1 criteria:** material correctness gap, incomplete requirement, API or model
+  flaw, integration break, or missing proof for significant behavior.
+- **P2 criteria:** localized but real quality, maintainability, documentation,
+  diagnostic, or test defect within scope.
+- **P3 criteria:** narrow actionable inconsistency with low immediate impact that
+  still violates an explicit in-scope contract.
 
-or:
-
-```text
-VERDICT: NOT CLEAN
-```
-
-Then report:
-
-```text
-SCOPE: <specification, sequence, cycle plan, task, or exact commit range>
-EVIDENCE CHECKED: <diff/source/tests/commands/artifacts>
-
-FINDINGS:
-- None.
-```
-
-Only when the observable predicate above is true, append:
-
-```text
-OBSERVATIONS:
-- <one-line fact affecting the next coordinator action>
-```
-
-Each finding must use:
-
-```text
-[Critical|Important|Minor] <short title>
-Location: <file and tight line or item>
-Evidence: <specific observed fact and reproduction where relevant>
-Impact: <violated requirement or concrete failure mode>
-Required remediation: <smallest appropriate outcome, not speculative code>
-```
-
-Severity meanings:
-
-- **Critical:** likely corruption, security/safety violation, unusable core behavior, forbidden unsafe, or fundamental boundary break.
-- **Important:** material correctness gap, incomplete requirement, API/model flaw, integration break, or missing proof for significant behavior.
-- **Minor:** localized but real quality, maintainability, documentation, diagnostic, or test defect within scope.
-
-A `CLEAN` verdict and an actionable finding cannot coexist. Parsers and coordinators fail closed: any nonempty actionable `FINDINGS` entry or actionable review prose makes the effective verdict `NOT CLEAN` regardless of the top token. Redispatch a malformed mixed verdict after preserving its findings.
+Any actionable finding at any level makes the result not clean. A malformed or
+mixed result follows the fail-closed rule in the owning review skill.
 
 For an explicitly user-authorized red-pointer cycle, reviewers still return `NOT CLEAN` for the named failing root integration evidence. The coordinator may map only that exact finding to `COMPLETE_WITH_INTENTIONAL_RED_PIN` after all non-waivable gates pass; the review itself never becomes `CLEAN`.
 
@@ -218,3 +194,49 @@ This rubric reviews root integration correctness. A different new clean-context 
 5. A confirmed finding is fixed. A disproven or out-of-scope finding becomes a documented observation. A genuine requirement conflict becomes a blocker for the user.
 6. Any fix after holistic review requires another holistic review of the updated exact cycle range.
 7. Any rebase, merge-resolution edit, generator delta, formatter change, or check-driven source change invalidates the affected prior evidence and triggers the required re-review.
+
+## 10. Instruction Consistency Review Rubric
+
+Inputs: user-approved objective and preserved decisions; exact base/head SHAs or
+uncommitted diff; every changed instruction, profile, template, schema, and
+documentation file; deterministic validator output; current runtime tool/profile
+schemas when relevant; and representative route traces for affected task classes.
+
+Use the mandatory `surgeist-instruction-reviewer` profile governed by
+`$surgeist-agent:instruction-review`. Return clean only when all items pass:
+
+1. **Independent authority:** the review compares the change with user-approved
+   requirements, repository evidence, and current runtime schemas. Edited prose
+   is evidence under review, not its own acceptance authority.
+2. **Unique ownership:** each structured result, execution-state fact, profile
+   configuration fact, and durable documentation topic has one canonical owner;
+   consumers route to it without a competing complete contract.
+3. **Trigger and permission consistency:** skill descriptions, profile
+   instructions, write boundaries, non-delegation, review triggers, and blockers
+   agree without silently widening any role.
+4. **Reference integrity:** every changed first-hop path resolves, and every
+   representative worker, review, sprawl, coordination, handoff, commit, release,
+   and publication route reaches its focused owner.
+5. **Profile availability:** every required named profile parses, invokes exactly
+   its focused skill, has the required role boundary, and has no generic fallback.
+6. **Runtime neutrality:** normative Markdown states role, freshness, evidence,
+   authority, completion, cancellation, and blocking properties without
+   prescribing runtime request fields, lifecycle methods, fixed waits, model
+   identifiers, or configuration values owned by profiles.
+7. **Result consistency:** worker and correctness-review consumers reach the
+   result contracts owned by their focused skills; sprawl, commit, and handoff
+   owners remain unique and unchanged unless explicitly in scope.
+8. **Projection authority:** planning artifacts own semantic decisions and
+   immutable revisions; the projection alone owns current execution state.
+   Administrative transitions create no planning edit, semantic revision, or
+   dedicated commit.
+9. **Preserved delivery:** hierarchy and sequence rules, mandatory coordination,
+   fresh task and holistic reviews, required named profiles, worker boundaries,
+   sprawl review, publication/readback, Cargo-led initiative versioning, and the
+   absolute unsafe prohibition remain effective.
+10. **Validation evidence:** the focused instruction-system validator and
+    applicable skill/plan/repository checks pass at the reviewed source state.
+
+Any missing material input, unavailable required profile, unresolved route, or
+actionable inconsistency is a finding. Editorial-only spelling or formatting
+changes require deterministic validation but do not enter this rubric.

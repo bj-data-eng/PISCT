@@ -75,24 +75,43 @@ Return only:
 
 ```text
 SURGEIST_TASK_RESULT
-task_path: <complete canonical hierarchy task path>
+task_path: <complete canonical hierarchy task path or stable brief id>
+brief_sha256: <sha256: plus 64 lowercase hexadecimal characters or not_applicable>
 status: IMPLEMENTED | BLOCKED
 repository: <absolute path>
-assignment_base_sha: <full SHA>
-assignment_head_sha: <full SHA>
-assignment_span: <full base>..<full head>
+assignment_base_sha: <full Git commit SHA>
+assignment_head_sha: <full Git commit SHA>
+assignment_span: <full base SHA>..<full head SHA>
 commits:
-- <full SHA and subject>
+- <full SHA and subject, or none>
 red_evidence:
-- <command, expected failure, exit status; or not applicable with reason>
+- <command, expected failure or not_applicable reason, and exit status>
 green_evidence:
-- <command, result, exit status>
+- <command, result or not_applicable reason, and exit status>
 additional_checks:
-- <command, result, exit status>
-diff_scope: <files and intent>
+- <command, result or not_applicable reason, and exit status>
+api_effect: <additive, breaking, internal_only, or none; affected entry points>
+dependency_feature_effect: <none or exact details>
+generated_artifact_effect: <none or exact details>
+unsafe_check: no executable unsafe introduced or retained
+diff_scope: <changed files and intent, or none>
 git_status: <exact short status>
 blocker: <none or exact blocker>
 ```
+
+Every field is required. A planning task uses
+`brief_sha256: not_applicable`; a brief uses its canonical digest.
+`IMPLEMENTED` requires at least one commit, applicable GREEN evidence, and
+`blocker: none`. `BLOCKED` permits `assignment_head_sha` to equal the base,
+`commits: - none`, and inapplicable GREEN evidence, but requires an exact
+blocker and evidence for the stopping condition. A documentation or mechanical
+task may record RED as not applicable with its authoritative-check reason.
+
+The coordinator rejects a missing, extra, reordered, malformed, or
+condition-inconsistent field. It does not infer omitted evidence. It preserves
+reported commits, keeps the task checked out, reconciles assignment state, and
+obtains one well-formed result under the failed-assignment rules in
+[`canonical-gate.md`](../workflow/references/canonical-gate.md).
 
 `IMPLEMENTED` means ready for coordinator verification and independent task
 review. It never means completed, accepted, integrated, or published.

@@ -1,6 +1,6 @@
 ---
 name: review
-description: Use when acting as a Surgeist planning, task, holistic-cycle, adjudication, or root-integration reviewer. Provides the read-only review protocol without loading coordinator execution, worker implementation, publication, or telemetry-write instructions.
+description: Use when acting as a Surgeist planning, task, holistic-cycle, adjudication, root-integration, or instruction-consistency reviewer. Provides the read-only review protocol and canonical review result without loading coordinator execution, worker implementation, publication, or telemetry-write instructions.
 ---
 
 # Surgeist Review
@@ -34,7 +34,7 @@ roles, coordinate work, implement a fix, publish, or spawn another agent.
 7. Never add, approve, or ignore executable `unsafe` in Surgeist-owned code.
 
 Load `../workflow/references/review-rubrics.md`, but apply only the universal
-protocol, verdict format, and section matching the profile:
+protocol and criteria section matching the profile:
 
 | Profile | Rubric |
 | --- | --- |
@@ -43,6 +43,7 @@ protocol, verdict format, and section matching the profile:
 | `surgeist-holistic-reviewer` | holistic implementation cycle |
 | `surgeist-root-integration-reviewer` | root integration and pointer promotion |
 | `surgeist-adjudicator` | finding resolution and adjudication |
+| `surgeist-instruction-reviewer` | instruction consistency |
 
 For planning review, also inspect the exact source evidence supporting current
 facts; do not require implementation that belongs to a later cycle. For task
@@ -53,7 +54,7 @@ adapter correctness, root-owned artifacts, and pointer-promotion evidence. For
 adjudication, decide only the disputed finding against its original evidence and
 rubric; do not open a substitute review.
 
-## Verdict
+## Return Contract
 
 Any supported actionable finding at any severity makes the result `NOT CLEAN`.
 Order findings by severity, consolidate duplicates, and attach each to the
@@ -61,23 +62,40 @@ narrowest file and line that demonstrates it. State the violated contract,
 observable consequence, and required correction. Do not include style preferences
 or unrelated cleanup as findings.
 
-Return one of:
+Return exactly:
 
 ```text
-CLEAN
-scope: <artifact or exact full-SHA range>
-evidence: <concise checks and inspected surfaces>
-```
-
-```text
-NOT CLEAN
-scope: <artifact or exact full-SHA range>
+SURGEIST_REVIEW_RESULT
+verdict: CLEAN | NOT CLEAN
+scope: <artifact path and digest, exact full-SHA range, or finding id>
+reviewed_sha: <full Git commit SHA or not_applicable>
+evidence:
+- <command or inspected surface and result>
 findings:
-- P<0-3> <file:line>: <defect, consequence, required correction>
-verification: <checks and inspection limits>
-blocker: <next mandatory coordinator action>
+- none
+verification: <checks run and exact inspection limits>
+blocker: <none or next mandatory coordinator action>
 ```
 
-Do not soften an actionable finding into an observation. If required evidence is
-missing, return `NOT CLEAN` and name the exact evidence blocker. A clean result
-claims only the assigned scope.
+For `NOT CLEAN`, replace `- none` with one or more findings in this exact field
+order:
+
+```text
+- severity: P0 | P1 | P2 | P3
+  title: <short title>
+  location: <tight file:line or artifact clause>
+  violated_contract: <exact requirement>
+  evidence: <specific observed fact>
+  consequence: <observable failure or missing proof>
+  required_correction: <smallest required outcome>
+```
+
+`CLEAN` requires `findings: - none` and `blocker: none`. `NOT CLEAN` requires at
+least one complete actionable finding and an exact blocker. Planning review may
+use `reviewed_sha: not_applicable`; Git-range reviews require the exact head SHA.
+Non-actionable commentary is omitted.
+
+A malformed result, mixed clean verdict and finding, missing required evidence,
+or actionable prose outside the finding structure fails closed as `NOT CLEAN`.
+The coordinator preserves any actionable content and dispatches a fresh reviewer
+for one well-formed result; it never repairs reviewer evidence.

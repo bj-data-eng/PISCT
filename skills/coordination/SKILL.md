@@ -17,6 +17,8 @@ database access.
 - The MCP projection owns current hierarchy, eligibility, checkouts, blockers,
   current cycle-review validity, explicit closure, handoffs, and deterministic
   next work.
+- Administrative execution transitions change only the projection. They create
+  no planning edit, semantic revision, or dedicated Git commit.
 - The append-only event ledger is audit evidence. Agents never replay it to
   reconstruct current state.
 - Git owns commits, ancestry, ranges, diffs, and repository truth.
@@ -230,11 +232,11 @@ review, and closure writes. Administrative identity/archive correction and
 audited supersession of an existing attribution remain allowed. Later source
 work uses a new cycle; never reopen or append to a closed one.
 
-For holistic findings, cycle-plan status, task and holistic re-review, landing,
-publication retry, authoritative remote readback, and closure ordering, invoke
-`$surgeist-agent:workflow`; `skills/workflow/references/canonical-gate.md` is
-the sole procedure owner. Do not reproduce that procedure in a focused
-coordination operation.
+For holistic findings, task and holistic re-review, landing, publication retry,
+authoritative remote readback, and closure ordering, invoke
+`$surgeist-agent:workflow`; `skills/workflow/references/canonical-gate.md` is the
+sole procedure owner. Do not reproduce that procedure in a focused coordination
+operation.
 
 ## Git Attribution And Review Scope
 
@@ -242,7 +244,7 @@ The coordinator records every full 40- or 64-character Git object ID once at its
 narrowest hierarchy level with `record_git_commit`:
 
 - implementation and fix commits -> task;
-- planning, status, and other commits inside a cycle range -> cycle;
+- semantic planning and other non-task commits inside a cycle range -> cycle;
 - commits outside a cycle -> the narrowest owning sequence, initiative, or
   project.
 
