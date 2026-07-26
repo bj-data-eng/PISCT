@@ -23,7 +23,11 @@ The plugin separates role prompts so a focused task does not load the complete d
 | `$surgeist-agent:sprawl-review` | Review a completed initiative's entire crate for mechanical refactor opportunities. |
 | `$surgeist-agent:versioning` | Classify and apply the SemVer change that closes an initiative. |
 
-Custom worker and reviewer profiles invoke their focused skills directly. Only the coordinator writes to the coordination plane.
+Custom worker and reviewer profiles invoke their focused skills directly. Only
+the coordinator writes to the coordination plane. The initiative sprawl parent
+may partition read-only inspection across dedicated leaf reviewers and, only
+when evidence must be retained, create one canonical report-only commit for the
+coordinator to verify and publish unchanged.
 
 ## Work Model
 

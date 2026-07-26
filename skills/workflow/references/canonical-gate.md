@@ -26,7 +26,11 @@
 - **Exact cycle range:** `cycle_base..cycle_head`.
 - **Task range:** an ordered list of one or more exact, non-overlapping full-SHA commit spans containing only one cycle-plan task's implementation and later fixes. The initial worker contributes one span; each later fix appends another. A task range may therefore be discontiguous and excludes intervening status commits and other tasks.
 - **Clean review:** the canonical reviewer returned `CLEAN`, with no actionable finding and no material inspection limitation.
-- **Initiative sprawl review:** the required read-only whole-crate mechanical-opportunity review performed against the final published cycle candidate. Its retained report is initiative evidence, not a planning entity, specification revision, or correctness verdict.
+- **Initiative sprawl review:** the required source-read-only whole-crate
+  mechanical-opportunity review performed against the final published cycle
+  candidate. The parent may use bounded read-only leaves and conditionally
+  author one report-only commit. A retained report is initiative evidence, not
+  a planning entity, specification revision, or correctness verdict.
 - **Candidate SHA:** the immutable commit delivered to the next coordinator. For
   an ordinary cycle handoff it is the reviewed `cycle_head`; for an
   initiative-closing handoff it is the version-only closure commit descended
@@ -360,7 +364,16 @@ For each cycle-plan task, or for the one-task brief:
 6. The coordinator independently confirms status, reruns the task's acceptance commands, and reads the projection again. Only then set the task to `completed`; any declared dependent remains ineligible until this transition succeeds.
 7. If work cannot continue, set the task to `blocked` with the canonical blocker reference or check it in only after proving that no active assignment or unintegrated commit remains.
 
-“Applicable” is not discretionary: use the exact planning-packet or brief command set. At minimum, Rust source/test work runs owning-package tests, format check, and the complete Clippy matrix with warnings denied. That matrix enables `clippy::too_many_lines` at a maximum threshold of 100 with no allowance or expectation in Surgeist-owned source. Split a longer function; never treat its warning as an accepted review observation. Feature work runs every supported affected combination; public API work runs configured API/semver checks; dependency work runs configured policy/MSRV checks; generated/snapshot work runs its authoritative refresh and check commands.
+“Applicable” is not discretionary: use the exact planning-packet or brief
+command set. At minimum, Rust source/test work runs owning-package tests, format
+check, the repository's adopted warning-denied Required Clippy command, and its
+non-denying Advisory command when present. Fix every Required diagnostic.
+Inspect every new Advisory occurrence and affected review marker under the
+policy owned by `$surgeist-agent:clippy`; do not reclassify a lint or change
+policy merely to clear output. Feature work runs every supported affected
+combination; public API work runs configured API/semver checks; dependency work
+runs configured policy/MSRV checks; generated/snapshot work runs its
+authoritative refresh and check commands.
 
 If implementation began without its required reviewed planning packet or immutable brief, stop and restart the cycle from its recorded base after creating the missing contract. If behavior code preceded RED evidence, do not fabricate retroactive TDD: in clean isolation, apply the test alone to the original base, demonstrate the expected RED, then let a newly spawned `surgeist-worker` implement from that state. Prior implementation may inform diagnosis but is not accepted as the reviewed task range. A missing post-implementation review uses a newly spawned `surgeist-task-reviewer` against the existing exact range.
 
@@ -412,53 +425,53 @@ A pushed feature branch, open PR, unmerged worktree, local-only `main`, or unver
 
 ### 5.1 Initiative Sprawl Review
 
-After the final planned cycle of an initiative is published, remotely verified,
-and explicitly closed, reconcile the clean crate `main` and dispatch one new zero-history
-`surgeist-sprawl-reviewer` before versioning. Give it the exact initiative path,
-full final-cycle candidate SHA, canonical planning references, repository policy
-and command inventory, exclusions, the latest ancestral sprawl report, and any
-earlier report it references for a still-current opportunity. The reviewer is
-governed only by `$surgeist-agent:sprawl-review` and inspects the entire owned
-crate at that SHA.
+After the final planned cycle is published, remotely verified, and explicitly
+closed, reconcile clean crate `main`. Create an isolated reviewer-owned worktree
+and branch at the exact final-cycle candidate, then dispatch one fresh
+zero-history `surgeist-sprawl-reviewer`. Supply every input required by
+`$surgeist-agent:sprawl-review`, including the latest prior-report baseline. The
+parent owns complete coverage and may spawn only its dedicated bounded
+`surgeist-sprawl-sub-reviewer` leaves.
 
-An initiative reaches `SPRAWL_REVIEWED` only when all of these are true:
+Consume one exact status:
 
-1. The reviewer returned `COMPLETE` for the exact SHA with no escalation or
-   material inspection limitation.
-2. The coordinator retained the review at
-   `plans/Pnn-<project-slug>/Pnn-Inn-sprawl-review.md`, including its scope,
-   inventory, exact commands, prior-report reconciliation, and every current
-   opportunity.
-3. Every current opportunity has exactly one coordinator disposition:
-   `existing initiative <path>`, `future initiative candidate`, `deferred` with
-   a concrete reason and trigger, or `dismissed` with contrary evidence.
-4. The normalized report digest is recorded; its distinct documentation commit
-   changes only that report, has the reviewed SHA as its parent, is attributed
-   directly to the initiative path, and is published and read back from authority
-   `main`.
+1. `CLEAN`: verify the exact reviewed SHA, complete inventory coverage, no
+   opportunity, escalation, limitation, or prior report, literal `none` report
+   path/digest/commit, and no reviewer worktree change or commit. Enter
+   `SPRAWL_REVIEWED` without Git or coordination-plane mutation. Versioning
+   starts from `reviewed_sha`.
+2. `REPORT`: verify the canonical report schema and normalized digest, exact
+   parent and leaf IDs, one report-only commit whose sole parent is
+   `reviewed_sha`, and a diff limited to the canonical report path. Integrate
+   that commit unchanged, publish and read it back from authority `main`, record
+   it directly against the initiative, then enter `SPRAWL_REVIEWED`. Versioning
+   starts from the published report commit.
+3. `REPORT_WITH_ESCALATIONS`: perform the same report validation, unchanged
+   integration, publication, readback, and direct initiative attribution, but do
+   not enter `SPRAWL_REVIEWED` or version. Plan, review, implement, publish,
+   authoritatively read back, and close a corrective cycle before a fresh
+   whole-crate review at its new final SHA.
+4. `BLOCKED`: require literal `none` report fields and a clean isolated
+   worktree, preserve the blocker return, and do not publish, enter
+   `SPRAWL_REVIEWED`, version, or emit a final handoff.
 
-Mechanical opportunities do not reopen a closed cycle and do not block
-initiative completion or versioning after disposition.
-`COMPLETE_WITH_ESCALATIONS` blocks both and returns every escalation to the
-normal planning and implementation gate. Plan, review, implement, publish,
-authoritatively read back, and explicitly close the corrective new cycle before
-rerunning the whole-crate review with another fresh reviewer against the new
-final SHA; do not retain the earlier result as initiative-completion evidence.
-
-The report commit is coordinator-owned retained evidence. It receives
-deterministic path, content, digest, commit-message, attribution, and publication
-checks, but no worker, task review, or holistic review. Any intervening commit or
-different report-only parent invalidates the source scope: reconcile `main` and
-repeat the review rather than rebasing a stale report.
+The coordinator validates and consumes reviewer evidence; it never edits or
+recreates the report. A report commit receives deterministic path, schema,
+digest, commit-message, parentage, attribution, and publication checks but no
+worker, task review, or holistic review. Mechanical opportunities are intake
+evidence and confer no automatic implementation authority. Any intervening
+source or history commit invalidates the reviewed scope; reconcile `main` and
+repeat the review instead of rebasing its evidence.
 
 ### 5.2 Initiative Version Closure
 
-After the initiative sprawl-review report is published and remotely verified,
-invoke `$surgeist-agent:versioning` before declaring that initiative complete or
-emitting its final candidate handoff. That focused skill owns
-classification against the initiative's actual attributed changes, current
-version resolution, version-file synchronization, the version-only commit,
-verification, attribution directly to the initiative, and remote readback.
+After a valid `CLEAN` or published and remotely verified `REPORT` enters
+`SPRAWL_REVIEWED`, invoke `$surgeist-agent:versioning` before declaring the
+initiative complete or emitting its final candidate handoff. That focused skill
+owns classification against the initiative's actual attributed changes, the
+status-dependent version base, current version resolution, version-file
+synchronization, the version-only commit, verification, attribution directly to
+the initiative, and remote readback.
 
 The version-only closure commit is a distinct administrative release signal. It
 is not appended to a completed task or cycle range and does not reopen their
@@ -561,10 +574,9 @@ Every implementation completion report must include:
   the cycle is closed against the reviewed candidate;
 - cleanup result for agent-owned isolation;
 - candidate or promotion handoff when another coordinator acts next.
-- for a final initiative cycle, the sprawl reviewer ID, reviewed SHA, retained
-  report path and digest, report commit, direct initiative attribution,
-  opportunity count and dispositions, and no-escalation result required by
-  `$surgeist-agent:sprawl-review`;
+- for a final initiative cycle, the sprawl status, parent and leaf reviewer IDs,
+  reviewed SHA, and status-valid report path, digest, and commit fields; for
+  `REPORT`, also direct initiative attribution and report publication readback;
 - for a final initiative cycle, the SemVer classification, previous and next
   versions, version-only commit SHA, direct initiative attribution, and remote
   readback required by `$surgeist-agent:versioning`.

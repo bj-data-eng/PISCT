@@ -100,7 +100,10 @@ Run all applicable checks:
 3. validate every `agents/openai.yaml` and require its default prompt to invoke
    that directory's fully qualified `$surgeist-agent:<skill>` name;
 4. confirm every custom worker and reviewer profile invokes its focused skill,
-   including the distinct `surgeist-sprawl-reviewer`;
+   including the distinct `surgeist-sprawl-reviewer` parent and
+   `surgeist-sprawl-sub-reviewer` leaf; require Terra/high for both, one-level
+   parent-to-leaf delegation only, a read-only leaf, and the parent's
+   report-path-only write boundary;
 5. resolve every local path referenced by every `SKILL.md` and every first-hop
    reference;
 6. validate existing bundled resources with already-installed, non-mutating tools;

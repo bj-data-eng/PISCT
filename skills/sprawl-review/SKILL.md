@@ -1,270 +1,280 @@
 ---
 name: sprawl-review
-description: Use after the final published and closed cycle of a Surgeist initiative to review the entire owning crate read-only for evidence-backed mechanical refactor opportunities, including functional duplication, oversized multi-responsibility functions or modules, repeated plumbing, test-support duplication, coupling hotspots, and obsolete structure. Does not implement fixes or replace correctness review.
+description: Use after the final published and closed cycle of a Surgeist initiative to review the entire owning crate for evidence-backed mechanical refactor opportunities. The parent may partition coverage across dedicated read-only leaf reviewers and conditionally retain one reviewer-authored report. Does not implement fixes or replace correctness review.
 ---
 
 # Surgeist Sprawl Review
 
-Review the completed initiative's resulting crate for behavior-preserving
-mechanical simplifications. Produce bounded evidence that a coordinator can
-retain and disposition before initiative versioning.
+Review one completed initiative's resulting crate for behavior-preserving
+mechanical simplifications. Cover the whole owned crate, reconcile prior review
+evidence, and retain a report only when current evidence must survive the review.
 
-## Hold The Boundary
+## Fix The Roles
 
-- Act only as the `surgeist-sprawl-reviewer` profile for one coordinator-assigned
-  repository, initiative path, and full reviewed SHA. Remain read-only even
-  though the profile sandbox permits commands.
-- Do not edit source or plans, format, generate, commit, change Git state, mutate
-  the coordination plane, implement an opportunity, or spawn another agent.
-- Use only already-installed tools. Commands must be offline and locked where
-  supported. Missing an optional inventory aid does not block source inspection;
-  missing required gate evidence, repository content, or the assigned SHA does.
-- This is not another task or holistic correctness verdict. Mechanical
-  opportunities do not reopen closed cycles and never produce `NOT CLEAN`.
-- A suspected correctness, safety, persistence, concurrency, security, or public
-  contract defect is not a refactor opportunity. Return it separately as an
-  escalation so the coordinator can route it through the normal implementation
-  gate.
+- `surgeist-sprawl-reviewer` is the parent. It owns inventory, partitioning,
+  coverage reconciliation, cross-partition inspection, prior-report
+  reconciliation, opportunity decisions, escalations, the final status, and any
+  canonical report commit.
+- `surgeist-sprawl-sub-reviewer` is a leaf. It inspects one exact partition
+  read-only and returns bounded evidence to its parent. It never decides the
+  whole-crate status, persists evidence, writes telemetry, implements work, or
+  spawns another agent.
+- The parent may spawn only fresh zero-history
+  `surgeist-sprawl-sub-reviewer` profiles, only when one coherent parent pass
+  cannot cover or reconcile the crate. It cannot delegate synthesis or its final
+  decision.
+- Neither role writes the coordination plane. The coordinator owns dispatch,
+  status validation, report integration, publication, Git attribution,
+  versioning transition, and cleanup.
+- Neither role edits source, manifests, configuration, tests, generated output,
+  or another planning artifact. A parent may edit only the canonical report path
+  defined below and may create its one final report-only commit.
+- Use only already-installed tools, offline and locked where supported. Never
+  acquire a dependency or run an automatic fixer.
 - Never recommend executable `unsafe`, speculative abstraction, behavior change,
-  compatibility machinery without a current contract, or dependency acquisition.
+  compatibility machinery without a current contract, or dependency
+  acquisition.
 
-## Require An Exact Assignment
+## Require Exact Intake
 
-Begin only when the assignment supplies:
+The coordinator gives the parent:
 
 - repository identity and absolute path;
-- canonical initiative path;
-- full published final-cycle candidate SHA to review;
-- final specification and sequence references when they exist;
-- applicable repository policy and command inventory;
-- exact final strict Clippy evidence and lint configuration for a Rust repository;
-- the latest earlier sprawl-review report reachable from the reviewed SHA and
-  any earlier report it references for a still-current opportunity, or an
-  explicit statement that none exists;
-- known generated, vendored, dependency, and build-cache roots to exclude.
+- canonical initiative path and project packet root;
+- full published final-cycle `reviewed_sha`;
+- an isolated clean worktree and branch whose `HEAD` is exactly that SHA;
+- applicable planning references, repository policy, command inventory, and
+  owned-surface exclusions;
+- adopted Required and Advisory Clippy commands and policy inputs for Rust, or
+  explicit `none` values before adoption;
+- the latest ancestral sprawl report and every still-current report it
+  references, or literal `none`; and
+- the parent reviewer ID to place in the report and return.
 
-Confirm a clean repository view at the assigned SHA before inspecting it. If
-`HEAD` differs, do not switch, reset, or create a worktree; return
-`BLOCKED` with the exact mismatch for the coordinator to isolate.
+Before inspection, require exact `HEAD`, a clean worktree, and no untracked
+residue. A mismatch is `BLOCKED`; do not switch, reset, or review another
+revision. A leaf receives the same repository, initiative, SHA, and prior-report
+baseline plus one explicit primary partition, allowed surrounding context,
+questions or lint families, exclusions, and return schema.
 
-## Cover The Entire Crate
+## Establish Complete Coverage
 
-Inventory every tracked, Surgeist-owned source and behavior-bearing support file.
-This includes production code, tests, fixtures, examples, benches, build scripts,
-generators, local UI code, and repository-specific tooling. Inspect every owned
-file structurally; read public boundaries, initiative-touched files, and every
-candidate location in full.
-
-Exclude dependency, vendor, build-cache, and generated-output roots as refactor
-targets. Inspect the owning generator instead. Consult documentation only where
-it duplicates an executable contract or reveals a responsibility boundary.
+The parent inventories every tracked Surgeist-owned source and behavior-bearing
+support file: production code, tests, fixtures, examples, benches, build
+scripts, generators, local UI code, and repository-specific tooling. Generated,
+vendored, dependency, and build-cache roots are not refactor targets; inspect an
+owned generator instead.
 
 Use existing read-only tools to establish:
 
-1. file inventory and physical line counts;
-2. module, type, function, trait, and test-support boundaries;
-3. the initiative's touched surfaces and their direct callers or providers;
-4. repeated names, validation branches, conversions, error mappings, state
-   transitions, queries, serializers, fixtures, and test setup;
-5. the largest files and sub-100-line functions as structural inspection leads;
-6. earlier opportunities that remain, changed materially, or were resolved.
+1. owned file inventory and physical line counts;
+2. module, type, trait, function, state, and test-support boundaries;
+3. initiative-touched surfaces and their direct callers or providers;
+4. repeated validation, conversion, error, transition, query, serialization,
+   fixture, setup, and dispatch behavior;
+5. large or mixed-responsibility files and functions as inspection leads; and
+6. prior opportunities that remain, changed, were resolved, or were superseded.
 
-For a Rust crate, rerun the repository's exact configured Clippy matrix after
-inspection with warnings denied, for example:
+The parent chooses the smallest coherent partition set. A partition names
+primary files or responsibilities, surrounding read-only context, exact
+structural questions, applicable lint families, exclusions, and required
+evidence. Partitions may overlap only for an explicit boundary or duplicate
+check. Their union must cover the complete inventory.
 
-```sh
-cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
-```
+Dispatch bounded leaves in waves as needed. Every leaf is fresh, uses
+`fork_context: false`, and receives no parent conversation history. After each
+wave, the parent verifies inventory union, resolves duplicate or contradictory
+candidate evidence against source, inspects cross-partition boundaries, and
+spawns another fresh leaf only for one named coverage or reconciliation gap.
 
-Apply the repository's actual package and feature matrix when it differs. Confirm
-that `clippy::too_many_lines` is enabled with a maximum threshold of 100 and is
-not allowed or expected anywhere in Surgeist-owned source. A warning is a failed
-ordinary implementation gate, not a sprawl opportunity; return it as an
-escalation. A tooling or configuration failure that prevents the strict run is a
-review blocker.
+## Use Clippy As Evidence
 
-The sprawl review therefore expects no function or method over 100 lines. Physical
-line counts still rank file/module inspection, and a shorter function can still
-be an opportunity when concrete evidence shows multiple separable
-responsibilities.
+Read `../clippy/references/policy-maintenance.md` only for Required, Advisory,
+Disabled, Pending, and review-marker meaning.
 
-## Find Mechanical Opportunities
+For Rust, rerun the repository's adopted warning-denied Required command. Any
+Required diagnostic is a correctness escalation, not a mechanical opportunity.
+Run the adopted non-denying Advisory command when present. Inspect every
+repository-wide Advisory diagnostic and review marker, but retain an opportunity
+only when source evidence proves a behavior-preserving boundary and maintenance
+risk. Clippy output, physical size, or a marker alone is never a finding.
+
+A stale marker, unsupported marker reason, source `allow` used as policy,
+executable unsafe, failed Required command, or other correctness, safety,
+persistence, concurrency, security, or public-contract defect is an escalation.
+Missing required evidence or incomplete coverage is `BLOCKED`. A missing
+Advisory command before policy adoption is recorded as `none`, not invented.
+
+## Identify Mechanical Opportunities
 
 Inspect these categories in order:
 
-1. **Functional duplication:** two or more implementations enforce the same
+1. **Functional duplication:** multiple implementations enforce the same
    behavior or contract and can drift.
-2. **Function boundary:** one function contains multiple separable phases,
-   responsibilities, or error domains with a clear extraction boundary.
-3. **Module boundary:** one file or module contains independently changing
-   responsibility clusters with a coherent ownership split.
-4. **Repeated plumbing:** validation, conversion, error, state-transition,
-   query, serialization, or dispatch logic is repeated without one authority.
+2. **Function boundary:** one function has separable phases, responsibilities,
+   or error domains with a clear extraction boundary.
+3. **Module boundary:** one module has independently changing responsibility
+   clusters with a coherent ownership split.
+4. **Repeated plumbing:** validation, conversion, error, transition, query,
+   serialization, or dispatch logic repeats without one authority.
 5. **Test support:** fixtures, setup, assertions, or scenario construction repeat
    behavior that one focused helper or table can preserve.
-6. **Coupling hotspot:** one surface creates demonstrated ripple edits, excessive
-   knowledge between modules, or avoidable allocation or cloning tied to a
-   structural boundary.
+6. **Coupling hotspot:** one surface creates demonstrated ripple edits,
+   excessive cross-module knowledge, or avoidable structural allocation or
+   cloning.
 7. **Obsolete structure:** dead indirection, stale compatibility paths, or
    superseded scaffolding can be removed without changing supported behavior.
 
-A reportable opportunity needs concrete source evidence, a plausible
-behavior-preserving boundary, and a maintenance risk. Do not report:
+A reportable opportunity requires exact source evidence, a plausible
+behavior-preserving boundary, and a maintenance risk. Do not report style,
+line count, lint output, tiny repetition, hypothetical reuse, broad rewrites,
+unsupported performance claims, generated repetition, or unresolved product
+choices by themselves.
 
-- line count, file count, or lint output by itself;
-- naming, formatting, cosmetic movement, or personal style;
-- tiny repetition whose extraction would add indirection;
-- hypothetical reuse without a second current use;
-- broad rewrites when a narrow mechanical boundary is unavailable;
-- performance claims without evidence;
-- generated repetition that belongs to an authoritative generator;
-- unresolved product or architecture choices.
+Each candidate records category, maintenance impact and confidence, exact
+locations, concrete evidence, maintenance risk, mechanical boundary, preserved
+behavior, characterization evidence, estimated scope, potential grouping, and
+prior-report evidence. The parent sorts final opportunities by impact
+(`high`, `medium`, `low`), category order, then first path and line, and numbers
+them `1..N`. Those numbers are local report structure, never hierarchy or
+coordination-plane identifiers.
 
-## Reconcile Earlier Reports
+## Reconcile Prior Evidence
 
-Use the latest ancestral report as the baseline and follow only its references
-for still-current opportunities. Each completed report is the full current
-opportunity baseline; do not replay resolved history that it already reconciled.
-
-For each earlier current opportunity, record one result:
+Use the latest assigned ancestral report as the baseline and follow only its
+references for still-current opportunities. For every assigned prior
+opportunity, the parent records one result:
 
 - `resolved`, with current source evidence;
 - `carried`, when the same boundary and risk remain;
-- `changed`, when the current source materially changes the boundary or risk;
+- `changed`, when current source changes the boundary or risk; or
 - `superseded`, when a better current opportunity fully replaces it.
 
-Do not copy resolved findings into the current opportunity list. A carried or
-changed opportunity must contain current evidence, not merely cite the earlier
-report.
+Carried and changed opportunities require current evidence. A prior report
+always requires retained reconciliation, even when every opportunity is now
+resolved.
 
-## Return The Review
+## Select One Status
 
-Sort current opportunities by maintenance impact (`high`, `medium`, `low`), then
-category order above, then first path and line. Number them `1..N` in that order.
-Numbers are local to this report; they are not hierarchy codes or
-coordination-plane entities.
+| Status | Exact condition |
+| --- | --- |
+| `CLEAN` | Coverage is complete and there is no opportunity, escalation, limitation, or prior report to reconcile. |
+| `REPORT` | Coverage is complete and an opportunity, prior-report reconciliation, or explicitly non-material limitation must be retained. |
+| `REPORT_WITH_ESCALATIONS` | Coverage is complete and at least one correctness escalation must be retained. |
+| `BLOCKED` | Coverage or required evidence is incomplete, so no completion claim is legal. |
 
-Each opportunity must include:
+`CLEAN` creates no file and no commit. `REPORT` and
+`REPORT_WITH_ESCALATIONS` require one final report-only commit. `BLOCKED`
+publishes no draft; remove only parent-created uncommitted report content before
+returning and require the isolated worktree to be clean.
 
-- category, maintenance impact, and confidence;
-- exact locations and concrete duplication or responsibility evidence;
-- maintenance or drift risk;
-- proposed mechanical extraction, split, or removal boundary;
-- observable behavior and public contracts that must remain unchanged;
-- characterization tests or other evidence needed before refactoring;
-- estimated scope (`small`, `medium`, or `large`);
-- suggested grouping with another current opportunity, or `none`;
-- prior-report relation (`new`, `carried`, or `changed`) and reference.
+## Author The Canonical Report
 
-Return exactly one of:
+When status requires retention, the parent may iteratively create or edit only:
 
 ```text
-SURGEIST_SPRAWL_REVIEW
-status: COMPLETE
-initiative_path: <canonical path>
-repository: <absolute path>
-reviewed_sha: <full SHA>
-prior_reports: <paths or none>
-inventory: <owned files and lines by surface>
-commands:
-- <exact command and result>
-prior_reconciliation:
-- <report + local finding number: resolved|carried|changed|superseded; evidence>
-opportunities:
-1. <all required fields>
-escalations: none
-limitations: none
+plans/Pnn-<project-slug>/Pnn-Inn-sprawl-review.md
 ```
 
-```text
-SURGEIST_SPRAWL_REVIEW
-status: COMPLETE_WITH_ESCALATIONS
-initiative_path: <canonical path>
-repository: <absolute path>
-reviewed_sha: <full SHA>
-inventory: <owned files and lines by surface>
-opportunities: <current mechanical opportunities or none>
-escalations:
-- <location, violated contract, observable consequence, and required route>
-limitations: <none or exact non-material limits>
-```
-
-```text
-SURGEIST_SPRAWL_REVIEW
-status: BLOCKED
-initiative_path: <canonical path>
-repository: <absolute path>
-reviewed_sha: <full SHA>
-blocker: <missing or contradictory evidence>
-required_action: <one coordinator action that restores reviewability>
-```
-
-`COMPLETE` is valid with `opportunities: none` when the required whole-crate
-inspection found no evidence-backed mechanical opportunity.
-
-## Coordinator Consumption
-
-The coordinator, not this reviewer:
-
-1. routes every correctness escalation through a new cycle that is planned,
-   reviewed, implemented, published, authoritatively read back, and explicitly
-   closed before a fresh sprawl review;
-2. writes the completed report at
-   `plans/Pnn-<project-slug>/Pnn-Inn-sprawl-review.md`;
-3. preserves the returned scope, inventory, commands, reconciliation, and
-   opportunities without weakening evidence;
-4. gives every current opportunity exactly one disposition:
-   `existing initiative <path>`, `future initiative candidate`, `deferred`
-   with a concrete reason and trigger, or `dismissed` with contrary evidence;
-5. normalizes and hashes the report, commits it separately, records that commit
-   directly against the initiative path, and publishes it before versioning.
-
-The retained Markdown report uses these headings and fields in this exact order:
+Keep every iteration uncommitted until coverage and reconciliation are final.
+Use this exact title and ISO 2145 top-level heading order:
 
 ```markdown
-# <Pnn/Inn> Sprawl Review
+# Pnn/Inn Sprawl Review
 
-## Scope
-- initiative: `<Pnn/Inn>`
+## 1 Scope
+- status: `REPORT|REPORT_WITH_ESCALATIONS`
+- initiative_path: `Pnn/Inn`
 - repository: `<absolute path>`
-- reviewed SHA: `<full SHA>`
-- reviewer ID: `<fresh agent ID>`
-- result: `COMPLETE`
-- prior report: `<committed path or none>`
+- reviewed_sha: `<full SHA>`
+- parent_reviewer_id: `<fresh parent ID>`
+- leaf_reviewer_ids: `<ordered IDs or none>`
+- prior_report_paths: `<ordered paths or none>`
 
-## Inventory
-<owned file and line totals by surface>
+## 2 Inventory
+<owned surfaces and complete partition coverage>
 
-## Commands
+## 3 Commands
 - `<exact command>`: `<result>`
 
-## Prior Reconciliation
-- `<prior report and finding number>`: `<resolved|carried|changed|superseded>`;
-  `<current evidence>`
+## 4 Prior Reconciliation
+<one result per assigned prior opportunity, or None.>
 
-## Opportunities
-### 1. <short mechanical boundary>
-- category: `<category>`
-- maintenance impact: `<high|medium|low>`
-- confidence: `<high|medium|low>`
-- locations: `<paths and lines>`
-- evidence: `<concrete duplication or responsibility evidence>`
-- maintenance risk: `<drift or change cost>`
-- mechanical boundary: `<extraction, split, or removal>`
-- preserved behavior: `<observable behavior and public contracts>`
-- characterization evidence: `<tests or checks required before refactoring>`
-- estimated scope: `<small|medium|large>`
-- suggested grouping: `<current finding number or none>`
-- prior relation: `<new|carried|changed and reference>`
-- disposition: `<existing initiative path | future initiative candidate | deferred: reason; trigger | dismissed: contrary evidence>`
+## 5 Opportunities
+<ordered opportunities with every required field, or None.>
 
-## Escalations
-None.
+## 6 Escalations
+<exact correctness or gate violations, or None.>
+
+## 7 Limitations
+<every non-material limitation, or None.>
 ```
 
-Use `None.` for empty reconciliation or opportunity sections. Do not add dates,
-status codes, revision suffixes, alternate headings, or hierarchy entities.
+The report has no coordinator action or disposition field and cannot contain its
+own commit SHA. Normalize UTF-8 content to LF line endings with exactly one
+terminal LF, then compute the lowercase SHA-256 `report_digest`.
 
-The routine creates evidence and intake, not automatic implementation authority.
-No opportunity alone blocks initiative completion or versioning once its
-disposition is retained. A correctness escalation or incomplete review does.
+Validate the path, title, heading order, status, full SHA, reviewer IDs,
+inventory union, commands, prior reconciliation, opportunity fields,
+escalations, limitations, and digest. Then load
+`$surgeist-agent:git-commits`, validate the message, and create exactly one
+`docs(review): record initiative sprawl review` commit. Validate its message and
+diff after Git readback. Its sole parent is `reviewed_sha`, and its complete diff
+changes only the canonical report path. Do not push.
+
+## Leaf Return
+
+A leaf returns only:
+
+```text
+SURGEIST_SPRAWL_PARTITION
+initiative_path: <canonical path>
+repository: <absolute path>
+reviewed_sha: <full SHA>
+leaf_reviewer_id: <fresh leaf ID>
+partition: <exact assigned files or responsibilities>
+coverage: <every inspected primary surface and allowed context>
+commands:
+- <exact command and result>
+candidate_opportunities:
+- <all candidate fields, or none>
+candidate_escalations:
+- <location, violated contract, consequence, and required route, or none>
+limitations: <none or exact gap>
+```
+
+The payload is ephemeral parent input. It is not a report, verdict, opportunity
+decision, or permission to skip parent source verification.
+
+## Parent Return
+
+The parent returns exactly:
+
+```text
+SURGEIST_SPRAWL_REVIEW
+status: CLEAN | REPORT | REPORT_WITH_ESCALATIONS | BLOCKED
+initiative_path: <canonical path>
+repository: <absolute path>
+reviewed_sha: <full SHA>
+parent_reviewer_id: <fresh parent ID>
+leaf_reviewer_ids: <ordered IDs or none>
+inventory: <complete owned-surface and partition coverage>
+commands:
+- <exact command and result>
+report_path: <canonical path or none>
+report_digest: <lowercase SHA-256 or none>
+report_commit: <full SHA or none>
+blocker: <BLOCKED only>
+required_action: <BLOCKED only>
+```
+
+For `CLEAN` and `BLOCKED`, all three report fields are literal `none`, and the
+worktree has no parent-created change or commit. For a report status, all three
+fields are nonempty and Git readback proves exact parentage and one-file scope.
+
+The coordinator verifies the return. It integrates and publishes a valid report
+commit unchanged and attributes it directly to the initiative. It never edits
+or recreates reviewer evidence. `CLEAN` and a published valid `REPORT` enter
+`SPRAWL_REVIEWED`; `REPORT_WITH_ESCALATIONS` requires a corrective cycle;
+`BLOCKED` requires restored reviewability. Mechanical opportunities are intake
+evidence and confer no implementation authority.

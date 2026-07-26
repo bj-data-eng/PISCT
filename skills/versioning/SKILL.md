@@ -7,9 +7,9 @@ description: Use after the required whole-crate sprawl review when classifying o
 
 Close one completed initiative with one deterministic version change. Perform
 this procedure after every planned cycle in the initiative is published and
-remotely verified and its required sprawl-review report is published, but before
-declaring the initiative complete or handing its final candidate to another
-coordinator.
+remotely verified and its required sprawl review has reached `CLEAN` or a
+published valid `REPORT`, but before declaring the initiative complete or
+handing its final candidate to another coordinator.
 
 ## Authority And Boundary
 
@@ -67,22 +67,27 @@ release precedence.
 1. Load `$surgeist-agent:coordination`. Read a fresh initiative-scoped projection
    and `get_review_commits` result. Require every planned cycle and task complete,
    every cycle candidate published and remotely verified, no current blocker,
-   and every current attribution resolvable in Git. Require the exact
-   `Pnn-Inn-sprawl-review.md` report, its normalized digest, `COMPLETE` result,
-   no escalation, one disposition per current opportunity, and a published
-   report-only commit attributed directly to the initiative. Its `reviewed_sha`
-   must be that commit's parent; any intervening source or history change
-   requires a fresh sprawl review.
+   and every current attribution resolvable in Git. Require one verified
+   sprawl-review result for the exact final-cycle candidate:
+   - `CLEAN` has complete coverage, no opportunity, escalation, limitation, or
+     prior report, literal `none` report path/digest/commit, no reviewer change
+     or commit, and sets `version_base` to `reviewed_sha`;
+   - `REPORT` has the canonical report path, normalized digest, no escalation,
+     one published report-only commit attributed directly to the initiative,
+     exact parent `reviewed_sha`, and sets `version_base` to that report commit.
+   Reject `REPORT_WITH_ESCALATIONS`, `BLOCKED`, missing reviewer IDs, and any
+   status/field mismatch.
 2. Reconcile the repository's authority `main` and read the current version from
-   its owning Cargo manifest after that reconciliation. Never compute from a
-   stale initiative base or overwrite a version advanced by another completed
-   initiative.
+   its owning Cargo manifest after that reconciliation. Require clean `main` at
+   exact `version_base`; any intervening source or history commit requires a
+   fresh sprawl review. Never compute from a stale initiative base or overwrite
+   a version advanced by another completed initiative.
 3. Inspect the exact recursively attributed initiative commits, including the
-   sprawl-review report commit, their resulting source, and the declared public
-   API. Record the package, previous version, selected class, concrete reason,
-   and next version. Resolve the highest class from actual behavior changes; do
-   not average classifications, count commits, or let the documentation-only
-   report lower the actual classification.
+   report commit only for `REPORT`, their resulting source, and the declared
+   public API. Record the package, previous version, selected class, concrete
+   reason, and next version. Resolve the highest class from actual behavior
+   changes; do not average classifications, count commits, or let an optional
+   documentation-only report lower the actual classification.
 4. Change only the authoritative version fields:
    - set the owned Cargo package's `package.version`, or its inherited
      `workspace.package.version`, to the next release version;
@@ -125,8 +130,9 @@ review. Any other changed field or file invalidates this exception.
 
 ## Return
 
-Return the initiative path, sprawl-review report path and digest, changed
-packages, previous and next versions, classification and reason for each, exact
-version files, final command results, version commit SHA, direct initiative
-attribution, push/readback evidence, and any blocker. Do not claim initiative
-completion from a local manifest edit.
+Return the initiative path, sprawl status, parent and leaf reviewer IDs,
+reviewed SHA, status-valid report path/digest/commit fields, version base,
+changed packages, previous and next versions, classification and reason for
+each, exact version files, final command results, version commit SHA, direct
+initiative attribution, push/readback evidence, and any blocker. Do not claim
+initiative completion from a local manifest edit.

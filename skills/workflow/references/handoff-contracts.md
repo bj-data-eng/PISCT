@@ -96,7 +96,8 @@ required_evidence:
 - cycle-plan review CLEAN | not required for one-task brief
 - task review CLEAN
 - holistic review CLEAN for exact cycle range
-- whole-crate sprawl review COMPLETE when this closes the initiative
+- whole-crate sprawl review `CLEAN` or published valid `REPORT` when this closes
+  the initiative
 - clean local main == authority tracking ref == observed remote main
 
 api_classification_expected: <additive|breaking|internal-only|to-determine>
@@ -195,13 +196,15 @@ generated_artifact_effect: <none or root-owned follow-up>
 docs_examples_effect: <none or details>
 unsafe_check: no Surgeist-owned unsafe
 initiative_sprawl_review:
-  status: <not-final or complete>
+  status: <not-final | CLEAN | REPORT>
   reviewed_sha: <full final-cycle candidate SHA or not applicable>
-  report_path: <absolute committed path or not applicable>
-  report_digest: <normalized SHA-256 or not applicable>
-  report_commit: <full directly attributed SHA or not applicable>
-  reviewer_id: <fresh sprawl reviewer id or not applicable>
-  opportunity_count: <integer or not applicable>
+  parent_reviewer_id: <fresh parent ID or not applicable>
+  leaf_reviewer_ids: <ordered fresh leaf IDs, none, or not applicable>
+  report_path: <none for CLEAN, canonical committed path for REPORT, or not applicable>
+  report_digest: <none for CLEAN, normalized SHA-256 for REPORT, or not applicable>
+  report_commit: <none for CLEAN, full published SHA for REPORT, or not applicable>
+  report_attribution: <none for CLEAN, initiative path for REPORT, or not applicable>
+  report_publication_readback: <none for CLEAN, exact authority-main evidence for REPORT, or not applicable>
   escalations: <none or not applicable>
 initiative_version:
   status: <not-final or versioned>
@@ -227,10 +230,12 @@ known_nonblocking_observations:
 ```
 
 The cycle goal is complete at this point. The initiative is complete only when
-its final candidate includes the required whole-crate sprawl-review report and
-version closure. A later descendant on leaf `main` does not replace the immutable
-candidate. Root integration is a new root-owned cycle unless the user's top-level
-request explicitly includes both and the root coordinator remains active.
+its final candidate includes a valid whole-crate sprawl result and version
+closure. `CLEAN` carries literal `none` report fields; `REPORT` carries its
+published report evidence. A later descendant on leaf `main` does not replace
+the immutable candidate. Root integration is a new root-owned cycle unless the
+user's top-level request explicitly includes both and the root coordinator
+remains active.
 
 ## 5. Blocker Report
 
@@ -341,9 +346,12 @@ Reject a handoff as incomplete when any applies:
 - a required planning artifact path, reviewed revision, exact specification clauses, or sequence cycle entry is omitted;
 - review says “approved with” an actionable issue, or actionable content appears under a `CLEAN` token;
 - holistic review lacks the exact cycle range;
-- a final-initiative candidate omits the complete sprawl-review scope, report
-  path, digest, direct initiative attribution, opportunity count, or
-  no-escalation result;
+- a final-initiative candidate omits sprawl status, parent or leaf reviewer IDs,
+  reviewed SHA, no-escalation result, or the status-valid report fields;
+- a `CLEAN` candidate uses anything except literal `none` for report path,
+  digest, commit, attribution, or publication readback;
+- a `REPORT` candidate lacks the canonical path, normalized digest, published
+  report commit, direct initiative attribution, or authority-main readback;
 - public API, dependencies/features, generated artifacts, or unsafe status is omitted;
 - required root follow-up or owning boundary is unclear;
 - a per-cycle temporary-resource-ledger entry remains without a blocker;
