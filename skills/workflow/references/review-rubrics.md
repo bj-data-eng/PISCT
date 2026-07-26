@@ -199,8 +199,9 @@ This rubric reviews root integration correctness. A different new clean-context 
 
 Inputs: user-approved objective and preserved decisions; exact base/head SHAs or
 uncommitted diff; every changed instruction, profile, template, schema, and
-documentation file; deterministic validator output; current runtime tool/profile
-schemas when relevant; and representative route traces for affected task classes.
+documentation file; applicable deterministic check output; current runtime
+tool/profile schemas when relevant; and representative route traces for affected
+task classes.
 
 Use the mandatory `surgeist-instruction-reviewer` profile governed by
 `$surgeist-agent:instruction-review`. Return clean only when all items pass:
@@ -234,8 +235,8 @@ Use the mandatory `surgeist-instruction-reviewer` profile governed by
    fresh task and holistic reviews, required named profiles, worker boundaries,
    sprawl review, publication/readback, Cargo-led initiative versioning, and the
    absolute unsafe prohibition remain effective.
-10. **Validation evidence:** the focused instruction-system validator and
-    applicable skill/plan/repository checks pass at the reviewed source state.
+10. **Validation evidence:** applicable skill, profile, reference, plan, and
+    repository checks pass at the reviewed source state.
 
 Any missing material input, unavailable required profile, unresolved route, or
 actionable inconsistency is a finding. Editorial-only spelling or formatting

@@ -117,9 +117,7 @@ Run all applicable checks:
 7. scan all skills for unresolved placeholders, stale filenames, copied external
    workflow dependencies, contradictory authority claims, and duplicated
    procedures that force unnecessary prompt loading;
-8. run `skills/workflow/scripts/validate_instruction_system.py` at the repository
-   root and its focused tests;
-9. run the platform `skill-creator` `quick_validate.py` for every changed skill
+8. run the platform `skill-creator` `quick_validate.py` for every changed skill
    only when it and all dependencies are already installed. Never install a
    validator dependency; if a validator is unavailable, record that fact and
    complete the equivalent checks above.

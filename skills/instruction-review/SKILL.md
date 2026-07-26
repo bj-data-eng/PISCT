@@ -17,7 +17,7 @@ Treat the scoped assignment as the complete context. Require:
 - the user-approved objective and preserved decisions;
 - exact base and head SHAs, or the exact uncommitted diff;
 - every changed instruction, profile, template, schema, and documentation file;
-- deterministic instruction-system validator results;
+- applicable deterministic skill, profile, reference, and repository checks;
 - current runtime tool and profile schemas when relevant; and
 - representative route traces for every affected task class.
 
