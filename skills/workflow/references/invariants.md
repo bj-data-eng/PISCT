@@ -137,6 +137,17 @@ Surgeist-owned code contains no `unsafe` code. This is not a risk tier and has n
   non-denying Advisory command when present. Required diagnostics are fixed;
   intentional Advisory occurrences use only the narrow review-marker contract
   owned by `$surgeist-agent:clippy`.
+- Before accepting any Clippy result, resolve its working directory,
+  `CLIPPY_CONF_DIR`, affected `CARGO_MANIFEST_DIR` values,
+  precedence-selected roots, and complete config chains under
+  `$surgeist-agent:clippy`. An unowned effective config blocks; do not delete,
+  mask, or override it. Required, adopted Advisory, correctness-review, and
+  sprawl-review commands never use an invocation-owned candidate config.
+- A candidate Clippy probe uses only one dedicated disposable directory
+  selected by explicit `CLIPPY_CONF_DIR`, records its config digest, removes
+  the exact directory on every exit, and proves it absent. Never place
+  `clippy.toml` or `.clippy.toml` at a shared temporary root, repository
+  ancestor, home directory, or another unowned path.
 - Do not add broad `#[allow(...)]` attributes to quiet warnings. Source `allow`
   is not lint policy. A worker or reviewer cannot reclassify a lint, alter the
   central Disabled policy, or add a review marker outside its assignment merely

@@ -47,15 +47,25 @@ The coordinator gives the parent:
   owned-surface exclusions;
 - adopted Required and Advisory Clippy commands and policy inputs for Rust, or
   explicit `none` values before adoption;
+- for every Clippy command, the exact working directory, process-level
+  `CLIPPY_CONF_DIR`, affected invocations' `CARGO_MANIFEST_DIR` values,
+  precedence-selected search roots, and complete config paths and ownership
+  classes under the Clippy maintenance reference;
 - the latest ancestral sprawl report and every still-current report it
   references, or literal `none`; and
 - the parent reviewer ID to place in the report and return.
 
 Before inspection, require exact `HEAD`, a clean worktree, and no untracked
-residue. A mismatch is `BLOCKED`; do not switch, reset, or review another
-revision. A leaf receives the same repository, initiative, SHA, and prior-report
-baseline plus one explicit primary partition, allowed surrounding context,
-questions or lint families, exclusions, and return schema.
+residue. Independently resolve each Clippy command's effective configuration
+chain under `../clippy/references/policy-maintenance.md`. Required and Advisory
+commands permit only repository-owned config or none. Any unowned config,
+candidate config, unresolved input, or packet mismatch is `BLOCKED`; do not
+delete, mask, override, or run through it. Require the coordinator to supply
+another clean-location worktree at the same SHA. A Git or config mismatch is
+`BLOCKED`; do not switch, reset, or review another revision. A leaf receives
+the same repository, initiative, SHA, and prior-report baseline plus one
+explicit primary partition, allowed surrounding context, questions or lint
+families, exclusions, and return schema.
 
 ## Establish Complete Coverage
 
@@ -98,6 +108,8 @@ Run the adopted non-denying Advisory command when present. Inspect every
 repository-wide Advisory diagnostic and review marker, but retain an opportunity
 only when source evidence proves a behavior-preserving boundary and maintenance
 risk. Clippy output, physical size, or a marker alone is never a finding.
+Record each command's validated configuration-resolution identity and result in
+the report's Commands section when a report is retained.
 
 A stale marker, unsupported marker reason, source `allow` used as policy,
 executable unsafe, failed Required command, or other correctness, safety,

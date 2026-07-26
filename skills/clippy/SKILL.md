@@ -18,9 +18,14 @@ with invariant violations.
 - Use only already-installed tools, offline and locked where supported. Never
   run `cargo clippy --fix` or install a toolchain, component, dependency, or
   parser without exact permission.
-- A read-only evaluation changes no source, manifest, configuration, toolchain,
-  generated artifact, or policy. Its sole optional mutation is the
-  coordinator-authored retained report defined by the reference.
+- A read-only evaluation changes no repository source, manifest, configuration,
+  toolchain, generated artifact, or policy. Its only permitted ephemeral input
+  and optional retained mutation are the invocation-owned candidate config and
+  coordinator-authored report defined by the reference.
+- Accept no Clippy result until the reference's complete configuration
+  resolution succeeds. An unowned effective configuration blocks. Required,
+  adopted Advisory, correctness-review, and sprawl-review commands never use a
+  candidate configuration.
 - One crate's evaluation cannot establish a universal Surgeist baseline.
 
 ## Use Four Classes
@@ -73,8 +78,12 @@ consults the reference only for lint-class and review-marker meaning.
 Begin with the repository, clean full Git revision, authority remote, manifests,
 command and target/feature matrix, active Rust/Cargo/Clippy versions and
 provenance, lint configuration, central Disabled rows, and source marker/allow
-inventory. Use structured diagnostics and preserve every unique primary site
-without placing raw unbounded output in agent context.
+inventory. For every Clippy command also record its working directory,
+process-level `CLIPPY_CONF_DIR`, affected invocations'
+`CARGO_MANIFEST_DIR` values, precedence-selected roots, and complete
+configuration chains and ownership classes. Use structured diagnostics and
+preserve every unique primary site without placing raw unbounded output in
+agent context.
 
 Initial adoption rejects every Pending row. Ordinary source work does not
 recreate the catalog. A deliberate toolchain update compares catalogs and
@@ -85,5 +94,6 @@ lints. A new scope reevaluates only affected rows.
 
 Return the repository and evaluated SHA, toolchain/catalog identity, applicable
 matrix, Required and Advisory results, classification counts, Pending blockers,
-retained report path/digest/commit or `none`, freshness decision, and the next
-legal transition. Do not claim adoption from probe output alone.
+configuration-resolution identities and digest, candidate cleanup evidence or
+`none`, retained report path/digest/commit or `none`, freshness decision, and
+the next legal transition. Do not claim adoption from probe output alone.

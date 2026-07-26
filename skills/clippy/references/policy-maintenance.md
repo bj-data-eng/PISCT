@@ -39,8 +39,9 @@ toolchain:
 2. Record exact `rustc`, Cargo, and Clippy versions and whether the toolchain
    comes from a checked-in file, environment override, directory override, or
    machine default.
-3. Inventory every Cargo lint table, `clippy.toml` or `.clippy.toml`, source
-   lint attribute, central Disabled row, and review marker.
+3. Inventory every Cargo lint table, source lint attribute, central Disabled
+   row, and review marker. For each Clippy command also inventory its complete
+   configuration resolution under section `3`.
 4. Run the repository's current Required and Advisory commands when adopted.
 5. Probe `all`, `pedantic`, and `restriction` separately as non-denying runs,
    plus every explicitly requested lint outside those groups.
@@ -66,6 +67,47 @@ matrix. Use Cargo structured diagnostics for aggregation. Keep compiler errors,
 lint diagnostics, target, features, lint code, normalized message, and primary
 source span distinct.
 
+Before accepting a Clippy command, record:
+
+1. the exact command working directory;
+2. process-level `CLIPPY_CONF_DIR` or literal `unset`;
+3. every distinct `CARGO_MANIFEST_DIR` supplied to affected Clippy
+   invocations, or literal `unset`;
+4. for each invocation, the first defined search root in Clippy precedence:
+   `CLIPPY_CONF_DIR`, otherwise that invocation's `CARGO_MANIFEST_DIR`,
+   otherwise the command working directory; and
+5. every `clippy.toml` and `.clippy.toml` from each distinct selected root
+   through filesystem root, in search order.
+
+Classify each discovered config exactly once:
+
+- `repository-owned`: retained by the exact evaluated Git revision;
+- `invocation-owned candidate`: the one disposable file created below for one
+  authorized non-denying candidate probe; or
+- `unowned`: every other config.
+
+Any unowned config in an effective chain blocks the command as retained
+evaluation, Required, adopted Advisory, correctness-review, or sprawl-review
+evidence. Do not edit, delete, rename, mask, or override it. The coordinator
+must supply the same exact revision in a worktree whose effective chains contain
+only repository-owned configuration or none, then rerun the command.
+
+Required, adopted Advisory, correctness-review, and sprawl-review commands use
+only repository-owned configuration or none. They never set a candidate
+`CLIPPY_CONF_DIR` to manufacture a result.
+
+When a non-denying evaluation must measure alternate candidate values, create
+one fresh dedicated temporary directory, write its sole `clippy.toml` inside
+that directory, and set `CLIPPY_CONF_DIR` to that exact directory for every
+affected command. Install deterministic cleanup before the first command,
+record the normalized config digest, and classify only that selected file as
+`invocation-owned candidate`. Never create `clippy.toml` or `.clippy.toml`
+directly in `${TMPDIR:-/tmp}`, another shared temporary root, a repository or
+worktree ancestor, the home directory, or another unowned path. On success,
+failure, cancellation, or interruption, reconcile and remove only the exact
+dedicated directory, then prove it absent. Another config in any effective
+chain remains unowned and blocking.
+
 Deduplicate only identical lint code, normalized message, primary file, line,
 column, target, and feature selection. Preserve occurrence count and every
 unique site. Run groups and candidate sets separately so one noisy group cannot
@@ -77,7 +119,7 @@ Read-only probes never use:
 - source rewriting or formatting;
 - `-D warnings`;
 - blanket source attributes;
-- manifest, Clippy, toolchain, or policy edits; or
+- repository manifest, Clippy, toolchain, or policy edits; or
 - downloaded tooling.
 
 Run the adopted Required command separately. A missing required command,
@@ -152,10 +194,16 @@ The title is `# <Pnn[/Inn]> Clippy Evaluation`. Use this exact ISO
 2. `## 2 Toolchain`: exact Rust, Cargo, and Clippy versions,
    `toolchain_provenance`, normalized catalog SHA-256 `catalog_digest`.
 3. `## 3 Evaluation Matrix`: members, target/feature rows, every probe command
-   and result, Required and Advisory command results or literal `none`.
+   and result, one `config_resolution_id` for each command row, and Required
+   and Advisory command results or literal `none`.
 4. `## 4 Policy Inputs`: each lint table, Clippy config, toolchain declaration,
    command authority, marker inventory, and source-allow inventory as
    `path|none`, normalized digest, and count where applicable.
+   Add one row per `config_resolution_id` with command working directory,
+   `CLIPPY_CONF_DIR`, every distinct `CARGO_MANIFEST_DIR`,
+   precedence-selected roots, ordered config paths and ownership classes,
+   selected config or `none`, and for an invocation-owned candidate its
+   dedicated directory, normalized digest, and cleanup result `removed`.
 5. `## 5 Catalog`: one row per active lint, or the prior/candidate union during
    comparison, with lint, groups, active default or `removed`, documentation
    identity, and comparison state.
@@ -171,13 +219,21 @@ The title is `# <Pnn[/Inn]> Clippy Evaluation`. Use this exact ISO
 10. `## 10 Pending`: every Pending lint, missing authority, and resolving
     evidence, or `None.`.
 11. `## 11 Freshness`: digests for source tree, toolchain/catalog, policy
-    inputs, command matrix, target/features, and marker/allow inventory.
+    inputs, command matrix, target/features, and marker/allow inventory, plus
+    one digest of the complete configuration-resolution table and candidate
+    cleanup evidence.
 
 Validation requires the exact title and heading order; one value per scalar;
 full Git SHAs; lowercase 64-character SHA-256 digests; and complete matrix
 coverage. Every current lint has one default classification, scope rows do not
 overlap, and every diagnostic maps to one applicable row. Required has no
 marker. Advisory markers have a concrete reason. Disabled has no source allow.
+Every command maps to one complete configuration-resolution row. Required and
+adopted Advisory commands use only repository-owned config or none. A candidate
+probe names at most one invocation-owned candidate file and proves cleanup
+`removed`. Any unowned config, unresolved environment input, missing selected
+root, incomplete chain, missing command mapping, or residual candidate
+directory invalidates the report.
 `COMPLETE` has no Pending row or stale marker and uses `None.` in section `10`.
 `PENDING` has at least one matching row and cannot support adoption. Incomplete
 catalog or matrix coverage is `BLOCKED` and produces no retained report.
@@ -190,9 +246,12 @@ Clippy documentation.
 A report is current only for its exact source tree, toolchain and provenance,
 Cargo/Clippy configuration, workspace membership and inheritance, target and
 feature matrix, command matrix, marker inventory, and source-allow inventory.
-Before use, compare every descendant through the policy-decision base and
-re-read those inputs. A relevant change makes the report stale. Its own
-report-only commit and unrelated documentation descendants do not.
+It is also exact to every recorded working directory, environment input,
+selected root, effective configuration chain and ownership class, resolution
+table digest, and candidate cleanup result. Before use, compare every descendant
+through the policy-decision base and re-read those inputs. A relevant change
+makes the report stale. Its own report-only commit and unrelated documentation
+descendants do not.
 
 Cross-crate comparison requires identical toolchain versions and
 `catalog_digest`. Unlike catalogs remain Pending until evaluated against one
