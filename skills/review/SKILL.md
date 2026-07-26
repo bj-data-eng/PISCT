@@ -25,9 +25,12 @@ roles, coordinate work, implement a fix, publish, or spawn another agent.
 5. Evaluate the resulting source, not only the patch. Confirm relevant tests and
    checks actually exercise the claimed behavior.
 6. For a Rust task, holistic-cycle, or root-integration review, rerun the exact
-   configured Clippy matrix with warnings denied. Require
-   `clippy::too_many_lines` at a maximum threshold of 100 with no allowance or
-   expectation. Any warning is a finding, never an observation.
+   adopted warning-denied Required Clippy command and the adopted non-denying
+   Advisory command when present. Any Required diagnostic is a finding. Inspect
+   every new Advisory occurrence and affected review marker against the resulting
+   source; an unreviewed occurrence, stale marker, unsupported reason, or hidden
+   real problem is a finding. Advisory output alone is not a defect, and a
+   reviewer cannot reclassify a lint or change policy.
 7. Never add, approve, or ignore executable `unsafe` in Surgeist-owned code.
 
 Load `../workflow/references/review-rubrics.md`, but apply only the universal

@@ -299,7 +299,8 @@ unsafe_check: no Surgeist-owned unsafe; <scan/compiler evidence>
 root_checks:
 - cargo check --workspace: PASS
 - cargo test --workspace: PASS
-- cargo clippy --workspace --all-targets -- -F unsafe-code -D warnings: PASS
+- <configured warning-denied Required Clippy command>: PASS
+- <configured non-denying Advisory Clippy command>: REVIEWED | none before adoption
 - cargo fmt --check: PASS
 - <configured full root API-artifact check from committed root policy>: PASS | NOT APPLICABLE with reason
 - <additional configured checks>

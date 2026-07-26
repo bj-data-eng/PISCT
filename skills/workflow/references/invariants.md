@@ -132,12 +132,15 @@ Surgeist-owned code contains no `unsafe` code. This is not a risk tier and has n
 - Preserve unrelated user and agent work. Never revert, rewrite, or publish it implicitly.
 - Keep implementation tasks narrow and logical; inspect status, diff stat, detailed diff, and commit range before every review and publication.
 - Every Rust worker result and implementation-review gate is clean under the
-  repository's complete Clippy matrix with warnings denied.
-  `clippy::too_many_lines` remains enabled at a maximum threshold of 100 and may
-  never be allowed or expected in Surgeist-owned source; split the function.
-- Do not add broad `#[allow(...)]` attributes to quiet warnings. A scoped
-  `#[expect(...)]` with a reason is permitted only for a genuine source contract,
-  never to bypass a required Clippy gate or `clippy::too_many_lines`.
+  repository's adopted warning-denied Required Clippy command. Every new
+  Advisory diagnostic and affected review marker is inspected under the adopted
+  non-denying Advisory command when present. Required diagnostics are fixed;
+  intentional Advisory occurrences use only the narrow review-marker contract
+  owned by `$surgeist-agent:clippy`.
+- Do not add broad `#[allow(...)]` attributes to quiet warnings. Source `allow`
+  is not lint policy. A worker or reviewer cannot reclassify a lint, alter the
+  central Disabled policy, or add a review marker outside its assignment merely
+  to clear output. Pending classification blocks policy adoption.
 - Keep secrets, credentials, build output, editor residue, and runtime residue out of Git.
 - Do not hand-edit a submodule from root and call it complete. Do not hand-edit root from a leaf repository assignment.
 - A pre-existing defect outside the implementation range is reported as an observation or owning-repo handoff; it does not silently expand the active cycle. The absolute unsafe prohibition is the exception: discovered executable unsafe blocks completion until removed or reported as a blocker.

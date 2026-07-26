@@ -1,0 +1,4 @@
+interface:
+  display_name: "Clippy Policy"
+  short_description: "Evaluate and maintain Surgeist Clippy policy"
+  default_prompt: "Use $surgeist-agent:clippy to evaluate or maintain this Rust workspace Clippy policy."

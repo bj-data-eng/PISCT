@@ -1,6 +1,6 @@
 ---
 name: workflow
-description: Use for coordinating a complete Surgeist planning-to-publication workflow or cross-repository/root integration. For standalone investigation, live coordination, history import, worker, review, post-initiative sprawl review, Rust modeling, AGENTS.md template, Git-commit, or versioning work, use the corresponding focused Surgeist skill instead.
+description: Use for coordinating a complete Surgeist planning-to-publication workflow or cross-repository/root integration. For standalone investigation, live coordination, history import, worker, review, post-initiative sprawl review, Clippy policy, Rust modeling, AGENTS.md template, Git-commit, or versioning work, use the corresponding focused Surgeist skill instead.
 ---
 
 # Surgeist Workflow
@@ -56,6 +56,7 @@ Return the applicable canonical contract without restating the workflow, brainst
 - **Coordination status, hierarchy, queue, task checkout, check-in, Git scope, timeline, handoff, workspace, project, or dashboard:** use `$surgeist-agent:coordination` without loading the full delivery gate unless the request actually advances that gate.
 - **Creating, replacing, or normalizing a repository `AGENTS.md`:** use `$surgeist-agent:agents-template`; it owns the repository-guide layouts and their deterministic validation.
 - **Composing, creating, amending, or validating an authored commit:** use `$surgeist-agent:git-commits`; it owns commit-message structure but grants no Git mutation or publication authority.
+- **Creating, evaluating, adopting, comparing, or revising Clippy policy:** use `$surgeist-agent:clippy`; it owns the four lint classes, per-crate baseline evidence, review-marker semantics, and toolchain catalog maintenance without replacing ordinary implementation, correctness review, or sprawl judgment.
 - **Classifying or applying the version change that closes a completed initiative:** use `$surgeist-agent:versioning`; it owns SemVer impact, the version-only closure commit, Cargo lockfile synchronization, and plugin-manifest version synchronization without defining CI or registry publication.
 - **Other authoritative guidance, requirements, or workflow writing:** also load `references/design-and-writing.md` and run its deterministic writing checks. Do not dispatch an independent reviewer unless the artifact is a canonical planning artifact or the same change includes an implementation/coding range.
 - **Editing this skill:** load `references/skill-maintenance.md` and follow its acceptance, minimal-edit, trace, and deterministic-validation protocol. Skill policy and reference edits do not receive an independent reviewer.

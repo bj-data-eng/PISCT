@@ -19,6 +19,7 @@ The plugin separates role prompts so a focused task does not load the complete d
 | `$surgeist-agent:rust-modeling` | Focused Rust type, API, state, conversion, and error modeling. |
 | `$surgeist-agent:agents-template` | Create or normalize a root or leaf repository `AGENTS.md`. |
 | `$surgeist-agent:git-commits` | Compose and validate standardized Git commit messages. |
+| `$surgeist-agent:clippy` | Evaluate and maintain per-crate Clippy policy and lint classifications. |
 | `$surgeist-agent:sprawl-review` | Review a completed initiative's entire crate for mechanical refactor opportunities. |
 | `$surgeist-agent:versioning` | Classify and apply the SemVer change that closes an initiative. |
 
@@ -511,7 +512,7 @@ attestation; the dashboard provides no lifecycle mutation controls.
 node --test tests/widget_bridge.test.mjs
 cargo fmt --check
 cargo test --offline --locked --all-targets
-cargo clippy --offline --locked --all-targets -- -F unsafe-code -F clippy::too_many_lines -D warnings
+cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 ```
 
 Surgeist-owned Rust forbids `unsafe` code.

@@ -78,7 +78,9 @@ owned source rather than generated root API artifacts.
 
 These commands describe local verification capability; the selected plugin skill
 determines their exact gate, order, feature matrix, and whether already-present
-tooling can run without unauthorized acquisition.
+tooling can run without unauthorized acquisition. An adopted Advisory Clippy
+command, when present, is read from committed lint policy rather than inferred
+from this inventory.
 
 ```sh
 cargo fmt --check

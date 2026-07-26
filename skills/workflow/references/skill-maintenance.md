@@ -33,9 +33,10 @@ Keep one canonical owner for each rule. The main `workflow` skill routes the
 complete delivery workflow and states coordinator iron rules. Focused skills own
 standalone investigation, coordination-plane operations, worker execution,
 retrospective history import, read-only review, Rust modeling, repository-guide
-authoring, Git commit messages, post-initiative whole-crate sprawl review, and
-initiative-boundary versioning. References contain shared detailed procedures
-and rubrics. Do not duplicate a complete procedure across them.
+authoring, Git commit messages, Clippy policy maintenance, post-initiative
+whole-crate sprawl review, and initiative-boundary versioning. References
+contain shared detailed procedures and rubrics. Do not duplicate a complete
+procedure across them.
 
 ## 3. Baseline Evidence
 
@@ -57,6 +58,9 @@ Change the smallest canonical files that can produce the required decisions.
 - Put correctness reviewer decisions in `references/review-rubrics.md`; keep the
   mechanical-opportunity contract in `skills/sprawl-review/SKILL.md`.
 - Put transfer schemas in `references/handoff-contracts.md`.
+- Put lint classification, baseline evaluation, review-marker semantics, and
+  catalog maintenance in `skills/clippy/` and route to it without loading it for
+  ordinary source work.
 - Add a focused skill or reference when a procedure would otherwise obscure
   routing or force unrelated roles to load it and the coordinator envelope already
   authorizes that artifact class.
@@ -91,8 +95,8 @@ Run all applicable checks:
 2. confirm each skill name matches its directory and that descriptions are
    mutually scoped: the main skill triggers complete delivery and integration,
    while investigation, live coordination, history import, worker, correctness
-   review, sprawl review, modeling, repository-guide, Git-commit, and
-   initiative-version tasks trigger their focused skills;
+   review, sprawl review, Clippy policy, modeling, repository-guide, Git-commit,
+   and initiative-version tasks trigger their focused skills;
 3. validate every `agents/openai.yaml` and require its default prompt to invoke
    that directory's fully qualified `$surgeist-agent:<skill>` name;
 4. confirm every custom worker and reviewer profile invokes its focused skill,

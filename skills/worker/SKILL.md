@@ -50,11 +50,14 @@ conversion, error, or public-API work, use
    authoritative check instead of an artificial test. Run generators only through
    their documented owner and command.
 6. Run every command assigned by the coordinator. At minimum, Rust source or test
-   work runs focused tests, owning-package tests, format check, and Clippy with
-   warnings denied. Require `clippy::too_many_lines` at a maximum threshold of
-   100 with no allowance or expectation; split a longer function before returning
-   work. Also run affected feature, API, semver, snapshot, generator, dependency,
-   and MSRV checks when applicable.
+   work runs focused tests, owning-package tests, format check, the repository's
+   adopted warning-denied Required Clippy command, and its non-denying Advisory
+   command when one is adopted. Fix every Required diagnostic. Inspect every new
+   Advisory occurrence and affected review marker; change a real problem or retain
+   intentional code only through the policy's narrowly scoped review-marker
+   contract. Never reclassify a lint, change lint policy, or add a marker outside
+   the assignment merely to clear output. Also run affected feature, API, semver,
+   snapshot, generator, dependency, and MSRV checks when applicable.
 7. Inspect status, the detailed diff, and changed-file inventory. Remove only
    assignment-created residue. Confirm no unrelated change entered the candidate.
 8. Commit one logical task point unless the assignment explicitly requires a
