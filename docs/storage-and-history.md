@@ -18,9 +18,9 @@ The default database path is:
 
 | Platform | Path |
 | --- | --- |
-| macOS | `~/Library/Application Support/surgeist-agent/telemetry.db` |
-| Linux and other Unix | `${XDG_DATA_HOME:-~/.local/share}/surgeist-agent/telemetry.db` |
-| Windows | `%LOCALAPPDATA%\surgeist-agent\telemetry.db` |
+| macOS | `${XDG_DATA_HOME}/surgeist-agent/telemetry.db` when set; otherwise `~/Library/Application Support/surgeist-agent/telemetry.db` |
+| Linux and other Unix | `${XDG_DATA_HOME}/surgeist-agent/telemetry.db` when set; otherwise `~/.local/share/surgeist-agent/telemetry.db` |
+| Windows | `%LOCALAPPDATA%\surgeist-agent\telemetry.db` when set; otherwise `%XDG_DATA_HOME%\surgeist-agent\telemetry.db` |
 
 Set `SURGEIST_TELEMETRY_DB` to choose another local file. To print the path the
 binary resolves:
