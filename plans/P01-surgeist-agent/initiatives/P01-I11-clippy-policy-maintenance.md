@@ -37,6 +37,23 @@ classes. A deliberate Rust or Clippy update performs a catalog diff and
 classifies only added, removed, renamed, or behaviorally changed lints; a new
 scope or previously Pending lint triggers only the affected evaluation.
 
+Clippy command evidence is valid only when the complete configuration
+resolution chain is known. Record the command working directory, exact
+process-level `CLIPPY_CONF_DIR` or literal `unset`, and every distinct
+`CARGO_MANIFEST_DIR` supplied to affected Clippy invocations or literal
+`unset`. For each invocation, select the search root by precedence:
+`CLIPPY_CONF_DIR`, otherwise its `CARGO_MANIFEST_DIR`, otherwise the working
+directory. Inventory every `clippy.toml` or `.clippy.toml` from each distinct
+selected directory through its filesystem ancestors and classify each as
+`repository-owned`, `invocation-owned candidate`, or `unowned`. The candidate
+class applies only to the exact disposable file selected for one authorized
+non-denying probe. An unowned configuration in any effective chain blocks the
+command until the coordinator supplies a clean worktree location. A
+candidate probe configuration may exist only in one dedicated disposable
+directory, selected explicitly through `CLIPPY_CONF_DIR`, and must be removed
+and proven absent before the probe completes. No agent places Clippy
+configuration at a shared temporary root or another unowned path.
+
 The initiative sprawl reviewer may partition a large whole-crate review across
 multiple fresh read-only `surgeist-sprawl-sub-reviewer` agents. The parent
 reviewer remains the sole owner of coverage reconciliation, escalations, and
@@ -51,7 +68,7 @@ report.
 - No decision in this initiative about the final universal lint roster,
   per-lint classification, category enablement in an adopted crate baseline,
   lint levels, central Disabled list, or `clippy.toml` values.
-- No `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `.clippy.toml`,
+- No repository `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `.clippy.toml`,
   `rust-toolchain`, or `rust-toolchain.toml` change.
 - No Clippy-warning remediation, source lint attribute, refactor, formatting,
   source-code, test, fixture, snapshot, generated-output, MCP, dashboard,
@@ -79,7 +96,8 @@ report.
 The `clippy` skill owns the stable maintenance procedure, phase definitions,
 the exact Required, Advisory, Disabled, and Pending vocabulary, per-crate
 evaluation contract, classification transitions, review-marker rules, and
-evidence required before changing policy.
+evidence required before changing policy. It also owns configuration-resolution
+evidence and disposable candidate-configuration isolation.
 
 The eventual canonical lint-policy asset will own current universal lint
 classifications and exact Cargo and Clippy values. It does not exist in this
@@ -351,8 +369,14 @@ Before running a probe, record:
    override, or machine default;
 4. workspace members and whether every package inherits workspace lints;
 5. all Cargo lint tables, `clippy.toml` or `.clippy.toml`, relevant environment
-   configuration, and source `allow`, `expect`, `warn`, `deny`, and `forbid`
-   attributes; and
+   configuration, source `allow`, `expect`, `warn`, `deny`, and `forbid`
+   attributes, the exact command working directory, exact process-level
+   `CLIPPY_CONF_DIR` or literal `unset`, every distinct
+   `CARGO_MANIFEST_DIR` supplied to affected Clippy invocations or literal
+   `unset`, each precedence-selected search root, and every `clippy.toml` or
+   `.clippy.toml` discoverable from those roots through their filesystem
+   ancestors, each classified as `repository-owned`, `invocation-owned
+   candidate`, or `unowned`; and
 6. a fresh result from the repository's existing Required check and Advisory
    review commands.
 
@@ -361,6 +385,20 @@ worktree at the recorded revision. A dirty worktree may receive a provisional
 local probe only; its result cannot be retained, compared across crates, or
 support policy adoption. Do not stash, discard, commit, or otherwise alter
 unowned changes to make an evaluation eligible.
+
+Any unowned Clippy configuration in the command's precedence-selected
+resolution chain blocks retained evaluation, correctness review, sprawl review,
+and Required-command evidence. Do not rename, edit, mask, or delete an unowned
+file. The coordinator must supply another exact-revision worktree whose
+effective search root and ancestors are free of unowned Clippy configuration,
+then repeat the command there.
+
+`Repository-owned` means a configuration retained by the exact evaluated
+repository revision. `Invocation-owned candidate` means the one disposable
+configuration created under clause `5.2` for one authorized non-denying
+candidate probe. It is the sole permitted non-repository configuration class
+and is invalid for Required, Advisory, correctness-review, or sprawl-review
+commands. Every other configuration is `unowned`.
 
 If required configured tooling is unavailable, do not install it. Return the
 workflow's exact missing-tooling blocker.
@@ -381,6 +419,28 @@ Run categories and candidate lint sets separately so one noisy group cannot
 hide another. Do not use `cargo clippy --fix`, source rewriting, blanket source
 attributes, or a probe command containing `-D warnings`. The existing
 Required check is run separately and remains boolean.
+
+The Required check and ordinary repository commands use only the repository's
+owned configuration resolution. Before running, derive the effective search
+root for each affected invocation by Clippy's exact precedence:
+`CLIPPY_CONF_DIR`, then that invocation's `CARGO_MANIFEST_DIR`, then command
+working directory. They never use a candidate configuration or an environment
+override to manufacture a clean result.
+
+When a non-denying evaluation must measure alternate candidate Clippy values,
+create one fresh dedicated temporary directory, write its sole
+`clippy.toml` inside that directory, set `CLIPPY_CONF_DIR` to the exact
+directory for every affected command, record the normalized configuration
+digest, and install deterministic cleanup before the first command. Never
+create `clippy.toml` or `.clippy.toml` directly in `${TMPDIR:-/tmp}`, another
+shared temporary root, a repository or worktree ancestor, the home directory,
+or any other unowned location. After the final command and after any failure,
+remove only the exact dedicated directory and prove it no longer exists. An
+interrupted probe remains incomplete until the coordinator reconciles and
+removes its exact owned directory. A retained report never includes or depends
+on the deleted file; it records the command, digest, and cleanup result.
+Classify only that exact selected file as `invocation-owned candidate`;
+another configuration in any effective chain remains `unowned` and blocking.
 
 For each candidate lint:
 
@@ -422,12 +482,18 @@ The title is `# <Pnn[/Inn]> Clippy Evaluation`. The report uses these exact ISO
    `toolchain_provenance`, and the SHA-256 `catalog_digest` of the normalized
    active Clippy lint and group catalog;
 3. `## 3 Evaluation Matrix`: workspace members, target and feature rows, every
-   exact probe command and result, and the current Required and Advisory
-   command results or literal `none` when no adopted command exists;
+   exact probe command and result, one `config_resolution_id` for each command
+   row, and the current Required and Advisory command results or literal `none`
+   when no adopted command exists;
 4. `## 4 Policy Inputs`: each Cargo lint table, Clippy configuration,
    toolchain declaration, command authority, review-marker inventory, and
    source-allow inventory as `path|none`, normalized SHA-256 digest, and count
-   where applicable;
+   where applicable; plus one row for every `config_resolution_id` containing
+   the command working directory, `CLIPPY_CONF_DIR`, every distinct
+   `CARGO_MANIFEST_DIR`, precedence-selected roots, ordered root-to-filesystem
+   configuration paths and ownership classes, selected config or `none`, and
+   for an invocation-owned candidate its dedicated directory, normalized
+   config digest, and cleanup result `removed`;
 5. `## 5 Catalog`: one row for every active Clippy lint, or the union of prior
    and candidate lints during comparison, containing lint name, group
    membership, active default level or `removed`, documentation identity, and
@@ -447,13 +513,20 @@ The title is `# <Pnn[/Inn]> Clippy Evaluation`. The report uses these exact ISO
     required resolving evidence, or `None.`;
 11. `## 11 Freshness`: normalized digests for the evaluated source tree,
     toolchain/catalog, policy inputs, command matrix, target/feature matrix, and
-    marker/allow inventory.
+    marker/allow inventory, plus one normalized digest of the complete
+    configuration-resolution table and candidate-cleanup evidence.
 
 Validation requires the exact title and heading order, one value for every
 scalar field, full Git SHAs, lowercase 64-character SHA-256 digests, and
 successful coverage of every declared matrix row. Every current catalog lint
 has exactly one default-scope classification; scope overrides are explicit and
 non-overlapping. Every diagnostic maps to one applicable classification.
+Every command row maps to exactly one complete configuration-resolution row.
+Required-check and adopted-Advisory command rows use only repository-owned
+configuration or `none`; candidate-probe command rows may name exactly one
+invocation-owned candidate file. Any unowned configuration, missing selected
+root, unresolved environment input, non-`removed` candidate cleanup, or
+resolution row absent from the command matrix makes validation fail.
 Required rows have no review marker. Advisory markers map to an Advisory row
 and have a non-empty concrete reason. Disabled rows exist only in central
 policy and have no source `allow`. `COMPLETE` requires zero Pending rows, no
@@ -472,14 +545,15 @@ Clippy documentation as planning evidence.
 A retained report is current only for the exact recorded source tree,
 toolchain and Clippy versions and provenance, Cargo and Clippy configuration,
 workspace membership and lint inheritance, target and feature matrix, command
-matrix, and review-marker and source-allow inventory. Before a report supports a policy
-decision, compare every commit from its evaluated revision through the decision
-base and re-read those inputs. Any relevant source, toolchain, configuration,
-workspace topology, target or feature, command-matrix, review-marker, or
-source-allow change
-makes the report stale and requires a fresh per-crate evaluation. The report's
-own one-file commit and unrelated documentation-only descendants do not make it
-stale.
+matrix, configuration-resolution table and selected-config ownership, candidate
+cleanup evidence, and review-marker and source-allow inventory. Before a report
+supports a policy decision, compare every commit from its evaluated revision
+through the decision base and re-read those inputs. Any relevant source,
+toolchain, configuration, working directory, environment input, selected
+search root, ancestor chain, workspace topology, target or feature,
+command-matrix, review-marker, or source-allow change makes the report stale
+and requires a fresh per-crate evaluation. The report's own one-file commit and
+unrelated documentation-only descendants do not make it stale.
 
 ## 6 Policy Maintenance Transitions
 
@@ -559,6 +633,12 @@ spawn exact `surgeist-sprawl-sub-reviewer` leaves and may write and commit only
 its canonical report. Revise the workflow's no-recursion rule only for this
 named one-level review exception.
 
+Configuration resolution remains defined once in the Clippy maintenance
+reference. `skills/sprawl-review/SKILL.md` and
+`skills/workflow/references/invariants.md` consume that rule by requiring a
+clean ancestor chain before accepting Clippy command evidence; neither
+duplicates candidate-configuration procedure or lint classification.
+
 The skill contains no evaluator script in this initiative. Standard Cargo and
 Clippy structured output are sufficient to establish the procedure before the
 canonical lint policy and its automation needs are known.
@@ -580,6 +660,8 @@ canonical lint policy and its automation needs are known.
 | Evaluation reports cannot be compared deterministically | The report has one exact schema, catalog coverage rule, class table, and digest set | Files remain semantic evidence rather than a second runtime database | Per-crate retained-report contract | Schema validation rejects missing rows, overlapping scopes, bad digests, stale markers, and catalog mismatches |
 | A retained evaluation silently outlives its evidence | The coordinator owns a one-file report commit and rechecks every freshness input before policy use | Source and policy probes remain read-only and revision-exact | Per-crate retained-report contract | A source, toolchain, config, matrix, marker, or source-allow change forces re-evaluation |
 | Broad category output overwhelms agent context | Evaluation requires structured aggregation and bounded retained evidence | Every unique source site remains accounted for | Per-crate evaluation contract | A broad restriction probe yields counts and unique-site coverage without raw output retention |
+| An unrelated ancestor config silently changes a review command | Entry evidence records working directory and both environment inputs, selects the Clippy search root by precedence, and blocks on an unowned config in that chain | Command results describe the assigned repository, not ambient machine state | Per-crate entry and review intake contracts | A command whose effective root reaches an unowned `/tmp/clippy.toml` is rejected before Clippy runs and is replaced with a clean-location worktree |
+| A disposable candidate config contaminates later work | The sole invocation-owned candidate config lives in one dedicated directory selected by `CLIPPY_CONF_DIR` and is removed on success or failure | Shared temporary and repository ancestors remain untouched; every other non-repository config is unowned and blocking | Probe-discipline contract | The mapped resolution row includes the config digest, exact directory, ownership class, and `removed` result |
 | Exploratory structural lints become automatic defects | Only the sprawl reviewer can retain an evidence-backed opportunity | Clippy does not replace correctness or sprawl judgment | Sprawl exploration phase | A `single_call_fn` warning remains non-blocking unless source evidence supports an opportunity |
 | One reviewer cannot reconcile the initial exploratory surface | The parent partitions complete coverage across necessary leaf reviewers and synthesizes one result | The parent remains accountable for whole-crate coverage and judgment | Sprawl exploration phase | Leaf partitions cover the inventory union and only the parent issues the final status |
 | A sub-reviewer recursively broadens work | The dedicated leaf profile cannot spawn, persist, assign opportunity outcomes, or issue a verdict | All other custom agents remain non-recursive | Sprawl leaf contract | A leaf assignment stops at bounded evidence and reports limitations |
@@ -633,13 +715,24 @@ Acceptance requires:
     one-file diff checks without publishing or retaining that synthetic commit;
 15. retained-evaluation schema validation proves exact heading order, complete
     catalog and classification coverage, non-overlapping scopes, reconciled
-    diagnostics, class-valid markers and source allows, valid digests, and
-    status-consistent Pending evidence;
+    diagnostics, command-to-resolution mappings, valid configuration ownership
+    and candidate cleanup, class-valid markers and source allows, valid
+    digests, and status-consistent Pending evidence;
 16. retained-evaluation traces prove sole coordinator authorship, one-file
     parentage, and staleness after every named relevant input change;
-17. the phase and parent/leaf traces in clause `8` produce their required
+17. a configuration-resolution trace records the command working directory,
+    process-level `CLIPPY_CONF_DIR`, and every distinct
+    `CARGO_MANIFEST_DIR` used by affected invocations, selects each search root
+    in Clippy precedence order, inventories every distinct root and filesystem
+    ancestor, and rejects command evidence when an unowned configuration is
+    present in any chain;
+18. a candidate-configuration trace uses one dedicated temporary directory,
+    explicit `CLIPPY_CONF_DIR`, a normalized config digest, cleanup on success
+    and failure, a final absence check, and exactly one invocation-owned
+    candidate classification without creating a shared-root config;
+19. the phase and parent/leaf traces in clause `8` produce their required
     decisions; and
-18. a read-only evaluation trace against `surgeist-agent` records bounded
+20. a read-only evaluation trace against `surgeist-agent` records bounded
    structured evidence without changing source, manifests, lint settings, or
    the paused canonical lint strategy.
 
