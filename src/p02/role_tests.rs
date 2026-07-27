@@ -12,7 +12,9 @@ use super::{
         AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, CommandId, ContextDigest,
         CoordinationRole, GitObjectId, LifecycleStage, NormalizedCommand, WorkspaceId,
     },
-    lifecycle::{FrozenAssignmentContext, LifecycleError, StoredActionKind},
+    lifecycle::{
+        FrozenAssignmentContext, LifecycleError, StoredActionKind, dependency_edges_from_body,
+    },
     mcp::{P02_TOOL_NAMES, P02Service},
     path::HierarchyPath,
     role::{LifecycleStageInput, RepositoryBasisView, SubmissionOutcome},
@@ -56,6 +58,32 @@ fn role_router_exposes_only_the_final_p02_inventory() {
             .into_iter()
             .collect::<BTreeSet<_>>(),
         expected
+    );
+}
+
+#[test]
+fn committed_sequence_dependencies_are_parser_exact() {
+    let body = include_str!(
+        "../../plans/P02-coordination-plane/sequences/P02-I01-S01-coordination-plane-replacement.md"
+    );
+    let tasks = (1..=7)
+        .map(|index| {
+            HierarchyPath::parse(&format!("P02/I01/S01/C01/T{index:02}")).expect("canonical task")
+        })
+        .collect::<Vec<_>>();
+    let task = |index: usize| tasks[index - 1].clone();
+
+    assert_eq!(
+        dependency_edges_from_body(body, &tasks),
+        BTreeSet::from([
+            (task(2), task(1)),
+            (task(3), task(2)),
+            (task(4), task(2)),
+            (task(5), task(3)),
+            (task(6), task(4)),
+            (task(6), task(5)),
+            (task(7), task(6)),
+        ])
     );
 }
 
@@ -130,21 +158,41 @@ async fn accepted_tree_policy_is_immune_to_worktree_edits() {
     assert_eq!(accepted.policy(), after_edit.policy());
 }
 
+#[cfg(unix)]
 #[test]
 fn every_process_provider_maps_to_fixed_non_shell_arguments() {
+    use std::os::unix::fs::PermissionsExt;
+
     let policy = CheckPolicy::parse(include_bytes!("../../.surgeist/checks.json"))
         .expect("repository check policy");
+    let repository = PolicyRepository::new();
+    repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+    fs::create_dir_all(repository.path().join("checks")).expect("checks directory");
+    for (path, bytes) in [
+        (
+            "checks/node-tests",
+            include_bytes!("../../checks/node-tests").as_slice(),
+        ),
+        (
+            "checks/plugin-validation",
+            include_bytes!("../../checks/plugin-validation").as_slice(),
+        ),
+    ] {
+        let path = repository.path().join(path);
+        fs::write(&path, bytes).expect("repository task");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+            .expect("repository task mode");
+    }
+    git(repository.path(), &["add", "--", "."]);
+    git(repository.path(), &["commit", "-m", "accepted checks"]);
+    let head = repository.head();
     let mut commands = BTreeMap::new();
     for check in policy.checks() {
         if matches!(check.provider(), CheckProvider::GeneratedPlans { .. }) {
             continue;
         }
-        let invocation = mapped_process(
-            check.provider(),
-            Path::new("/tmp/repository"),
-            "0123456789012345678901234567890123456789",
-        )
-        .expect("fixed provider mapping");
+        let invocation = mapped_process(check.provider(), repository.path(), head.as_str())
+            .expect("fixed provider mapping");
         assert!(!matches!(
             invocation.executable.as_str(),
             "sh" | "bash" | "zsh" | "/bin/sh" | "/bin/bash" | "/bin/zsh"
@@ -184,6 +232,22 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
         commands["git-integrity"].arguments,
         ["fsck", "--no-dangling"]
     );
+    assert_eq!(
+        commands["node-tests"].executable,
+        repository
+            .path()
+            .join("checks/node-tests")
+            .to_string_lossy()
+    );
+    assert!(commands["node-tests"].arguments.is_empty());
+    assert_eq!(
+        commands["plugin-validation"].executable,
+        repository
+            .path()
+            .join("checks/plugin-validation")
+            .to_string_lossy()
+    );
+    assert!(commands["plugin-validation"].arguments.is_empty());
 }
 
 #[tokio::test]

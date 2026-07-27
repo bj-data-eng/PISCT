@@ -117,6 +117,38 @@
       },
       "timeout_ms": 300000,
       "output_limit_bytes": 524288
+    },
+    {
+      "id": "node-tests",
+      "provider": {
+        "kind": "repository_task",
+        "executable": "checks/node-tests",
+        "arguments": []
+      },
+      "roles": ["reviewer", "coordinator"],
+      "stages": ["holistic_cycle_review", "authorized_publication"],
+      "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 120000,
+      "output_limit_bytes": 1048576
+    },
+    {
+      "id": "plugin-validation",
+      "provider": {
+        "kind": "repository_task",
+        "executable": "checks/plugin-validation",
+        "arguments": []
+      },
+      "roles": ["reviewer", "coordinator"],
+      "stages": ["holistic_cycle_review", "authorized_publication"],
+      "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 120000,
+      "output_limit_bytes": 1048576
     }
   ]
 }

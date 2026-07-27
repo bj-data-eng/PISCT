@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+codex_home="${CODEX_HOME:-"$HOME/.codex"}"
+plugin_validator="$codex_home/skills/.system/plugin-creator/scripts/validate_plugin.py"
+skill_validator="$codex_home/skills/.system/skill-creator/scripts/quick_validate.py"
+
+test -f "$plugin_validator"
+test -f "$skill_validator"
+
+python3 "$plugin_validator" .
+for skill in skills/*; do
+    if [ -f "$skill/SKILL.md" ]; then
+        python3 "$skill_validator" "$skill"
+    fi
+done
