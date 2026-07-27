@@ -364,7 +364,7 @@ const LIFECYCLE_STEPS: [LifecycleStep; 9] = [
 
 #[tokio::test]
 async fn lifecycle_stage_table_blocks_skips_advances_once_and_replays_identically() {
-    let (store, workspace_id, project) = lifecycle_store().await;
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
     for (index, step) in LIFECYCLE_STEPS.into_iter().enumerate() {
         let status = store
             .lifecycle_status(&workspace_id, &project)
@@ -379,7 +379,7 @@ async fn lifecycle_stage_table_blocks_skips_advances_once_and_replays_identicall
         assert_eq!(action.role, step.role, "step {index}");
         assert_eq!(action.action, step.action, "step {index}");
         assert_eq!(action.target_path.to_string(), step.target, "step {index}");
-        let context = checkout_lifecycle_action(&store, action.clone(), index).await;
+        let context = checkout_lifecycle_action(&store, &repository, action.clone(), index).await;
         assert!(matches!(
             store
                 .transition_lifecycle(&workspace_id, &project, step.stage, step.next, &context)
@@ -460,13 +460,13 @@ async fn lifecycle_stage_table_blocks_skips_advances_once_and_replays_identicall
 
 #[tokio::test]
 async fn lifecycle_waits_for_every_implementation_and_task_review() {
-    let (store, workspace_id, project) = lifecycle_store_with_task_count(2).await;
+    let (store, workspace_id, project, repository) = lifecycle_store_with_task_count(2).await;
     for index in 0..2 {
         let action = store
             .next_action(&workspace_id, &project)
             .await
             .expect("planning action");
-        let context = checkout_lifecycle_action(&store, action.clone(), index).await;
+        let context = checkout_lifecycle_action(&store, &repository, action.clone(), index).await;
         store
             .transition_assignment(
                 &workspace_id,
@@ -493,7 +493,8 @@ async fn lifecycle_waits_for_every_implementation_and_task_review() {
             .next_action(&workspace_id, &project)
             .await
             .expect("implementation");
-        let context = checkout_lifecycle_action(&store, action.clone(), index + 2).await;
+        let context =
+            checkout_lifecycle_action(&store, &repository, action.clone(), index + 2).await;
         store
             .transition_assignment(
                 &workspace_id,
@@ -522,7 +523,8 @@ async fn lifecycle_waits_for_every_implementation_and_task_review() {
             .next_action(&workspace_id, &project)
             .await
             .expect("task review");
-        let context = checkout_lifecycle_action(&store, action.clone(), index + 4).await;
+        let context =
+            checkout_lifecycle_action(&store, &repository, action.clone(), index + 4).await;
         store
             .transition_assignment(
                 &workspace_id,
@@ -617,28 +619,57 @@ fn git(root: &Path, arguments: &[&str]) -> String {
         .to_owned()
 }
 
-fn content_digest(bytes: &[u8]) -> super::domain::ContentDigest {
-    super::domain::ContentDigest::parse(crate::sha256::digest_hex(bytes)).expect("content digest")
-}
-
-fn repository_basis() -> RepositoryBasisView {
+fn repository_basis(repository: &PolicyRepository) -> RepositoryBasisView {
     RepositoryBasisView {
-        repository_root: "/tmp/p02-lifecycle-advance/.git".into(),
-        worktree_root: "/tmp/p02-lifecycle-advance".into(),
-        branch: "refs/heads/main".into(),
-        base_commit: "1111111111111111111111111111111111111111".into(),
-        base_tree: "2222222222222222222222222222222222222222".into(),
+        repository_root: repository
+            .path()
+            .join(".git")
+            .canonicalize()
+            .expect("canonical Git directory")
+            .to_string_lossy()
+            .into_owned(),
+        worktree_root: repository
+            .path()
+            .canonicalize()
+            .expect("canonical worktree")
+            .to_string_lossy()
+            .into_owned(),
+        branch: git(repository.path(), &["symbolic-ref", "HEAD"]),
+        base_commit: git(repository.path(), &["rev-parse", "HEAD"]),
+        base_tree: git(repository.path(), &["rev-parse", "HEAD^{tree}"]),
         status_digest: crate::sha256::digest_hex(b"status"),
     }
 }
 
-async fn lifecycle_store() -> (P02Store, WorkspaceId, HierarchyPath) {
+fn zero_applicable_lifecycle_policy() -> &'static [u8] {
+    br#"{
+        "schema": 1,
+        "checks": [{
+            "id": "worker-task-review-only",
+            "provider": {
+                "kind": "git_integrity",
+                "operation": "ancestry"
+            },
+            "roles": ["worker"],
+            "stages": ["task_review"],
+            "disposition": "required",
+            "working_directory": {"kind": "repository_root"},
+            "timeout_ms": 1000,
+            "output_limit_bytes": 1024
+        }]
+    }"#
+}
+
+async fn lifecycle_store() -> (P02Store, WorkspaceId, HierarchyPath, PolicyRepository) {
     lifecycle_store_with_task_count(1).await
 }
 
 async fn lifecycle_store_with_task_count(
     task_count: usize,
-) -> (P02Store, WorkspaceId, HierarchyPath) {
+) -> (P02Store, WorkspaceId, HierarchyPath, PolicyRepository) {
+    let repository = PolicyRepository::new();
+    repository.write_policy(zero_applicable_lifecycle_policy());
+    repository.commit("lifecycle policy");
     let store = P02Store::open_memory().await.expect("P02 store");
     let workspace_id = WorkspaceId::generate();
     store
@@ -719,11 +750,12 @@ async fn lifecycle_store_with_task_count(
         .start_project_lifecycle(&workspace_id, &project)
         .await
         .expect("lifecycle start");
-    (store, workspace_id, project)
+    (store, workspace_id, project, repository)
 }
 
 async fn checkout_lifecycle_action(
     store: &P02Store,
+    repository: &PolicyRepository,
     action: super::lifecycle::ActionRecord,
     index: usize,
 ) -> ContextDigest {
@@ -731,20 +763,23 @@ async fn checkout_lifecycle_action(
         format!("lifecycle-step-{index}").as_bytes(),
     ))
     .expect("context digest");
+    let accepted = load_accepted_policy(repository.path(), repository.head())
+        .await
+        .expect("accepted lifecycle policy");
     store
         .record_assignment_checkout(
             action.clone(),
             FrozenAssignmentContext {
                 assignment_id: AssignmentId::generate(),
                 context_digest: context.clone(),
-                policy_blob_id: "1111111111111111111111111111111111111111".into(),
-                policy_digest: content_digest(b"policy"),
+                policy_blob_id: accepted.blob_id().as_str().to_owned(),
+                policy_digest: accepted.digest().clone(),
                 snapshot_digest: action
                     .planning_snapshot_digest
                     .clone()
                     .expect("snapshot digest"),
                 prompt_json: "{}".into(),
-                repository_basis: repository_basis(),
+                repository_basis: repository_basis(repository),
             },
         )
         .await

@@ -1078,19 +1078,9 @@ impl P02Service {
         .await
         .map_err(tool_error)?;
         let action = validated.action;
-        let required_check_ids = validated
-            .policy
-            .policy()
-            .applicable(action.role, action.stage)
-            .into_iter()
-            .filter(|definition| {
-                definition.disposition() == super::check_policy::CheckDisposition::Required
-            })
-            .map(|definition| definition.id().to_owned())
-            .collect::<Vec<_>>();
-        if request.outcome.terminally_advances() && !required_check_ids.is_empty() {
+        if request.outcome.terminally_advances() {
             self.store
-                .require_passing_verification_gate(&action, &validated.frozen, &required_check_ids)
+                .require_terminal_verification_gate(&action, &validated.frozen)
                 .await
                 .map_err(tool_error)?;
         }
@@ -1778,8 +1768,9 @@ impl P02CompactRead for DashboardOpenResult {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, process::Command};
+    use std::{collections::BTreeSet, fs, process::Command};
 
+    use super::super::lifecycle::LifecycleError;
     use super::*;
 
     fn required_git_policy(ids: &[&str], roles: &[&str], stages: &[&str]) -> Vec<u8> {
@@ -1998,6 +1989,143 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_state_writer_rejects_worker_completion_without_required_gate() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (_repository, service, workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        let path = HierarchyPath::parse(&assignment.path).expect("assignment path");
+        let context =
+            ContextDigest::parse(assignment.context_digest.clone()).expect("assignment context");
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role events before direct transition");
+        let git_events_before = table_count(&service.store, "p02_git_events").await;
+
+        assert!(matches!(
+            service
+                .store
+                .transition_assignment(
+                    &workspace_id,
+                    &path,
+                    assignment.generation,
+                    &context,
+                    SubmissionOutcome::Completed,
+                )
+                .await,
+            Err(LifecycleError::IncompleteVerificationGate)
+        ));
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role events after direct transition"),
+            role_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_events").await,
+            git_events_before
+        );
+        assert_eq!(
+            service
+                .store
+                .current_action_for_request(&workspace_id, &path, assignment.generation, &context,)
+                .await
+                .expect("assignment remains current")
+                .0
+                .state,
+            StoredAssignmentState::CheckedOut
+        );
+    }
+
+    #[tokio::test]
+    async fn prompt_includes_only_direct_dependency_sections_and_frozen_revision() {
+        let policy = required_git_policy(&["future-review"], &["worker"], &["task_review"]);
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture_with_entries(&policy, dependency_prompt_entries()).await;
+        accept_planning_actions(&service, &workspace_id, &project).await;
+        let snapshot = service
+            .store
+            .latest_snapshot(&workspace_id, &project)
+            .await
+            .expect("planning snapshot");
+        let connection = service.store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT action_id FROM p02_action_projection
+                 WHERE workspace_id = ? AND target_path = ? AND action_kind = 'implement'",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text("P02/I01/S01/C01/T02".into()),
+                ],
+            )
+            .await
+            .expect("target action query");
+        let action_id = rows
+            .next()
+            .await
+            .expect("target action row")
+            .expect("target action")
+            .get::<String>(0)
+            .expect("target action identity");
+        let target = HierarchyPath::parse("P02/I01/S01/C01/T02").expect("target");
+        let direct = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("direct dependency");
+        let action = ActionRecord {
+            action_id,
+            workspace_id: workspace_id.clone(),
+            project_path: project.clone(),
+            target_path: target.clone(),
+            generation: 1,
+            role: CoordinationRole::Worker,
+            action: super::super::lifecycle::StoredActionKind::Implement,
+            stage: LifecycleStage::Implementation,
+            state: StoredAssignmentState::Pending,
+            precedence: 4,
+            assignment_id: None,
+            planning_snapshot_id: Some(snapshot.snapshot_id().clone()),
+            planning_snapshot_digest: Some(snapshot.digest().clone()),
+            dependencies: vec![direct],
+        };
+        let assignment = service
+            .checkout_action(action)
+            .await
+            .expect("target checkout");
+        let context =
+            ContextDigest::parse(assignment.context_digest.clone()).expect("assignment context");
+        let (_, frozen) = service
+            .store
+            .current_action_for_request(&workspace_id, &target, assignment.generation, &context)
+            .await
+            .expect("frozen target");
+        let prompt: PromptEnvelope =
+            serde_json::from_str(&frozen.prompt_json).expect("frozen prompt");
+        assert_direct_dependency_prompt(&prompt);
+
+        let repeated: PromptEnvelope =
+            serde_json::from_str(&frozen.prompt_json).expect("repeated frozen prompt");
+        assert_eq!(repeated, prompt);
+
+        publish_changed_dependency_snapshot(
+            &service.store,
+            &workspace_id,
+            &project,
+            snapshot.snapshot_id().as_str(),
+        )
+        .await;
+        let stale = service
+            .worker_prompt(Parameters(PromptRequest {
+                path: assignment.path,
+                format: Some(crate::model::ReadFormat::Json),
+            }))
+            .await
+            .expect_err("changed dependency snapshot must invalidate the frozen prompt");
+        assert!(matches!(stale, P02ToolError::Domain(_)));
+        drop(repository);
+    }
+
+    #[tokio::test]
     async fn complete_passed_required_bundle_advances_worker_completion_and_replays() {
         let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
         let (repository, service, workspace_id, project, assignment) =
@@ -2182,6 +2310,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_state_writer_rejects_every_wrong_verification_binding() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (_repository, service, workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        assert_eq!(
+            verify_outcome(&service, &assignment, None).await["required_gate"],
+            "passed"
+        );
+        let path = HierarchyPath::parse(&assignment.path).expect("assignment path");
+        let context =
+            ContextDigest::parse(assignment.context_digest.clone()).expect("assignment context");
+        let connection = service.store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT bundle_json FROM p02_verification_runs",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("verification row query");
+        let original: VerificationBundle = serde_json::from_str(
+            &rows
+                .next()
+                .await
+                .expect("verification row")
+                .expect("verification exists")
+                .get::<String>(0)
+                .expect("verification JSON"),
+        )
+        .expect("verification bundle");
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role events before wrong bindings");
+        let git_events_before = table_count(&service.store, "p02_git_events").await;
+
+        for wrong in 0..7 {
+            let mut bundle = original.clone();
+            match wrong {
+                0 => bundle.workspace_id = "wrong-workspace".into(),
+                1 => bundle.path = "P02/I01/S01/C01/T99".into(),
+                2 => bundle.generation += 1,
+                3 => bundle.context_digest = "sha256:wrong-context".into(),
+                4 => bundle.policy_blob = "wrong-policy-blob".into(),
+                5 => bundle.policy_digest = "sha256:wrong-policy".into(),
+                6 => bundle.repository_basis.base_commit = "wrong-git-basis".into(),
+                _ => unreachable!("bounded wrong binding"),
+            }
+            bundle.bundle_digest = super::super::verification::verification_bundle_digest(&bundle)
+                .expect("wrong bundle digest");
+            connection
+                .execute(
+                    "UPDATE p02_verification_runs
+                     SET bundle_digest = ?, bundle_json = ?",
+                    vec![
+                        Value::Text(bundle.bundle_digest.clone()),
+                        Value::Text(serde_json::to_string(&bundle).expect("wrong bundle JSON")),
+                    ],
+                )
+                .await
+                .expect("seed wrong verification binding");
+            assert!(matches!(
+                service
+                    .store
+                    .transition_assignment(
+                        &workspace_id,
+                        &path,
+                        assignment.generation,
+                        &context,
+                        SubmissionOutcome::Completed,
+                    )
+                    .await,
+                Err(LifecycleError::IncompleteVerificationGate)
+            ));
+        }
+
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role events after wrong bindings"),
+            role_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_events").await,
+            git_events_before
+        );
+        assert_eq!(
+            service
+                .store
+                .current_action_for_request(&workspace_id, &path, assignment.generation, &context,)
+                .await
+                .expect("assignment remains checked out")
+                .0
+                .state,
+            StoredAssignmentState::CheckedOut
+        );
+    }
+
+    #[tokio::test]
     async fn zero_required_stage_advances_without_verification_evidence() {
         let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
         let (_repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
@@ -2267,7 +2496,61 @@ mod tests {
             .expect("review checkout");
         let reviewer_context =
             ContextDigest::parse(reviewer_assignment.context_digest.clone()).expect("context");
-        let checked_out_reviewer = service
+        let connection = service.store.database.connect().expect("connection");
+        connection
+            .execute(
+                "UPDATE p02_action_projection SET state = 'completed' WHERE action_id = ?",
+                vec![Value::Text(reviewer.action_id.clone())],
+            )
+            .await
+            .expect("seed completed reviewer fixture");
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role events before direct acceptance");
+        let git_events_before = table_count(&service.store, "p02_git_events").await;
+        assert!(matches!(
+            service
+                .store
+                .transition_assignment(
+                    &workspace_id,
+                    &reviewer.target_path,
+                    reviewer.generation,
+                    &reviewer_context,
+                    SubmissionOutcome::Accepted,
+                )
+                .await,
+            Err(LifecycleError::IncompleteVerificationGate)
+        ));
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role events after direct acceptance"),
+            role_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_events").await,
+            git_events_before
+        );
+        connection
+            .execute(
+                "UPDATE p02_action_projection SET state = 'checked_out' WHERE action_id = ?",
+                vec![Value::Text(reviewer.action_id.clone())],
+            )
+            .await
+            .expect("restore checked-out reviewer fixture");
+
+        assert_eq!(
+            verify_outcome(&service, &reviewer_assignment, None).await["required_gate"],
+            "passed"
+        );
+        submit_outcome(&service, &reviewer_assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("gated reviewer completion");
+        let completed_reviewer = service
             .store
             .current_action_for_request(
                 &workspace_id,
@@ -2276,38 +2559,9 @@ mod tests {
                 &reviewer_context,
             )
             .await
-            .expect("checked-out review action")
+            .expect("completed review action")
             .0;
-        service
-            .store
-            .release_git_reservation(
-                checked_out_reviewer
-                    .assignment_id
-                    .as_ref()
-                    .expect("review assignment identity"),
-                ReservationRelease::Completion,
-            )
-            .await
-            .expect("review completion release");
-        service
-            .store
-            .transition_assignment(
-                &workspace_id,
-                &reviewer.target_path,
-                reviewer.generation,
-                &reviewer_context,
-                SubmissionOutcome::Completed,
-            )
-            .await
-            .expect("legacy ungated reviewer completion");
-
-        assert_required_gate_error(
-            submit_outcome(&service, &reviewer_assignment, SubmissionOutcome::Accepted).await,
-        );
-        assert_eq!(
-            verify_outcome(&service, &reviewer_assignment, None).await["required_gate"],
-            "passed"
-        );
+        assert_eq!(completed_reviewer.state, StoredAssignmentState::Completed);
         submit_outcome(&service, &reviewer_assignment, SubmissionOutcome::Accepted)
             .await
             .expect("gated reviewer acceptance");
@@ -2350,6 +2604,13 @@ mod tests {
     async fn submit_project_fixture(
         policy: &[u8],
     ) -> (SubmitRepository, P02Service, WorkspaceId, HierarchyPath) {
+        submit_project_fixture_with_entries(policy, bootstrap_entries()).await
+    }
+
+    async fn submit_project_fixture_with_entries(
+        policy: &[u8],
+        entries: Vec<(String, Vec<u8>)>,
+    ) -> (SubmitRepository, P02Service, WorkspaceId, HierarchyPath) {
         let repository = SubmitRepository::new();
         repository.write_policy(policy);
         repository.commit_all("accepted policy");
@@ -2366,7 +2627,7 @@ mod tests {
         .expect("P02 service");
         let project = HierarchyPath::parse("P02").expect("project");
         let workspace_id = service.ensure_workspace(&project).await.expect("workspace");
-        import_submit_project(&service, &workspace_id, &project).await;
+        import_submit_project_with_entries(&service, &workspace_id, &project, entries).await;
         service
             .store
             .register_git_worktree(&workspace_id, &project, repository.canonical_path())
@@ -2380,15 +2641,16 @@ mod tests {
         (repository, service, workspace_id, project)
     }
 
-    async fn import_submit_project(
+    async fn import_submit_project_with_entries(
         service: &P02Service,
         workspace_id: &WorkspaceId,
         project: &HierarchyPath,
+        entries: Vec<(String, Vec<u8>)>,
     ) {
         let packet = BootstrapPacket::from_entries(
             "P02-coordination-plane".into(),
             project.clone(),
-            bootstrap_entries(),
+            entries,
         )
         .expect("bootstrap packet");
         service
@@ -2486,6 +2748,90 @@ mod tests {
             ))
             .await
             .expect("new snapshot");
+    }
+
+    async fn publish_changed_dependency_snapshot(
+        store: &P02Store,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+        prior_snapshot_id: &str,
+    ) {
+        let revision_id = super::super::domain::DocumentRevisionId::generate().to_string();
+        let snapshot_id = super::super::domain::PlanningSnapshotId::generate().to_string();
+        let revision_digest = crate::sha256::digest_hex(b"changed direct dependency revision");
+        let snapshot_digest = crate::sha256::digest_hex(b"changed direct dependency snapshot");
+        let connection = store.database.connect().expect("connection");
+        connection
+            .execute(
+                "INSERT INTO p02_document_revisions (
+                    revision_id, workspace_id, document_id, revision_number, revision_path,
+                    entity_path, title, content_digest, published_sequence
+                 )
+                 SELECT ?, workspace_id, document_id, 2, ?, entity_path, title, ?, 10000
+                 FROM p02_document_revisions
+                 WHERE workspace_id = ? AND revision_path = ?",
+                vec![
+                    Value::Text(revision_id.clone()),
+                    Value::Text("P02/I01/S01/C01/T01/V02".into()),
+                    Value::Text(revision_digest),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text("P02/I01/S01/C01/T01/V01".into()),
+                ],
+            )
+            .await
+            .expect("changed dependency revision");
+        connection
+            .execute(
+                "INSERT INTO p02_revision_sections (
+                    revision_id, section_id, parent_section_id, ordinal, heading, body,
+                    section_kind, archived
+                 )
+                 SELECT ?, section_id, parent_section_id, ordinal, heading,
+                        CASE WHEN section_kind = 'objective'
+                             THEN 'Changed direct dependency objective.'
+                             ELSE body END,
+                        section_kind, archived
+                 FROM p02_revision_sections
+                 WHERE revision_id = (
+                    SELECT revision_id FROM p02_document_revisions
+                    WHERE workspace_id = ? AND revision_path = ?
+                 )",
+                vec![
+                    Value::Text(revision_id.clone()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text("P02/I01/S01/C01/T01/V01".into()),
+                ],
+            )
+            .await
+            .expect("changed dependency sections");
+        connection
+            .execute(
+                "INSERT INTO p02_planning_snapshots (
+                    snapshot_id, workspace_id, scope_path, content_digest, published_sequence
+                 ) VALUES (?, ?, ?, ?, 10001)",
+                vec![
+                    Value::Text(snapshot_id.clone()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(project.to_string()),
+                    Value::Text(snapshot_digest),
+                ],
+            )
+            .await
+            .expect("changed dependency snapshot");
+        connection
+            .execute(
+                "INSERT INTO p02_snapshot_revisions (snapshot_id, revision_id, entity_path)
+                 SELECT ?, CASE WHEN entity_path = ? THEN ? ELSE revision_id END, entity_path
+                 FROM p02_snapshot_revisions WHERE snapshot_id = ?",
+                vec![
+                    Value::Text(snapshot_id),
+                    Value::Text("P02/I01/S01/C01/T01".into()),
+                    Value::Text(revision_id),
+                    Value::Text(prior_snapshot_id.to_owned()),
+                ],
+            )
+            .await
+            .expect("changed dependency snapshot selections");
     }
 
     async fn submit_outcome(
@@ -2594,6 +2940,88 @@ mod tests {
             )
         })
         .collect()
+    }
+
+    fn dependency_prompt_entries() -> Vec<(String, Vec<u8>)> {
+        [
+            (
+                "P02-coordination-plane-directive.md",
+                "# P02 Coordination Plane\n\n## 01. Objective\n\nProject objective.\n",
+            ),
+            (
+                "initiatives/P02-I01-path-driven.md",
+                "# P02/I01 Path Driven\n\n## 01. Objective\n\nInitiative objective.\n",
+            ),
+            (
+                "sequences/P02-I01-S01-replacement.md",
+                "# P02/I01/S01 Replacement\n\n## 01. Objective\n\nSequence objective.\n\n## 02. Dependencies\n\nT03 -> T01 -> T02\n",
+            ),
+            (
+                "cycles/P02-I01-S01-C01-replacement.md",
+                "# P02/I01/S01/C01 Replacement\n\n## 01. Objective\n\nCycle objective.\n",
+            ),
+            (
+                "tasks/P02-I01-S01-C01-T01-direct-dependency.md",
+                concat!(
+                    "# P02/I01/S01/C01/T01 Direct Dependency\n\n",
+                    "## 01. Objective\n\nDirect dependency objective.\n\n",
+                    "## 02. Constraints\n\nDirect dependency constraint.\n\n",
+                    "## 03. Acceptance\n\nDirect dependency acceptance.\n\n",
+                    "## 04. Return Contract\n\nDirect dependency return.\n\n",
+                    "## 05. Dependencies\n\nT03 -> T01 TRANSITIVE_DEPENDENCY\n",
+                ),
+            ),
+            (
+                "tasks/P02-I01-S01-C01-T02-target.md",
+                concat!(
+                    "# P02/I01/S01/C01/T02 Target\n\n",
+                    "## 01. Objective\n\nTarget objective.\n\n",
+                    "## 02. Acceptance\n\nTarget acceptance.\n",
+                ),
+            ),
+            (
+                "tasks/P02-I01-S01-C01-T03-unrelated.md",
+                "# P02/I01/S01/C01/T03 Unrelated\n\n## 01. Objective\n\nUNRELATED_SIBLING\n",
+            ),
+        ]
+        .into_iter()
+        .map(|(path, body)| (path.into(), body.as_bytes().to_vec()))
+        .collect()
+    }
+
+    fn assert_direct_dependency_prompt(prompt: &PromptEnvelope) {
+        assert_eq!(
+            prompt.dependencies,
+            ["P02/I01/S01/C01/T01 @ P02/I01/S01/C01/T01/V01"]
+        );
+        let direct_sections = prompt
+            .relevant_sections
+            .iter()
+            .filter(|section| section.document_path == "P02/I01/S01/C01/T01")
+            .collect::<Vec<_>>();
+        assert_eq!(
+            direct_sections
+                .iter()
+                .map(|section| section.revision_path.as_str())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["P02/I01/S01/C01/T01/V01"])
+        );
+        assert_eq!(
+            direct_sections
+                .iter()
+                .map(|section| section.kind)
+                .collect::<Vec<_>>(),
+            [
+                SectionKindInput::Objective,
+                SectionKindInput::Constraint,
+                SectionKindInput::Acceptance,
+                SectionKindInput::ReturnContract,
+            ]
+        );
+        let serialized = serde_json::to_string(prompt).expect("serialized prompt");
+        assert!(!serialized.contains("UNRELATED_SIBLING"));
+        assert!(!serialized.contains("TRANSITIVE_DEPENDENCY"));
+        assert!(!serialized.contains("T03"));
     }
 
     struct SubmitRepository {

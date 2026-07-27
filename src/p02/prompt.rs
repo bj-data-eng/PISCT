@@ -12,7 +12,8 @@ use super::{
     check_policy::{AcceptedCheckPolicy, CheckDisposition},
     domain::{Body, ContextDigest, CoordinationRole, SectionKind, WorkspaceId},
     git_span::AssignmentGitBasis,
-    lifecycle::{ActionRecord, StoredActionKind},
+    lifecycle::{ActionRecord, StoredActionKind, dependency_edges_from_body},
+    path::{EntityKind, HierarchyPath},
     role::{
         CheckDispositionInput, PromptCheck, PromptEnvelope, PromptSection, RepositoryBasisView,
         ReturnContract, SectionKindInput,
@@ -27,6 +28,7 @@ pub(super) enum PromptError {
     Model(super::domain::ModelError),
     MissingSnapshot,
     MissingObjective,
+    MissingDependencyRevision(String),
     InvalidSectionGraph,
 }
 
@@ -41,6 +43,12 @@ impl fmt::Display for PromptError {
             }
             Self::MissingObjective => {
                 formatter.write_str("assignment has no relevant objective section")
+            }
+            Self::MissingDependencyRevision(path) => {
+                write!(
+                    formatter,
+                    "assignment dependency '{path}' has no frozen planning revision"
+                )
             }
             Self::InvalidSectionGraph => {
                 formatter.write_str("selected prompt section graph is invalid")
@@ -78,6 +86,7 @@ struct ContextInputs<'a> {
     policy_blob: &'a str,
     policy_digest: &'a str,
     sections: &'a [PromptSection],
+    dependencies: &'a [String],
     checks: &'a [PromptCheck],
 }
 
@@ -98,6 +107,8 @@ pub(super) async fn compile_prompt(
         .as_ref()
         .ok_or(PromptError::MissingSnapshot)?;
     let sections = relevant_sections(store, workspace_id, action, snapshot_id.as_str()).await?;
+    let dependencies =
+        direct_dependency_revisions(store, workspace_id, action, snapshot_id.as_str()).await?;
     let objective = sections
         .iter()
         .find(|section| {
@@ -158,6 +169,7 @@ pub(super) async fn compile_prompt(
         policy_blob: policy.blob_id().as_str(),
         policy_digest: policy.digest().as_str(),
         sections: &sections,
+        dependencies: &dependencies,
         checks: &checks,
     };
     let context_digest = ContextDigest::parse(sha256::digest_hex(&serde_json::to_vec(&inputs)?))?;
@@ -184,11 +196,7 @@ pub(super) async fn compile_prompt(
         constraints,
         acceptance,
         relevant_sections: sections,
-        dependencies: action
-            .dependencies
-            .iter()
-            .map(ToString::to_string)
-            .collect(),
+        dependencies,
         repository_basis,
         git_evidence: vec![
             format!("base={}", basis.base_commit().as_str()),
@@ -256,6 +264,7 @@ async fn relevant_sections(
     snapshot_id: &str,
 ) -> Result<Vec<PromptSection>, PromptError> {
     let connection = store.database.connect()?;
+    let snapshot_tasks = snapshot_task_paths(&connection, workspace_id, snapshot_id).await?;
     let mut rows = connection
         .query(
             "SELECT selection.entity_path, revision.revision_path, section.section_id,
@@ -275,19 +284,44 @@ async fn relevant_sections(
         )
         .await?;
     let ancestors = ancestors_inclusive(&action.target_path);
+    let direct_dependencies = action
+        .dependencies
+        .iter()
+        .map(ToString::to_string)
+        .collect::<BTreeSet<_>>();
     let mut raw = Vec::new();
     while let Some(row) = rows.next().await? {
         let document_path = row.get::<String>(0)?;
-        if !ancestors
+        let ancestor = ancestors
             .iter()
-            .any(|path| path.to_string() == document_path)
-        {
+            .any(|path| path.to_string() == document_path);
+        let direct_dependency = direct_dependencies.contains(&document_path);
+        if !ancestor && !direct_dependency {
             continue;
         }
         let kind = parse_section_kind(&row.get::<String>(5)?)?;
         let exact = document_path == action.target_path.to_string();
-        if !selected_kind(exact, kind) {
+        if !(ancestor && selected_kind(exact, kind)
+            || direct_dependency && selected_dependency_kind(kind))
+        {
             continue;
+        }
+        let mut body = Body::normalize(row.get::<String>(7)?)?.as_str().to_owned();
+        if kind == SectionKind::Dependency {
+            let direct_edges = dependency_edges_from_body(&body, &snapshot_tasks)
+                .into_iter()
+                .filter(|(target, dependency)| {
+                    target == &action.target_path && action.dependencies.contains(dependency)
+                })
+                .collect::<Vec<_>>();
+            if direct_edges.is_empty() {
+                continue;
+            }
+            body = direct_edges
+                .into_iter()
+                .map(|(target, dependency)| format!("{dependency} -> {target}"))
+                .collect::<Vec<_>>()
+                .join("\n");
         }
         raw.push(RawPromptSection {
             document_path,
@@ -298,7 +332,7 @@ async fn relevant_sections(
                 .map_err(|_| PromptError::InvalidSectionGraph)?,
             kind,
             heading: row.get::<String>(6)?,
-            body: Body::normalize(row.get::<String>(7)?)?.as_str().to_owned(),
+            body,
         });
     }
     let numbers = display_numbers(&raw)?;
@@ -329,7 +363,76 @@ async fn relevant_sections(
     Ok(selected)
 }
 
-fn ancestors_inclusive(path: &super::path::HierarchyPath) -> Vec<super::path::HierarchyPath> {
+async fn snapshot_task_paths(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    snapshot_id: &str,
+) -> Result<Vec<HierarchyPath>, PromptError> {
+    let mut rows = connection
+        .query(
+            "SELECT selection.entity_path
+             FROM p02_snapshot_revisions selection
+             JOIN p02_document_revisions revision ON revision.revision_id = selection.revision_id
+             WHERE selection.snapshot_id = ? AND revision.workspace_id = ?
+             ORDER BY selection.entity_path",
+            vec![
+                Value::Text(snapshot_id.to_owned()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    let mut tasks = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let path = HierarchyPath::parse(&row.get::<String>(0)?)
+            .map_err(super::domain::ModelError::from)?;
+        if path.kind() == EntityKind::Task {
+            tasks.push(path);
+        }
+    }
+    Ok(tasks)
+}
+
+async fn direct_dependency_revisions(
+    store: &P02Store,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    snapshot_id: &str,
+) -> Result<Vec<String>, PromptError> {
+    if action.dependencies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let connection = store.database.connect()?;
+    let mut rows = connection
+        .query(
+            "SELECT selection.entity_path, revision.revision_path
+             FROM p02_snapshot_revisions selection
+             JOIN p02_document_revisions revision ON revision.revision_id = selection.revision_id
+             WHERE selection.snapshot_id = ? AND revision.workspace_id = ?
+             ORDER BY selection.entity_path, revision.revision_path",
+            vec![
+                Value::Text(snapshot_id.to_owned()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    let mut revisions = BTreeMap::new();
+    while let Some(row) = rows.next().await? {
+        revisions.insert(row.get::<String>(0)?, row.get::<String>(1)?);
+    }
+    action
+        .dependencies
+        .iter()
+        .map(|dependency| {
+            let path = dependency.to_string();
+            revisions
+                .get(&path)
+                .map(|revision| format!("{path} @ {revision}"))
+                .ok_or(PromptError::MissingDependencyRevision(path))
+        })
+        .collect()
+}
+
+fn ancestors_inclusive(path: &HierarchyPath) -> Vec<HierarchyPath> {
     let mut values = vec![path.clone()];
     let mut current = path.clone();
     while let Some(parent) = current.parent() {
@@ -361,6 +464,17 @@ const fn selected_kind(exact: bool, kind: SectionKind) -> bool {
                 | SectionKind::Dependency
         )
     }
+}
+
+const fn selected_dependency_kind(kind: SectionKind) -> bool {
+    matches!(
+        kind,
+        SectionKind::Objective
+            | SectionKind::Purpose
+            | SectionKind::Constraint
+            | SectionKind::Acceptance
+            | SectionKind::ReturnContract
+    )
 }
 
 fn display_numbers(sections: &[RawPromptSection]) -> Result<BTreeMap<String, String>, PromptError> {

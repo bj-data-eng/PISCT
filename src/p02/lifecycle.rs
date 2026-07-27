@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fmt};
+use std::{collections::BTreeSet, fmt, path::Path};
 
 use serde::{Deserialize, Serialize};
 use turso::{Connection, Database, Error as TursoError, Value};
@@ -6,9 +6,10 @@ use turso::{Connection, Database, Error as TursoError, Value};
 use crate::sha256;
 
 use super::{
+    check_policy::{CheckDisposition, load_accepted_policy},
     domain::{
         ActionKind, AssignmentId, ContentDigest, ContextDigest, CoordinationRole, EventId,
-        LifecycleStage, PlanningSnapshotId, RepositoryId, WorkspaceId,
+        GitObjectId, LifecycleStage, PlanningSnapshotId, RepositoryId, WorkspaceId,
     },
     path::{EntityKind, HierarchyPath},
     role::{
@@ -726,8 +727,18 @@ impl P02Store {
             action_for_request(&connection, workspace_id, path, generation, context_digest).await?;
         validate_assignment_identity(&connection, &action, generation, context_digest).await?;
         let from: AssignmentStateInput = action.state.into();
-        action.state = transition_state(action.state, outcome)
+        let next_state = transition_state(action.state, outcome)
             .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
+        if outcome.terminally_advances() {
+            let assignment_id = action
+                .assignment_id
+                .as_ref()
+                .ok_or(LifecycleError::IncompleteVerificationGate)?;
+            let frozen = read_frozen_context(&connection, assignment_id).await?;
+            self.require_terminal_verification_gate(&action, &frozen)
+                .await?;
+        }
+        action.state = next_state;
         let mut derived_actions = Vec::new();
         if action.state == StoredAssignmentState::Completed
             && action.role == CoordinationRole::Worker
@@ -1001,11 +1012,13 @@ impl P02Store {
         context: &FrozenAssignmentContext,
         bundle: &super::role::VerificationBundle,
     ) -> Result<u64, LifecycleError> {
-        if bundle.path != action.target_path.to_string()
+        if bundle.workspace_id != workspace_id.to_string()
+            || bundle.path != action.target_path.to_string()
             || bundle.generation != action.generation
             || bundle.context_digest != context.context_digest.as_str()
             || bundle.policy_blob != context.policy_blob_id
             || bundle.policy_digest != context.policy_digest.as_str()
+            || bundle.repository_basis != context.repository_basis
             || bundle.role != action.role.into()
             || bundle.stage != action.stage.into()
             || bundle.bundle_digest
@@ -1065,12 +1078,33 @@ impl P02Store {
         .await
     }
 
-    pub(super) async fn require_passing_verification_gate(
+    pub(super) async fn require_terminal_verification_gate(
         &self,
         action: &ActionRecord,
         context: &FrozenAssignmentContext,
-        required_check_ids: &[String],
     ) -> Result<(), LifecycleError> {
+        let accepted = load_accepted_policy(
+            Path::new(&context.repository_basis.worktree_root),
+            GitObjectId::parse(context.repository_basis.base_commit.clone())
+                .map_err(|_| LifecycleError::IncompleteVerificationGate)?,
+        )
+        .await
+        .map_err(|_| LifecycleError::IncompleteVerificationGate)?;
+        if accepted.blob_id().as_str() != context.policy_blob_id
+            || accepted.digest() != &context.policy_digest
+        {
+            return Err(LifecycleError::IncompleteVerificationGate);
+        }
+        let required_check_ids = accepted
+            .policy()
+            .applicable(action.role, action.stage)
+            .into_iter()
+            .filter(|definition| definition.disposition() == CheckDisposition::Required)
+            .map(|definition| definition.id().to_owned())
+            .collect::<Vec<_>>();
+        if required_check_ids.is_empty() {
+            return Ok(());
+        }
         let assignment_id = action
             .assignment_id
             .as_ref()
@@ -1109,11 +1143,13 @@ impl P02Store {
             || stored_policy_blob != context.policy_blob_id
             || stored_policy_digest != context.policy_digest.as_str()
             || stored_bundle_digest != bundle.bundle_digest
+            || bundle.workspace_id != action.workspace_id.to_string()
             || bundle.path != action.target_path.to_string()
             || bundle.generation != action.generation
             || bundle.context_digest != context.context_digest.as_str()
             || bundle.policy_blob != context.policy_blob_id
             || bundle.policy_digest != context.policy_digest.as_str()
+            || bundle.repository_basis != context.repository_basis
             || bundle.role != action.role.into()
             || bundle.stage != action.stage.into()
             || required_check_count != required_check_ids.len()
@@ -1936,16 +1972,16 @@ async fn recorded_dependencies(
         .await?;
     let mut edges = BTreeSet::new();
     while let Some(row) = rows.next().await? {
-        parse_dependency_body(&row.get::<String>(0)?, tasks, &mut edges);
+        edges.extend(dependency_edges_from_body(&row.get::<String>(0)?, tasks));
     }
     Ok(edges)
 }
 
-fn parse_dependency_body(
+pub(super) fn dependency_edges_from_body(
     body: &str,
     tasks: &[HierarchyPath],
-    output: &mut BTreeSet<(HierarchyPath, HierarchyPath)>,
-) {
+) -> BTreeSet<(HierarchyPath, HierarchyPath)> {
+    let mut output = BTreeSet::new();
     for line in body.lines().filter(|line| line.contains("->")) {
         let groups = line
             .split("->")
@@ -1967,6 +2003,7 @@ fn parse_dependency_body(
             }
         }
     }
+    output
 }
 
 fn resolve_task_token(token: &str, tasks: &[HierarchyPath]) -> Option<HierarchyPath> {

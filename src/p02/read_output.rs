@@ -122,12 +122,14 @@ impl P02CompactRead for AssignmentView {
 impl P02CompactRead for VerificationBundle {
     fn compact(&self) -> String {
         let mut output = format!(
-            "{} generation={} context={}\npolicy={} {}\nselected_passed={} required_checks={} required_gate={}\n",
+            "{} workspace={} generation={} context={}\npolicy={} {}\nbase={}\nselected_passed={} required_checks={} required_gate={}\n",
             self.path,
+            self.workspace_id,
             self.generation,
             self.context_digest,
             self.policy_blob,
             self.policy_digest,
+            self.repository_basis.base_commit,
             self.selected_passed,
             self.required_check_count,
             self.required_gate.as_str()
@@ -254,11 +256,20 @@ mod tests {
             (RequiredGateOutcome::Failed, "failed"),
         ] {
             let bundle = VerificationBundle {
+                workspace_id: "workspace".into(),
                 path: "P02/I01/S01/C01/T04".into(),
                 generation: 1,
                 context_digest: "sha256:context".into(),
                 policy_blob: "policy-blob".into(),
                 policy_digest: "sha256:policy".into(),
+                repository_basis: super::super::role::RepositoryBasisView {
+                    repository_root: "/repo/.git".into(),
+                    worktree_root: "/repo".into(),
+                    branch: "refs/heads/main".into(),
+                    base_commit: "base".into(),
+                    base_tree: "tree".into(),
+                    status_digest: "status".into(),
+                },
                 role: RoleInput::Worker,
                 stage: super::super::role::LifecycleStageInput::Implementation,
                 results: Vec::new(),

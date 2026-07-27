@@ -220,11 +220,13 @@ pub(super) async fn verify_assignment(
     let required_check_count = u32::try_from(selected.required_check_count)
         .map_err(|_| VerificationError::Internal("required check count overflow".into()))?;
     let mut bundle = VerificationBundle {
+        workspace_id: workspace_id.to_string(),
         path: path.to_string(),
         generation,
         context_digest: context_digest.as_str().to_owned(),
         policy_blob: accepted.blob_id().as_str().to_owned(),
         policy_digest: accepted.digest().as_str().to_owned(),
+        repository_basis: frozen.repository_basis.clone(),
         role: action.role.into(),
         stage: action.stage.into(),
         results,
@@ -241,11 +243,13 @@ pub(super) fn verification_bundle_digest(
     bundle: &VerificationBundle,
 ) -> Result<String, serde_json::Error> {
     let digest_input = serde_json::to_vec(&(
+        &bundle.workspace_id,
         &bundle.path,
         bundle.generation,
         &bundle.context_digest,
         &bundle.policy_blob,
         &bundle.policy_digest,
+        &bundle.repository_basis,
         &bundle.results,
         bundle.selected_passed,
         bundle.required_check_count,
@@ -1082,11 +1086,13 @@ mod tests {
             },
         };
         let bundle = VerificationBundle {
+            workspace_id: action.workspace_id.to_string(),
             path: action.target_path.to_string(),
             generation: action.generation,
             context_digest: context.as_str().to_owned(),
             policy_blob: frozen.policy_blob_id.clone(),
             policy_digest: frozen.policy_digest.as_str().to_owned(),
+            repository_basis: frozen.repository_basis.clone(),
             role: RoleInput::Worker,
             stage: LifecycleStage::Implementation.into(),
             results: vec![result("advisory", CheckDispositionInput::Advisory, true)],

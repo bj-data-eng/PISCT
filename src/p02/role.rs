@@ -394,11 +394,13 @@ pub struct PromptEnvelope {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VerificationBundle {
+    pub workspace_id: String,
     pub path: String,
     pub generation: u64,
     pub context_digest: String,
     pub policy_blob: String,
     pub policy_digest: String,
+    pub repository_basis: RepositoryBasisView,
     pub role: RoleInput,
     pub stage: LifecycleStageInput,
     pub results: Vec<CheckResult>,
