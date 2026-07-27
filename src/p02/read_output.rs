@@ -122,15 +122,15 @@ impl P02CompactRead for AssignmentView {
 impl P02CompactRead for VerificationBundle {
     fn compact(&self) -> String {
         let mut output = format!(
-            "{} generation={} context={}\npolicy={} {}\nselected_passed={} gate_complete={} required_passed={}\n",
+            "{} generation={} context={}\npolicy={} {}\nselected_passed={} required_checks={} required_gate={}\n",
             self.path,
             self.generation,
             self.context_digest,
             self.policy_blob,
             self.policy_digest,
             self.selected_passed,
-            self.gate_complete,
-            self.required_passed
+            self.required_check_count,
+            self.required_gate.as_str()
         );
         for result in &self.results {
             let _ = writeln!(
@@ -239,3 +239,45 @@ fn one_line(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 use std::fmt::Write as _;
+
+#[cfg(test)]
+mod tests {
+    use super::super::role::{RequiredGateOutcome, RoleInput, VerificationBundle};
+    use super::*;
+
+    #[test]
+    fn verification_outputs_distinguish_every_required_gate_outcome() {
+        for (required_gate, expected) in [
+            (RequiredGateOutcome::NotApplicable, "not_applicable"),
+            (RequiredGateOutcome::Incomplete, "incomplete"),
+            (RequiredGateOutcome::Passed, "passed"),
+            (RequiredGateOutcome::Failed, "failed"),
+        ] {
+            let bundle = VerificationBundle {
+                path: "P02/I01/S01/C01/T04".into(),
+                generation: 1,
+                context_digest: "sha256:context".into(),
+                policy_blob: "policy-blob".into(),
+                policy_digest: "sha256:policy".into(),
+                role: RoleInput::Worker,
+                stage: super::super::role::LifecycleStageInput::Implementation,
+                results: Vec::new(),
+                selected_passed: false,
+                required_check_count: u32::from(
+                    required_gate != RequiredGateOutcome::NotApplicable,
+                ),
+                required_gate,
+                bundle_digest: "sha256:bundle".into(),
+            };
+            assert!(
+                bundle
+                    .compact()
+                    .contains(&format!("required_gate={expected}"))
+            );
+            assert_eq!(
+                serde_json::to_value(&bundle).expect("verification JSON")["required_gate"],
+                expected
+            );
+        }
+    }
+}

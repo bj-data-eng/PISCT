@@ -22,7 +22,7 @@ use super::{
     lifecycle::{ActionRecord, FrozenAssignmentContext, LifecycleError},
     role::{
         CheckDispositionInput, CheckResult, CheckResultClass, ProcessInvocation, PromptEnvelope,
-        VerificationBundle,
+        RequiredGateOutcome, VerificationBundle,
     },
     store::P02Store,
 };
@@ -111,7 +111,7 @@ impl ProcessSpec {
 
 struct SelectedChecks<'a> {
     definitions: Vec<&'a CheckDefinition>,
-    gate_complete: bool,
+    required_check_count: usize,
 }
 
 pub(super) struct ValidatedFrozenAssignment {
@@ -215,7 +215,10 @@ pub(super) async fn verify_assignment(
     for definition in selected.definitions {
         results.push(run_definition(store, workspace_id, &action, &frozen, definition).await?);
     }
-    let (selected_passed, required_passed) = verification_outcome(selected.gate_complete, &results);
+    let (selected_passed, required_gate) =
+        verification_outcome(selected.required_check_count, &results);
+    let required_check_count = u32::try_from(selected.required_check_count)
+        .map_err(|_| VerificationError::Internal("required check count overflow".into()))?;
     let digest_input = serde_json::to_vec(&(
         path.to_string(),
         generation,
@@ -224,8 +227,8 @@ pub(super) async fn verify_assignment(
         accepted.digest().as_str(),
         &results,
         selected_passed,
-        selected.gate_complete,
-        required_passed,
+        required_check_count,
+        required_gate,
     ))?;
     Ok(VerificationBundle {
         path: path.to_string(),
@@ -237,22 +240,38 @@ pub(super) async fn verify_assignment(
         stage: action.stage.into(),
         results,
         selected_passed,
-        gate_complete: selected.gate_complete,
-        required_passed,
+        required_check_count,
+        required_gate,
         bundle_digest: sha256::digest_hex(&digest_input),
     })
 }
 
-fn verification_outcome(gate_complete: bool, results: &[CheckResult]) -> (bool, bool) {
-    let selected_passed = results
+pub(super) fn verification_outcome(
+    required_check_count: usize,
+    results: &[CheckResult],
+) -> (bool, RequiredGateOutcome) {
+    let selected_passed = !results.is_empty()
+        && results
+            .iter()
+            .all(|result| result.class == CheckResultClass::Passed);
+    if required_check_count == 0 {
+        return (selected_passed, RequiredGateOutcome::NotApplicable);
+    }
+    let required_results = results
         .iter()
-        .all(|result| result.class == CheckResultClass::Passed);
-    let required_passed = gate_complete
-        && results.iter().all(|result| {
-            result.disposition == CheckDispositionInput::Advisory
-                || result.class == CheckResultClass::Passed
-        });
-    (selected_passed, required_passed)
+        .filter(|result| result.disposition == CheckDispositionInput::Required)
+        .collect::<Vec<_>>();
+    let required_gate = if required_results
+        .iter()
+        .any(|result| result.class != CheckResultClass::Passed)
+    {
+        RequiredGateOutcome::Failed
+    } else if required_results.len() != required_check_count {
+        RequiredGateOutcome::Incomplete
+    } else {
+        RequiredGateOutcome::Passed
+    };
+    (selected_passed, required_gate)
 }
 
 fn validate_frozen(
@@ -289,7 +308,7 @@ fn select_checks<'a>(
     let Some(check_ids) = check_ids else {
         return Ok(SelectedChecks {
             definitions: applicable,
-            gate_complete: true,
+            required_check_count: required.len(),
         });
     };
     if check_ids.is_empty() {
@@ -315,13 +334,12 @@ fn select_checks<'a>(
             return Err(VerificationError::UnknownCheck(id.clone()));
         }
     }
-    let gate_complete = required.iter().all(|id| requested.contains(*id));
     Ok(SelectedChecks {
         definitions: applicable
             .into_iter()
             .filter(|definition| requested.contains(definition.id()))
             .collect(),
-        gate_complete,
+        required_check_count: required.len(),
     })
 }
 
@@ -941,30 +959,16 @@ mod tests {
 
         let all = select_checks(&accepted, &action, None).expect("all applicable checks");
         assert_eq!(selected_ids(&all), ["advisory", "required"]);
-        assert!(all.gate_complete);
+        assert_eq!(all.required_check_count, 1);
 
         let partial = select_checks(&accepted, &action, Some(&["advisory".into()]))
             .expect("advisory exploration");
         assert_eq!(selected_ids(&partial), ["advisory"]);
-        assert!(!partial.gate_complete);
-        assert_eq!(
-            verification_outcome(
-                false,
-                &[result("advisory", CheckDispositionInput::Advisory, true)]
-            ),
-            (true, false)
-        );
+        assert_eq!(partial.required_check_count, 1);
 
         let complete = select_checks(&accepted, &action, Some(&["required".into()]))
             .expect("complete required gate");
-        assert!(complete.gate_complete);
-        assert_eq!(
-            verification_outcome(
-                true,
-                &[result("required", CheckDispositionInput::Required, true)]
-            ),
-            (true, true)
-        );
+        assert_eq!(complete.required_check_count, 1);
 
         assert!(matches!(
             select_checks(
@@ -981,18 +985,70 @@ mod tests {
     }
 
     #[test]
-    fn advisory_only_gate_is_complete_but_reports_selected_failure_separately() {
+    fn zero_required_checks_do_not_pass_a_required_gate() {
+        assert_eq!(
+            verification_outcome(0, &[]),
+            (false, RequiredGateOutcome::NotApplicable)
+        );
+    }
+
+    #[test]
+    fn advisory_only_checks_do_not_pass_a_required_gate() {
         assert_eq!(
             verification_outcome(
-                true,
+                0,
                 &[result("advisory", CheckDispositionInput::Advisory, false)]
             ),
-            (false, true)
+            (false, RequiredGateOutcome::NotApplicable)
+        );
+    }
+
+    #[test]
+    fn partial_required_selection_is_incomplete() {
+        assert_eq!(
+            verification_outcome(
+                2,
+                &[result(
+                    "required-one",
+                    CheckDispositionInput::Required,
+                    true
+                )]
+            ),
+            (true, RequiredGateOutcome::Incomplete)
+        );
+    }
+
+    #[test]
+    fn all_applicable_required_checks_selected_and_passing_pass_the_gate() {
+        assert_eq!(
+            verification_outcome(
+                2,
+                &[
+                    result("required-one", CheckDispositionInput::Required, true),
+                    result("required-two", CheckDispositionInput::Required, true),
+                    result("advisory", CheckDispositionInput::Advisory, false),
+                ]
+            ),
+            (false, RequiredGateOutcome::Passed)
+        );
+    }
+
+    #[test]
+    fn any_failed_required_check_fails_the_gate() {
+        assert_eq!(
+            verification_outcome(
+                2,
+                &[
+                    result("required-one", CheckDispositionInput::Required, false),
+                    result("advisory", CheckDispositionInput::Advisory, true),
+                ]
+            ),
+            (false, RequiredGateOutcome::Failed)
         );
     }
 
     #[tokio::test]
-    async fn partial_bundle_is_rejected_before_persistence() {
+    async fn persistence_rejects_outcomes_that_are_not_required_gates() {
         let store = P02Store::open_memory().await.expect("store");
         let action = action(CoordinationRole::Worker, LifecycleStage::Implementation);
         let context =
@@ -1027,14 +1083,29 @@ mod tests {
             stage: LifecycleStage::Implementation.into(),
             results: vec![result("advisory", CheckDispositionInput::Advisory, true)],
             selected_passed: true,
-            gate_complete: false,
-            required_passed: false,
+            required_check_count: 1,
+            required_gate: RequiredGateOutcome::Incomplete,
             bundle_digest: crate::sha256::digest_hex(b"partial bundle"),
         };
 
+        for required_gate in [
+            RequiredGateOutcome::NotApplicable,
+            RequiredGateOutcome::Incomplete,
+        ] {
+            let mut guarded = bundle.clone();
+            guarded.required_gate = required_gate;
+            assert!(matches!(
+                store
+                    .record_verification_bundle(&action.workspace_id, &action, &frozen, &guarded)
+                    .await,
+                Err(LifecycleError::IncompleteVerificationGate)
+            ));
+        }
+        let mut forged_pass = bundle;
+        forged_pass.required_gate = RequiredGateOutcome::Passed;
         assert!(matches!(
             store
-                .record_verification_bundle(&action.workspace_id, &action, &frozen, &bundle)
+                .record_verification_bundle(&action.workspace_id, &action, &frozen, &forged_pass)
                 .await,
             Err(LifecycleError::IncompleteVerificationGate)
         ));

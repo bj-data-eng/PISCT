@@ -1001,7 +1001,18 @@ impl P02Store {
         context: &FrozenAssignmentContext,
         bundle: &super::role::VerificationBundle,
     ) -> Result<u64, LifecycleError> {
-        if !bundle.gate_complete {
+        let required_check_count = usize::try_from(bundle.required_check_count)
+            .map_err(|_| LifecycleError::IncompleteVerificationGate)?;
+        let (selected_passed, required_gate) =
+            super::verification::verification_outcome(required_check_count, &bundle.results);
+        if bundle.selected_passed != selected_passed || bundle.required_gate != required_gate {
+            return Err(LifecycleError::IncompleteVerificationGate);
+        }
+        if matches!(
+            bundle.required_gate,
+            super::role::RequiredGateOutcome::NotApplicable
+                | super::role::RequiredGateOutcome::Incomplete
+        ) {
             return Err(LifecycleError::IncompleteVerificationGate);
         }
         let assignment_id = action
@@ -1063,7 +1074,7 @@ impl P02Store {
         };
         let bundle =
             serde_json::from_str::<super::role::VerificationBundle>(&row.get::<String>(0)?)?;
-        if !bundle.gate_complete || !bundle.required_passed {
+        if bundle.required_gate != super::role::RequiredGateOutcome::Passed {
             return Err(LifecycleError::IncompleteVerificationGate);
         }
         Ok(())

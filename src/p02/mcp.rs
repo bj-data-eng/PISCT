@@ -57,7 +57,7 @@ use super::{
         DocumentSearchMatchView, DocumentSearchView, DocumentSectionView, DocumentView,
         GenerationMode, GenerationResult, ImportResult, LifecycleStageInput, OperationResult,
         PathRequest, PromptEnvelope, PromptRequest, PublicationTargetInput, PurgePreview,
-        SectionKindInput, StatusRequest, StatusView, SubmissionOutcome,
+        RequiredGateOutcome, SectionKindInput, StatusRequest, StatusView, SubmissionOutcome,
         ValidateCommitMessageRequest, VerificationBundle, VerifyRequest,
     },
     search::DocumentSearchRequest,
@@ -432,7 +432,7 @@ impl P02Service {
     }
 
     #[tool(
-        description = "Run the assignment's accepted-tree typed checks and persist the exact bounded evidence bundle through the coordinator command boundary.",
+        description = "Run the assignment's accepted-tree typed checks and persist completed required-gate evidence through the coordinator command boundary.",
         output_schema = read_output_schema::<VerificationBundle>(),
         annotations(
             read_only_hint = false,
@@ -459,15 +459,20 @@ impl P02Service {
         )
         .await
         .map_err(tool_error)?;
-        let (action, frozen) = self
-            .store
-            .current_action_for_request(&workspace_id, &path, request.generation, &context)
-            .await
-            .map_err(tool_error)?;
-        self.store
-            .record_verification_bundle(&workspace_id, &action, &frozen, &bundle)
-            .await
-            .map_err(tool_error)?;
+        if matches!(
+            bundle.required_gate,
+            RequiredGateOutcome::Passed | RequiredGateOutcome::Failed
+        ) {
+            let (action, frozen) = self
+                .store
+                .current_action_for_request(&workspace_id, &path, request.generation, &context)
+                .await
+                .map_err(tool_error)?;
+            self.store
+                .record_verification_bundle(&workspace_id, &action, &frozen, &bundle)
+                .await
+                .map_err(tool_error)?;
+        }
         read_response(request.format, &bundle).map_err(P02ToolError::Protocol)
     }
 
@@ -1979,6 +1984,22 @@ mod tests {
                 .checkout_action(action)
                 .await
                 .expect("planning checkout");
+            let verification = service
+                .coordinator_verify(Parameters(VerifyRequest {
+                    path: assignment.path.clone(),
+                    generation: assignment.generation,
+                    context_digest: assignment.context_digest.clone(),
+                    check_ids: None,
+                    format: Some(crate::model::ReadFormat::Json),
+                }))
+                .await
+                .expect("not-applicable verification output");
+            assert_eq!(
+                verification
+                    .structured_content
+                    .expect("structured verification")["required_gate"],
+                "not_applicable"
+            );
             submit_outcome(service, &assignment, SubmissionOutcome::Completed)
                 .await
                 .expect("planning completion");
@@ -1986,6 +2007,11 @@ mod tests {
                 .await
                 .expect("planning acceptance");
         }
+        assert_eq!(
+            table_count(&service.store, "p02_verification_runs").await,
+            0,
+            "stages without required checks must advance without persisted gate evidence"
+        );
     }
 
     async fn publish_duplicate_snapshot(
@@ -2038,7 +2064,10 @@ mod tests {
     }
 
     async fn table_count(store: &P02Store, table: &str) -> u64 {
-        assert!(matches!(table, "p02_git_events" | "p02_git_spans"));
+        assert!(matches!(
+            table,
+            "p02_git_events" | "p02_git_spans" | "p02_verification_runs"
+        ));
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
             .query(

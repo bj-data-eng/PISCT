@@ -397,9 +397,29 @@ pub struct VerificationBundle {
     pub stage: LifecycleStageInput,
     pub results: Vec<CheckResult>,
     pub selected_passed: bool,
-    pub gate_complete: bool,
-    pub required_passed: bool,
+    pub required_check_count: u32,
+    pub required_gate: RequiredGateOutcome,
     pub bundle_digest: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RequiredGateOutcome {
+    NotApplicable,
+    Incomplete,
+    Passed,
+    Failed,
+}
+
+impl RequiredGateOutcome {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotApplicable => "not_applicable",
+            Self::Incomplete => "incomplete",
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
