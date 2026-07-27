@@ -16,7 +16,7 @@ use super::{
     },
     domain::{
         CargoOperation, ContextDigest, CoordinationRole, GeneratedPlansMode, GitIntegrityOperation,
-        RustEdition, WorkspaceId,
+        WorkspaceId,
     },
     git_adapter::{AcceptedRepositoryExecutable, accepted_repository_executable, inspect_worktree},
     lifecycle::{ActionRecord, FrozenAssignmentContext, LifecycleError},
@@ -429,12 +429,11 @@ fn process_spec(
             }
             ("cargo", PathBuf::from("cargo"), arguments)
         }
-        CheckProvider::Rustfmt { edition, check } => {
+        CheckProvider::Rustfmt { check } => {
             let mut arguments = vec!["fmt".into(), "--all".into(), "--".into()];
             if *check {
                 arguments.push("--check".into());
             }
-            arguments.extend(["--edition".into(), rust_edition(*edition).into()]);
             ("rustfmt", PathBuf::from("cargo"), arguments)
         }
         CheckProvider::RepositoryTask { .. } => {
@@ -510,13 +509,6 @@ const fn cargo_operation(operation: CargoOperation) -> &'static str {
         CargoOperation::Check => "check",
         CargoOperation::Clippy => "clippy",
         CargoOperation::Test => "test",
-    }
-}
-
-const fn rust_edition(edition: RustEdition) -> &'static str {
-    match edition {
-        RustEdition::Rust2021 => "2021",
-        RustEdition::Rust2024 => "2024",
     }
 }
 

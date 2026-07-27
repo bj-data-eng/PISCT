@@ -189,6 +189,18 @@ pub(super) struct ValidatedProjectSnapshotRead {
 }
 
 impl ValidatedProjectSnapshotRead {
+    pub(super) fn from_validated_parts(
+        scope: HierarchyPath,
+        digest: ContentDigest,
+        revisions: Vec<RevisionSnapshot>,
+    ) -> Self {
+        Self {
+            scope,
+            digest,
+            revisions,
+        }
+    }
+
     pub(super) const fn scope(&self) -> &HierarchyPath {
         &self.scope
     }

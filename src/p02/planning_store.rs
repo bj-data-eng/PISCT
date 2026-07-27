@@ -20,6 +20,8 @@ use super::{
         SectionKind, Title, WorkspaceId,
     },
     path::{EntityKind, HierarchyPath, RevisionPath},
+    renderer::validate_bootstrap_candidate,
+    search::ValidatedProjectSnapshotRead,
     store::P02StoreError,
 };
 
@@ -365,6 +367,17 @@ async fn prepare_bootstrap(
     validate_bootstrap_target(connection, command).await?;
     let documents = build_imported_documents(command.packet(), anticipated_event_sequence)?;
     let snapshot = build_bootstrap_snapshot(command, &documents);
+    validate_bootstrap_candidate(
+        command.packet(),
+        &ValidatedProjectSnapshotRead::from_validated_parts(
+            snapshot.scope.clone(),
+            snapshot.content_digest.clone(),
+            documents
+                .iter()
+                .map(|document| document.revision.clone())
+                .collect(),
+        ),
+    )?;
     Ok(PlanningEventPayload::BootstrapImported(
         BootstrapImportedEvent {
             workspace_id: command.workspace_id().clone(),
@@ -1222,6 +1235,19 @@ fn validate_bootstrap_replay(
 
     let expected_digest =
         planning_snapshot_digest(event.packet.project_path(), &mut state.digest_selections);
+    validate_bootstrap_candidate(
+        &event.packet,
+        &ValidatedProjectSnapshotRead::from_validated_parts(
+            event.snapshot.scope.clone(),
+            expected_digest.clone(),
+            event
+                .documents
+                .iter()
+                .map(|document| document.revision.clone())
+                .collect(),
+        ),
+    )
+    .map_err(|error| format!("bootstrap generated tree is invalid: {error}"))?;
     if event.snapshot.workspace_id != event.workspace_id
         || event.snapshot.scope != *event.packet.project_path()
         || event.snapshot.revisions != state.snapshot_selections

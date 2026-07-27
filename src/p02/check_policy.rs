@@ -11,7 +11,7 @@ use super::sha256;
 use super::{
     domain::{
         CargoOperation, ContentDigest, CoordinationRole, GeneratedPlansMode, GitIntegrityOperation,
-        GitObjectId, LifecycleStage, RepositoryRelativePath, RustEdition,
+        GitObjectId, LifecycleStage, RepositoryRelativePath,
     },
     path::HierarchyPath,
 };
@@ -329,7 +329,6 @@ pub(super) enum CheckProvider {
         lint_levels: Vec<ClippyLintLevel>,
     },
     Rustfmt {
-        edition: RustEdition,
         check: bool,
     },
     RepositoryTask {

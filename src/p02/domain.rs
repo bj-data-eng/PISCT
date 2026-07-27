@@ -498,14 +498,6 @@ pub enum CargoOperation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RustEdition {
-    #[serde(rename = "2021")]
-    Rust2021,
-    #[serde(rename = "2024")]
-    Rust2024,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GeneratedPlansMode {
     Verify,

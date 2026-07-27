@@ -7,7 +7,7 @@ use std::{
 use turso::Value;
 
 use super::{
-    bootstrap::{BootstrapPacket, NormalizedBootstrapImport},
+    bootstrap::{BootstrapError, BootstrapPacket, NormalizedBootstrapImport},
     document::{
         DocumentEditBatch, DocumentEditOperation, DocumentError, NormalizedEditDocument,
         NormalizedPublishRevision, NormalizedPublishSnapshot,
@@ -25,6 +25,10 @@ const PROJECT_FOLDER: &str = "plans/P02-coordination-plane";
 async fn committed_bootstrap_snapshot_renders_all_markdown_byte_for_byte() {
     let packet = committed_packet();
     assert_eq!(packet.documents().len(), 11);
+    let expected_manifest = packet
+        .manifest_bytes()
+        .expect("committed generated manifest")
+        .to_vec();
     let expected = packet
         .documents()
         .iter()
@@ -53,6 +57,7 @@ async fn committed_bootstrap_snapshot_renders_all_markdown_byte_for_byte() {
         .collect::<BTreeMap<_, _>>();
 
     assert_eq!(markdown, expected);
+    assert_eq!(manifest_bytes(&candidate), expected_manifest);
     assert_eq!(candidate.project_folder(), PROJECT_FOLDER);
     assert_eq!(candidate.files().len(), 12);
     assert!(candidate.files().windows(2).all(|files| {
@@ -63,6 +68,12 @@ async fn committed_bootstrap_snapshot_renders_all_markdown_byte_for_byte() {
             .as_str()
             .starts_with(&format!("{PROJECT_FOLDER}/"))
     }));
+    assert!(
+        candidate
+            .preview_drift(Some(Path::new(PROJECT_FOLDER)))
+            .expect("committed generated tree drift")
+            .is_clean()
+    );
 }
 
 #[tokio::test]
@@ -272,12 +283,34 @@ async fn renderer_rejects_empty_title_slugs_path_collisions_and_folder_escape() 
         minimal_entries("Directive"),
     )
     .expect("root Directive packet");
-    let (store, workspace_id) = imported_store(packet).await;
+    let store = P02Store::open_memory().await.expect("store");
+    let workspace_id = WorkspaceId::generate();
+    store
+        .execute(&NormalizedCommand::CreateWorkspace(
+            AuthoredCreateWorkspace::for_test(
+                &CommandId::generate(),
+                &workspace_id,
+                "Renderer workspace",
+            )
+            .normalize()
+            .expect("workspace command"),
+        ))
+        .await
+        .expect("workspace");
     assert!(matches!(
         store
-            .render_project_candidate(&workspace_id, &path("P02"))
+            .execute(&NormalizedCommand::BootstrapImport(
+                NormalizedBootstrapImport::for_test(
+                    CommandId::generate(),
+                    workspace_id,
+                    1,
+                    packet,
+                ),
+            ))
             .await,
-        Err(RenderError::InvalidProjectTitle)
+        Err(P02StoreError::Bootstrap(
+            BootstrapError::GeneratedTreeMismatch(message)
+        )) if message.contains("project title has no content")
     ));
 
     let duplicate = format!("{PROJECT_FOLDER}/manifest.json");

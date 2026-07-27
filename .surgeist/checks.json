@@ -5,7 +5,6 @@
       "id": "rust-format",
       "provider": {
         "kind": "rustfmt",
-        "edition": "2024",
         "check": true
       },
       "roles": ["worker", "reviewer", "coordinator"],

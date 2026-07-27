@@ -289,6 +289,10 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
         commands.insert(check.id(), invocation);
     }
     assert_eq!(
+        commands["rust-format"].arguments,
+        ["fmt", "--all", "--", "--check"]
+    );
+    assert_eq!(
         commands["rust-clippy-required"].arguments,
         [
             "clippy",

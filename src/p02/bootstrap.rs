@@ -31,6 +31,7 @@ pub(super) enum BootstrapError {
     InvalidUtf8(String),
     DuplicatePath(String),
     DuplicateEntity(HierarchyPath),
+    GeneratedTreeMismatch(String),
     MissingProject,
     MultipleProjects,
     MissingAncestor(HierarchyPath),
@@ -84,6 +85,12 @@ impl fmt::Display for BootstrapError {
             Self::DuplicatePath(path) => write!(formatter, "duplicate bootstrap path: {path}"),
             Self::DuplicateEntity(path) => {
                 write!(formatter, "duplicate bootstrap entity: {path}")
+            }
+            Self::GeneratedTreeMismatch(reason) => {
+                write!(
+                    formatter,
+                    "bootstrap packet does not match its generated tree: {reason}"
+                )
             }
             Self::MissingProject => formatter.write_str("bootstrap packet has no project document"),
             Self::MultipleProjects => {
@@ -219,6 +226,7 @@ pub(super) struct BootstrapPacket {
     project_folder_name: String,
     packet_digest: ContentDigest,
     documents: Vec<BootstrapDocument>,
+    manifest_content: Option<String>,
 }
 
 impl BootstrapPacket {
@@ -258,10 +266,20 @@ impl BootstrapPacket {
         let mut seen_entities = BTreeSet::new();
         let mut documents = Vec::with_capacity(entries.len());
         let mut digest_input = Vec::new();
+        let mut manifest_content = None;
         for (relative_path, bytes) in entries {
             validate_relative_path(&relative_path)?;
             if !seen_paths.insert(relative_path.clone()) {
                 return Err(BootstrapError::DuplicatePath(relative_path));
+            }
+            append_digest_part(&mut digest_input, relative_path.as_bytes());
+            append_digest_part(&mut digest_input, &bytes);
+            if relative_path == "manifest.json" {
+                manifest_content = Some(
+                    String::from_utf8(bytes)
+                        .map_err(|_| BootstrapError::InvalidUtf8(relative_path))?,
+                );
+                continue;
             }
             let entity_path =
                 parse_document_file(&project_folder_name, &project_path, &relative_path)?;
@@ -279,8 +297,6 @@ impl BootstrapPacket {
                     return Err(BootstrapError::InvalidFileName(relative_path));
                 }
             }
-            append_digest_part(&mut digest_input, relative_path.as_bytes());
-            append_digest_part(&mut digest_input, &bytes);
             let document = BootstrapDocument {
                 relative_path,
                 entity_path,
@@ -326,6 +342,7 @@ impl BootstrapPacket {
             packet_digest: ContentDigest::parse(sha256::digest_hex(&digest_input))
                 .expect("sha256 helper emits a canonical digest"),
             documents,
+            manifest_content,
         })
     }
 
@@ -341,20 +358,41 @@ impl BootstrapPacket {
         &self.documents
     }
 
+    pub(super) fn project_folder_name(&self) -> &str {
+        &self.project_folder_name
+    }
+
+    pub(super) fn entries(&self) -> Vec<(String, Vec<u8>)> {
+        let mut entries = self
+            .documents
+            .iter()
+            .map(|document| {
+                (
+                    document.relative_path.clone(),
+                    document.normalized_content.as_bytes().to_vec(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if let Some(manifest_content) = &self.manifest_content {
+            entries.push((
+                "manifest.json".to_owned(),
+                manifest_content.as_bytes().to_vec(),
+            ));
+        }
+        entries.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
+        entries
+    }
+
+    pub(super) fn manifest_bytes(&self) -> Option<&[u8]> {
+        self.manifest_content.as_deref().map(str::as_bytes)
+    }
+
     #[cfg(test)]
     pub(super) fn reparse_canonical(&self) -> Result<Self, BootstrapError> {
         Self::from_entries(
             self.project_folder_name.clone(),
             self.project_path.clone(),
-            self.documents
-                .iter()
-                .map(|document| {
-                    (
-                        document.relative_path.clone(),
-                        document.normalized_content.as_bytes().to_vec(),
-                    )
-                })
-                .collect(),
+            self.entries(),
         )
     }
 }

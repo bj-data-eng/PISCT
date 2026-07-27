@@ -25,7 +25,7 @@ fn packet_digest_is_stable_under_input_order_and_strict_grammar_rejects_extras()
     ));
 
     let mut unknown = canonical_entries();
-    unknown.push(("manifest.json".to_owned(), b"{}".to_vec()));
+    unknown.push(("notes.txt".to_owned(), b"{}".to_vec()));
     assert!(matches!(
         packet(unknown),
         Err(BootstrapError::UnknownEntry(_))
@@ -37,6 +37,28 @@ fn packet_digest_is_stable_under_input_order_and_strict_grammar_rejects_extras()
         packet(outside),
         Err(BootstrapError::InvalidRelativePath(_))
     ));
+}
+
+#[tokio::test]
+async fn generated_manifest_mismatch_leaves_bootstrap_store_unchanged() {
+    let (store, workspace_id) = workspace_store().await;
+    let mut entries = canonical_entries();
+    entries.push(("manifest.json".to_owned(), b"{}".to_vec()));
+    let packet = packet(entries).expect("manifest-bearing packet");
+    let command = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::for_test(
+        CommandId::generate(),
+        workspace_id,
+        1,
+        packet,
+    ));
+
+    assert!(matches!(
+        store.execute(&command).await,
+        Err(super::store::P02StoreError::Bootstrap(
+            BootstrapError::GeneratedTreeMismatch(_)
+        ))
+    ));
+    assert_eq!(store.event_count().await.expect("event count"), 1);
 }
 
 #[test]
