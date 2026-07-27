@@ -4,7 +4,7 @@ P02 uses the local `turso` Rust crate. The runtime opens
 `coordination-p02.db`; `SURGEIST_P02_DB` is the explicit path override. No cloud
 URL, token, replica, synchronization, or upload path is configured.
 
-The schema identity is `surgeist-agent:p02:v1`. A non-empty database must match
+The schema identity is `surgeist-agent:p02:v2`. A non-empty database must match
 the compiled schema definition and identity exactly. Runtime startup does not
 rewrite an unrecognized schema.
 
@@ -20,11 +20,16 @@ The storage model contains:
   records; and
 - projection metadata and bounded purge guards.
 
+Workspace runtime identity stores one unique canonical Git common directory,
+not a launch directory or worktree. Project-repository links and independently
+registered worktrees model the repository and execution resources separately.
+
 Coordination events and Git events are append-only. Ordinary writes update the
 ledger and current projection inside one Turso transaction. Replay tests reduce
 the persisted ledgers and compare the rebuilt projections with the live
 projection without consulting the filesystem or Git.
 
-`admin_purge` is the only hard-delete boundary. It is project-scoped,
-previewed, cursor- and incarnation-bound, and requires the exact generated
-confirmation. All ordinary corrections preserve audit evidence.
+`admin_purge` is the only hard-delete boundary. A canonical project path selects
+its owning whole workspace; deletion is previewed, cursor- and
+incarnation-bound, and requires the exact generated confirmation. All ordinary
+corrections preserve audit evidence.

@@ -12,7 +12,7 @@ use super::{
     document::{
         CanonicalMarkdownSection, SectionContent, SectionKind, SectionPlacement, canonical_markdown,
     },
-    domain::{Body, CommandId, ContentDigest, Title, WorkspaceId},
+    domain::{Body, CanonicalRepositoryRoot, CommandId, ContentDigest, Title, WorkspaceId},
     path::{EntityKind, HierarchyPath},
 };
 
@@ -739,6 +739,7 @@ pub(super) struct NormalizedBootstrapImport {
     workspace_id: WorkspaceId,
     expected_workspace_sequence: u64,
     packet: BootstrapPacket,
+    repository_root: CanonicalRepositoryRoot,
 }
 
 impl NormalizedBootstrapImport {
@@ -747,13 +748,32 @@ impl NormalizedBootstrapImport {
         workspace_id: WorkspaceId,
         expected_workspace_sequence: u64,
         packet: BootstrapPacket,
+        repository_root: CanonicalRepositoryRoot,
     ) -> Self {
         Self {
             command_id,
             workspace_id,
             expected_workspace_sequence,
             packet,
+            repository_root,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(
+        command_id: CommandId,
+        workspace_id: WorkspaceId,
+        expected_workspace_sequence: u64,
+        packet: BootstrapPacket,
+    ) -> Self {
+        Self::new(
+            command_id,
+            workspace_id,
+            expected_workspace_sequence,
+            packet,
+            CanonicalRepositoryRoot::normalize("/test/surgeist-repository")
+                .expect("test repository root"),
+        )
     }
 
     pub(super) const fn command_id(&self) -> &CommandId {
@@ -770,5 +790,9 @@ impl NormalizedBootstrapImport {
 
     pub(super) const fn packet(&self) -> &BootstrapPacket {
         &self.packet
+    }
+
+    pub(super) const fn repository_root(&self) -> &CanonicalRepositoryRoot {
+        &self.repository_root
     }
 }

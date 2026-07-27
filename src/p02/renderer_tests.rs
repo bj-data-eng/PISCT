@@ -505,7 +505,12 @@ async fn imported_store(packet: BootstrapPacket) -> (P02Store, WorkspaceId) {
         .expect("workspace");
     store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::new(CommandId::generate(), workspace_id.clone(), 1, packet),
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                1,
+                packet,
+            ),
         ))
         .await
         .expect("bootstrap import");

@@ -236,13 +236,22 @@ async fn submission_rejects_out_of_scope_and_non_descendant_history() {
 async fn reservation_is_atomic_per_worktree_and_distinct_worktrees_remain_concurrent() {
     let mut repository = TestRepository::with_base();
     let linked = repository.add_worktree();
+    let linked = linked.canonicalize().expect("canonical linked");
+    let main_observation = inspect_worktree(repository.canonical_path())
+        .await
+        .expect("main observation");
+    let linked_observation = inspect_worktree(&linked).await.expect("linked observation");
+    assert_eq!(
+        main_observation.repository_directory(),
+        linked_observation.repository_directory()
+    );
+    assert_ne!(
+        main_observation.worktree_root(),
+        linked_observation.worktree_root()
+    );
     let (store, workspace_id) = registered_store(&repository).await;
     store
-        .register_git_worktree(
-            &workspace_id,
-            &path("P02"),
-            linked.canonicalize().expect("linked"),
-        )
+        .register_git_worktree(&workspace_id, &path("P02"), &linked)
         .await
         .expect("register linked worktree");
 
@@ -284,11 +293,7 @@ async fn reservation_is_atomic_per_worktree_and_distinct_worktrees_remain_concur
         .expect("idempotent recovery release");
 
     let main = checkout_request(&workspace_id, repository.canonical_path(), "T03");
-    let linked_request = checkout_request(
-        &workspace_id,
-        linked.canonicalize().expect("canonical linked"),
-        "T04",
-    );
+    let linked_request = checkout_request(&workspace_id, linked, "T04");
     let (main, linked_assignment) = tokio::join!(
         store.checkout_git_assignment(main),
         store.checkout_git_assignment(linked_request)

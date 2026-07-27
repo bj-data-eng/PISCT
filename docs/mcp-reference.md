@@ -32,6 +32,19 @@ inlined before discovery.
 
 The inventory is fixed at twenty.
 
+## Request Repository Identity
+
+Every path-based tool resolves the caller repository from
+`_meta["x-codex-turn-metadata"]["workspaces"]`. The metadata must identify
+exactly one absolute trusted Git worktree. The server validates it through
+`gix`; it never treats the MCP process directory, plugin cache, repository
+basename, project path, or reported metadata commit as repository authority.
+
+The Git common directory selects the logical workspace. Assignment-bound calls
+also require the exact caller worktree recorded in the frozen assignment basis.
+`commit_validate`, tool discovery, and widget resource discovery are
+context-free.
+
 ## Read Modes And Errors
 
 `coordinator_prompt`, `coordinator_status`, worker/reviewer prompts and

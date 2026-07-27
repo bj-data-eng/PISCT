@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -103,7 +103,6 @@ pub(super) struct DashboardGeneration {
 #[derive(Debug, Clone)]
 pub(super) struct P02CommandBoundary {
     store: P02Store,
-    expected_worktree: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -123,17 +122,7 @@ impl PublishDocumentRevision {
 
 impl P02CommandBoundary {
     pub(super) fn new(store: P02Store) -> Self {
-        Self {
-            store,
-            expected_worktree: None,
-        }
-    }
-
-    pub(super) fn for_service(store: P02Store, expected_worktree: PathBuf) -> Self {
-        Self {
-            store,
-            expected_worktree: Some(expected_worktree),
-        }
+        Self { store }
     }
 
     pub(super) async fn edit(
@@ -320,19 +309,13 @@ impl P02CommandBoundary {
         workspace_key: &str,
         path: &HierarchyPath,
     ) -> Result<WorkspaceId, P02ToolError> {
-        let (workspace_id, _, canonical_worktree) = self
+        let runtime = self
             .store
             .workspace_for_key(workspace_key)
             .await
             .map_err(tool_error)?
             .ok_or_else(|| invalid("workspace is not registered"))?;
-        if self
-            .expected_worktree
-            .as_ref()
-            .is_some_and(|expected| canonical_worktree != expected.to_string_lossy())
-        {
-            return Err(invalid("service launch worktree changed"));
-        }
+        let workspace_id = runtime.workspace_id();
         let connection = self.store.database.connect().map_err(tool_error)?;
         let mut rows = connection
             .query(
@@ -348,7 +331,7 @@ impl P02CommandBoundary {
         if rows.next().await.map_err(tool_error)?.is_none() {
             return Err(invalid("canonical project path is not registered"));
         }
-        Ok(workspace_id)
+        Ok(workspace_id.clone())
     }
 
     async fn edit_dependencies(

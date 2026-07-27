@@ -100,6 +100,7 @@ const EXPECTED_PUBLIC_EXPORTS: [&str; 67] = [
 #[test]
 fn production_runtime_selects_only_p02_and_a_fresh_database() {
     let main = include_str!("../src/main.rs");
+    let runtime = include_str!("../src/p02/runtime.rs");
 
     assert!(main.contains("P02Runtime"));
     assert!(main.contains("default_p02_database_path"));
@@ -107,6 +108,9 @@ fn production_runtime_selects_only_p02_and_a_fresh_database() {
     assert!(!main.contains("TelemetryStore"));
     assert!(!main.contains("DashboardServer"));
     assert!(!main.contains("default_database_path"));
+    assert!(!runtime.contains("current_dir"));
+    assert!(!runtime.contains("SURGEIST_WORKSPACE"));
+    assert!(!runtime.contains("worktree_root"));
 }
 
 #[test]

@@ -35,6 +35,12 @@ set, and authorized paths. Submission spans derive from Git topology. Generated
 plan and publication operations use durable prepared state and repository-scoped
 mutation guards.
 
+Project identity is independent from repository and worktree identity. The
+request-selected Git common directory identifies a workspace; multiple projects
+may target that repository, and linked worktrees share the workspace while
+retaining separate assignment reservations. The MCP process directory has no
+coordination identity.
+
 The canonical packet at
 [`plans/P02-coordination-plane`](../plans/P02-coordination-plane) is the strict
 bootstrap input for this project. `admin_import` validates and applies it

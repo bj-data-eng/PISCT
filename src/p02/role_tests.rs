@@ -731,7 +731,12 @@ async fn lifecycle_store_with_task_count(
     .expect("bootstrap packet");
     store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::new(CommandId::generate(), workspace_id.clone(), 1, packet),
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                1,
+                packet,
+            ),
         ))
         .await
         .expect("bootstrap import");

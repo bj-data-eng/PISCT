@@ -32,7 +32,6 @@ use super::{
         ContentDigest, ContextDigest, CoordinationRole, LifecycleStage, NormalizedCommand,
         RepositoryRelativePath, SectionId, SectionKind, Title, WorkspaceId,
     },
-    git_adapter::inspect_worktree,
     git_operation::GeneratedOperationStop,
     git_publication::{PublicationTarget, RemoteName},
     git_span::AuthorizedWriteSet,
@@ -45,6 +44,7 @@ use super::{
     path::{EntityKind, HierarchyPath, RevisionPath},
     prompt::compile_prompt,
     read_output::{P02CompactRead, read_response},
+    request_workspace::{CallerMetadata, CallerWorkspace},
     role::{
         AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest, AdminPurgeRequest,
         AssignmentView, CommitMessageValidationResult, CoordinatorEditRequest,
@@ -94,8 +94,6 @@ pub const P02_TOOL_NAMES: [&str; 20] = [
 
 #[derive(Debug, Clone)]
 pub struct P02ServiceConfig {
-    pub workspace_key: String,
-    pub worktree_root: PathBuf,
     pub dashboard: DashboardInfo,
 }
 
@@ -216,20 +214,23 @@ impl P02ToolError {
 #[derive(Debug, Clone)]
 pub struct P02Service {
     store: P02Store,
-    workspace_key: String,
-    worktree_root: PathBuf,
     dashboard: DashboardInfo,
     tool_router: ToolRouter<Self>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubmissionWorktreeGuard {
+    Exact,
+    WorkspaceRecovery,
+}
+
 #[tool_router(router = tool_router)]
 impl P02Service {
-    /// Opens the P02 role service on an exact P02 database and trusted worktree.
+    /// Opens the P02 role service on an exact P02 database.
     ///
     /// # Errors
     ///
-    /// Returns an error when the database schema, workspace key, worktree path, or Git
-    /// trust inspection is invalid.
+    /// Returns an error when the database schema or dashboard configuration is invalid.
     pub async fn open(
         database_path: impl AsRef<Path>,
         config: P02ServiceConfig,
@@ -237,40 +238,26 @@ impl P02Service {
         let store = P02Store::open(database_path)
             .await
             .map_err(|error| P02ServiceOpenError(error.to_string()))?;
-        Self::from_store(store, config).await
+        Self::from_store(store, config)
     }
 
     /// Opens the P02 role service with an in-memory exact P02 database.
     ///
     /// # Errors
     ///
-    /// Returns an error when the workspace key, worktree path, or Git trust inspection
-    /// is invalid.
+    /// Returns an error when the dashboard configuration is invalid.
     pub async fn open_memory(config: P02ServiceConfig) -> Result<Self, P02ServiceOpenError> {
         let store = P02Store::open_memory()
             .await
             .map_err(|error| P02ServiceOpenError(error.to_string()))?;
-        Self::from_store(store, config).await
+        Self::from_store(store, config)
     }
 
-    pub(super) async fn from_store(
+    pub(super) fn from_store(
         store: P02Store,
         config: P02ServiceConfig,
     ) -> Result<Self, P02ServiceOpenError> {
-        if config.workspace_key.trim() != config.workspace_key
-            || config.workspace_key.is_empty()
-            || config.workspace_key.len() > 160
-            || config.workspace_key.chars().any(char::is_control)
-        {
-            return Err(P02ServiceOpenError("workspace key is invalid".into()));
-        }
         validate_dashboard_info(&config.dashboard)?;
-        let canonical = config.worktree_root.canonicalize().map_err(|error| {
-            P02ServiceOpenError(format!("cannot canonicalize worktree: {error}"))
-        })?;
-        inspect_worktree(&canonical)
-            .await
-            .map_err(|error| P02ServiceOpenError(error.to_string()))?;
         let mut tool_router = Self::tool_router();
         inline_tool_router_schemas(&mut tool_router);
         if let Some(route) = tool_router.map.get_mut("dashboard_open") {
@@ -283,8 +270,6 @@ impl P02Service {
         }
         Ok(Self {
             store,
-            workspace_key: config.workspace_key,
-            worktree_root: canonical,
             dashboard: config.dashboard,
             tool_router,
         })
@@ -308,7 +293,7 @@ impl P02Service {
     }
 
     #[tool(
-        description = "Validate the accepted-tree check policy, bind the launch worktree to the canonical project, and initialize its replayable lifecycle.",
+        description = "Validate the accepted-tree check policy, register the caller worktree for the canonical project, and initialize its replayable lifecycle.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -319,23 +304,27 @@ impl P02Service {
     async fn coordinator_start(
         &self,
         Parameters(request): Parameters<CoordinatorStartRequest>,
+        metadata: CallerMetadata,
     ) -> Result<Json<OperationResult>, P02ToolError> {
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
         let project = parse_project(&request.path)?;
-        let observation = inspect_worktree(&self.worktree_root)
-            .await
-            .map_err(tool_error)?;
-        let policy = load_accepted_policy(&self.worktree_root, observation.head_commit().clone())
-            .await
-            .map_err(tool_error)?;
-        let workspace_id = self.ensure_workspace(&project).await?;
+        let observation = caller.observation();
+        let policy =
+            load_accepted_policy(caller.worktree_root(), observation.head_commit().clone())
+                .await
+                .map_err(tool_error)?;
+        let workspace_id = self.ensure_workspace(&caller, &project).await?;
         self.ensure_project(
             &workspace_id,
             &project,
             request.title.as_deref().unwrap_or("Coordination Project"),
+            &caller,
         )
         .await?;
         self.store
-            .register_git_worktree(&workspace_id, &project, &self.worktree_root)
+            .register_git_worktree(&workspace_id, &project, caller.worktree_root())
             .await
             .map_err(tool_error)?;
         let cursor = self
@@ -368,15 +357,25 @@ impl P02Service {
     async fn coordinator_next(
         &self,
         Parameters(request): Parameters<PathRequest>,
+        metadata: CallerMetadata,
     ) -> Result<Json<AssignmentView>, P02ToolError> {
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
         let scope = parse_path(&request.path)?;
-        let workspace_id = self.resolve_workspace(&scope).await?;
+        let workspace_id = self.resolve_workspace(&caller, &scope).await?;
         let action = self
             .store
             .next_action(&workspace_id, &scope)
             .await
             .map_err(tool_error)?;
         if action.assignment_id.is_some() {
+            let current = self
+                .store
+                .assignment_view_for_action(&action)
+                .await
+                .map_err(tool_error)?;
+            require_repository_basis_worktree(&current.repository, &caller)?;
             if action.state == StoredAssignmentState::Blocked {
                 self.store
                     .resume_blocked_assignment(action.clone())
@@ -387,21 +386,17 @@ impl P02Service {
                     .next_action(&workspace_id, &action.target_path)
                     .await
                     .map_err(tool_error)?;
-                return self
+                let view = self
                     .store
                     .assignment_view_for_action(&resumed)
                     .await
-                    .map(Json)
-                    .map_err(tool_error);
+                    .map_err(tool_error)?;
+                require_repository_basis_worktree(&view.repository, &caller)?;
+                return Ok(Json(view));
             }
-            return self
-                .store
-                .assignment_view_for_action(&action)
-                .await
-                .map(Json)
-                .map_err(tool_error);
+            return Ok(Json(current));
         }
-        self.checkout_action(action).await.map(Json)
+        self.checkout_action(action, &caller).await.map(Json)
     }
 
     #[tool(
@@ -417,8 +412,12 @@ impl P02Service {
     async fn coordinator_prompt(
         &self,
         Parameters(request): Parameters<PromptRequest>,
+        metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
-        self.role_prompt(request, CoordinationRole::Coordinator)
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
+        self.role_prompt(request, CoordinationRole::Coordinator, &caller)
             .await
     }
 
@@ -434,9 +433,13 @@ impl P02Service {
     async fn coordinator_edit(
         &self,
         Parameters(request): Parameters<CoordinatorEditRequest>,
+        metadata: CallerMetadata,
     ) -> Result<Json<OperationResult>, P02ToolError> {
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
         P02CommandBoundary::new(self.store.clone())
-            .edit(&self.workspace_key, request)
+            .edit(caller.workspace_key(), request)
             .await
             .map(Json)
     }
@@ -453,8 +456,12 @@ impl P02Service {
     async fn coordinator_publish(
         &self,
         Parameters(request): Parameters<CoordinatorPublishRequest>,
+        metadata: CallerMetadata,
     ) -> Result<Json<OperationResult>, P02ToolError> {
-        self.publish(request).await.map(Json)
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
+        self.publish(request, &caller).await.map(Json)
     }
 
     #[tool(
@@ -470,10 +477,22 @@ impl P02Service {
     async fn coordinator_verify(
         &self,
         Parameters(request): Parameters<VerifyRequest>,
+        metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
         let path = parse_path(&request.path)?;
-        let workspace_id = self.resolve_workspace(&path).await?;
+        let workspace_id = self.resolve_workspace(&caller, &path).await?;
         let context = parse_context(&request.context_digest)?;
+        self.require_assignment_worktree(
+            &workspace_id,
+            &path,
+            request.generation,
+            &context,
+            &caller,
+        )
+        .await?;
         let bundle = verify_assignment(
             &self.store,
             &workspace_id,
@@ -489,9 +508,7 @@ impl P02Service {
             bundle.required_gate,
             RequiredGateOutcome::Passed | RequiredGateOutcome::Failed
         ) {
-            let git_observation = inspect_worktree(&self.worktree_root)
-                .await
-                .map_err(tool_error)?;
+            let git_observation = caller.observation();
             let (action, frozen) = self
                 .store
                 .current_action_for_request(&workspace_id, &path, request.generation, &context)
@@ -503,7 +520,7 @@ impl P02Service {
                     &action,
                     &frozen,
                     &bundle,
-                    &git_observation,
+                    git_observation,
                 )
                 .await
                 .map_err(tool_error)?;
@@ -523,8 +540,12 @@ impl P02Service {
     async fn coordinator_submit(
         &self,
         Parameters(request): Parameters<CoordinatorSubmitRequest>,
+        metadata: CallerMetadata,
     ) -> Result<Json<OperationResult>, P02ToolError> {
-        self.submit(request).await.map(Json)
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
+        self.submit(request, &caller).await.map(Json)
     }
 
     #[tool(
@@ -540,10 +561,14 @@ impl P02Service {
     async fn coordinator_status(
         &self,
         Parameters(request): Parameters<StatusRequest>,
+        metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
         let format = request.format;
         let status = P02CommandBoundary::new(self.store.clone())
-            .status(&self.workspace_key, request)
+            .status(caller.workspace_key(), request)
             .await?;
         read_response(format, &status).map_err(P02ToolError::Protocol)
     }
@@ -560,8 +585,12 @@ impl P02Service {
     async fn coordinator_generate(
         &self,
         Parameters(request): Parameters<CoordinatorGenerateRequest>,
+        metadata: CallerMetadata,
     ) -> Result<Json<GenerationResult>, P02ToolError> {
-        self.generate(request).await.map(Json)
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
+        self.generate(request, &caller).await.map(Json)
     }
 
     #[tool(
@@ -577,8 +606,13 @@ impl P02Service {
     async fn worker_prompt(
         &self,
         Parameters(request): Parameters<PromptRequest>,
+        metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
-        self.role_prompt(request, CoordinationRole::Worker).await
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
+        self.role_prompt(request, CoordinationRole::Worker, &caller)
+            .await
     }
 
     #[tool(
@@ -594,8 +628,13 @@ impl P02Service {
     async fn worker_verify(
         &self,
         Parameters(request): Parameters<VerifyRequest>,
+        metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
-        self.role_verify(request, CoordinationRole::Worker).await
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
+        self.role_verify(request, CoordinationRole::Worker, &caller)
+            .await
     }
 
     #[tool(
@@ -611,8 +650,13 @@ impl P02Service {
     async fn reviewer_prompt(
         &self,
         Parameters(request): Parameters<PromptRequest>,
+        metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
-        self.role_prompt(request, CoordinationRole::Reviewer).await
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
+        self.role_prompt(request, CoordinationRole::Reviewer, &caller)
+            .await
     }
 
     #[tool(
@@ -628,8 +672,13 @@ impl P02Service {
     async fn reviewer_verify(
         &self,
         Parameters(request): Parameters<VerifyRequest>,
+        metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
-        self.role_verify(request, CoordinationRole::Reviewer).await
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
+        self.role_verify(request, CoordinationRole::Reviewer, &caller)
+            .await
     }
 
     #[tool(
@@ -645,10 +694,14 @@ impl P02Service {
     async fn document_read(
         &self,
         Parameters(request): Parameters<DocumentReadRequest>,
+        metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
         let format = request.format;
         let view = P02CommandBoundary::new(self.store.clone())
-            .read_document(&self.workspace_key, request)
+            .read_document(caller.workspace_key(), request)
             .await?;
         read_response(format, &view).map_err(P02ToolError::Protocol)
     }
@@ -666,10 +719,14 @@ impl P02Service {
     async fn document_search(
         &self,
         Parameters(request): Parameters<DocumentSearchInput>,
+        metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
         let format = request.format;
         let view = P02CommandBoundary::new(self.store.clone())
-            .search(&self.workspace_key, request)
+            .search(caller.workspace_key(), request)
             .await?;
         read_response(format, &view).map_err(P02ToolError::Protocol)
     }
@@ -705,19 +762,22 @@ impl P02Service {
     async fn dashboard_open(
         &self,
         Parameters(request): Parameters<OpenDashboardRequest>,
+        metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
-        let snapshot = self.store.snapshot().await.map_err(tool_error)?;
-        let workspace_id = self
-            .store
-            .workspace_for_key(&self.workspace_key)
+        let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?
-            .map(|(workspace_id, _, _)| workspace_id);
-        let project_path = workspace_id.and_then(|workspace_id| {
+            .map_err(tool_error)?;
+        let snapshot = self.store.snapshot().await.map_err(tool_error)?;
+        let runtime = self
+            .store
+            .workspace_for_repository(caller.repository_directory().as_str())
+            .await
+            .map_err(tool_error)?;
+        let project_path = runtime.as_ref().and_then(|runtime| {
             snapshot
                 .workspaces()
                 .iter()
-                .find(|workspace| workspace.workspace_id() == &workspace_id)
+                .find(|workspace| workspace.workspace_id() == runtime.workspace_id())
                 .and_then(|workspace| workspace.projects().first())
                 .map(|project| project.path().to_string())
         });
@@ -725,7 +785,13 @@ impl P02Service {
             dashboard: project_path.as_deref().map_or_else(
                 || self.dashboard.clone(),
                 |project_path| {
-                    scoped_dashboard_info(&self.dashboard, &self.workspace_key, project_path)
+                    scoped_dashboard_info(
+                        &self.dashboard,
+                        runtime
+                            .as_ref()
+                            .map_or(caller.workspace_key(), |runtime| runtime.workspace_key()),
+                        project_path,
+                    )
                 },
             ),
             project_path,
@@ -745,12 +811,16 @@ impl P02Service {
     async fn admin_correct(
         &self,
         Parameters(request): Parameters<AdminCorrectionRequest>,
+        metadata: CallerMetadata,
     ) -> Result<Json<OperationResult>, P02ToolError> {
-        self.correct(request).await.map(Json)
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
+        self.correct(request, &caller).await.map(Json)
     }
 
     #[tool(
-        description = "Apply the strict T02 canonical bootstrap packet atomically into the launch workspace.",
+        description = "Apply one strict canonical bootstrap packet from the caller worktree atomically into its repository workspace.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -761,14 +831,19 @@ impl P02Service {
     async fn admin_import(
         &self,
         Parameters(request): Parameters<AdminImportRequest>,
+        metadata: CallerMetadata,
     ) -> Result<Json<ImportResult>, P02ToolError> {
-        let packet =
-            BootstrapPacket::read(Path::new(&request.project_folder)).map_err(tool_error)?;
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
+        let project_folder =
+            canonical_project_folder(caller.worktree_root(), &request.project_folder)?;
+        let packet = BootstrapPacket::read(&project_folder).map_err(tool_error)?;
         let project = packet.project_path().clone();
         let document_count = u32::try_from(packet.documents().len())
             .map_err(|_| invalid("bootstrap document count is too large"))?;
         let digest = packet.digest().as_str().to_owned();
-        let workspace_id = self.ensure_workspace(&project).await?;
+        let workspace_id = self.ensure_workspace(&caller, &project).await?;
         let cursor = self
             .store
             .core_workspace_cursor(&workspace_id)
@@ -780,6 +855,7 @@ impl P02Service {
                 workspace_id,
                 cursor,
                 packet,
+                caller.repository_directory().clone(),
             ));
         let result = self.store.execute(&command).await.map_err(tool_error)?;
         Ok(Json(ImportResult {
@@ -802,22 +878,28 @@ impl P02Service {
     async fn admin_purge(
         &self,
         Parameters(request): Parameters<AdminPurgeRequest>,
+        metadata: CallerMetadata,
     ) -> Result<Json<PurgePreview>, P02ToolError> {
-        self.purge(request).await.map(Json)
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
+        self.purge(request, &caller).await.map(Json)
     }
 
     async fn role_prompt(
         &self,
         request: PromptRequest,
         role: CoordinationRole,
+        caller: &CallerWorkspace,
     ) -> Result<CallToolResult, P02ToolError> {
         let path = parse_path(&request.path)?;
-        let workspace_id = self.resolve_workspace(&path).await?;
+        let workspace_id = self.resolve_workspace(caller, &path).await?;
         let (action, frozen) = self
             .store
             .current_action_for_role(&workspace_id, &path, role)
             .await
             .map_err(tool_error)?;
+        require_same_worktree(&frozen, caller)?;
         let validated = validate_frozen_assignment(
             &self.store,
             &workspace_id,
@@ -837,10 +919,19 @@ impl P02Service {
         &self,
         request: VerifyRequest,
         role: CoordinationRole,
+        caller: &CallerWorkspace,
     ) -> Result<CallToolResult, P02ToolError> {
         let path = parse_path(&request.path)?;
-        let workspace_id = self.resolve_workspace(&path).await?;
+        let workspace_id = self.resolve_workspace(caller, &path).await?;
         let context = parse_context(&request.context_digest)?;
+        self.require_assignment_worktree(
+            &workspace_id,
+            &path,
+            request.generation,
+            &context,
+            caller,
+        )
+        .await?;
         let bundle = verify_assignment(
             &self.store,
             &workspace_id,
@@ -855,24 +946,44 @@ impl P02Service {
         read_response(request.format, &bundle).map_err(P02ToolError::Protocol)
     }
 
-    async fn ensure_workspace(&self, subject: &HierarchyPath) -> Result<WorkspaceId, P02ToolError> {
-        if let Some((workspace_id, _, canonical_worktree)) = self
+    async fn require_assignment_worktree(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context: &ContextDigest,
+        caller: &CallerWorkspace,
+    ) -> Result<(), P02ToolError> {
+        let (_, frozen) = self
             .store
-            .workspace_for_key(&self.workspace_key)
+            .current_action_for_request(workspace_id, path, generation, context)
+            .await
+            .map_err(tool_error)?;
+        require_same_worktree(&frozen, caller)
+    }
+
+    async fn ensure_workspace(
+        &self,
+        caller: &CallerWorkspace,
+        subject: &HierarchyPath,
+    ) -> Result<WorkspaceId, P02ToolError> {
+        if let Some(runtime) = self
+            .store
+            .workspace_for_repository(caller.repository_directory().as_str())
             .await
             .map_err(tool_error)?
         {
-            if canonical_worktree != self.worktree_root.to_string_lossy() {
-                return Err(invalid("service worktree does not match workspace binding"));
+            if runtime.canonical_repository() != caller.repository_directory().as_str() {
+                return Err(invalid("workspace repository identity changed"));
             }
-            return Ok(workspace_id);
+            return Ok(runtime.workspace_id().clone());
         }
         let workspace_id = WorkspaceId::generate();
         let command = NormalizedCommand::CreateWorkspace(
             AuthoredCreateWorkspace {
                 command_id: CommandId::generate().to_string(),
                 workspace_id: workspace_id.to_string(),
-                title: self.workspace_key.clone(),
+                title: caller.workspace_title().to_owned(),
                 expected_workspace_sequence: 0,
             }
             .normalize()
@@ -882,9 +993,9 @@ impl P02Service {
         self.store
             .bind_workspace(
                 &workspace_id,
-                &self.workspace_key,
+                caller.workspace_key(),
                 &WorkspaceId::generate().to_string(),
-                &self.worktree_root.to_string_lossy(),
+                caller.repository_directory().as_str(),
                 subject,
             )
             .await
@@ -897,6 +1008,7 @@ impl P02Service {
         workspace_id: &WorkspaceId,
         project: &HierarchyPath,
         title: &str,
+        caller: &CallerWorkspace,
     ) -> Result<(), P02ToolError> {
         let connection = self.store.database.connect().map_err(tool_error)?;
         let mut rows = connection
@@ -915,7 +1027,7 @@ impl P02Service {
                 .bind_project_repository(
                     workspace_id,
                     project,
-                    &self.worktree_root.to_string_lossy(),
+                    caller.repository_directory().as_str(),
                 )
                 .await
                 .map_err(tool_error)?;
@@ -933,7 +1045,7 @@ impl P02Service {
                 expected_workspace_sequence: cursor,
                 path: project.to_string(),
                 title: title.to_owned(),
-                repository_root: self.worktree_root.to_string_lossy().into_owned(),
+                repository_root: caller.repository_directory().as_str().to_owned(),
             }
             .normalize()
             .map_err(tool_error)?,
@@ -942,16 +1054,18 @@ impl P02Service {
         Ok(())
     }
 
-    async fn resolve_workspace(&self, path: &HierarchyPath) -> Result<WorkspaceId, P02ToolError> {
-        let (workspace_id, _, canonical_worktree) = self
+    async fn resolve_workspace(
+        &self,
+        caller: &CallerWorkspace,
+        path: &HierarchyPath,
+    ) -> Result<WorkspaceId, P02ToolError> {
+        let runtime = self
             .store
-            .workspace_for_key(&self.workspace_key)
+            .workspace_for_repository(caller.repository_directory().as_str())
             .await
             .map_err(tool_error)?
             .ok_or_else(|| invalid("coordinator_start or admin_import is required"))?;
-        if canonical_worktree != self.worktree_root.to_string_lossy() {
-            return Err(invalid("service launch worktree changed"));
-        }
+        let workspace_id = runtime.workspace_id();
         let connection = self.store.database.connect().map_err(tool_error)?;
         let mut rows = connection
             .query(
@@ -967,16 +1081,19 @@ impl P02Service {
         if rows.next().await.map_err(tool_error)?.is_none() {
             return Err(invalid("canonical project path is not registered"));
         }
-        Ok(workspace_id)
+        Ok(workspace_id.clone())
     }
 
-    async fn checkout_action(&self, action: ActionRecord) -> Result<AssignmentView, P02ToolError> {
-        let observation = inspect_worktree(&self.worktree_root)
-            .await
-            .map_err(tool_error)?;
-        let policy = load_accepted_policy(&self.worktree_root, observation.head_commit().clone())
-            .await
-            .map_err(tool_error)?;
+    async fn checkout_action(
+        &self,
+        action: ActionRecord,
+        caller: &CallerWorkspace,
+    ) -> Result<AssignmentView, P02ToolError> {
+        let observation = caller.observation();
+        let policy =
+            load_accepted_policy(caller.worktree_root(), observation.head_commit().clone())
+                .await
+                .map_err(tool_error)?;
         let assignment_id = AssignmentId::generate();
         let placeholder = ContextDigest::parse(super::sha256::digest_hex(
             format!(
@@ -1002,7 +1119,7 @@ impl P02Service {
                     .planning_snapshot_id
                     .clone()
                     .ok_or_else(|| invalid("action has no planning snapshot basis"))?,
-                worktree_root: self.worktree_root.clone(),
+                worktree_root: caller.worktree_root().to_path_buf(),
                 check_policy_digest: policy.digest().clone(),
                 authorized_write_set: write_set,
             })
@@ -1056,9 +1173,29 @@ impl P02Service {
     async fn submit(
         &self,
         request: CoordinatorSubmitRequest,
+        caller: &CallerWorkspace,
+    ) -> Result<OperationResult, P02ToolError> {
+        self.submit_with_guard(request, caller, SubmissionWorktreeGuard::Exact)
+            .await
+    }
+
+    async fn submit_recovery(
+        &self,
+        request: CoordinatorSubmitRequest,
+        caller: &CallerWorkspace,
+    ) -> Result<OperationResult, P02ToolError> {
+        self.submit_with_guard(request, caller, SubmissionWorktreeGuard::WorkspaceRecovery)
+            .await
+    }
+
+    async fn submit_with_guard(
+        &self,
+        request: CoordinatorSubmitRequest,
+        caller: &CallerWorkspace,
+        worktree_guard: SubmissionWorktreeGuard,
     ) -> Result<OperationResult, P02ToolError> {
         let path = parse_path(&request.path)?;
-        let workspace_id = self.resolve_workspace(&path).await?;
+        let workspace_id = self.resolve_workspace(caller, &path).await?;
         let context = parse_context(&request.context_digest)?;
         let validated = validate_frozen_assignment(
             &self.store,
@@ -1070,6 +1207,9 @@ impl P02Service {
         )
         .await
         .map_err(tool_error)?;
+        if worktree_guard == SubmissionWorktreeGuard::Exact {
+            require_same_worktree(&validated.frozen, caller)?;
+        }
         let action = validated.action;
         let verification_observation = if request.outcome.terminally_advances() {
             self.store
@@ -1130,15 +1270,22 @@ impl P02Service {
     async fn generate(
         &self,
         request: CoordinatorGenerateRequest,
+        caller: &CallerWorkspace,
     ) -> Result<GenerationResult, P02ToolError> {
         let project = parse_project(&request.path)?;
-        let workspace_id = self.resolve_workspace(&project).await?;
+        let workspace_id = self.resolve_workspace(caller, &project).await?;
+        let (action, frozen) = self
+            .store
+            .current_action_for_role(&workspace_id, &project, CoordinationRole::Coordinator)
+            .await
+            .map_err(tool_error)?;
+        require_same_worktree(&frozen, caller)?;
         let candidate = self
             .store
             .render_project_candidate(&workspace_id, &project)
             .await
             .map_err(tool_error)?;
-        let project_folder = self.worktree_root.join(candidate.project_folder());
+        let project_folder = caller.worktree_root().join(candidate.project_folder());
         let drift = candidate
             .preview_drift(Some(&project_folder))
             .map_err(tool_error)?;
@@ -1153,11 +1300,6 @@ impl P02Service {
         changed_paths.sort();
         let mut resulting_commit = None;
         if request.mode == GenerationMode::Apply {
-            let (action, _) = self
-                .store
-                .current_action_for_role(&workspace_id, &project, CoordinationRole::Coordinator)
-                .await
-                .map_err(tool_error)?;
             let assignment_id = action
                 .assignment_id
                 .as_ref()
@@ -1194,22 +1336,23 @@ impl P02Service {
     async fn publish(
         &self,
         request: CoordinatorPublishRequest,
+        caller: &CallerWorkspace,
     ) -> Result<OperationResult, P02ToolError> {
         match request.command {
             CoordinatorPublishOperation::DocumentRevision {
                 path,
                 expected_generation,
             } => {
-                P02CommandBoundary::for_service(self.store.clone(), self.worktree_root.clone())
+                P02CommandBoundary::new(self.store.clone())
                     .publish_revision(
-                        &self.workspace_key,
+                        caller.workspace_key(),
                         PublishDocumentRevision::new(path, expected_generation),
                     )
                     .await
             }
             CoordinatorPublishOperation::PlanningSnapshot { path, revisions } => {
                 let path = parse_path(&path)?;
-                let workspace_id = self.resolve_workspace(&path).await?;
+                let workspace_id = self.resolve_workspace(caller, &path).await?;
                 let revisions = revisions
                     .iter()
                     .map(|revision| RevisionPath::parse(revision).map_err(tool_error))
@@ -1243,7 +1386,7 @@ impl P02Service {
                 context_digest,
             } => {
                 let project = parse_project(&path)?;
-                let workspace_id = self.resolve_workspace(&project).await?;
+                let workspace_id = self.resolve_workspace(caller, &project).await?;
                 let context = parse_context(&context_digest)?;
                 let cursor = self
                     .store
@@ -1273,12 +1416,13 @@ impl P02Service {
                 one_use_proof,
             } => {
                 let project = parse_project(&path)?;
-                let workspace_id = self.resolve_workspace(&project).await?;
-                let (action, _) = self
+                let workspace_id = self.resolve_workspace(caller, &project).await?;
+                let (action, frozen) = self
                     .store
                     .current_action_for_role(&workspace_id, &project, CoordinationRole::Coordinator)
                     .await
                     .map_err(tool_error)?;
+                require_same_worktree(&frozen, caller)?;
                 let assignment_id = action
                     .assignment_id
                     .as_ref()
@@ -1315,6 +1459,7 @@ impl P02Service {
     async fn correct(
         &self,
         request: AdminCorrectionRequest,
+        caller: &CallerWorkspace,
     ) -> Result<OperationResult, P02ToolError> {
         match request.correction {
             AdminCorrectionOperation::ReturnAssignment {
@@ -1325,13 +1470,16 @@ impl P02Service {
             } => {
                 let path = parse_path(&path)?;
                 let context = parse_context(&context_digest)?;
-                self.submit(CoordinatorSubmitRequest {
-                    path: path.to_string(),
-                    generation,
-                    context_digest: context.as_str().to_owned(),
-                    outcome: SubmissionOutcome::Returned,
-                    summary: Some(reason),
-                })
+                self.submit_recovery(
+                    CoordinatorSubmitRequest {
+                        path: path.to_string(),
+                        generation,
+                        context_digest: context.as_str().to_owned(),
+                        outcome: SubmissionOutcome::Returned,
+                        summary: Some(reason),
+                    },
+                    caller,
+                )
                 .await
             }
             AdminCorrectionOperation::ReleaseReservation {
@@ -1340,7 +1488,7 @@ impl P02Service {
                 reason,
             } => {
                 let path = parse_path(&path)?;
-                let workspace_id = self.resolve_workspace(&path).await?;
+                let workspace_id = self.resolve_workspace(caller, &path).await?;
                 let (_, frozen) = self
                     .store
                     .current_action_any_role(&workspace_id, &path)
@@ -1354,7 +1502,7 @@ impl P02Service {
                     outcome: SubmissionOutcome::Returned,
                     summary: Some(reason),
                 };
-                self.submit(submit).await
+                self.submit_recovery(submit, caller).await
             }
             AdminCorrectionOperation::ReopenAccepted {
                 path,
@@ -1362,7 +1510,7 @@ impl P02Service {
                 reason,
             } => {
                 let path = parse_path(&path)?;
-                let workspace_id = self.resolve_workspace(&path).await?;
+                let workspace_id = self.resolve_workspace(caller, &path).await?;
                 let cursor = self
                     .store
                     .reopen_accepted(&workspace_id, &path, generation, reason)
@@ -1376,7 +1524,7 @@ impl P02Service {
                 reason,
             } => {
                 let path = parse_path(&path)?;
-                let workspace_id = self.resolve_workspace(&path).await?;
+                let workspace_id = self.resolve_workspace(caller, &path).await?;
                 let cursor = self
                     .store
                     .resolve_finding(&workspace_id, &path, finding_id, reason)
@@ -1387,24 +1535,30 @@ impl P02Service {
         }
     }
 
-    async fn purge(&self, request: AdminPurgeRequest) -> Result<PurgePreview, P02ToolError> {
+    async fn purge(
+        &self,
+        request: AdminPurgeRequest,
+        caller: &CallerWorkspace,
+    ) -> Result<PurgePreview, P02ToolError> {
         let path = parse_project(&request.path)?;
-        let (workspace_id, incarnation, _) = self
+        let runtime = self
             .store
-            .workspace_for_key(&self.workspace_key)
+            .workspace_for_repository(caller.repository_directory().as_str())
             .await
             .map_err(tool_error)?
             .ok_or_else(|| invalid("workspace does not exist"))?;
+        let workspace_id = runtime.workspace_id();
+        let incarnation = runtime.incarnation().to_owned();
         let cursor = self
             .store
-            .workspace_cursor(&workspace_id)
+            .workspace_cursor(workspace_id)
             .await
             .map_err(tool_error)?;
         let snapshot = self.store.snapshot().await.map_err(tool_error)?;
         let workspace = snapshot
             .workspaces()
             .iter()
-            .find(|workspace| workspace.workspace_id() == &workspace_id)
+            .find(|workspace| workspace.workspace_id() == workspace_id)
             .ok_or_else(|| invalid("workspace projection does not exist"))?;
         if !workspace
             .projects()
@@ -1418,17 +1572,22 @@ impl P02Service {
             .iter()
             .map(|project| project.path().to_string())
             .collect::<Vec<_>>();
-        let confirmation = format!("purge:{}#{}@{}", self.workspace_key, incarnation, cursor);
+        let confirmation = format!(
+            "purge:{}#{}@{}",
+            runtime.workspace_key(),
+            incarnation,
+            cursor
+        );
         if let Some(supplied) = request.confirmation {
             if supplied != confirmation {
                 return Err(invalid("purge confirmation is stale or mismatched"));
             }
             self.store
-                .purge_workspace(&workspace_id)
+                .purge_workspace(workspace_id)
                 .await
                 .map_err(tool_error)?;
             return Ok(PurgePreview {
-                workspace: self.workspace_key.clone(),
+                workspace: runtime.workspace_key().to_owned(),
                 incarnation,
                 cursor,
                 project_paths,
@@ -1437,7 +1596,7 @@ impl P02Service {
             });
         }
         Ok(PurgePreview {
-            workspace: self.workspace_key.clone(),
+            workspace: runtime.workspace_key().to_owned(),
             incarnation,
             cursor,
             project_paths,
@@ -1500,6 +1659,57 @@ impl ServerHandler for P02Service {
             .with_meta(widget_meta());
         Ok(ReadResourceResult::new(vec![contents]))
     }
+}
+
+fn require_same_worktree(
+    frozen: &FrozenAssignmentContext,
+    caller: &CallerWorkspace,
+) -> Result<(), P02ToolError> {
+    require_repository_basis_worktree(&frozen.repository_basis, caller)
+}
+
+fn require_repository_basis_worktree(
+    basis: &super::role::RepositoryBasisView,
+    caller: &CallerWorkspace,
+) -> Result<(), P02ToolError> {
+    if basis.repository_root != caller.repository_directory().as_str() {
+        return Err(invalid(
+            "assignment repository does not match the caller repository",
+        ));
+    }
+    if basis.worktree_root != caller.worktree_root().to_string_lossy() {
+        return Err(invalid(
+            "assignment is reserved to a different canonical worktree",
+        ));
+    }
+    Ok(())
+}
+
+fn canonical_project_folder(worktree_root: &Path, authored: &str) -> Result<PathBuf, P02ToolError> {
+    if authored.is_empty() || authored.chars().any(char::is_control) {
+        return Err(invalid("bootstrap project folder is invalid"));
+    }
+    let authored_path = Path::new(authored);
+    let candidate = if authored_path.is_absolute() {
+        authored_path.to_path_buf()
+    } else {
+        worktree_root.join(authored_path)
+    };
+    let metadata = std::fs::symlink_metadata(&candidate).map_err(tool_error)?;
+    if metadata.file_type().is_symlink() {
+        return Err(invalid("bootstrap project folder must not be a symlink"));
+    }
+    let canonical = candidate.canonicalize().map_err(tool_error)?;
+    let plans = worktree_root
+        .join("plans")
+        .canonicalize()
+        .map_err(tool_error)?;
+    if canonical.parent() != Some(plans.as_path()) || !canonical.starts_with(worktree_root) {
+        return Err(invalid(
+            "bootstrap project folder must be a direct child of caller plans/",
+        ));
+    }
+    Ok(canonical)
 }
 
 pub(super) fn parse_path(value: &str) -> Result<HierarchyPath, P02ToolError> {
@@ -1765,6 +1975,16 @@ mod tests {
         net::TcpStream,
     };
 
+    fn caller_metadata(worktree_root: &Path) -> CallerMetadata {
+        CallerMetadata::for_worktree(worktree_root)
+    }
+
+    async fn caller_workspace(worktree_root: &Path) -> CallerWorkspace {
+        CallerWorkspace::resolve(&caller_metadata(worktree_root))
+            .await
+            .expect("caller workspace")
+    }
+
     fn required_git_policy(ids: &[&str], roles: &[&str], stages: &[&str]) -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({
             "schema": 1,
@@ -1881,7 +2101,14 @@ mod tests {
             .canonicalize()
             .expect("alternate root");
         register_dashboard_workspace(&store, "alpha", "P07", &alternate_root).await;
-        register_dashboard_workspace(&store, WORKSPACE_KEY, "P02", &worktree_root).await;
+        let caller = caller_workspace(&worktree_root).await;
+        register_dashboard_workspace(
+            &store,
+            WORKSPACE_KEY,
+            "P02",
+            Path::new(caller.repository_directory().as_str()),
+        )
+        .await;
         let server = P02DashboardServer::bind(
             store.clone(),
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
@@ -1892,12 +2119,9 @@ mod tests {
         let service = P02Service::from_store(
             store.clone(),
             P02ServiceConfig {
-                workspace_key: WORKSPACE_KEY.into(),
-                worktree_root,
                 dashboard: dashboard.clone(),
             },
         )
-        .await
         .expect("P02 service");
         let expected_url = format!(
             "{}?workspace=target%20%2B%2F%25%3F%26%3D%C3%9F&project=P02&path=P02",
@@ -1905,9 +2129,12 @@ mod tests {
         );
 
         let structured = service
-            .dashboard_open(Parameters(OpenDashboardRequest {
-                format: Some(crate::ReadFormat::Json),
-            }))
+            .dashboard_open(
+                Parameters(OpenDashboardRequest {
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(&worktree_root),
+            )
             .await
             .expect("structured dashboard output");
         assert!(structured.content.is_empty());
@@ -1924,9 +2151,12 @@ mod tests {
         );
 
         let summary = service
-            .dashboard_open(Parameters(OpenDashboardRequest {
-                format: Some(crate::ReadFormat::Summary),
-            }))
+            .dashboard_open(
+                Parameters(OpenDashboardRequest {
+                    format: Some(crate::ReadFormat::Summary),
+                }),
+                caller_metadata(&worktree_root),
+            )
             .await
             .expect("summary dashboard output");
         assert_eq!(
@@ -1966,18 +2196,18 @@ mod tests {
         let service = P02Service::from_store(
             store,
             P02ServiceConfig {
-                workspace_key: "empty-plane".into(),
-                worktree_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
                 dashboard: dashboard.clone(),
             },
         )
-        .await
         .expect("P02 service");
 
         let opened = service
-            .dashboard_open(Parameters(OpenDashboardRequest {
-                format: Some(crate::ReadFormat::Json),
-            }))
+            .dashboard_open(
+                Parameters(OpenDashboardRequest {
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(Path::new(env!("CARGO_MANIFEST_DIR"))),
+            )
             .await
             .expect("dashboard output");
         assert_eq!(
@@ -1992,8 +2222,6 @@ mod tests {
     #[tokio::test]
     async fn service_rejects_non_loopback_dashboard_url() {
         let error = P02Service::open_memory(P02ServiceConfig {
-            workspace_key: "non-loopback".into(),
-            worktree_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             dashboard: DashboardInfo {
                 dashboard_url: "http://example.com/dashboard".into(),
                 binding: "127.0.0.1:4317".into(),
@@ -2008,12 +2236,36 @@ mod tests {
         );
     }
 
-    async fn publication_service(workspace_key: &str) -> P02Service {
+    #[test]
+    fn bootstrap_project_folder_is_confined_to_caller_plans() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .expect("canonical repository");
+        let accepted = canonical_project_folder(&root, "plans/P02-coordination-plane")
+            .expect("committed project folder");
+        assert_eq!(accepted.parent(), Some(root.join("plans").as_path()));
+
+        let outside = std::env::temp_dir().join(format!(
+            "surgeist-bootstrap-outside-{}",
+            uuid::Uuid::now_v7()
+        ));
+        fs::create_dir(&outside).expect("outside folder");
+        let rejected = canonical_project_folder(&root, &outside.to_string_lossy())
+            .expect_err("outside project folder");
+        fs::remove_dir(&outside).expect("remove outside folder");
+        assert_eq!(
+            rejected.into_failure().message,
+            "bootstrap project folder must be a direct child of caller plans/"
+        );
+    }
+
+    async fn publication_service() -> (P02Service, CallerWorkspace) {
         let store = P02Store::open_memory().await.expect("store");
         let workspace_id = WorkspaceId::generate();
         let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .canonicalize()
             .expect("canonical worktree");
+        let caller = caller_workspace(&worktree_root).await;
         store
             .execute(&NormalizedCommand::CreateWorkspace(
                 AuthoredCreateWorkspace {
@@ -2035,7 +2287,7 @@ mod tests {
                     expected_workspace_sequence: 1,
                     path: "P02".into(),
                     title: "Project P02".into(),
-                    repository_root: worktree_root.to_string_lossy().into_owned(),
+                    repository_root: caller.repository_directory().as_str().to_owned(),
                 }
                 .normalize()
                 .expect("project command"),
@@ -2046,9 +2298,9 @@ mod tests {
         store
             .bind_workspace(
                 &workspace_id,
-                workspace_key,
+                caller.workspace_key(),
                 &WorkspaceId::generate().to_string(),
-                &worktree_root.to_string_lossy(),
+                caller.repository_directory().as_str(),
                 &project,
             )
             .await
@@ -2059,7 +2311,7 @@ mod tests {
             .expect("lifecycle");
         P02CommandBoundary::new(store.clone())
             .edit(
-                workspace_key,
+                caller.workspace_key(),
                 CoordinatorEditRequest {
                     path: "P02".into(),
                     expected_generation: 0,
@@ -2075,11 +2327,9 @@ mod tests {
             )
             .await
             .expect("document edit");
-        P02Service::from_store(
+        let service = P02Service::from_store(
             store,
             P02ServiceConfig {
-                workspace_key: workspace_key.into(),
-                worktree_root,
                 dashboard: DashboardInfo {
                     dashboard_url: "http://127.0.0.1:1/dashboard".into(),
                     binding: "127.0.0.1:1".into(),
@@ -2087,11 +2337,15 @@ mod tests {
                 },
             },
         )
-        .await
-        .expect("P02 service")
+        .expect("P02 service");
+        (service, caller)
     }
 
-    async fn dashboard_publication(service: &P02Service, expected_generation: u64) -> String {
+    async fn dashboard_publication(
+        service: &P02Service,
+        workspace_key: &str,
+        expected_generation: u64,
+    ) -> String {
         let server = P02DashboardServer::bind(
             service.store.clone(),
             SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
@@ -2106,7 +2360,7 @@ mod tests {
         .to_string();
         let raw = format!(
             "POST /api/coordinator/publish-revision?workspace={}&project=P02 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            service.workspace_key,
+            workspace_key,
             body.len()
         );
         let mut stream = TcpStream::connect(address).await.expect("connect");
@@ -2118,18 +2372,21 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_and_http_document_publication_have_exact_success_parity() {
-        let mcp_service = publication_service("publish-success-mcp").await;
+        let (mcp_service, mcp_caller) = publication_service().await;
         let mcp_result = mcp_service
-            .publish(CoordinatorPublishRequest {
-                command: CoordinatorPublishOperation::DocumentRevision {
-                    path: "P02".into(),
-                    expected_generation: 1,
+            .publish(
+                CoordinatorPublishRequest {
+                    command: CoordinatorPublishOperation::DocumentRevision {
+                        path: "P02".into(),
+                        expected_generation: 1,
+                    },
                 },
-            })
+                &mcp_caller,
+            )
             .await
             .expect("MCP publication");
-        let http_service = publication_service("publish-success-http").await;
-        let response = dashboard_publication(&http_service, 1).await;
+        let (http_service, http_caller) = publication_service().await;
+        let response = dashboard_publication(&http_service, http_caller.workspace_key(), 1).await;
         assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
         let body = response.split_once("\r\n\r\n").expect("HTTP response").1;
         assert_eq!(
@@ -2140,19 +2397,22 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_and_http_document_publication_have_exact_stale_generation_parity() {
-        let mcp_service = publication_service("publish-stale-mcp").await;
+        let (mcp_service, mcp_caller) = publication_service().await;
         let mcp_failure = mcp_service
-            .publish(CoordinatorPublishRequest {
-                command: CoordinatorPublishOperation::DocumentRevision {
-                    path: "P02".into(),
-                    expected_generation: 0,
+            .publish(
+                CoordinatorPublishRequest {
+                    command: CoordinatorPublishOperation::DocumentRevision {
+                        path: "P02".into(),
+                        expected_generation: 0,
+                    },
                 },
-            })
+                &mcp_caller,
+            )
             .await
             .expect_err("stale MCP publication")
             .into_failure();
-        let http_service = publication_service("publish-stale-http").await;
-        let response = dashboard_publication(&http_service, 0).await;
+        let (http_service, http_caller) = publication_service().await;
+        let response = dashboard_publication(&http_service, http_caller.workspace_key(), 0).await;
         assert!(response.starts_with("HTTP/1.1 409 Conflict\r\n"));
         let body = response.split_once("\r\n\r\n").expect("HTTP response").1;
         assert_eq!(
@@ -2164,8 +2424,6 @@ mod tests {
     #[tokio::test]
     async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
         let service = P02Service::open_memory(P02ServiceConfig {
-            workspace_key: "p02-router-test".into(),
-            worktree_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             dashboard: DashboardInfo {
                 dashboard_url: "http://127.0.0.1:1/dashboard".into(),
                 binding: "127.0.0.1:1".into(),
@@ -2378,7 +2636,8 @@ mod tests {
         let policy = required_git_policy(&["future-review"], &["worker"], &["task_review"]);
         let (repository, service, workspace_id, project) =
             submit_project_fixture_with_entries(&policy, dependency_prompt_entries()).await;
-        accept_planning_actions(&service, &workspace_id, &project).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        accept_planning_actions(&service, &workspace_id, &project, &caller).await;
         let snapshot = service
             .store
             .latest_snapshot(&workspace_id, &project)
@@ -2422,7 +2681,7 @@ mod tests {
             dependencies: vec![direct],
         };
         let assignment = service
-            .checkout_action(action)
+            .checkout_action(action, &caller)
             .await
             .expect("target checkout");
         let context =
@@ -2455,7 +2714,7 @@ mod tests {
     #[tokio::test]
     async fn included_ancestor_revision_in_newer_snapshot_invalidates_frozen_prompt() {
         let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
-        let (_repository, service, workspace_id, project, assignment) =
+        let (repository, service, workspace_id, project, assignment) =
             stale_submit_fixture_with_policy(&policy).await;
         let snapshot = service
             .store
@@ -2478,13 +2737,52 @@ mod tests {
         .await;
 
         let stale = service
-            .worker_prompt(Parameters(PromptRequest {
-                path: assignment.path,
-                format: Some(crate::ReadFormat::Json),
-            }))
+            .worker_prompt(
+                Parameters(PromptRequest {
+                    path: assignment.path,
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
             .await
             .expect_err("changed ancestor revision must invalidate the frozen prompt");
         assert!(matches!(stale, P02ToolError::Domain(_)));
+    }
+
+    #[tokio::test]
+    async fn assignment_prompt_rejects_another_linked_worktree_without_mutation() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (repository, service, _workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        let linked = repository.add_worktree();
+        let before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role state before mismatch");
+        let error = service
+            .worker_prompt(
+                Parameters(PromptRequest {
+                    path: assignment.path,
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(&linked),
+            )
+            .await
+            .expect_err("another linked worktree must not receive the frozen assignment");
+        assert_eq!(
+            error.into_failure().message,
+            "assignment is reserved to a different canonical worktree"
+        );
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role state after mismatch"),
+            before
+        );
+        repository.remove_worktree(&linked);
     }
 
     #[tokio::test]
@@ -2870,7 +3168,8 @@ mod tests {
     #[tokio::test]
     async fn zero_required_stage_advances_without_verification_evidence() {
         let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
-        let (_repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
+        let (repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
         let action = service
             .store
             .next_action(&workspace_id, &project)
@@ -2878,7 +3177,7 @@ mod tests {
             .expect("authored planning action");
         assert_eq!(action.role, CoordinationRole::Coordinator);
         let assignment = service
-            .checkout_action(action)
+            .checkout_action(action, &caller)
             .await
             .expect("authored planning checkout");
 
@@ -2948,7 +3247,10 @@ mod tests {
             .expect("review action");
         assert_eq!(reviewer.role, CoordinationRole::Reviewer);
         let reviewer_assignment = service
-            .checkout_action(reviewer.clone())
+            .checkout_action(
+                reviewer.clone(),
+                &caller_workspace(&repository.canonical_path()).await,
+            )
             .await
             .expect("review checkout");
         let reviewer_context =
@@ -3044,7 +3346,8 @@ mod tests {
         AssignmentView,
     ) {
         let (repository, service, workspace_id, project) = submit_project_fixture(policy).await;
-        accept_planning_actions(&service, &workspace_id, &project).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        accept_planning_actions(&service, &workspace_id, &project, &caller).await;
         let worker = service
             .store
             .next_action(&workspace_id, &project)
@@ -3052,7 +3355,7 @@ mod tests {
             .expect("worker action");
         assert_eq!(worker.role, CoordinationRole::Worker);
         let assignment = service
-            .checkout_action(worker)
+            .checkout_action(worker, &caller)
             .await
             .expect("worker checkout");
         (repository, service, workspace_id, project, assignment)
@@ -3072,8 +3375,6 @@ mod tests {
         repository.write_policy(policy);
         repository.commit_all("accepted policy");
         let service = P02Service::open_memory(P02ServiceConfig {
-            workspace_key: "stale-submit".into(),
-            worktree_root: repository.canonical_path(),
             dashboard: DashboardInfo {
                 dashboard_url: "http://127.0.0.1:1/dashboard".into(),
                 binding: "127.0.0.1:1".into(),
@@ -3083,8 +3384,13 @@ mod tests {
         .await
         .expect("P02 service");
         let project = HierarchyPath::parse("P02").expect("project");
-        let workspace_id = service.ensure_workspace(&project).await.expect("workspace");
-        import_submit_project_with_entries(&service, &workspace_id, &project, entries).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let workspace_id = service
+            .ensure_workspace(&caller, &project)
+            .await
+            .expect("workspace");
+        import_submit_project_with_entries(&service, &workspace_id, &project, entries, &caller)
+            .await;
         service
             .store
             .register_git_worktree(&workspace_id, &project, repository.canonical_path())
@@ -3103,6 +3409,7 @@ mod tests {
         workspace_id: &WorkspaceId,
         project: &HierarchyPath,
         entries: Vec<(String, Vec<u8>)>,
+        caller: &CallerWorkspace,
     ) {
         let packet = BootstrapPacket::from_entries(
             "P02-coordination-plane".into(),
@@ -3118,12 +3425,13 @@ mod tests {
                     workspace_id.clone(),
                     1,
                     packet,
+                    caller.repository_directory().clone(),
                 ),
             ))
             .await
             .expect("bootstrap import");
         service
-            .ensure_project(workspace_id, project, "Coordination Plane")
+            .ensure_project(workspace_id, project, "Coordination Plane", caller)
             .await
             .expect("project repository");
     }
@@ -3132,6 +3440,7 @@ mod tests {
         service: &P02Service,
         workspace_id: &WorkspaceId,
         project: &HierarchyPath,
+        caller: &CallerWorkspace,
     ) {
         for expected_role in [CoordinationRole::Coordinator, CoordinationRole::Reviewer] {
             let action = service
@@ -3141,17 +3450,20 @@ mod tests {
                 .expect("planning action");
             assert_eq!(action.role, expected_role);
             let assignment = service
-                .checkout_action(action)
+                .checkout_action(action, caller)
                 .await
                 .expect("planning checkout");
             let verification = service
-                .coordinator_verify(Parameters(VerifyRequest {
-                    path: assignment.path.clone(),
-                    generation: assignment.generation,
-                    context_digest: assignment.context_digest.clone(),
-                    check_ids: None,
-                    format: Some(crate::ReadFormat::Json),
-                }))
+                .coordinator_verify(
+                    Parameters(VerifyRequest {
+                        path: assignment.path.clone(),
+                        generation: assignment.generation,
+                        context_digest: assignment.context_digest.clone(),
+                        check_ids: None,
+                        format: Some(crate::ReadFormat::Json),
+                    }),
+                    caller_metadata(caller.worktree_root()),
+                )
                 .await
                 .expect("not-applicable verification output");
             assert_eq!(
@@ -3236,10 +3548,13 @@ mod tests {
         )
         .await;
         let still_valid = service
-            .worker_prompt(Parameters(PromptRequest {
-                path: assignment.path.clone(),
-                format: Some(crate::ReadFormat::Json),
-            }))
+            .worker_prompt(
+                Parameters(PromptRequest {
+                    path: assignment.path.clone(),
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(Path::new(&assignment.repository.worktree_root)),
+            )
             .await
             .expect("unrelated sibling revision must not invalidate the frozen prompt")
             .structured_content
@@ -3263,10 +3578,13 @@ mod tests {
         )
         .await;
         let stale = service
-            .worker_prompt(Parameters(PromptRequest {
-                path: assignment.path.clone(),
-                format: Some(crate::ReadFormat::Json),
-            }))
+            .worker_prompt(
+                Parameters(PromptRequest {
+                    path: assignment.path.clone(),
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(Path::new(&assignment.repository.worktree_root)),
+            )
             .await
             .expect_err("changed dependency snapshot must invalidate the frozen prompt");
         assert!(matches!(stale, P02ToolError::Domain(_)));
@@ -3377,14 +3695,18 @@ mod tests {
         assignment: &AssignmentView,
         outcome: SubmissionOutcome,
     ) -> Result<OperationResult, P02ToolError> {
+        let caller = caller_workspace(Path::new(&assignment.repository.worktree_root)).await;
         service
-            .submit(CoordinatorSubmitRequest {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
-                outcome,
-                summary: None,
-            })
+            .submit(
+                CoordinatorSubmitRequest {
+                    path: assignment.path.clone(),
+                    generation: assignment.generation,
+                    context_digest: assignment.context_digest.clone(),
+                    outcome,
+                    summary: None,
+                },
+                &caller,
+            )
             .await
     }
 
@@ -3394,13 +3716,16 @@ mod tests {
         check_ids: Option<Vec<String>>,
     ) -> serde_json::Value {
         service
-            .coordinator_verify(Parameters(VerifyRequest {
-                path: assignment.path.clone(),
-                generation: assignment.generation,
-                context_digest: assignment.context_digest.clone(),
-                check_ids,
-                format: Some(crate::ReadFormat::Json),
-            }))
+            .coordinator_verify(
+                Parameters(VerifyRequest {
+                    path: assignment.path.clone(),
+                    generation: assignment.generation,
+                    context_digest: assignment.context_digest.clone(),
+                    check_ids,
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(Path::new(&assignment.repository.worktree_root)),
+            )
             .await
             .expect("verification")
             .structured_content
@@ -3610,6 +3935,42 @@ mod tests {
         fn commit_followup_source_change(&self) {
             self.write_followup_source_change();
             self.commit_all("change assignment after verification");
+        }
+
+        fn add_worktree(&self) -> PathBuf {
+            let linked = std::env::temp_dir().join(format!(
+                "surgeist-agent-linked-submit-{}",
+                uuid::Uuid::now_v7()
+            ));
+            let output = Command::new("git")
+                .args(["worktree", "add", "-b"])
+                .arg(format!("linked-{}", uuid::Uuid::now_v7()))
+                .arg(&linked)
+                .current_dir(&self.root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .expect("add linked worktree");
+            assert!(
+                output.status.success(),
+                "git worktree add: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            linked.canonicalize().expect("canonical linked worktree")
+        }
+
+        fn remove_worktree(&self, linked: &Path) {
+            let output = Command::new("git")
+                .args(["worktree", "remove", "--force"])
+                .arg(linked)
+                .current_dir(&self.root)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .expect("remove linked worktree");
+            assert!(
+                output.status.success(),
+                "git worktree remove: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
     }
 

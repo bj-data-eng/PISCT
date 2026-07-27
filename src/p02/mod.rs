@@ -21,6 +21,7 @@ mod planning_store;
 mod prompt;
 mod read_output;
 mod renderer;
+mod request_workspace;
 mod role;
 mod runtime;
 mod schema;

@@ -96,7 +96,7 @@ fn canonical_bootstrap_markdown_reconstructs_accepted_bytes_exactly() {
 async fn bootstrap_import_is_atomic_and_produces_complete_v01_snapshot() {
     let (store, workspace_id) = workspace_store().await;
     let packet = packet(canonical_entries()).expect("packet");
-    let command = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::new(
+    let command = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::for_test(
         CommandId::generate(),
         workspace_id.clone(),
         1,
@@ -126,6 +126,29 @@ async fn bootstrap_import_is_atomic_and_produces_complete_v01_snapshot() {
         .await
         .expect("imported task");
     assert_eq!(task.sections().len(), 1);
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .query(
+            "SELECT repository.canonical_root
+             FROM p02_entity_projection project
+             JOIN p02_project_repository_projection link
+               ON link.project_entity_id = project.entity_id
+             JOIN p02_repository_projection repository
+               ON repository.repository_id = link.repository_id
+             WHERE project.workspace_id = ? AND project.canonical_path = 'P02'",
+            vec![turso::Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("repository binding query");
+    assert_eq!(
+        rows.next()
+            .await
+            .expect("repository row")
+            .expect("repository binding")
+            .get::<String>(0)
+            .expect("repository root"),
+        "/test/surgeist-repository"
+    );
 }
 
 #[tokio::test]
@@ -134,7 +157,7 @@ async fn bootstrap_state_read_includes_imported_content() {
     let packet = packet(canonical_entries()).expect("packet");
     store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::new(CommandId::generate(), workspace_id, 1, packet),
+            NormalizedBootstrapImport::for_test(CommandId::generate(), workspace_id, 1, packet),
         ))
         .await
         .expect("bootstrap import");
@@ -148,7 +171,7 @@ async fn bootstrap_replay_uses_stored_content_and_is_byte_equivalent() {
     let packet = packet(canonical_entries()).expect("packet");
     store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::new(CommandId::generate(), workspace_id, 1, packet),
+            NormalizedBootstrapImport::for_test(CommandId::generate(), workspace_id, 1, packet),
         ))
         .await
         .expect("bootstrap import");
@@ -173,7 +196,7 @@ async fn bootstrap_replay_rejects_derived_tampering_before_projection_mutation()
         let packet = packet(canonical_entries()).expect("packet");
         store
             .execute(&NormalizedCommand::BootstrapImport(
-                NormalizedBootstrapImport::new(CommandId::generate(), workspace_id, 1, packet),
+                NormalizedBootstrapImport::for_test(CommandId::generate(), workspace_id, 1, packet),
             ))
             .await
             .expect("bootstrap import");
@@ -246,7 +269,7 @@ async fn bootstrap_replay_reparses_packet_markdown_before_projection_mutation() 
     let packet = packet(canonical_entries()).expect("packet");
     store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::new(CommandId::generate(), workspace_id, 1, packet),
+            NormalizedBootstrapImport::for_test(CommandId::generate(), workspace_id, 1, packet),
         ))
         .await
         .expect("bootstrap import");
@@ -298,7 +321,7 @@ async fn identical_bootstrap_packets_have_content_stable_revision_and_snapshot_d
     assert_eq!(left_packet.digest(), right_packet.digest());
     left_store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::new(
+            NormalizedBootstrapImport::for_test(
                 CommandId::generate(),
                 left_workspace.clone(),
                 1,
@@ -309,7 +332,7 @@ async fn identical_bootstrap_packets_have_content_stable_revision_and_snapshot_d
         .expect("left import");
     right_store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::new(
+            NormalizedBootstrapImport::for_test(
                 CommandId::generate(),
                 right_workspace.clone(),
                 1,
@@ -356,7 +379,7 @@ async fn malformed_packet_and_missing_ancestor_leave_store_unchanged() {
 
     let valid = packet(canonical_entries()).expect("valid packet");
     let wrong_workspace = WorkspaceId::generate();
-    let command = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::new(
+    let command = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::for_test(
         CommandId::generate(),
         wrong_workspace,
         0,

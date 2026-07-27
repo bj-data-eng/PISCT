@@ -76,6 +76,13 @@ cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 dashboard until interrupted. `SURGEIST_DASHBOARD_ADDR` defaults to
 `127.0.0.1:0`; non-loopback addresses are rejected.
 
+The MCP process may start from an installed plugin cache or any other
+non-repository directory. Path-based calls resolve exactly one caller worktree
+from the request's Codex workspace metadata, validate it with `gix`, and map its
+Git common directory to the logical workspace. Missing, malformed, non-Git, or
+ambiguous caller metadata is rejected before mutation. Linked worktrees share
+one workspace and remain distinct assignment resources.
+
 ```sh
 cargo run --offline --locked --bin surgeist-agent-mcp -- serve
 cargo run --offline --locked --bin surgeist-agent-mcp -- dashboard

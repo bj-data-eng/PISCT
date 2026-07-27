@@ -13,8 +13,6 @@ const P02_DATABASE_FILENAME: &str = "coordination-p02.db";
 #[derive(Debug, Clone)]
 pub struct P02RuntimeConfig {
     pub database_path: PathBuf,
-    pub workspace_key: String,
-    pub worktree_root: PathBuf,
     pub dashboard_address: SocketAddr,
 }
 
@@ -23,19 +21,8 @@ impl P02RuntimeConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error when the current worktree, workspace key, database path, or
-    /// dashboard address cannot be resolved.
+    /// Returns an error when the database path or dashboard address cannot be resolved.
     pub fn from_environment() -> Result<Self, P02RuntimeOpenError> {
-        let worktree_root = std::env::current_dir().map_err(|error| {
-            P02RuntimeOpenError::new(format!("cannot resolve the P02 launch worktree: {error}"))
-        })?;
-        let workspace_key = std::env::var("SURGEIST_WORKSPACE").unwrap_or_else(|_| {
-            worktree_root
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("surgeist-workspace")
-                .to_owned()
-        });
         let configured_address = std::env::var("SURGEIST_DASHBOARD_ADDR")
             .unwrap_or_else(|_| DEFAULT_P02_DASHBOARD_ADDRESS.into());
         let dashboard_address = configured_address.parse().map_err(|source| {
@@ -45,8 +32,6 @@ impl P02RuntimeConfig {
         })?;
         Ok(Self {
             database_path: default_p02_database_path()?,
-            workspace_key,
-            worktree_root,
             dashboard_address,
         })
     }
@@ -98,12 +83,9 @@ impl P02Runtime {
         let service = P02Service::from_store(
             store,
             P02ServiceConfig {
-                workspace_key: config.workspace_key,
-                worktree_root: config.worktree_root,
                 dashboard: dashboard.info(),
             },
         )
-        .await
         .map_err(|error| P02RuntimeOpenError::new(error.to_string()))?;
         Ok(Self { service, dashboard })
     }
@@ -197,11 +179,8 @@ mod tests {
 
     #[tokio::test]
     async fn runtime_exposes_exact_production_inventory_and_one_dashboard_url() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let runtime = P02Runtime::open_memory(P02RuntimeConfig {
             database_path: PathBuf::new(),
-            workspace_key: "runtime-test".into(),
-            worktree_root: root,
             dashboard_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         })
         .await
@@ -224,8 +203,6 @@ mod tests {
     async fn runtime_rejects_non_loopback_before_binding() {
         let error = P02Runtime::open_memory(P02RuntimeConfig {
             database_path: PathBuf::new(),
-            workspace_key: "runtime-test".into(),
-            worktree_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             dashboard_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
         })
         .await

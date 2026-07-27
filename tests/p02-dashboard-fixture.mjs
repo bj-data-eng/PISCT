@@ -32,8 +32,9 @@ function waitForExit(child, label) {
 }
 
 class Client {
-  constructor(child) {
+  constructor(child, workspace) {
     this.child = child;
+    this.workspace = workspace;
     this.closePromise = undefined;
     this.id = 1;
     this.pending = new Map();
@@ -70,8 +71,17 @@ class Client {
     })}\n`);
   }
 
-  async tool(name, args) {
-    const result = await this.request("tools/call", { name, arguments: args });
+  async tool(name, args, workspaces = { [this.workspace]: {} }) {
+    const params = { name, arguments: args };
+    if (workspaces !== null) {
+      params._meta = {
+        "x-codex-turn-metadata": {
+          workspace_kind: "project",
+          workspaces
+        }
+      };
+    }
+    const result = await this.request("tools/call", params);
     if (result.isError) {
       throw new Error(result.content?.map((item) => item.text || "").join("\n") || name);
     }
@@ -111,16 +121,15 @@ async function main() {
   const directory = await mkdtemp(path.join(tmpdir(), "surgeist-p02-dashboard-"));
   const database = path.join(directory, "coordination-p02.db");
   const child = spawn(binary, ["serve"], {
-    cwd: repository,
+    cwd: directory,
     env: {
       ...process.env,
       SURGEIST_P02_DB: database,
-      SURGEIST_WORKSPACE: "p02-browser-fixture",
       SURGEIST_DASHBOARD_ADDR: "127.0.0.1:0"
     },
     stdio: ["pipe", "pipe", "inherit"]
   });
-  const client = new Client(child);
+  const client = new Client(child, repository);
   let cleanupPromise;
   const cleanResources = async () => {
     const failures = [];
@@ -164,6 +173,30 @@ async function main() {
     const tools = await client.request("tools/list", {});
     assert.equal(tools.tools.length, 20);
     assert.equal(tools.tools.some((tool) => tool.name === "launch_dashboard"), false);
+    const emptyDashboard = await client.tool("dashboard_open", { format: "json" });
+    const emptyUrl = new URL(emptyDashboard.dashboard.dashboard_url);
+    const emptySnapshot = await fetch(new URL("/api/snapshot", emptyUrl));
+    assert.deepEqual((await emptySnapshot.json()).workspaces, []);
+
+    await assert.rejects(
+      client.tool("admin_import", { project_folder: packet }, null),
+      /missing Codex turn workspace metadata/u
+    );
+    await assert.rejects(
+      client.tool("admin_import", { project_folder: packet }, { [directory]: {} }),
+      /not a trusted Git worktree/u
+    );
+    await assert.rejects(
+      client.tool(
+        "admin_import",
+        { project_folder: packet },
+        { [repository]: {}, [directory]: {} }
+      ),
+      /more than one active Codex workspace/u
+    );
+    const rejectedSnapshot = await fetch(new URL("/api/snapshot", emptyUrl));
+    assert.deepEqual((await rejectedSnapshot.json()).workspaces, []);
+
     await client.tool("admin_import", { project_folder: packet });
     await client.tool("coordinator_start", { path: "P02", title: null });
     const opened = await client.tool("dashboard_open", { format: "json" });
@@ -171,7 +204,7 @@ async function main() {
     const dashboardUrl = new URL(url);
     assert.match(dashboardUrl.origin, /^http:\/\/127\.0\.0\.1:\d+$/u);
     assert.equal(dashboardUrl.pathname, "/dashboard");
-    assert.equal(dashboardUrl.searchParams.get("workspace"), "p02-browser-fixture");
+    assert.match(dashboardUrl.searchParams.get("workspace"), /^surgeist-agent-[0-9a-f]{12}$/u);
     assert.equal(dashboardUrl.searchParams.get("project"), "P02");
     assert.equal(dashboardUrl.searchParams.get("path"), "P02");
     if (mode === "serve") {
@@ -182,7 +215,11 @@ async function main() {
     assert.equal(snapshot.status, 200);
     assert.match(snapshot.headers.get("content-security-policy"), /frame-ancestors 'none'/u);
     const body = await snapshot.json();
-    assert.equal(body.workspaces[0].workspace_key, "p02-browser-fixture");
+    assert.equal(
+      body.workspaces[0].workspace_key,
+      dashboardUrl.searchParams.get("workspace")
+    );
+    assert.equal(body.workspaces[0].title, "surgeist-agent");
     assert.equal(body.workspaces[0].projects[0].path, "P02");
     process.stdout.write(`${url}\n`);
   } finally {

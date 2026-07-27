@@ -15,8 +15,9 @@ use super::{
         SectionSnapshot, SnapshotPublishedEvent,
     },
     domain::{
-        Body, ContentDigest, DocumentId, DocumentRevisionId, EntityId, FindingId, FindingSeverity,
-        NormalizedCommand, PlanningSnapshotId, SectionId, SectionKind, Title, WorkspaceId,
+        Body, CanonicalRepositoryRoot, ContentDigest, DocumentId, DocumentRevisionId, EntityId,
+        FindingId, FindingSeverity, NormalizedCommand, PlanningSnapshotId, RepositoryId, SectionId,
+        SectionKind, Title, WorkspaceId,
     },
     path::{EntityKind, HierarchyPath, RevisionPath},
     store::P02StoreError,
@@ -74,6 +75,8 @@ pub(super) struct ImportedDocument {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct BootstrapImportedEvent {
     workspace_id: WorkspaceId,
+    repository_id: RepositoryId,
+    repository_root: CanonicalRepositoryRoot,
     packet: BootstrapPacket,
     documents: Vec<ImportedDocument>,
     snapshot: SnapshotPublishedEvent,
@@ -365,6 +368,8 @@ async fn prepare_bootstrap(
     Ok(PlanningEventPayload::BootstrapImported(
         BootstrapImportedEvent {
             workspace_id: command.workspace_id().clone(),
+            repository_id: RepositoryId::generate(),
+            repository_root: command.repository_root().clone(),
             packet: command.packet().clone(),
             documents,
             snapshot,
@@ -749,6 +754,38 @@ async fn apply_bootstrap(
         )
         .await?;
     }
+    let project = event
+        .documents
+        .iter()
+        .find(|document| &document.path == event.packet.project_path())
+        .ok_or_else(|| P02StoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: "bootstrap event has no project entity".to_owned(),
+        })?;
+    connection
+        .execute(
+            "INSERT INTO p02_repository_projection (
+                repository_id, workspace_id, canonical_root, object_format, common_directory
+             ) VALUES (?, ?, ?, NULL, ?)",
+            vec![
+                Value::Text(event.repository_id.to_string()),
+                Value::Text(event.workspace_id.to_string()),
+                Value::Text(event.repository_root.as_str().to_owned()),
+                Value::Text(event.repository_root.as_str().to_owned()),
+            ],
+        )
+        .await?;
+    connection
+        .execute(
+            "INSERT INTO p02_project_repository_projection (
+                project_entity_id, repository_id
+             ) VALUES (?, ?)",
+            vec![
+                Value::Text(project.entity_id.to_string()),
+                Value::Text(event.repository_id.to_string()),
+            ],
+        )
+        .await?;
     apply_snapshot(connection, &event.snapshot, event_sequence).await?;
     connection
         .execute(
