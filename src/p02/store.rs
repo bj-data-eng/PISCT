@@ -1297,12 +1297,8 @@ fn validate_replay_payload(
             | NormalizedCommand::BootstrapImport(_),
             StoredEventPayload::Planning(payload),
         ) => {
-            if !validate_planning_replay(command, payload) {
-                return Err(corrupt_ledger(
-                    sequence,
-                    "planning command does not match event payload",
-                ));
-            }
+            validate_planning_replay(sequence, command, payload)
+                .map_err(|reason| corrupt_ledger(sequence, reason))?;
         }
         _ => {
             return Err(corrupt_ledger(

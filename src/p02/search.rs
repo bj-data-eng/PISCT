@@ -242,29 +242,44 @@ impl P02Store {
             .map_err(|_| P02StoreError::InvalidSearchBound("limit"))?;
         let mut rows = connection
             .query(
-                "SELECT entity.canonical_path, NULL, section.section_id,
-                        section.heading, section.body
-                 FROM p02_document_sections section
-                 JOIN p02_document_projection document
-                   ON document.document_id = section.document_id
-                 JOIN p02_entity_projection entity
-                   ON entity.entity_id = document.entity_id
-                 WHERE entity.workspace_id = ?
-                   AND entity.archived = 0
-                   AND section.archived = 0
-                   AND (entity.canonical_path = ? OR entity.canonical_path LIKE ?)
-                   AND (lower(section.heading) LIKE ? OR lower(section.body) LIKE ?)
-                 UNION ALL
-                 SELECT revision.entity_path, revision.revision_path, section.section_id,
-                        section.heading, section.body
-                 FROM p02_revision_sections section
-                 JOIN p02_document_revisions revision
-                   ON revision.revision_id = section.revision_id
-                 WHERE ? = 1
-                   AND revision.workspace_id = ?
-                   AND section.archived = 0
-                   AND (revision.entity_path = ? OR revision.entity_path LIKE ?)
-                   AND (lower(section.heading) LIKE ? OR lower(section.body) LIKE ?)
+                "SELECT entity_path, revision_path, section_id, heading, body
+                 FROM (
+                     SELECT entity.canonical_path AS entity_path,
+                            NULL AS revision_path,
+                            section.section_id AS section_id,
+                            section.heading AS heading,
+                            section.body AS body
+                     FROM p02_document_sections section
+                     JOIN p02_document_projection document
+                       ON document.document_id = section.document_id
+                     JOIN p02_entity_projection entity
+                       ON entity.entity_id = document.entity_id
+                     WHERE entity.workspace_id = ?
+                       AND entity.archived = 0
+                       AND section.archived = 0
+                       AND (entity.canonical_path = ? OR entity.canonical_path LIKE ?)
+                       AND (lower(section.heading) LIKE ? OR lower(section.body) LIKE ?)
+                     UNION ALL
+                     SELECT revision.entity_path AS entity_path,
+                            revision.revision_path AS revision_path,
+                            section.section_id AS section_id,
+                            section.heading AS heading,
+                            section.body AS body
+                     FROM p02_revision_sections section
+                     JOIN p02_document_revisions revision
+                       ON revision.revision_id = section.revision_id
+                     WHERE ? = 1
+                       AND revision.workspace_id = ?
+                       AND section.archived = 0
+                       AND (revision.entity_path = ? OR revision.entity_path LIKE ?)
+                       AND (lower(section.heading) LIKE ? OR lower(section.body) LIKE ?)
+                 )
+                 ORDER BY entity_path COLLATE BINARY,
+                          revision_path IS NOT NULL,
+                          revision_path COLLATE BINARY,
+                          section_id COLLATE BINARY,
+                          heading COLLATE BINARY,
+                          body COLLATE BINARY
                  LIMIT ?",
                 vec![
                     Value::Text(request.workspace_id.to_string()),

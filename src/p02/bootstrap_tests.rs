@@ -1,9 +1,10 @@
-use std::{fs, path::PathBuf};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use super::{
     bootstrap::{BootstrapError, BootstrapPacket, NormalizedBootstrapImport},
     domain::{AuthoredCreateWorkspace, CommandId, NormalizedCommand, WorkspaceId},
     path::{HierarchyPath, RevisionPath},
+    planning_store::load_revision_by_path,
     store::P02Store,
 };
 
@@ -49,6 +50,45 @@ fn malformed_heading_depth_and_ordinals_are_rejected_before_import() {
         let mut entries = canonical_entries();
         entries[0].1 = malformed.as_bytes().to_vec();
         assert!(packet(entries).is_err(), "malformed input was admitted");
+    }
+}
+
+#[test]
+fn bootstrap_markdown_rejects_noncanonical_line_endings_and_padding() {
+    let canonical = String::from_utf8(canonical_entries()[0].1.clone()).expect("UTF-8 fixture");
+    for noncanonical in [
+        canonical.replace('\n', "\r\n"),
+        canonical.replace('\n', "\r"),
+        canonical.replacen("\n\n##", "\n##", 1),
+        canonical.replacen("\n\nBody", "\n\n\nBody", 1),
+        format!("{canonical}\n"),
+    ] {
+        let mut entries = canonical_entries();
+        entries[0].1 = noncanonical.into_bytes();
+        assert!(
+            packet(entries).is_err(),
+            "noncanonical Markdown was admitted"
+        );
+    }
+}
+
+#[test]
+fn committed_p02_markdown_remains_accepted() {
+    BootstrapPacket::read(std::path::Path::new("plans/P02-coordination-plane"))
+        .expect("committed P02 packet");
+}
+
+#[test]
+fn canonical_bootstrap_markdown_reconstructs_accepted_bytes_exactly() {
+    let sources = canonical_entries().into_iter().collect::<BTreeMap<_, _>>();
+    let packet = packet(canonical_entries()).expect("canonical packet");
+    for document in packet.documents() {
+        assert_eq!(
+            document.canonical_markdown().as_bytes(),
+            sources
+                .get(document.relative_path())
+                .expect("source document"),
+        );
     }
 }
 
@@ -116,6 +156,191 @@ async fn bootstrap_replay_uses_stored_content_and_is_byte_equivalent() {
     store.rebuild_projections().await.expect("replay");
     let after = store.planning_state_bytes().await.expect("after state");
     assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn bootstrap_replay_rejects_derived_tampering_before_projection_mutation() {
+    for tamper in [
+        "document_body",
+        "document_path",
+        "section_tree",
+        "revision_digest",
+        "revision_path",
+        "snapshot_digest",
+        "snapshot_selection",
+    ] {
+        let (store, workspace_id) = workspace_store().await;
+        let packet = packet(canonical_entries()).expect("packet");
+        store
+            .execute(&NormalizedCommand::BootstrapImport(
+                NormalizedBootstrapImport::new(CommandId::generate(), workspace_id, 1, packet),
+            ))
+            .await
+            .expect("bootstrap import");
+        let before = store.planning_state_bytes().await.expect("before state");
+        let mut payload = serde_json::from_str::<serde_json::Value>(
+            &store.event_payload(2).await.expect("bootstrap payload"),
+        )
+        .expect("payload JSON");
+        let packet_digest = payload["packet"]["packet_digest"].clone();
+        match tamper {
+            "document_body" => {
+                payload["documents"][0]["draft"]["sections"][0]["body"] =
+                    serde_json::json!("Tampered derived body");
+            }
+            "document_path" => {
+                payload["documents"][0]["path"] = serde_json::json!("P02/I99");
+            }
+            "section_tree" => {
+                payload["documents"][0]["draft"]["sections"][0]["parent_section_id"] =
+                    payload["documents"][0]["draft"]["sections"][0]["section_id"].clone();
+            }
+            "revision_digest" => {
+                payload["documents"][0]["revision"]["content_digest"] = serde_json::json!(
+                    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                );
+            }
+            "revision_path" => {
+                payload["documents"][0]["revision"]["revision_path"] = serde_json::json!("P02/V02");
+            }
+            "snapshot_digest" => {
+                payload["snapshot"]["content_digest"] = serde_json::json!(
+                    "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                );
+            }
+            "snapshot_selection" => {
+                payload["snapshot"]["revisions"]
+                    .as_array_mut()
+                    .expect("snapshot selection")
+                    .pop();
+            }
+            _ => unreachable!("bounded tamper cases"),
+        }
+        assert_eq!(payload["packet"]["packet_digest"], packet_digest);
+        store
+            .replace_event_payload(
+                2,
+                serde_json::to_string(&payload).expect("tampered payload JSON"),
+            )
+            .await
+            .expect("replace payload");
+
+        assert!(
+            matches!(
+                store.rebuild_projections().await,
+                Err(super::store::P02StoreError::CorruptLedger { sequence: 2, .. })
+            ),
+            "{tamper} was admitted during replay"
+        );
+        assert_eq!(
+            store.planning_state_bytes().await.expect("after state"),
+            before,
+            "{tamper} changed projections before replay validation"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bootstrap_replay_reparses_packet_markdown_before_projection_mutation() {
+    let (store, workspace_id) = workspace_store().await;
+    let packet = packet(canonical_entries()).expect("packet");
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::new(CommandId::generate(), workspace_id, 1, packet),
+        ))
+        .await
+        .expect("bootstrap import");
+    let before = store.planning_state_bytes().await.expect("before state");
+    let mut payload = serde_json::from_str::<serde_json::Value>(
+        &store.event_payload(2).await.expect("bootstrap payload"),
+    )
+    .expect("payload JSON");
+    let mut command = serde_json::from_str::<serde_json::Value>(
+        &store.event_command(2).await.expect("bootstrap command"),
+    )
+    .expect("command JSON");
+    for packet in [&mut payload["packet"], &mut command["packet"]] {
+        packet["documents"][0]["sections"][0]["body"] =
+            serde_json::json!("Packet field diverging from its canonical Markdown");
+    }
+    store
+        .replace_event_payload(
+            2,
+            serde_json::to_string(&payload).expect("tampered payload JSON"),
+        )
+        .await
+        .expect("replace payload");
+    store
+        .replace_event_field(
+            2,
+            "command_json",
+            turso::Value::Text(serde_json::to_string(&command).expect("tampered command JSON")),
+        )
+        .await
+        .expect("replace command");
+
+    assert!(matches!(
+        store.rebuild_projections().await,
+        Err(super::store::P02StoreError::CorruptLedger { sequence: 2, .. })
+    ));
+    assert_eq!(
+        store.planning_state_bytes().await.expect("after state"),
+        before
+    );
+}
+
+#[tokio::test]
+async fn identical_bootstrap_packets_have_content_stable_revision_and_snapshot_digests() {
+    let (left_store, left_workspace) = workspace_store().await;
+    let (right_store, right_workspace) = workspace_store().await;
+    let left_packet = packet(canonical_entries()).expect("left packet");
+    let right_packet = packet(canonical_entries()).expect("right packet");
+    assert_eq!(left_packet.digest(), right_packet.digest());
+    left_store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::new(
+                CommandId::generate(),
+                left_workspace.clone(),
+                1,
+                left_packet,
+            ),
+        ))
+        .await
+        .expect("left import");
+    right_store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::new(
+                CommandId::generate(),
+                right_workspace.clone(),
+                1,
+                right_packet,
+            ),
+        ))
+        .await
+        .expect("right import");
+
+    let revision_path = RevisionPath::parse("P02/V01").expect("project V01");
+    let left_connection = left_store.database.connect().expect("left connection");
+    let right_connection = right_store.database.connect().expect("right connection");
+    let left_revision = load_revision_by_path(&left_connection, &left_workspace, &revision_path)
+        .await
+        .expect("left revision");
+    let right_revision = load_revision_by_path(&right_connection, &right_workspace, &revision_path)
+        .await
+        .expect("right revision");
+    assert_ne!(left_revision.revision_id, right_revision.revision_id);
+    assert_eq!(left_revision.content_digest, right_revision.content_digest);
+
+    let left_snapshot = left_store
+        .latest_snapshot(&left_workspace, &path("P02"))
+        .await
+        .expect("left snapshot");
+    let right_snapshot = right_store
+        .latest_snapshot(&right_workspace, &path("P02"))
+        .await
+        .expect("right snapshot");
+    assert_ne!(left_snapshot.snapshot_id(), right_snapshot.snapshot_id());
+    assert_eq!(left_snapshot.digest(), right_snapshot.digest());
 }
 
 #[tokio::test]

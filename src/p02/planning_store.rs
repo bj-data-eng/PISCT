@@ -6,7 +6,7 @@ use turso::{Connection, Value};
 use crate::sha256;
 
 use super::{
-    bootstrap::{BootstrapPacket, NormalizedBootstrapImport},
+    bootstrap::{BootstrapDocument, BootstrapPacket, NormalizedBootstrapImport},
     document::{
         DocumentDraft, DocumentEditedEvent, DocumentError, EntityCreatedEvent,
         FindingRecordedEvent, NormalizedCreateEntity, NormalizedEditDocument,
@@ -76,25 +76,7 @@ pub(super) struct BootstrapImportedEvent {
     snapshot: SnapshotPublishedEvent,
 }
 
-#[derive(Serialize)]
-struct CanonicalSnapshot<'a> {
-    scope: &'a HierarchyPath,
-    revisions: &'a [(HierarchyPath, RevisionPath, ContentDigest)],
-}
-
-#[derive(Serialize)]
-struct BootstrapRevisionDigest {
-    entity_path: HierarchyPath,
-    revision_id: DocumentRevisionId,
-    revision_path: RevisionPath,
-    content_digest: ContentDigest,
-}
-
-#[derive(Serialize)]
-struct BootstrapSnapshotDigest<'a> {
-    scope: &'a HierarchyPath,
-    revisions: &'a [BootstrapRevisionDigest],
-}
+const SNAPSHOT_DIGEST_FRAME: &[u8] = b"surgeist-agent:p02:planning-snapshot:v1";
 
 pub(super) async fn prepare_planning_event(
     connection: &Connection,
@@ -295,15 +277,7 @@ async fn prepare_snapshot(
             selected: selected_paths.into_iter().collect(),
         });
     }
-    digest_selections.sort_by(|left, right| left.0.cmp(&right.0));
-    let digest = ContentDigest::parse(sha256::digest_hex(
-        &serde_json::to_vec(&CanonicalSnapshot {
-            scope: command.scope(),
-            revisions: &digest_selections,
-        })
-        .expect("canonical snapshot serialization cannot fail"),
-    ))
-    .expect("sha256 helper emits a canonical digest");
+    let digest = planning_snapshot_digest(command.scope(), &mut digest_selections);
     let existing_id = optional_text(
         connection,
         "SELECT snapshot_id
@@ -490,33 +464,56 @@ fn build_bootstrap_snapshot(
     command: &NormalizedBootstrapImport,
     documents: &[ImportedDocument],
 ) -> SnapshotPublishedEvent {
-    let revisions = documents
+    let mut digest_selections = documents
         .iter()
-        .map(|document| BootstrapRevisionDigest {
-            entity_path: document.path.clone(),
-            revision_id: document.revision.revision_id.clone(),
-            revision_path: document.revision.revision_path.clone(),
-            content_digest: document.revision.content_digest.clone(),
+        .map(|document| {
+            (
+                document.path.clone(),
+                document.revision.revision_path.clone(),
+                document.revision.content_digest.clone(),
+            )
         })
         .collect::<Vec<_>>();
-    let snapshot_digest = ContentDigest::parse(sha256::digest_hex(
-        &serde_json::to_vec(&BootstrapSnapshotDigest {
-            scope: command.packet().project_path(),
-            revisions: &revisions,
-        })
-        .expect("bootstrap snapshot serialization cannot fail"),
-    ))
-    .expect("sha256 helper emits a canonical digest");
+    let snapshot_digest =
+        planning_snapshot_digest(command.packet().project_path(), &mut digest_selections);
     SnapshotPublishedEvent {
         workspace_id: command.workspace_id().clone(),
         snapshot_id: PlanningSnapshotId::generate(),
         scope: command.packet().project_path().clone(),
         content_digest: snapshot_digest,
-        revisions: revisions
-            .into_iter()
-            .map(|revision| (revision.entity_path, revision.revision_id))
+        revisions: documents
+            .iter()
+            .map(|document| (document.path.clone(), document.revision.revision_id.clone()))
             .collect(),
     }
+}
+
+fn planning_snapshot_digest(
+    scope: &HierarchyPath,
+    revisions: &mut [(HierarchyPath, RevisionPath, ContentDigest)],
+) -> ContentDigest {
+    revisions
+        .sort_by(|left, right| (&left.0, &left.1, &left.2).cmp(&(&right.0, &right.1, &right.2)));
+    let mut framed = Vec::new();
+    append_digest_part(&mut framed, SNAPSHOT_DIGEST_FRAME);
+    append_digest_part(&mut framed, scope.to_string().as_bytes());
+    framed.extend_from_slice(
+        &u64::try_from(revisions.len())
+            .unwrap_or(u64::MAX)
+            .to_be_bytes(),
+    );
+    for (entity_path, revision_path, content_digest) in revisions {
+        append_digest_part(&mut framed, entity_path.to_string().as_bytes());
+        append_digest_part(&mut framed, revision_path.to_string().as_bytes());
+        append_digest_part(&mut framed, content_digest.as_str().as_bytes());
+    }
+    ContentDigest::parse(sha256::digest_hex(&framed))
+        .expect("sha256 helper emits a canonical digest")
+}
+
+fn append_digest_part(output: &mut Vec<u8>, value: &[u8]) {
+    output.extend_from_slice(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
+    output.extend_from_slice(value);
 }
 
 pub(super) async fn apply_planning_event(
@@ -1096,43 +1093,210 @@ async fn scoped_active_entity_paths(
 }
 
 pub(super) fn validate_planning_replay(
+    event_sequence: u64,
     command: &NormalizedCommand,
     payload: &PlanningEventPayload,
-) -> bool {
+) -> Result<(), String> {
     match (command, payload) {
         (NormalizedCommand::CreateEntity(command), PlanningEventPayload::EntityCreated(event)) => {
-            command.workspace_id() == &event.workspace_id
-                && command.path() == &event.path
-                && command.title() == &event.title
+            matches_replay(
+                command.workspace_id() == &event.workspace_id
+                    && command.path() == &event.path
+                    && command.title() == &event.title,
+            )
         }
         (NormalizedCommand::EditDocument(command), PlanningEventPayload::DocumentEdited(event)) => {
-            command.workspace_id() == &event.workspace_id && command.path() == &event.path
+            matches_replay(
+                command.workspace_id() == &event.workspace_id && command.path() == &event.path,
+            )
         }
         (
             NormalizedCommand::PublishRevision(command),
             PlanningEventPayload::RevisionPublished(event),
-        ) => {
+        ) => matches_replay(
             command.workspace_id() == &event.workspace_id
-                && command.path() == &event.revision.entity_path
-        }
+                && command.path() == &event.revision.entity_path,
+        ),
         (
             NormalizedCommand::PublishSnapshot(command),
             PlanningEventPayload::SnapshotPublished(event),
-        ) => command.workspace_id() == &event.workspace_id && command.scope() == &event.scope,
+        ) => matches_replay(
+            command.workspace_id() == &event.workspace_id && command.scope() == &event.scope,
+        ),
         (
             NormalizedCommand::RecordFinding(command),
             PlanningEventPayload::FindingRecorded(event),
-        ) => {
+        ) => matches_replay(
             command.workspace_id() == &event.workspace_id
                 && command.snapshot_id() == &event.snapshot_id
-                && command.section_id() == &event.section_id
-        }
+                && command.section_id() == &event.section_id,
+        ),
         (
             NormalizedCommand::BootstrapImport(command),
             PlanningEventPayload::BootstrapImported(event),
-        ) => command.workspace_id() == &event.workspace_id && command.packet() == &event.packet,
-        _ => false,
+        ) => validate_bootstrap_replay(event_sequence, command, event),
+        _ => Err("planning command does not match event payload".to_owned()),
     }
+}
+
+fn matches_replay(matches: bool) -> Result<(), String> {
+    if matches {
+        Ok(())
+    } else {
+        Err("planning command does not match event payload".to_owned())
+    }
+}
+
+fn validate_bootstrap_replay(
+    event_sequence: u64,
+    command: &NormalizedBootstrapImport,
+    event: &BootstrapImportedEvent,
+) -> Result<(), String> {
+    if command.workspace_id() != &event.workspace_id || command.packet() != &event.packet {
+        return Err("bootstrap command does not match stored packet".to_owned());
+    }
+    let reparsed = event
+        .packet
+        .reparse_canonical()
+        .map_err(|error| format!("bootstrap packet is not canonical: {error}"))?;
+    if reparsed != event.packet {
+        return Err("bootstrap packet fields diverge from canonical Markdown".to_owned());
+    }
+
+    let mut sources = reparsed.documents().iter().collect::<Vec<_>>();
+    sources.sort_by(|left, right| left.entity_path().cmp(right.entity_path()));
+    if sources.len() != event.documents.len() {
+        return Err("bootstrap document set is incomplete".to_owned());
+    }
+
+    let mut state = BootstrapReplayValidation::with_capacity(sources.len());
+    for (source, imported) in sources.into_iter().zip(&event.documents) {
+        validate_imported_document(event_sequence, source, imported, &mut state)?;
+    }
+
+    let expected_digest =
+        planning_snapshot_digest(event.packet.project_path(), &mut state.digest_selections);
+    if event.snapshot.workspace_id != event.workspace_id
+        || event.snapshot.scope != *event.packet.project_path()
+        || event.snapshot.revisions != state.snapshot_selections
+        || event.snapshot.content_digest != expected_digest
+    {
+        return Err("bootstrap snapshot diverges from canonical V01 selection".to_owned());
+    }
+    Ok(())
+}
+
+struct BootstrapReplayValidation {
+    entity_ids: BTreeSet<EntityId>,
+    document_ids: BTreeSet<DocumentId>,
+    revision_ids: BTreeSet<DocumentRevisionId>,
+    section_ids: BTreeSet<SectionId>,
+    entities_by_path: BTreeMap<HierarchyPath, EntityId>,
+    digest_selections: Vec<(HierarchyPath, RevisionPath, ContentDigest)>,
+    snapshot_selections: Vec<(HierarchyPath, DocumentRevisionId)>,
+}
+
+impl BootstrapReplayValidation {
+    fn with_capacity(document_count: usize) -> Self {
+        Self {
+            entity_ids: BTreeSet::new(),
+            document_ids: BTreeSet::new(),
+            revision_ids: BTreeSet::new(),
+            section_ids: BTreeSet::new(),
+            entities_by_path: BTreeMap::new(),
+            digest_selections: Vec::with_capacity(document_count),
+            snapshot_selections: Vec::with_capacity(document_count),
+        }
+    }
+}
+
+fn validate_imported_document(
+    event_sequence: u64,
+    source: &BootstrapDocument,
+    imported: &ImportedDocument,
+    state: &mut BootstrapReplayValidation,
+) -> Result<(), String> {
+    if source.entity_path() != &imported.path || source.title() != &imported.title {
+        return Err("bootstrap document identity diverges from packet".to_owned());
+    }
+    if !state.entity_ids.insert(imported.entity_id.clone())
+        || !state.document_ids.insert(imported.document_id.clone())
+        || !state
+            .revision_ids
+            .insert(imported.revision.revision_id.clone())
+    {
+        return Err("bootstrap generated identities are not unique".to_owned());
+    }
+    let expected_parent = source
+        .entity_path()
+        .parent()
+        .and_then(|parent| state.entities_by_path.get(&parent).cloned());
+    if imported.parent_entity_id != expected_parent {
+        return Err("bootstrap entity parent diverges from canonical hierarchy".to_owned());
+    }
+    if source.sections().len() != imported.draft.sections().len() {
+        return Err("bootstrap section set diverges from packet".to_owned());
+    }
+
+    let mut expected_sections = Vec::with_capacity(source.sections().len());
+    for (source_section, stored_section) in source.sections().iter().zip(imported.draft.sections())
+    {
+        if !state
+            .section_ids
+            .insert(stored_section.section_id().clone())
+        {
+            return Err("bootstrap section identities are not unique".to_owned());
+        }
+        let expected_parent = source_section
+            .parent_index()
+            .and_then(|index| expected_sections.get(index))
+            .map(SectionSnapshot::section_id)
+            .cloned();
+        expected_sections.push(SectionSnapshot::new(
+            stored_section.section_id().clone(),
+            source_section
+                .placement(expected_parent)
+                .map_err(|error| error.to_string())?,
+            source_section.content(),
+            false,
+            event_sequence,
+        ));
+    }
+    let expected_draft = DocumentDraft::from_parts(source.title().clone(), 0, expected_sections)
+        .map_err(|error| error.to_string())?;
+    if imported.draft != expected_draft {
+        return Err("bootstrap draft diverges from canonical section content".to_owned());
+    }
+
+    let expected_revision_path = RevisionPath::parse(&format!("{}/V01", source.entity_path()))
+        .map_err(|error| error.to_string())?;
+    let expected_revision = RevisionSnapshot {
+        revision_id: imported.revision.revision_id.clone(),
+        document_id: imported.document_id.clone(),
+        revision_path: expected_revision_path.clone(),
+        entity_path: source.entity_path().clone(),
+        title: source.title().clone(),
+        content_digest: expected_draft
+            .content_digest()
+            .map_err(|error| error.to_string())?,
+        sections: expected_draft.sections().to_vec(),
+    };
+    if imported.revision != expected_revision {
+        return Err("bootstrap V01 revision diverges from canonical draft".to_owned());
+    }
+
+    state
+        .entities_by_path
+        .insert(imported.path.clone(), imported.entity_id.clone());
+    state.digest_selections.push((
+        imported.path.clone(),
+        expected_revision_path,
+        imported.revision.content_digest.clone(),
+    ));
+    state
+        .snapshot_selections
+        .push((imported.path.clone(), imported.revision.revision_id.clone()));
+    Ok(())
 }
 
 fn entity_kind(kind: EntityKind) -> &'static str {

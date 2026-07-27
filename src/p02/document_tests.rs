@@ -474,6 +474,22 @@ async fn search_is_canonical_and_bounded_across_drafts_and_revisions() {
 }
 
 #[tokio::test]
+async fn search_orders_the_complete_union_before_truncating_independent_of_insertion_order() {
+    let left = bounded_search_page(&[3, 1, 2]).await;
+    let right = bounded_search_page(&[2, 3, 1]).await;
+    let expected = vec![
+        ("P02".to_owned(), None),
+        ("P02".to_owned(), Some("P02/V01".to_owned())),
+        ("P02/I01".to_owned(), None),
+        ("P02/I01".to_owned(), Some("P02/I01/V01".to_owned())),
+    ];
+    assert_eq!(left.0, expected);
+    assert_eq!(right.0, expected);
+    assert_eq!(left, right);
+    assert!(left.1);
+}
+
+#[tokio::test]
 async fn new_revision_invalidates_only_findings_dependent_on_prior_document() {
     let scenario = two_document_revisions().await;
     let store = scenario.store;
@@ -682,6 +698,117 @@ async fn two_document_revisions() -> TwoDocumentScenario {
         project_section,
         initiative_section,
     }
+}
+
+async fn bounded_search_page(insertion_order: &[u32]) -> (Vec<(String, Option<String>)>, bool) {
+    let (store, workspace_id) = store_with_project().await;
+    let mut sequence = 2;
+    store
+        .execute(&edit_command(
+            CommandId::generate(),
+            &workspace_id,
+            sequence,
+            "P02",
+            0,
+            vec![insert(
+                SectionId::generate(),
+                None,
+                1,
+                "Needle project",
+                "Project body",
+            )],
+        ))
+        .await
+        .expect("project edit");
+    sequence += 1;
+    store
+        .execute(&publish_revision(
+            &workspace_id,
+            sequence,
+            "P02",
+            1,
+            CommandId::generate(),
+        ))
+        .await
+        .expect("project revision");
+    sequence += 1;
+
+    for code in insertion_order {
+        let entity = format!("P02/I{code:02}");
+        store
+            .execute(&NormalizedCommand::CreateEntity(
+                NormalizedCreateEntity::new(
+                    CommandId::generate(),
+                    workspace_id.clone(),
+                    sequence,
+                    path(&entity),
+                    Title::normalize(format!("Initiative {code:02}")).expect("initiative title"),
+                )
+                .expect("initiative command"),
+            ))
+            .await
+            .expect("initiative");
+        sequence += 1;
+        store
+            .execute(&edit_command(
+                CommandId::generate(),
+                &workspace_id,
+                sequence,
+                &entity,
+                0,
+                vec![insert(
+                    SectionId::generate(),
+                    None,
+                    1,
+                    &format!("Needle initiative {code:02}"),
+                    "Initiative body",
+                )],
+            ))
+            .await
+            .expect("initiative edit");
+        sequence += 1;
+        store
+            .execute(&publish_revision(
+                &workspace_id,
+                sequence,
+                &entity,
+                1,
+                CommandId::generate(),
+            ))
+            .await
+            .expect("initiative revision");
+        sequence += 1;
+    }
+
+    bounded_search_result(&store, workspace_id).await
+}
+
+async fn bounded_search_result(
+    store: &P02Store,
+    workspace_id: WorkspaceId,
+) -> (Vec<(String, Option<String>)>, bool) {
+    let result = store
+        .search_documents(
+            &DocumentSearchRequest::new(workspace_id, path("P02"), "needle", 4, 32, true)
+                .expect("bounded search"),
+        )
+        .await
+        .expect("search result");
+    let keys = result
+        .matches()
+        .iter()
+        .map(|matched| {
+            (
+                matched.entity_path().to_string(),
+                matched.revision_path().map(ToString::to_string),
+            )
+        })
+        .collect();
+    let serialized = serde_json::to_value(&result).expect("serialized search result");
+    (
+        keys,
+        serialized["truncated"].as_bool().expect("truncated flag"),
+    )
 }
 
 fn path(value: &str) -> HierarchyPath {

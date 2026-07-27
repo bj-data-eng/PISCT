@@ -543,14 +543,14 @@ impl DocumentDraft {
     pub(super) fn content_digest(&self) -> Result<ContentDigest, DocumentError> {
         #[derive(Serialize)]
         struct CanonicalDocument<'a> {
+            framing: &'static str,
             title: &'a str,
             sections: Vec<CanonicalSection<'a>>,
         }
 
         #[derive(Serialize)]
         struct CanonicalSection<'a> {
-            section_id: &'a str,
-            parent_section_id: Option<&'a str>,
+            parent_index: Option<usize>,
             ordinal: u32,
             heading: &'a str,
             body: &'a str,
@@ -558,12 +558,19 @@ impl DocumentDraft {
             archived: bool,
         }
 
-        let sections = self
-            .ordered_sections()?
+        let ordered = self.ordered_sections()?;
+        let indexes = ordered
+            .iter()
+            .enumerate()
+            .map(|(index, section)| (&section.section_id, index))
+            .collect::<BTreeMap<_, _>>();
+        let sections = ordered
             .into_iter()
             .map(|section| CanonicalSection {
-                section_id: section.section_id.as_str(),
-                parent_section_id: section.parent_section_id.as_ref().map(SectionId::as_str),
+                parent_index: section
+                    .parent_section_id
+                    .as_ref()
+                    .and_then(|parent| indexes.get(parent).copied()),
                 ordinal: section.ordinal.get(),
                 heading: section.heading.as_str(),
                 body: section.body.as_str(),
@@ -572,6 +579,7 @@ impl DocumentDraft {
             })
             .collect();
         let bytes = serde_json::to_vec(&CanonicalDocument {
+            framing: "surgeist-agent:p02:document-content:v1",
             title: self.title.as_str(),
             sections,
         })
@@ -582,6 +590,36 @@ impl DocumentDraft {
             }
         })
     }
+}
+
+pub(super) struct CanonicalMarkdownSection<'a> {
+    pub(super) number: String,
+    pub(super) heading: &'a Title,
+    pub(super) body: &'a Body,
+}
+
+pub(super) fn canonical_markdown(
+    path: &HierarchyPath,
+    title: &Title,
+    sections: &[CanonicalMarkdownSection<'_>],
+) -> String {
+    let mut output = format!("# {path} {}\n", title.as_str());
+    for section in sections {
+        output.push('\n');
+        let level = section.number.bytes().filter(|byte| *byte == b'.').count() + 2;
+        output.push_str(&"#".repeat(level));
+        output.push(' ');
+        output.push_str(&section.number);
+        output.push_str(". ");
+        output.push_str(section.heading.as_str());
+        output.push('\n');
+        if !section.body.as_str().is_empty() {
+            output.push('\n');
+            output.push_str(section.body.as_str());
+            output.push('\n');
+        }
+    }
+    output
 }
 
 fn validate_document(sections: &[SectionSnapshot]) -> Result<(), DocumentError> {

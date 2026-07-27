@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::sha256;
 
 use super::{
-    document::{SectionContent, SectionKind, SectionPlacement},
+    document::{
+        CanonicalMarkdownSection, SectionContent, SectionKind, SectionPlacement, canonical_markdown,
+    },
     domain::{Body, CommandId, ContentDigest, Title, WorkspaceId},
     path::{EntityKind, HierarchyPath},
 };
@@ -42,6 +44,7 @@ pub(super) enum BootstrapError {
     SkippedDepth(String),
     NonContiguousOrdinal(String),
     EmptySections(String),
+    NonCanonicalMarkdown(String),
 }
 
 impl fmt::Display for BootstrapError {
@@ -126,6 +129,12 @@ impl fmt::Display for BootstrapError {
                     "bootstrap document has no H2 sections in '{path}'"
                 )
             }
+            Self::NonCanonicalMarkdown(path) => {
+                write!(
+                    formatter,
+                    "bootstrap Markdown is not in canonical LF form in '{path}'"
+                )
+            }
         }
     }
 }
@@ -182,6 +191,24 @@ impl BootstrapDocument {
 
     pub(super) fn sections(&self) -> &[BootstrapSection] {
         &self.sections
+    }
+
+    pub(super) fn canonical_markdown(&self) -> String {
+        let mut numbers = Vec::with_capacity(self.sections.len());
+        let mut rendered = Vec::with_capacity(self.sections.len());
+        for section in &self.sections {
+            let number = section.parent_index.map_or_else(
+                || format!("{:02}", section.ordinal),
+                |parent| format!("{}.{:02}", numbers[parent], section.ordinal),
+            );
+            numbers.push(number.clone());
+            rendered.push(CanonicalMarkdownSection {
+                number,
+                heading: &section.heading,
+                body: &section.body,
+            });
+        }
+        canonical_markdown(&self.entity_path, &self.title, &rendered)
     }
 }
 
@@ -253,13 +280,19 @@ impl BootstrapPacket {
             }
             append_digest_part(&mut digest_input, relative_path.as_bytes());
             append_digest_part(&mut digest_input, &bytes);
-            documents.push(BootstrapDocument {
+            let document = BootstrapDocument {
                 relative_path,
                 entity_path,
                 title,
                 sections,
                 normalized_content: content,
-            });
+            };
+            if document.normalized_content != document.canonical_markdown() {
+                return Err(BootstrapError::NonCanonicalMarkdown(
+                    document.relative_path.clone(),
+                ));
+            }
+            documents.push(document);
         }
         let project_count = documents
             .iter()
@@ -305,6 +338,22 @@ impl BootstrapPacket {
 
     pub(super) fn documents(&self) -> &[BootstrapDocument] {
         &self.documents
+    }
+
+    pub(super) fn reparse_canonical(&self) -> Result<Self, BootstrapError> {
+        Self::from_entries(
+            self.project_folder_name.clone(),
+            self.project_path.clone(),
+            self.documents
+                .iter()
+                .map(|document| {
+                    (
+                        document.relative_path.clone(),
+                        document.normalized_content.as_bytes().to_vec(),
+                    )
+                })
+                .collect(),
+        )
     }
 }
 
@@ -489,8 +538,12 @@ fn parse_markdown_document(
     entity_path: &HierarchyPath,
     content: &str,
 ) -> Result<(Title, Vec<BootstrapSection>), BootstrapError> {
-    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
-    let lines = normalized.split('\n').collect::<Vec<_>>();
+    if content.contains('\r') {
+        return Err(BootstrapError::NonCanonicalMarkdown(
+            relative_path.to_owned(),
+        ));
+    }
+    let lines = content.split('\n').collect::<Vec<_>>();
     let first = lines.first().ok_or_else(|| BootstrapError::H1Mismatch {
         relative_path: relative_path.to_owned(),
         expected: entity_path.clone(),
