@@ -93,7 +93,8 @@ test("launcher is a visible host-recognized link and never calls an MCP alias", 
 
 test("nested P02 structured output hydrates the link and opens through ui/open-link", async () => {
   const host = createHost();
-  const url = "http://127.0.0.1:4317/dashboard?workspace=alpha&project=P02";
+  const url =
+    "http://127.0.0.1:4317/dashboard?workspace=target%20%2B%2F%25%3F%26%3D%C3%9F&project=P02&path=P02";
   await initialize(host);
   host.receive({
     jsonrpc: "2.0",
@@ -106,6 +107,8 @@ test("nested P02 structured output hydrates the link and opens through ui/open-l
     }
   });
   assert.equal(host.link.href, url);
+  assert.equal(new URL(host.link.href).searchParams.get("workspace"), "target +/%?&=ß");
+  assert.equal(new URL(host.link.href).searchParams.get("path"), "P02");
   assert.equal(host.link.getAttribute("aria-disabled"), "false");
   host.link.click();
   await flush();

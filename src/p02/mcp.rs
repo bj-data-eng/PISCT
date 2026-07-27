@@ -1,5 +1,6 @@
 use std::{
     fmt,
+    net::SocketAddr,
     path::{Path, PathBuf},
 };
 
@@ -113,6 +114,58 @@ impl fmt::Display for P02ServiceOpenError {
 
 impl std::error::Error for P02ServiceOpenError {}
 
+fn validate_dashboard_info(dashboard: &DashboardInfo) -> Result<(), P02ServiceOpenError> {
+    let address = dashboard
+        .binding
+        .parse::<SocketAddr>()
+        .map_err(|_| P02ServiceOpenError("dashboard binding is invalid".into()))?;
+    let canonical_binding = address.to_string();
+    let canonical_url = format!("http://{canonical_binding}/dashboard");
+    if !dashboard.local_only
+        || !address.ip().is_loopback()
+        || dashboard.binding != canonical_binding
+        || dashboard.dashboard_url != canonical_url
+    {
+        return Err(P02ServiceOpenError(
+            "dashboard information must be a canonical loopback binding".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn encode_query_value(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    encoded
+}
+
+fn scoped_dashboard_info(
+    dashboard: &DashboardInfo,
+    workspace_key: &str,
+    project_path: &str,
+) -> DashboardInfo {
+    let workspace = encode_query_value(workspace_key);
+    let project = encode_query_value(project_path);
+    DashboardInfo {
+        dashboard_url: format!(
+            "{}?workspace={workspace}&project={project}&path={project}",
+            dashboard.dashboard_url
+        ),
+        binding: dashboard.binding.clone(),
+        local_only: dashboard.local_only,
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct ToolFailure {
     pub code: &'static str,
@@ -215,6 +268,7 @@ impl P02Service {
         {
             return Err(P02ServiceOpenError("workspace key is invalid".into()));
         }
+        validate_dashboard_info(&config.dashboard)?;
         let canonical = config.worktree_root.canonicalize().map_err(|error| {
             P02ServiceOpenError(format!("cannot canonicalize worktree: {error}"))
         })?;
@@ -672,7 +726,12 @@ impl P02Service {
                 .map(|project| project.path().to_string())
         });
         let result = DashboardOpenResult {
-            dashboard: self.dashboard.clone(),
+            dashboard: project_path.as_deref().map_or_else(
+                || self.dashboard.clone(),
+                |project_path| {
+                    scoped_dashboard_info(&self.dashboard, &self.workspace_key, project_path)
+                },
+            ),
             project_path,
         };
         read_response(request.format, &result).map_err(P02ToolError::Protocol)
@@ -1791,6 +1850,194 @@ mod tests {
         .expect("failing required policy")
     }
 
+    async fn register_dashboard_workspace(
+        store: &P02Store,
+        workspace_key: &str,
+        project_path: &str,
+        worktree_root: &Path,
+    ) -> WorkspaceId {
+        let workspace_id = WorkspaceId::generate();
+        store
+            .execute(&NormalizedCommand::CreateWorkspace(
+                AuthoredCreateWorkspace {
+                    command_id: CommandId::generate().to_string(),
+                    workspace_id: workspace_id.to_string(),
+                    title: format!("Workspace {workspace_key}"),
+                    expected_workspace_sequence: 0,
+                }
+                .normalize()
+                .expect("workspace command"),
+            ))
+            .await
+            .expect("workspace");
+        store
+            .execute(&NormalizedCommand::RegisterProject(
+                AuthoredRegisterProject {
+                    command_id: CommandId::generate().to_string(),
+                    workspace_id: workspace_id.to_string(),
+                    expected_workspace_sequence: 1,
+                    path: project_path.into(),
+                    title: format!("Project {project_path}"),
+                    repository_root: worktree_root.to_string_lossy().into_owned(),
+                }
+                .normalize()
+                .expect("project command"),
+            ))
+            .await
+            .expect("project");
+        store
+            .bind_workspace(
+                &workspace_id,
+                workspace_key,
+                &WorkspaceId::generate().to_string(),
+                &worktree_root.to_string_lossy(),
+                &HierarchyPath::parse(project_path).expect("project path"),
+            )
+            .await
+            .expect("workspace binding");
+        workspace_id
+    }
+
+    #[tokio::test]
+    async fn dashboard_open_scopes_widget_url_to_configured_non_first_workspace() {
+        const WORKSPACE_KEY: &str = "target +/%?&=ß";
+
+        let store = P02Store::open_memory().await.expect("store");
+        let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .expect("canonical worktree");
+        let alternate_root = worktree_root
+            .join("src")
+            .canonicalize()
+            .expect("alternate root");
+        register_dashboard_workspace(&store, "alpha", "P01", &alternate_root).await;
+        register_dashboard_workspace(&store, WORKSPACE_KEY, "P02", &worktree_root).await;
+        let server = P02DashboardServer::bind(
+            store.clone(),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        )
+        .await
+        .expect("dashboard");
+        let dashboard = server.info();
+        let service = P02Service::from_store(
+            store.clone(),
+            P02ServiceConfig {
+                workspace_key: WORKSPACE_KEY.into(),
+                worktree_root,
+                dashboard: dashboard.clone(),
+            },
+        )
+        .await
+        .expect("P02 service");
+        let expected_url = format!(
+            "{}?workspace=target%20%2B%2F%25%3F%26%3D%C3%9F&project=P02&path=P02",
+            dashboard.dashboard_url
+        );
+
+        let structured = service
+            .dashboard_open(Parameters(OpenDashboardRequest {
+                format: Some(crate::model::ReadFormat::Json),
+            }))
+            .await
+            .expect("structured dashboard output");
+        assert!(structured.content.is_empty());
+        assert_eq!(
+            structured.structured_content,
+            Some(json!({
+                "dashboard": {
+                    "dashboard_url": expected_url,
+                    "binding": dashboard.binding,
+                    "local_only": dashboard.local_only,
+                },
+                "project_path": "P02",
+            }))
+        );
+
+        let summary = service
+            .dashboard_open(Parameters(OpenDashboardRequest {
+                format: Some(crate::model::ReadFormat::Summary),
+            }))
+            .await
+            .expect("summary dashboard output");
+        assert_eq!(
+            summary.content[0].as_text().expect("summary text").text,
+            format!(
+                "[Open P02 dashboard]({expected_url})\nURL\t{expected_url}\nlocal_only=true project=P02\n"
+            )
+        );
+
+        let snapshot = P02CommandBoundary::new(store)
+            .snapshot()
+            .await
+            .expect("dashboard snapshot");
+        assert_eq!(snapshot.workspaces[0].workspace_key, "alpha");
+        let restored_workspace = snapshot
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.workspace_key == WORKSPACE_KEY)
+            .expect("scoped workspace");
+        assert_eq!(restored_workspace.projects[0].path, "P02");
+        assert_eq!(
+            expected_url.rsplit_once("path=").map(|(_, path)| path),
+            Some("P02")
+        );
+    }
+
+    #[tokio::test]
+    async fn dashboard_open_preserves_bare_loopback_url_for_empty_plane() {
+        let store = P02Store::open_memory().await.expect("store");
+        let server = P02DashboardServer::bind(
+            store.clone(),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        )
+        .await
+        .expect("dashboard");
+        let dashboard = server.info();
+        let service = P02Service::from_store(
+            store,
+            P02ServiceConfig {
+                workspace_key: "empty-plane".into(),
+                worktree_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+                dashboard: dashboard.clone(),
+            },
+        )
+        .await
+        .expect("P02 service");
+
+        let opened = service
+            .dashboard_open(Parameters(OpenDashboardRequest {
+                format: Some(crate::model::ReadFormat::Json),
+            }))
+            .await
+            .expect("dashboard output");
+        assert_eq!(
+            opened.structured_content,
+            Some(json!({
+                "dashboard": dashboard,
+                "project_path": null,
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn service_rejects_non_loopback_dashboard_url() {
+        let error = P02Service::open_memory(P02ServiceConfig {
+            workspace_key: "non-loopback".into(),
+            worktree_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            dashboard: DashboardInfo {
+                dashboard_url: "http://example.com/dashboard".into(),
+                binding: "127.0.0.1:4317".into(),
+                local_only: true,
+            },
+        })
+        .await
+        .expect_err("non-loopback dashboard URL must be rejected");
+        assert_eq!(
+            error.to_string(),
+            "dashboard information must be a canonical loopback binding"
+        );
+    }
+
     async fn publication_service(workspace_key: &str) -> P02Service {
         let store = P02Store::open_memory().await.expect("store");
         let workspace_id = WorkspaceId::generate();
@@ -1864,7 +2111,7 @@ mod tests {
                 workspace_key: workspace_key.into(),
                 worktree_root,
                 dashboard: DashboardInfo {
-                    dashboard_url: "http://127.0.0.1:1/".into(),
+                    dashboard_url: "http://127.0.0.1:1/dashboard".into(),
                     binding: "127.0.0.1:1".into(),
                     local_only: true,
                 },
@@ -1950,7 +2197,7 @@ mod tests {
             workspace_key: "p02-router-test".into(),
             worktree_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
             dashboard: DashboardInfo {
-                dashboard_url: "http://127.0.0.1:1/".into(),
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
                 binding: "127.0.0.1:1".into(),
                 local_only: true,
             },
@@ -2858,7 +3105,7 @@ mod tests {
             workspace_key: "stale-submit".into(),
             worktree_root: repository.canonical_path(),
             dashboard: DashboardInfo {
-                dashboard_url: "http://127.0.0.1:1/".into(),
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
                 binding: "127.0.0.1:1".into(),
                 local_only: true,
             },

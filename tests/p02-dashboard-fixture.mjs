@@ -168,7 +168,12 @@ async function main() {
     await client.tool("coordinator_start", { path: "P02", title: null });
     const opened = await client.tool("dashboard_open", { format: "json" });
     const url = opened.dashboard.dashboard_url;
-    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/dashboard$/u);
+    const dashboardUrl = new URL(url);
+    assert.match(dashboardUrl.origin, /^http:\/\/127\.0\.0\.1:\d+$/u);
+    assert.equal(dashboardUrl.pathname, "/dashboard");
+    assert.equal(dashboardUrl.searchParams.get("workspace"), "p02-browser-fixture");
+    assert.equal(dashboardUrl.searchParams.get("project"), "P02");
+    assert.equal(dashboardUrl.searchParams.get("path"), "P02");
     if (mode === "serve") {
       process.stdout.write(`${url}\n`);
       await new Promise(() => {});
