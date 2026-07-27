@@ -358,6 +358,7 @@ CREATE TABLE p02_role_assignment_context (
     policy_blob_id TEXT NOT NULL,
     policy_digest TEXT NOT NULL,
     snapshot_digest TEXT NOT NULL,
+    planning_context_digest TEXT NOT NULL,
     prompt_json TEXT NOT NULL,
     repository_basis_json TEXT NOT NULL,
     created_sequence INTEGER NOT NULL
@@ -454,8 +455,10 @@ CREATE TABLE p02_verification_runs (
     policy_digest TEXT NOT NULL,
     bundle_digest TEXT NOT NULL,
     bundle_json TEXT NOT NULL,
+    git_observation_digest TEXT NOT NULL,
+    git_observation_json TEXT NOT NULL,
     recorded_sequence INTEGER NOT NULL,
-    UNIQUE (assignment_id, bundle_digest)
+    UNIQUE (assignment_id, bundle_digest, git_observation_digest)
 );
 
 CREATE TABLE p02_git_worktrees (

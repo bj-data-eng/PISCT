@@ -314,13 +314,13 @@ async fn store_attributes_once_and_review_evidence_is_direct_or_recursive() {
     let commit = repository.commit_all("result");
 
     let span = store
-        .submit_git_assignment(&assignment_id)
+        .submit_git_assignment(&assignment_id, None)
         .await
         .expect("submission");
     assert_eq!(span.head().as_str(), commit);
     assert_eq!(
         store
-            .submit_git_assignment(&assignment_id)
+            .submit_git_assignment(&assignment_id, None)
             .await
             .expect("idempotent assignment readback"),
         span
@@ -378,11 +378,11 @@ async fn duplicate_commit_ownership_is_rejected_across_isolated_worktrees() {
     let commit = repository.commit_all("shared");
     git(&linked, &["reset", "--hard", &commit]);
     store
-        .submit_git_assignment(&main_id)
+        .submit_git_assignment(&main_id, None)
         .await
         .expect("first attribution");
     assert!(matches!(
-        store.submit_git_assignment(&linked_id).await,
+        store.submit_git_assignment(&linked_id, None).await,
         Err(GitStoreError::DuplicateCommitOwnership(_))
     ));
 }

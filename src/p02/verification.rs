@@ -1062,6 +1062,17 @@ mod tests {
     #[tokio::test]
     async fn persistence_rejects_outcomes_that_are_not_required_gates() {
         let store = P02Store::open_memory().await.expect("store");
+        let repository = VerificationRepository::new();
+        repository.write("README.md", "verification fixture\n");
+        repository.commit_all("verification fixture");
+        let observation = inspect_worktree(
+            repository
+                .path()
+                .canonicalize()
+                .expect("canonical verification fixture"),
+        )
+        .await
+        .expect("repository observation");
         let action = action(CoordinationRole::Worker, LifecycleStage::Implementation);
         let context =
             ContextDigest::parse(crate::sha256::digest_hex(b"context")).expect("context digest");
@@ -1075,6 +1086,7 @@ mod tests {
                 .planning_snapshot_digest
                 .clone()
                 .expect("snapshot digest"),
+            planning_context_digest: context.clone(),
             prompt_json: "{}".into(),
             repository_basis: RepositoryBasisView {
                 repository_root: "/tmp/repository/.git".into(),
@@ -1110,7 +1122,13 @@ mod tests {
             guarded.required_gate = required_gate;
             assert!(matches!(
                 store
-                    .record_verification_bundle(&action.workspace_id, &action, &frozen, &guarded)
+                    .record_verification_bundle(
+                        &action.workspace_id,
+                        &action,
+                        &frozen,
+                        &guarded,
+                        &observation,
+                    )
                     .await,
                 Err(LifecycleError::IncompleteVerificationGate)
             ));
@@ -1119,7 +1137,13 @@ mod tests {
         forged_pass.required_gate = RequiredGateOutcome::Passed;
         assert!(matches!(
             store
-                .record_verification_bundle(&action.workspace_id, &action, &frozen, &forged_pass)
+                .record_verification_bundle(
+                    &action.workspace_id,
+                    &action,
+                    &frozen,
+                    &forged_pass,
+                    &observation,
+                )
                 .await,
             Err(LifecycleError::IncompleteVerificationGate)
         ));

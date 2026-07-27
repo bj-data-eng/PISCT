@@ -90,6 +90,32 @@ struct ContextInputs<'a> {
     checks: &'a [PromptCheck],
 }
 
+#[derive(Debug, Serialize)]
+struct SelectedPlanningRevision {
+    entity_path: String,
+    revision_id: String,
+    revision_path: String,
+}
+
+#[derive(Debug, Serialize)]
+struct PlanningContextInputs<'a> {
+    frame: &'static str,
+    revisions: &'a [SelectedPlanningRevision],
+    sections: &'a [PromptSection],
+    dependencies: &'a [String],
+}
+
+struct PlanningContextSelection {
+    sections: Vec<PromptSection>,
+    dependencies: Vec<String>,
+    digest: ContextDigest,
+}
+
+pub(super) struct CompiledPrompt {
+    pub(super) envelope: PromptEnvelope,
+    pub(super) planning_context_digest: ContextDigest,
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one compiler boundary assembles and digests the complete typed prompt envelope"
@@ -101,14 +127,15 @@ pub(super) async fn compile_prompt(
     basis: &AssignmentGitBasis,
     policy: &AcceptedCheckPolicy,
     summary: Option<String>,
-) -> Result<PromptEnvelope, PromptError> {
+) -> Result<CompiledPrompt, PromptError> {
     let snapshot_id = action
         .planning_snapshot_id
         .as_ref()
         .ok_or(PromptError::MissingSnapshot)?;
-    let sections = relevant_sections(store, workspace_id, action, snapshot_id.as_str()).await?;
-    let dependencies =
-        direct_dependency_revisions(store, workspace_id, action, snapshot_id.as_str()).await?;
+    let planning =
+        planning_context_selection(store, workspace_id, action, snapshot_id.as_str()).await?;
+    let sections = planning.sections;
+    let dependencies = planning.dependencies;
     let objective = sections
         .iter()
         .find(|section| {
@@ -186,28 +213,110 @@ pub(super) async fn compile_prompt(
         exact_generation: action.generation,
         exact_context_digest: context_digest.as_str().to_owned(),
     };
-    Ok(PromptEnvelope {
-        path: action.target_path.to_string(),
-        role: action.role.into(),
-        action: action.action.into(),
-        stage: action.stage.into(),
-        context_digest: context_digest.as_str().to_owned(),
-        objective,
-        constraints,
-        acceptance,
-        relevant_sections: sections,
-        dependencies,
-        repository_basis,
-        git_evidence: vec![
-            format!("base={}", basis.base_commit().as_str()),
-            format!("tree={}", basis.base_tree().as_str()),
-            format!("status={}", basis.preexisting_status().digest().as_str()),
-        ],
-        checks,
-        required_skills,
-        profile,
-        return_contract,
+    Ok(CompiledPrompt {
+        envelope: PromptEnvelope {
+            path: action.target_path.to_string(),
+            role: action.role.into(),
+            action: action.action.into(),
+            stage: action.stage.into(),
+            context_digest: context_digest.as_str().to_owned(),
+            objective,
+            constraints,
+            acceptance,
+            relevant_sections: sections,
+            dependencies,
+            repository_basis,
+            git_evidence: vec![
+                format!("base={}", basis.base_commit().as_str()),
+                format!("tree={}", basis.base_tree().as_str()),
+                format!("status={}", basis.preexisting_status().digest().as_str()),
+            ],
+            checks,
+            required_skills,
+            profile,
+            return_contract,
+        },
+        planning_context_digest: planning.digest,
     })
+}
+
+pub(super) async fn planning_context_digest(
+    store: &P02Store,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    snapshot_id: &str,
+) -> Result<ContextDigest, PromptError> {
+    Ok(
+        planning_context_selection(store, workspace_id, action, snapshot_id)
+            .await?
+            .digest,
+    )
+}
+
+async fn planning_context_selection(
+    store: &P02Store,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    snapshot_id: &str,
+) -> Result<PlanningContextSelection, PromptError> {
+    let sections = relevant_sections(store, workspace_id, action, snapshot_id).await?;
+    let dependencies =
+        direct_dependency_revisions(store, workspace_id, action, snapshot_id).await?;
+    let revisions = selected_planning_revisions(store, workspace_id, action, snapshot_id).await?;
+    let inputs = PlanningContextInputs {
+        frame: "surgeist-agent:p02:planning-context:v1",
+        revisions: &revisions,
+        sections: &sections,
+        dependencies: &dependencies,
+    };
+    let digest = ContextDigest::parse(sha256::digest_hex(&serde_json::to_vec(&inputs)?))?;
+    Ok(PlanningContextSelection {
+        sections,
+        dependencies,
+        digest,
+    })
+}
+
+async fn selected_planning_revisions(
+    store: &P02Store,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    snapshot_id: &str,
+) -> Result<Vec<SelectedPlanningRevision>, PromptError> {
+    let mut selected_paths = ancestors_inclusive(&action.target_path)
+        .into_iter()
+        .map(|path| path.to_string())
+        .collect::<BTreeSet<_>>();
+    selected_paths.extend(action.dependencies.iter().map(ToString::to_string));
+    let connection = store.database.connect()?;
+    let mut rows = connection
+        .query(
+            "SELECT selection.entity_path, revision.revision_id, revision.revision_path
+             FROM p02_snapshot_revisions selection
+             JOIN p02_document_revisions revision ON revision.revision_id = selection.revision_id
+             WHERE selection.snapshot_id = ? AND revision.workspace_id = ?
+             ORDER BY selection.entity_path",
+            vec![
+                Value::Text(snapshot_id.to_owned()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    let mut revisions = Vec::with_capacity(selected_paths.len());
+    while let Some(row) = rows.next().await? {
+        let entity_path = row.get::<String>(0)?;
+        if selected_paths.remove(&entity_path) {
+            revisions.push(SelectedPlanningRevision {
+                entity_path,
+                revision_id: row.get::<String>(1)?,
+                revision_path: row.get::<String>(2)?,
+            });
+        }
+    }
+    if let Some(path) = selected_paths.pop_first() {
+        return Err(PromptError::MissingDependencyRevision(path));
+    }
+    Ok(revisions)
 }
 
 fn repository_basis(basis: &AssignmentGitBasis) -> RepositoryBasisView {

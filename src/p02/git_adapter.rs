@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
+
 use super::{
     domain::{
         CanonicalRepositoryRoot, GitObjectFormat, GitObjectId, GitReference, ModelError,
@@ -93,7 +95,7 @@ impl AcceptedRepositoryExecutable {
 
 impl std::error::Error for GitAdapterError {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct RepositoryObservation {
     repository_directory: CanonicalRepositoryRoot,
     worktree_root: CanonicalRepositoryRoot,

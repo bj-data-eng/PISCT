@@ -778,6 +778,7 @@ async fn checkout_lifecycle_action(
                     .planning_snapshot_digest
                     .clone()
                     .expect("snapshot digest"),
+                planning_context_digest: context.clone(),
                 prompt_json: "{}".into(),
                 repository_basis: repository_basis(repository),
             },

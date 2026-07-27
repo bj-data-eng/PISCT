@@ -11,6 +11,7 @@ use super::{
         ActionKind, AssignmentId, ContentDigest, ContextDigest, CoordinationRole, EventId,
         GitObjectId, LifecycleStage, PlanningSnapshotId, RepositoryId, WorkspaceId,
     },
+    git_adapter::{RepositoryObservation, inspect_worktree},
     path::{EntityKind, HierarchyPath},
     role::{
         ActionInput, AssignmentStateInput, AssignmentView, LifecycleStageInput,
@@ -215,6 +216,7 @@ pub(super) struct FrozenAssignmentContext {
     pub(super) policy_blob_id: String,
     pub(super) policy_digest: ContentDigest,
     pub(super) snapshot_digest: ContentDigest,
+    pub(super) planning_context_digest: ContextDigest,
     pub(super) prompt_json: String,
     pub(super) repository_basis: RepositoryBasisView,
 }
@@ -285,6 +287,8 @@ enum RoleEventPayload {
         policy_digest: ContentDigest,
         bundle_digest: String,
         bundle_json: String,
+        git_observation_digest: String,
+        git_observation_json: String,
     },
 }
 
@@ -673,13 +677,7 @@ impl P02Store {
         let connection = self.database.connect()?;
         let latest =
             latest_snapshot_basis(&connection, &action.workspace_id, &action.project_path).await?;
-        match latest {
-            Some(latest)
-                if action.planning_snapshot_id.as_ref() != Some(&latest.id)
-                    || action.planning_snapshot_digest.as_ref() != Some(&latest.digest) =>
-            {
-                return Err(LifecycleError::StaleContext);
-            }
+        match &latest {
             None if action.stage != LifecycleStage::AuthoredPlanning => {
                 return Err(LifecycleError::StaleContext);
             }
@@ -700,6 +698,19 @@ impl P02Store {
                 }
             }
             Some(_) | None => {}
+        }
+        if let Some(latest) = latest {
+            let current_digest = super::prompt::planning_context_digest(
+                self,
+                &action.workspace_id,
+                action,
+                latest.id.as_str(),
+            )
+            .await
+            .map_err(|_| LifecycleError::StaleContext)?;
+            if current_digest != context.planning_context_digest {
+                return Err(LifecycleError::StaleContext);
+            }
         }
         Ok(())
     }
@@ -1011,6 +1022,7 @@ impl P02Store {
         action: &ActionRecord,
         context: &FrozenAssignmentContext,
         bundle: &super::role::VerificationBundle,
+        git_observation: &RepositoryObservation,
     ) -> Result<u64, LifecycleError> {
         if bundle.workspace_id != workspace_id.to_string()
             || bundle.path != action.target_path.to_string()
@@ -1027,6 +1039,15 @@ impl P02Store {
         {
             return Err(LifecycleError::IncompleteVerificationGate);
         }
+        if git_observation.repository_directory().as_str()
+            != context.repository_basis.repository_root
+            || git_observation.worktree_root().as_str() != context.repository_basis.worktree_root
+            || git_observation.head_reference() != context.repository_basis.branch
+        {
+            return Err(LifecycleError::IncompleteVerificationGate);
+        }
+        let git_observation_json = serde_json::to_string(git_observation)?;
+        let git_observation_digest = sha256::digest_hex(git_observation_json.as_bytes());
         let required_check_count = usize::try_from(bundle.required_check_count)
             .map_err(|_| LifecycleError::IncompleteVerificationGate)?;
         let (selected_passed, required_gate) =
@@ -1049,10 +1070,11 @@ impl P02Store {
         let existing = scalar_u64(
             &connection,
             "SELECT COUNT(*) FROM p02_verification_runs
-             WHERE assignment_id = ? AND bundle_digest = ?",
+             WHERE assignment_id = ? AND bundle_digest = ? AND git_observation_digest = ?",
             vec![
                 Value::Text(assignment_id.to_string()),
                 Value::Text(bundle.bundle_digest.clone()),
+                Value::Text(git_observation_digest.clone()),
             ],
         )
         .await?;
@@ -1067,6 +1089,8 @@ impl P02Store {
             policy_digest: context.policy_digest.clone(),
             bundle_digest: bundle.bundle_digest.clone(),
             bundle_json: serde_json::to_string(bundle)?,
+            git_observation_digest,
+            git_observation_json,
         };
         self.append_role_event(
             workspace_id,
@@ -1082,7 +1106,7 @@ impl P02Store {
         &self,
         action: &ActionRecord,
         context: &FrozenAssignmentContext,
-    ) -> Result<(), LifecycleError> {
+    ) -> Result<Option<RepositoryObservation>, LifecycleError> {
         let accepted = load_accepted_policy(
             Path::new(&context.repository_basis.worktree_root),
             GitObjectId::parse(context.repository_basis.base_commit.clone())
@@ -1103,7 +1127,7 @@ impl P02Store {
             .map(|definition| definition.id().to_owned())
             .collect::<Vec<_>>();
         if required_check_ids.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let assignment_id = action
             .assignment_id
@@ -1112,7 +1136,8 @@ impl P02Store {
         let connection = self.database.connect()?;
         let mut rows = connection
             .query(
-                "SELECT context_digest, policy_blob_id, policy_digest, bundle_digest, bundle_json
+                "SELECT context_digest, policy_blob_id, policy_digest, bundle_digest, bundle_json,
+                        git_observation_digest, git_observation_json
                  FROM p02_verification_runs
                  WHERE assignment_id = ?
                  ORDER BY recorded_sequence DESC LIMIT 1",
@@ -1128,6 +1153,14 @@ impl P02Store {
         let stored_bundle_digest = row.get::<String>(3)?;
         let bundle =
             serde_json::from_str::<super::role::VerificationBundle>(&row.get::<String>(4)?)?;
+        let stored_observation_digest = row.get::<String>(5)?;
+        let stored_observation_json = row.get::<String>(6)?;
+        let stored_observation =
+            serde_json::from_str::<RepositoryObservation>(&stored_observation_json)?;
+        let current_observation =
+            inspect_worktree(Path::new(&context.repository_basis.worktree_root))
+                .await
+                .map_err(|_| LifecycleError::IncompleteVerificationGate)?;
         let expected_required = required_check_ids.iter().collect::<BTreeSet<_>>();
         let observed_required = bundle
             .results
@@ -1157,13 +1190,19 @@ impl P02Store {
             || bundle.selected_passed != selected_passed
             || bundle.required_gate != required_gate
             || required_gate != super::role::RequiredGateOutcome::Passed
+            || stored_observation_digest != sha256::digest_hex(stored_observation_json.as_bytes())
+            || stored_observation.repository_directory().as_str()
+                != context.repository_basis.repository_root
+            || stored_observation.worktree_root().as_str() != context.repository_basis.worktree_root
+            || stored_observation.head_reference() != context.repository_basis.branch
+            || current_observation != stored_observation
             || bundle.bundle_digest
                 != super::verification::verification_bundle_digest(&bundle)
                     .map_err(LifecycleError::Serialize)?
         {
             return Err(LifecycleError::IncompleteVerificationGate);
         }
-        Ok(())
+        Ok(Some(stored_observation))
     }
 
     pub(super) async fn role_projection_bytes(&self) -> Result<Vec<u8>, LifecycleError> {
@@ -1437,9 +1476,9 @@ async fn apply_role_payload(
                 .execute(
                     "INSERT INTO p02_role_assignment_context (
                         assignment_id, workspace_id, target_path, generation, context_digest,
-                        policy_blob_id, policy_digest, snapshot_digest, prompt_json,
-                        repository_basis_json, created_sequence
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        policy_blob_id, policy_digest, snapshot_digest, planning_context_digest,
+                        prompt_json, repository_basis_json, created_sequence
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     vec![
                         Value::Text(context.assignment_id.to_string()),
                         Value::Text(workspace_id.to_string()),
@@ -1449,6 +1488,7 @@ async fn apply_role_payload(
                         Value::Text(context.policy_blob_id.clone()),
                         Value::Text(context.policy_digest.as_str().to_owned()),
                         Value::Text(context.snapshot_digest.as_str().to_owned()),
+                        Value::Text(context.planning_context_digest.as_str().to_owned()),
                         Value::Text(context.prompt_json.clone()),
                         Value::Text(serde_json::to_string(&context.repository_basis)?),
                         Value::Integer(to_i64(event_sequence)?),
@@ -1610,13 +1650,16 @@ async fn apply_role_payload(
             policy_digest,
             bundle_digest,
             bundle_json,
+            git_observation_digest,
+            git_observation_json,
         } => {
             connection
                 .execute(
                     "INSERT OR IGNORE INTO p02_verification_runs (
                         run_id, workspace_id, assignment_id, context_digest, policy_blob_id,
-                        policy_digest, bundle_digest, bundle_json, recorded_sequence
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        policy_digest, bundle_digest, bundle_json, git_observation_digest,
+                        git_observation_json, recorded_sequence
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     vec![
                         Value::Text(run_id.clone()),
                         Value::Text(workspace_id.to_string()),
@@ -1626,6 +1669,8 @@ async fn apply_role_payload(
                         Value::Text(policy_digest.as_str().to_owned()),
                         Value::Text(bundle_digest.clone()),
                         Value::Text(bundle_json.clone()),
+                        Value::Text(git_observation_digest.clone()),
+                        Value::Text(git_observation_json.clone()),
                         Value::Integer(to_i64(event_sequence)?),
                     ],
                 )
@@ -2512,7 +2557,7 @@ async fn read_frozen_context(
     let mut rows = connection
         .query(
             "SELECT context_digest, policy_blob_id, policy_digest, snapshot_digest,
-                    prompt_json, repository_basis_json
+                    planning_context_digest, prompt_json, repository_basis_json
              FROM p02_role_assignment_context WHERE assignment_id = ? LIMIT 1",
             vec![Value::Text(assignment_id.to_string())],
         )
@@ -2527,8 +2572,9 @@ async fn read_frozen_context(
         policy_blob_id: row.get::<String>(1)?,
         policy_digest: ContentDigest::parse(row.get::<String>(2)?)?,
         snapshot_digest: ContentDigest::parse(row.get::<String>(3)?)?,
-        prompt_json: row.get::<String>(4)?,
-        repository_basis: serde_json::from_str(&row.get::<String>(5)?)?,
+        planning_context_digest: ContextDigest::parse(row.get::<String>(4)?)?,
+        prompt_json: row.get::<String>(5)?,
+        repository_basis: serde_json::from_str(&row.get::<String>(6)?)?,
     })
 }
 

@@ -463,13 +463,22 @@ impl P02Service {
             bundle.required_gate,
             RequiredGateOutcome::Passed | RequiredGateOutcome::Failed
         ) {
+            let git_observation = inspect_worktree(&self.worktree_root)
+                .await
+                .map_err(tool_error)?;
             let (action, frozen) = self
                 .store
                 .current_action_for_request(&workspace_id, &path, request.generation, &context)
                 .await
                 .map_err(tool_error)?;
             self.store
-                .record_verification_bundle(&workspace_id, &action, &frozen, &bundle)
+                .record_verification_bundle(
+                    &workspace_id,
+                    &action,
+                    &frozen,
+                    &bundle,
+                    &git_observation,
+                )
                 .await
                 .map_err(tool_error)?;
         }
@@ -1017,7 +1026,7 @@ impl P02Service {
             })
             .await
             .map_err(tool_error)?;
-        let prompt = compile_prompt(
+        let compiled = compile_prompt(
             &self.store,
             &action.workspace_id,
             &action,
@@ -1027,6 +1036,7 @@ impl P02Service {
         )
         .await
         .map_err(tool_error)?;
+        let prompt = compiled.envelope;
         let context_digest = parse_context(&prompt.context_digest)?;
         self.store
             .set_assignment_context_digest(&assignment_id, &context_digest)
@@ -1042,6 +1052,7 @@ impl P02Service {
             policy_blob_id: policy.blob_id().as_str().to_owned(),
             policy_digest: policy.digest().clone(),
             snapshot_digest,
+            planning_context_digest: compiled.planning_context_digest,
             prompt_json: serde_json::to_string(&prompt).map_err(tool_error)?,
             repository_basis: prompt.repository_basis.clone(),
         };
@@ -1078,12 +1089,14 @@ impl P02Service {
         .await
         .map_err(tool_error)?;
         let action = validated.action;
-        if request.outcome.terminally_advances() {
+        let verification_observation = if request.outcome.terminally_advances() {
             self.store
                 .require_terminal_verification_gate(&action, &validated.frozen)
                 .await
-                .map_err(tool_error)?;
-        }
+                .map_err(tool_error)?
+        } else {
+            None
+        };
         if request.outcome == SubmissionOutcome::Completed {
             let assignment_id = action
                 .assignment_id
@@ -1091,7 +1104,7 @@ impl P02Service {
                 .ok_or_else(|| invalid("assignment has no T05 reservation"))?;
             if action.role == CoordinationRole::Worker {
                 self.store
-                    .submit_git_assignment(assignment_id)
+                    .submit_git_assignment(assignment_id, verification_observation.as_ref())
                     .await
                     .map_err(tool_error)?;
             } else {
@@ -2107,22 +2120,51 @@ mod tests {
             serde_json::from_str(&frozen.prompt_json).expect("repeated frozen prompt");
         assert_eq!(repeated, prompt);
 
-        publish_changed_dependency_snapshot(
+        assert_targeted_prompt_invalidation(
+            &service,
+            &workspace_id,
+            &project,
+            &assignment,
+            &prompt,
+            snapshot.snapshot_id().as_str(),
+        )
+        .await;
+        drop(repository);
+    }
+
+    #[tokio::test]
+    async fn included_ancestor_revision_in_newer_snapshot_invalidates_frozen_prompt() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (_repository, service, workspace_id, project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        let snapshot = service
+            .store
+            .latest_snapshot(&workspace_id, &project)
+            .await
+            .expect("planning snapshot");
+
+        publish_changed_selection_snapshot(
             &service.store,
             &workspace_id,
             &project,
             snapshot.snapshot_id().as_str(),
+            SnapshotReplacement {
+                entity_path: "P02/I01/S01/C01",
+                prior_revision_path: "P02/I01/S01/C01/V01",
+                replacement_revision_path: "P02/I01/S01/C01/V02",
+                replacement_objective: "Changed cycle ancestor objective.",
+            },
         )
         .await;
+
         let stale = service
             .worker_prompt(Parameters(PromptRequest {
                 path: assignment.path,
                 format: Some(crate::model::ReadFormat::Json),
             }))
             .await
-            .expect_err("changed dependency snapshot must invalidate the frozen prompt");
+            .expect_err("changed ancestor revision must invalidate the frozen prompt");
         assert!(matches!(stale, P02ToolError::Domain(_)));
-        drop(repository);
     }
 
     #[tokio::test]
@@ -2182,6 +2224,101 @@ mod tests {
             1
         );
         assert_eq!(table_count(&service.store, "p02_git_spans").await, 1);
+    }
+
+    #[tokio::test]
+    async fn passed_verification_rejects_committed_source_change_before_submission() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (repository, service, workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        repository.commit_source_change();
+        assert_eq!(
+            verify_outcome(&service, &assignment, None).await["required_gate"],
+            "passed"
+        );
+        repository.commit_followup_source_change();
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role events before changed submission");
+        let git_events_before = table_count(&service.store, "p02_git_events").await;
+        let spans_before = table_count(&service.store, "p02_git_spans").await;
+
+        assert_required_gate_error(
+            submit_outcome(&service, &assignment, SubmissionOutcome::Completed).await,
+        );
+
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role events after changed submission"),
+            role_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_events").await,
+            git_events_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_spans").await,
+            spans_before
+        );
+        let path = HierarchyPath::parse(&assignment.path).expect("assignment path");
+        let context =
+            ContextDigest::parse(assignment.context_digest.clone()).expect("assignment context");
+        assert_eq!(
+            service
+                .store
+                .current_action_for_request(&workspace_id, &path, assignment.generation, &context,)
+                .await
+                .expect("assignment remains checked out")
+                .0
+                .state,
+            StoredAssignmentState::CheckedOut
+        );
+    }
+
+    #[tokio::test]
+    async fn passed_verification_rejects_uncommitted_source_change_before_submission() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (repository, service, _workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        repository.commit_source_change();
+        assert_eq!(
+            verify_outcome(&service, &assignment, None).await["required_gate"],
+            "passed"
+        );
+        repository.write_followup_source_change();
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role events before dirty submission");
+        let git_events_before = table_count(&service.store, "p02_git_events").await;
+        let spans_before = table_count(&service.store, "p02_git_spans").await;
+
+        assert_required_gate_error(
+            submit_outcome(&service, &assignment, SubmissionOutcome::Completed).await,
+        );
+
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role events after dirty submission"),
+            role_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_events").await,
+            git_events_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_spans").await,
+            spans_before
+        );
     }
 
     #[tokio::test]
@@ -2750,16 +2887,94 @@ mod tests {
             .expect("new snapshot");
     }
 
-    async fn publish_changed_dependency_snapshot(
+    struct SnapshotReplacement<'a> {
+        entity_path: &'a str,
+        prior_revision_path: &'a str,
+        replacement_revision_path: &'a str,
+        replacement_objective: &'a str,
+    }
+
+    async fn assert_targeted_prompt_invalidation(
+        service: &P02Service,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+        assignment: &AssignmentView,
+        prompt: &PromptEnvelope,
+        snapshot_id: &str,
+    ) {
+        let sibling_snapshot_id = publish_changed_selection_snapshot(
+            &service.store,
+            workspace_id,
+            project,
+            snapshot_id,
+            SnapshotReplacement {
+                entity_path: "P02/I01/S01/C01/T03",
+                prior_revision_path: "P02/I01/S01/C01/T03/V01",
+                replacement_revision_path: "P02/I01/S01/C01/T03/V02",
+                replacement_objective: "Changed unrelated sibling objective.",
+            },
+        )
+        .await;
+        let still_valid = service
+            .worker_prompt(Parameters(PromptRequest {
+                path: assignment.path.clone(),
+                format: Some(crate::model::ReadFormat::Json),
+            }))
+            .await
+            .expect("unrelated sibling revision must not invalidate the frozen prompt")
+            .structured_content
+            .expect("structured prompt");
+        assert_eq!(
+            serde_json::from_value::<PromptEnvelope>(still_valid).expect("current prompt"),
+            *prompt
+        );
+
+        publish_changed_selection_snapshot(
+            &service.store,
+            workspace_id,
+            project,
+            &sibling_snapshot_id,
+            SnapshotReplacement {
+                entity_path: "P02/I01/S01/C01/T01",
+                prior_revision_path: "P02/I01/S01/C01/T01/V01",
+                replacement_revision_path: "P02/I01/S01/C01/T01/V02",
+                replacement_objective: "Changed direct dependency objective.",
+            },
+        )
+        .await;
+        let stale = service
+            .worker_prompt(Parameters(PromptRequest {
+                path: assignment.path.clone(),
+                format: Some(crate::model::ReadFormat::Json),
+            }))
+            .await
+            .expect_err("changed dependency snapshot must invalidate the frozen prompt");
+        assert!(matches!(stale, P02ToolError::Domain(_)));
+    }
+
+    async fn publish_changed_selection_snapshot(
         store: &P02Store,
         workspace_id: &WorkspaceId,
         project: &HierarchyPath,
         prior_snapshot_id: &str,
-    ) {
+        replacement: SnapshotReplacement<'_>,
+    ) -> String {
         let revision_id = super::super::domain::DocumentRevisionId::generate().to_string();
         let snapshot_id = super::super::domain::PlanningSnapshotId::generate().to_string();
-        let revision_digest = crate::sha256::digest_hex(b"changed direct dependency revision");
-        let snapshot_digest = crate::sha256::digest_hex(b"changed direct dependency snapshot");
+        let revision_digest = crate::sha256::digest_hex(
+            format!(
+                "changed revision:{}:{}",
+                replacement.entity_path, replacement.replacement_revision_path
+            )
+            .as_bytes(),
+        );
+        let snapshot_digest = crate::sha256::digest_hex(
+            format!(
+                "changed snapshot:{prior_snapshot_id}:{}",
+                replacement.replacement_revision_path
+            )
+            .as_bytes(),
+        );
         let connection = store.database.connect().expect("connection");
         connection
             .execute(
@@ -2772,14 +2987,14 @@ mod tests {
                  WHERE workspace_id = ? AND revision_path = ?",
                 vec![
                     Value::Text(revision_id.clone()),
-                    Value::Text("P02/I01/S01/C01/T01/V02".into()),
+                    Value::Text(replacement.replacement_revision_path.to_owned()),
                     Value::Text(revision_digest),
                     Value::Text(workspace_id.to_string()),
-                    Value::Text("P02/I01/S01/C01/T01/V01".into()),
+                    Value::Text(replacement.prior_revision_path.to_owned()),
                 ],
             )
             .await
-            .expect("changed dependency revision");
+            .expect("changed selected revision");
         connection
             .execute(
                 "INSERT INTO p02_revision_sections (
@@ -2787,8 +3002,7 @@ mod tests {
                     section_kind, archived
                  )
                  SELECT ?, section_id, parent_section_id, ordinal, heading,
-                        CASE WHEN section_kind = 'objective'
-                             THEN 'Changed direct dependency objective.'
+                        CASE WHEN section_kind = 'objective' THEN ?
                              ELSE body END,
                         section_kind, archived
                  FROM p02_revision_sections
@@ -2798,17 +3012,20 @@ mod tests {
                  )",
                 vec![
                     Value::Text(revision_id.clone()),
+                    Value::Text(replacement.replacement_objective.to_owned()),
                     Value::Text(workspace_id.to_string()),
-                    Value::Text("P02/I01/S01/C01/T01/V01".into()),
+                    Value::Text(replacement.prior_revision_path.to_owned()),
                 ],
             )
             .await
-            .expect("changed dependency sections");
+            .expect("changed selected sections");
         connection
             .execute(
                 "INSERT INTO p02_planning_snapshots (
                     snapshot_id, workspace_id, scope_path, content_digest, published_sequence
-                 ) VALUES (?, ?, ?, ?, 10001)",
+                 )
+                 SELECT ?, ?, ?, ?, COALESCE(MAX(published_sequence), 0) + 1
+                 FROM p02_planning_snapshots",
                 vec![
                     Value::Text(snapshot_id.clone()),
                     Value::Text(workspace_id.to_string()),
@@ -2824,14 +3041,15 @@ mod tests {
                  SELECT ?, CASE WHEN entity_path = ? THEN ? ELSE revision_id END, entity_path
                  FROM p02_snapshot_revisions WHERE snapshot_id = ?",
                 vec![
-                    Value::Text(snapshot_id),
-                    Value::Text("P02/I01/S01/C01/T01".into()),
+                    Value::Text(snapshot_id.clone()),
+                    Value::Text(replacement.entity_path.to_owned()),
                     Value::Text(revision_id),
                     Value::Text(prior_snapshot_id.to_owned()),
                 ],
             )
             .await
-            .expect("changed dependency snapshot selections");
+            .expect("changed snapshot selections");
+        snapshot_id
     }
 
     async fn submit_outcome(
@@ -3059,6 +3277,19 @@ mod tests {
             fs::write(self.root.join("src/lib.rs"), "pub fn implemented() {}\n")
                 .expect("source change");
             self.commit_all("implement assignment");
+        }
+
+        fn write_followup_source_change(&self) {
+            fs::write(
+                self.root.join("src/lib.rs"),
+                "pub fn implemented() {}\npub fn changed_after_verify() {}\n",
+            )
+            .expect("follow-up source change");
+        }
+
+        fn commit_followup_source_change(&self) {
+            self.write_followup_source_change();
+            self.commit_all("change assignment after verification");
         }
     }
 

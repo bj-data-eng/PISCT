@@ -410,16 +410,21 @@ impl P02Store {
     pub(super) async fn submit_git_assignment(
         &self,
         assignment_id: &AssignmentId,
+        verification_observation: Option<&RepositoryObservation>,
     ) -> Result<DerivedGitSpan, GitStoreError> {
-        self.submit_git_assignment_with_status_policy(assignment_id, false)
-            .await
+        self.submit_git_assignment_with_status_policy(
+            assignment_id,
+            false,
+            verification_observation,
+        )
+        .await
     }
 
     pub(super) async fn submit_generated_git_assignment(
         &self,
         assignment_id: &AssignmentId,
     ) -> Result<DerivedGitSpan, GitStoreError> {
-        self.submit_git_assignment_with_status_policy(assignment_id, true)
+        self.submit_git_assignment_with_status_policy(assignment_id, true, None)
             .await
     }
 
@@ -427,6 +432,7 @@ impl P02Store {
         &self,
         assignment_id: &AssignmentId,
         generated_index: bool,
+        verification_observation: Option<&RepositoryObservation>,
     ) -> Result<DerivedGitSpan, GitStoreError> {
         let _writer = self.writer.lock().await;
         let connection = self.database.connect()?;
@@ -445,6 +451,13 @@ impl P02Store {
         } else {
             derive_stable_submission_span(stored.basis.clone()).await?
         };
+        if verification_observation.is_some_and(|verification_observation| {
+            stable.final_observation != *verification_observation
+        }) {
+            return Err(GitStoreError::Span(SpanError::IdentityChanged(
+                "ref, HEAD, tree, status, or worktree observation after verification",
+            )));
+        }
         let final_observation =
             inspect_worktree(Path::new(stored.basis.worktree_root().as_str())).await?;
         if final_observation != stable.final_observation {
