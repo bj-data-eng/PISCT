@@ -675,6 +675,25 @@ impl P02Store {
         Ok((action, context))
     }
 
+    pub(super) async fn recovery_action_for_request(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+    ) -> Result<(ActionRecord, FrozenAssignmentContext), LifecycleError> {
+        let connection = self.database.connect()?;
+        let action =
+            action_for_recovery(&connection, workspace_id, path, generation, context_digest)
+                .await?;
+        let assignment_id = action
+            .assignment_id
+            .as_ref()
+            .ok_or_else(|| LifecycleError::Corrupt("recovery action has no assignment".into()))?;
+        let context = read_frozen_context(&connection, assignment_id).await?;
+        Ok((action, context))
+    }
+
     pub(super) async fn current_action_for_request(
         &self,
         workspace_id: &WorkspaceId,
@@ -950,10 +969,40 @@ impl P02Store {
             &connection,
             "SELECT COUNT(*) FROM p02_findings
              WHERE workspace_id = ? AND finding_id = ? AND disposition = 'open'
-               AND invalidated_sequence IS NULL",
+               AND invalidated_sequence IS NULL
+               AND (
+                   (
+                       finding_kind = 'planning'
+                       AND EXISTS (
+                           SELECT 1 FROM p02_document_revisions revision
+                           WHERE revision.workspace_id = p02_findings.workspace_id
+                             AND revision.revision_id = p02_findings.revision_id
+                             AND (
+                                 revision.entity_path = ?
+                                 OR revision.entity_path LIKE ?
+                             )
+                       )
+                   )
+                   OR (
+                       finding_kind = 'implementation'
+                       AND EXISTS (
+                           SELECT 1 FROM p02_assignments assignment
+                           WHERE assignment.workspace_id = p02_findings.workspace_id
+                             AND assignment.assignment_id = p02_findings.assignment_id
+                             AND (
+                                 assignment.target_path = ?
+                                 OR assignment.target_path LIKE ?
+                             )
+                       )
+                   )
+               )",
             vec![
                 Value::Text(workspace_id.to_string()),
                 Value::Text(finding_id.clone()),
+                Value::Text(path.to_string()),
+                Value::Text(format!("{path}/%")),
+                Value::Text(path.to_string()),
+                Value::Text(format!("{path}/%")),
             ],
         )
         .await?;
@@ -1237,6 +1286,37 @@ impl P02Store {
             payloads.push(payload);
         }
         serde_json::to_vec(&payloads).map_err(LifecycleError::Serialize)
+    }
+
+    #[cfg(test)]
+    pub(super) async fn assignment_projection_bytes(&self) -> Result<Vec<u8>, LifecycleError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT assignment_id, workspace_id, target_path, generation, role,
+                        action_kind, state, context_digest, planning_snapshot_id,
+                        git_basis_id, last_sequence
+                 FROM p02_assignments ORDER BY assignment_id",
+                Vec::<Value>::new(),
+            )
+            .await?;
+        let mut assignments = Vec::new();
+        while let Some(row) = rows.next().await? {
+            assignments.push(serde_json::json!({
+                "assignment_id": row.get::<String>(0)?,
+                "workspace_id": row.get::<String>(1)?,
+                "target_path": row.get::<String>(2)?,
+                "generation": row.get::<i64>(3)?,
+                "role": row.get::<String>(4)?,
+                "action_kind": row.get::<String>(5)?,
+                "state": row.get::<String>(6)?,
+                "context_digest": row.get::<String>(7)?,
+                "planning_snapshot_id": row.get::<String>(8)?,
+                "git_basis_id": row.get::<String>(9)?,
+                "last_sequence": row.get::<i64>(10)?,
+            }));
+        }
+        serde_json::to_vec(&assignments).map_err(LifecycleError::Serialize)
     }
 
     #[expect(
@@ -2192,6 +2272,37 @@ async fn action_for_request(
                AND action.generation = ? AND context.context_digest = ?
                AND action.invalidated_sequence IS NULL
                AND action.state IN ('checked_out', 'blocked', 'completed')
+             ORDER BY action.precedence, action.action_id
+             LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_string()),
+                Value::Integer(to_i64(generation)?),
+                Value::Text(context_digest.as_str().to_owned()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or(LifecycleError::StaleContext)?;
+    read_action(connection, &row.get::<String>(0)?).await
+}
+
+async fn action_for_recovery(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+    generation: u64,
+    context_digest: &ContextDigest,
+) -> Result<ActionRecord, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT action.action_id
+             FROM p02_action_projection action
+             JOIN p02_role_assignment_context context
+               ON context.assignment_id = action.assignment_id
+             WHERE action.workspace_id = ? AND action.target_path = ?
+               AND action.generation = ? AND context.context_digest = ?
+               AND action.invalidated_sequence IS NULL
+               AND action.state IN ('checked_out', 'blocked', 'completed', 'accepted')
              ORDER BY action.precedence, action.action_id
              LIMIT 1",
             vec![

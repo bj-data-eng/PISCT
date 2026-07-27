@@ -218,12 +218,6 @@ pub struct P02Service {
     tool_router: ToolRouter<Self>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SubmissionWorktreeGuard {
-    Exact,
-    WorkspaceRecovery,
-}
-
 #[tool_router(router = tool_router)]
 impl P02Service {
     /// Opens the P02 role service on an exact P02 database.
@@ -1156,25 +1150,6 @@ impl P02Service {
         request: CoordinatorSubmitRequest,
         caller: &CallerWorkspace,
     ) -> Result<OperationResult, P02ToolError> {
-        self.submit_with_guard(request, caller, SubmissionWorktreeGuard::Exact)
-            .await
-    }
-
-    async fn submit_recovery(
-        &self,
-        request: CoordinatorSubmitRequest,
-        caller: &CallerWorkspace,
-    ) -> Result<OperationResult, P02ToolError> {
-        self.submit_with_guard(request, caller, SubmissionWorktreeGuard::WorkspaceRecovery)
-            .await
-    }
-
-    async fn submit_with_guard(
-        &self,
-        request: CoordinatorSubmitRequest,
-        caller: &CallerWorkspace,
-        worktree_guard: SubmissionWorktreeGuard,
-    ) -> Result<OperationResult, P02ToolError> {
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(caller, &path).await?;
         let context = parse_context(&request.context_digest)?;
@@ -1188,9 +1163,7 @@ impl P02Service {
         )
         .await
         .map_err(tool_error)?;
-        if worktree_guard == SubmissionWorktreeGuard::Exact {
-            require_same_worktree(&validated.frozen, caller)?;
-        }
+        require_same_worktree(&validated.frozen, caller)?;
         let action = validated.action;
         let verification_observation = if request.outcome.terminally_advances() {
             self.store
@@ -1451,7 +1424,7 @@ impl P02Service {
             } => {
                 let path = parse_path(&path)?;
                 let context = parse_context(&context_digest)?;
-                self.submit_recovery(
+                self.submit(
                     CoordinatorSubmitRequest {
                         path: path.to_string(),
                         generation,
@@ -1483,15 +1456,19 @@ impl P02Service {
                     outcome: SubmissionOutcome::Returned,
                     summary: Some(reason),
                 };
-                self.submit_recovery(submit, caller).await
+                self.submit(submit, caller).await
             }
             AdminCorrectionOperation::ReopenAccepted {
                 path,
                 generation,
+                context_digest,
                 reason,
             } => {
                 let path = parse_path(&path)?;
                 let workspace_id = self.resolve_workspace(caller, &path).await?;
+                let context = parse_context(&context_digest)?;
+                self.require_recovery_worktree(&workspace_id, &path, generation, &context, caller)
+                    .await?;
                 let cursor = self
                     .store
                     .reopen_accepted(&workspace_id, &path, generation, reason)
@@ -1501,11 +1478,16 @@ impl P02Service {
             }
             AdminCorrectionOperation::ResolveFinding {
                 path,
+                generation,
+                context_digest,
                 finding_id,
                 reason,
             } => {
                 let path = parse_path(&path)?;
                 let workspace_id = self.resolve_workspace(caller, &path).await?;
+                let context = parse_context(&context_digest)?;
+                self.require_recovery_worktree(&workspace_id, &path, generation, &context, caller)
+                    .await?;
                 let cursor = self
                     .store
                     .resolve_finding(&workspace_id, &path, finding_id, reason)
@@ -1514,6 +1496,22 @@ impl P02Service {
                 Ok(operation_result(&path, "finding_resolved", cursor))
             }
         }
+    }
+
+    async fn require_recovery_worktree(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context: &ContextDigest,
+        caller: &CallerWorkspace,
+    ) -> Result<(), P02ToolError> {
+        let (_, frozen) = self
+            .store
+            .recovery_action_for_request(workspace_id, path, generation, context)
+            .await
+            .map_err(tool_error)?;
+        require_same_worktree(&frozen, caller)
     }
 
     async fn purge(
@@ -2806,6 +2804,363 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recovery_rejects_another_linked_worktree_without_mutation() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (repository, service, workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        let linked = repository.add_worktree();
+        let path = HierarchyPath::parse(&assignment.path).expect("assignment path");
+        let (_, frozen) = service
+            .store
+            .current_action_any_role(&workspace_id, &path)
+            .await
+            .expect("frozen assignment");
+        let before_role = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role state before recovery mismatch");
+        let before_assignments = service
+            .store
+            .assignment_projection_bytes()
+            .await
+            .expect("assignment state before recovery mismatch");
+        let before_cursor = service
+            .store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("cursor before recovery mismatch");
+        let before_reservation = service
+            .store
+            .active_git_reservation(&workspace_id, &repository.canonical_path())
+            .await
+            .expect("reservation before recovery mismatch");
+        assert_eq!(before_reservation, Some(frozen.assignment_id));
+
+        let corrections = [
+            AdminCorrectionOperation::ReturnAssignment {
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
+                reason: "recover returned assignment".into(),
+            },
+            AdminCorrectionOperation::ReleaseReservation {
+                path: assignment.path,
+                generation: assignment.generation,
+                reason: "recover reservation".into(),
+            },
+        ];
+        for correction in corrections {
+            let error = service
+                .admin_correct(
+                    Parameters(AdminCorrectionRequest { correction }),
+                    caller_metadata(&linked),
+                )
+                .await
+                .err()
+                .expect("another linked worktree must not recover the assignment");
+            assert_eq!(
+                error.into_failure().message,
+                "assignment is reserved to a different canonical worktree"
+            );
+            assert_eq!(
+                service
+                    .store
+                    .role_projection_bytes()
+                    .await
+                    .expect("role state after recovery mismatch"),
+                before_role
+            );
+            assert_eq!(
+                service
+                    .store
+                    .assignment_projection_bytes()
+                    .await
+                    .expect("assignment state after recovery mismatch"),
+                before_assignments
+            );
+            assert_eq!(
+                service
+                    .store
+                    .core_workspace_cursor(&workspace_id)
+                    .await
+                    .expect("cursor after recovery mismatch"),
+                before_cursor
+            );
+            assert_eq!(
+                service
+                    .store
+                    .active_git_reservation(&workspace_id, &repository.canonical_path())
+                    .await
+                    .expect("reservation after recovery mismatch"),
+                before_reservation
+            );
+        }
+        repository.remove_worktree(&linked);
+    }
+
+    #[tokio::test]
+    async fn accepted_and_finding_recovery_require_the_frozen_worktree() {
+        let fixture = accepted_recovery_fixture().await;
+        let linked = fixture.repository.add_worktree();
+        let before = recovery_projection(&fixture).await;
+        for correction in guarded_recovery_operations(&fixture) {
+            assert_recovery_rejected(&fixture, &linked, correction, &before).await;
+        }
+
+        fixture
+            .service
+            .admin_correct(
+                Parameters(AdminCorrectionRequest {
+                    correction: AdminCorrectionOperation::ResolveFinding {
+                        path: fixture.assignment.path.clone(),
+                        generation: fixture.assignment.generation,
+                        context_digest: fixture.assignment.context_digest.clone(),
+                        finding_id: fixture.finding_id.clone(),
+                        reason: "resolve from frozen worktree".into(),
+                    },
+                }),
+                caller_metadata(&fixture.repository.canonical_path()),
+            )
+            .await
+            .expect("frozen worktree resolves finding");
+        assert_eq!(
+            finding_disposition(&fixture.service.store, &fixture.finding_id).await,
+            "resolved"
+        );
+        fixture
+            .service
+            .admin_correct(
+                Parameters(AdminCorrectionRequest {
+                    correction: AdminCorrectionOperation::ReopenAccepted {
+                        path: fixture.assignment.path.clone(),
+                        generation: fixture.assignment.generation,
+                        context_digest: fixture.assignment.context_digest.clone(),
+                        reason: "reopen from frozen worktree".into(),
+                    },
+                }),
+                caller_metadata(&fixture.repository.canonical_path()),
+            )
+            .await
+            .expect("frozen worktree reopens accepted action");
+        assert_reopened_projection(&fixture).await;
+        fixture.repository.remove_worktree(&linked);
+    }
+
+    struct AcceptedRecoveryFixture {
+        repository: SubmitRepository,
+        service: P02Service,
+        workspace_id: WorkspaceId,
+        assignment: AssignmentView,
+        finding_id: String,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct RecoveryProjection {
+        role: Vec<u8>,
+        assignments: Vec<u8>,
+        cursor: u64,
+        reservation: Option<AssignmentId>,
+    }
+
+    async fn accepted_recovery_fixture() -> AcceptedRecoveryFixture {
+        let policy = required_git_policy(
+            &["required-ancestry"],
+            &["worker", "reviewer"],
+            &["implementation", "task_review"],
+        );
+        let (repository, service, workspace_id, project, worker_assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        repository.commit_source_change();
+        assert_eq!(
+            verify_outcome(&service, &worker_assignment, None).await["required_gate"],
+            "passed"
+        );
+        submit_outcome(&service, &worker_assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("worker completion");
+
+        let reviewer = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("review action");
+        let assignment = service
+            .checkout_action(
+                reviewer,
+                &caller_workspace(&repository.canonical_path()).await,
+            )
+            .await
+            .expect("review checkout");
+        assert_eq!(
+            verify_outcome(&service, &assignment, None).await["required_gate"],
+            "passed"
+        );
+        submit_outcome(&service, &assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("review completion");
+        submit_outcome(&service, &assignment, SubmissionOutcome::Accepted)
+            .await
+            .expect("review acceptance");
+
+        let path = HierarchyPath::parse(&assignment.path).expect("review path");
+        let context =
+            ContextDigest::parse(assignment.context_digest.clone()).expect("review context");
+        let (_, frozen) = service
+            .store
+            .recovery_action_for_request(&workspace_id, &path, assignment.generation, &context)
+            .await
+            .expect("accepted recovery action");
+        let finding_id = format!("finding-{}", uuid::Uuid::now_v7());
+        insert_implementation_finding(&service.store, &workspace_id, &frozen, &finding_id).await;
+        AcceptedRecoveryFixture {
+            repository,
+            service,
+            workspace_id,
+            assignment,
+            finding_id,
+        }
+    }
+
+    async fn insert_implementation_finding(
+        store: &P02Store,
+        workspace_id: &WorkspaceId,
+        frozen: &FrozenAssignmentContext,
+        finding_id: &str,
+    ) {
+        let connection = store.database.connect().expect("connection");
+        connection
+            .execute(
+                "INSERT INTO p02_findings (
+                    finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
+                    section_id, assignment_id, severity, summary, detail, disposition,
+                    recorded_sequence, invalidated_sequence
+                 ) VALUES (?, ?, 'implementation', NULL, NULL, NULL, ?, 'high',
+                           'review finding', 'review detail', 'open', 1, NULL)",
+                vec![
+                    Value::Text(finding_id.to_owned()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(frozen.assignment_id.to_string()),
+                ],
+            )
+            .await
+            .expect("implementation finding");
+    }
+
+    fn guarded_recovery_operations(
+        fixture: &AcceptedRecoveryFixture,
+    ) -> [AdminCorrectionOperation; 2] {
+        [
+            AdminCorrectionOperation::ReopenAccepted {
+                path: fixture.assignment.path.clone(),
+                generation: fixture.assignment.generation,
+                context_digest: fixture.assignment.context_digest.clone(),
+                reason: "reopen accepted review".into(),
+            },
+            AdminCorrectionOperation::ResolveFinding {
+                path: fixture.assignment.path.clone(),
+                generation: fixture.assignment.generation,
+                context_digest: fixture.assignment.context_digest.clone(),
+                finding_id: fixture.finding_id.clone(),
+                reason: "resolve review finding".into(),
+            },
+        ]
+    }
+
+    async fn recovery_projection(fixture: &AcceptedRecoveryFixture) -> RecoveryProjection {
+        RecoveryProjection {
+            role: fixture
+                .service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection"),
+            assignments: fixture
+                .service
+                .store
+                .assignment_projection_bytes()
+                .await
+                .expect("assignment projection"),
+            cursor: fixture
+                .service
+                .store
+                .core_workspace_cursor(&fixture.workspace_id)
+                .await
+                .expect("workspace cursor"),
+            reservation: fixture
+                .service
+                .store
+                .active_git_reservation(&fixture.workspace_id, &fixture.repository.canonical_path())
+                .await
+                .expect("active reservation"),
+        }
+    }
+
+    async fn assert_recovery_rejected(
+        fixture: &AcceptedRecoveryFixture,
+        linked: &Path,
+        correction: AdminCorrectionOperation,
+        before: &RecoveryProjection,
+    ) {
+        let error = fixture
+            .service
+            .admin_correct(
+                Parameters(AdminCorrectionRequest { correction }),
+                caller_metadata(linked),
+            )
+            .await
+            .err()
+            .expect("another linked worktree must not apply accepted recovery");
+        assert_eq!(
+            error.into_failure().message,
+            "assignment is reserved to a different canonical worktree"
+        );
+        assert_eq!(&recovery_projection(fixture).await, before);
+        assert_eq!(
+            finding_disposition(&fixture.service.store, &fixture.finding_id).await,
+            "open"
+        );
+    }
+
+    async fn assert_reopened_projection(fixture: &AcceptedRecoveryFixture) {
+        let connection = fixture
+            .service
+            .store
+            .database
+            .connect()
+            .expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT generation, state FROM p02_action_projection
+                 WHERE workspace_id = ? AND target_path = ?
+                   AND invalidated_sequence IS NULL
+                 ORDER BY generation DESC, precedence, action_id LIMIT 1",
+                vec![
+                    Value::Text(fixture.workspace_id.to_string()),
+                    Value::Text(fixture.assignment.path.clone()),
+                ],
+            )
+            .await
+            .expect("reopened action query");
+        let row = rows
+            .next()
+            .await
+            .expect("reopened action row")
+            .expect("reopened action exists");
+        let generation = u64::try_from(row.get::<i64>(0).expect("reopened generation"))
+            .expect("nonnegative generation");
+        assert_eq!(
+            generation,
+            fixture
+                .assignment
+                .generation
+                .checked_add(1)
+                .expect("next generation")
+        );
+        assert_eq!(row.get::<String>(1).expect("reopened state"), "pending");
+    }
+
+    #[tokio::test]
     async fn complete_passed_required_bundle_advances_worker_completion_and_replays() {
         let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
         let (repository, service, workspace_id, project, assignment) =
@@ -3782,6 +4137,23 @@ mod tests {
                 .expect("count value"),
         )
         .expect("nonnegative count")
+    }
+
+    async fn finding_disposition(store: &P02Store, finding_id: &str) -> String {
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT disposition FROM p02_findings WHERE finding_id = ? LIMIT 1",
+                vec![Value::Text(finding_id.to_owned())],
+            )
+            .await
+            .expect("finding query");
+        rows.next()
+            .await
+            .expect("finding row")
+            .expect("finding exists")
+            .get::<String>(0)
+            .expect("finding disposition")
     }
 
     fn bootstrap_entries() -> Vec<(String, Vec<u8>)> {

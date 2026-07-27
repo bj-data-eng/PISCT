@@ -403,6 +403,36 @@ impl P02Store {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) async fn active_git_reservation(
+        &self,
+        workspace_id: &WorkspaceId,
+        worktree_root: &Path,
+    ) -> Result<Option<AssignmentId>, GitStoreError> {
+        let canonical_root = worktree_root
+            .to_str()
+            .ok_or_else(|| GitStoreError::UnknownWorktree(worktree_root.to_path_buf()))?;
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT active_assignment_id FROM p02_git_worktrees
+                 WHERE workspace_id = ? AND canonical_root = ? LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(canonical_root.to_owned()),
+                ],
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or_else(|| GitStoreError::UnknownWorktree(worktree_root.to_path_buf()))?;
+        row.get::<Option<String>>(0)?
+            .map(AssignmentId::parse)
+            .transpose()
+            .map_err(|error| GitStoreError::Corrupt(error.to_string()))
+    }
+
     pub(super) async fn submit_git_assignment(
         &self,
         assignment_id: &AssignmentId,

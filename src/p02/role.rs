@@ -266,10 +266,13 @@ pub enum AdminCorrectionOperation {
     ReopenAccepted {
         path: String,
         generation: u64,
+        context_digest: String,
         reason: String,
     },
     ResolveFinding {
         path: String,
+        generation: u64,
+        context_digest: String,
         finding_id: String,
         reason: String,
     },
