@@ -386,7 +386,7 @@ pub struct PromptEnvelope {
     pub return_contract: ReturnContract,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VerificationBundle {
     pub path: String,
     pub generation: u64,
@@ -396,11 +396,13 @@ pub struct VerificationBundle {
     pub role: RoleInput,
     pub stage: LifecycleStageInput,
     pub results: Vec<CheckResult>,
+    pub selected_passed: bool,
+    pub gate_complete: bool,
     pub required_passed: bool,
     pub bundle_digest: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckResult {
     pub id: String,
     pub disposition: CheckDispositionInput,
@@ -415,7 +417,7 @@ pub struct CheckResult {
     pub command: ProcessInvocation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckResultClass {
     Passed,
@@ -423,14 +425,16 @@ pub enum CheckResultClass {
     TimedOut,
     SpawnFailed,
     InvalidWorkingDirectory,
+    RejectedExecutable,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProcessInvocation {
     pub provider: String,
     pub executable: String,
     pub arguments: Vec<String>,
     pub working_directory: String,
+    pub accepted_blob_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]

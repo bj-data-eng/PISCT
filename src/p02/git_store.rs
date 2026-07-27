@@ -18,6 +18,7 @@ use super::{
         derive_generated_submission_span, derive_stable_submission_span,
     },
     path::HierarchyPath,
+    role::RepositoryBasisView,
     store::P02Store,
 };
 
@@ -177,6 +178,28 @@ impl ReviewGitEvidence {
 }
 
 impl P02Store {
+    pub(super) async fn validate_frozen_git_basis(
+        &self,
+        assignment_id: &AssignmentId,
+        frozen: &RepositoryBasisView,
+    ) -> Result<(), GitStoreError> {
+        let connection = self.database.connect()?;
+        let stored = read_assignment_basis(&connection, assignment_id).await?;
+        let basis = &stored.basis;
+        if basis.repository_directory().as_str() != frozen.repository_root
+            || basis.worktree_root().as_str() != frozen.worktree_root
+            || basis.head_reference().as_str() != frozen.branch
+            || basis.base_commit().as_str() != frozen.base_commit
+            || basis.base_tree().as_str() != frozen.base_tree
+            || basis.preexisting_status().digest().as_str() != frozen.status_digest
+        {
+            return Err(GitStoreError::WorktreeIdentityMismatch(
+                "frozen assignment basis",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) async fn set_assignment_context_digest(
         &self,
         assignment_id: &AssignmentId,

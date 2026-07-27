@@ -6,14 +6,16 @@ use std::{
 };
 
 use super::{
+    bootstrap::{BootstrapPacket, NormalizedBootstrapImport},
     check_policy::{CheckPolicy, CheckProvider, load_accepted_policy},
     domain::{
-        AuthoredCreateWorkspace, AuthoredRegisterProject, CommandId, GitObjectId,
-        NormalizedCommand, WorkspaceId,
+        AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, CommandId, ContextDigest,
+        CoordinationRole, GitObjectId, LifecycleStage, NormalizedCommand, WorkspaceId,
     },
-    lifecycle::LifecycleError,
+    lifecycle::{FrozenAssignmentContext, LifecycleError, StoredActionKind},
     mcp::{P02_TOOL_NAMES, P02Service},
     path::HierarchyPath,
+    role::{LifecycleStageInput, RepositoryBasisView, SubmissionOutcome},
     store::P02Store,
     verification::mapped_process,
 };
@@ -275,6 +277,287 @@ async fn role_lifecycle_rebuild_selects_the_same_action() {
     );
 }
 
+#[derive(Clone, Copy)]
+struct LifecycleStep {
+    stage: LifecycleStage,
+    role: CoordinationRole,
+    action: StoredActionKind,
+    target: &'static str,
+    next: LifecycleStage,
+    accept: bool,
+}
+
+const LIFECYCLE_STEPS: [LifecycleStep; 9] = [
+    LifecycleStep {
+        stage: LifecycleStage::AuthoredPlanning,
+        role: CoordinationRole::Coordinator,
+        action: StoredActionKind::Author,
+        target: "P02",
+        next: LifecycleStage::PlanningReview,
+        accept: true,
+    },
+    LifecycleStep {
+        stage: LifecycleStage::PlanningReview,
+        role: CoordinationRole::Reviewer,
+        action: StoredActionKind::Review,
+        target: "P02",
+        next: LifecycleStage::Implementation,
+        accept: true,
+    },
+    LifecycleStep {
+        stage: LifecycleStage::Implementation,
+        role: CoordinationRole::Worker,
+        action: StoredActionKind::Implement,
+        target: "P02/I01/S01/C01/T01",
+        next: LifecycleStage::TaskReview,
+        accept: false,
+    },
+    LifecycleStep {
+        stage: LifecycleStage::TaskReview,
+        role: CoordinationRole::Reviewer,
+        action: StoredActionKind::Review,
+        target: "P02/I01/S01/C01/T01",
+        next: LifecycleStage::HolisticCycleReview,
+        accept: true,
+    },
+    LifecycleStep {
+        stage: LifecycleStage::HolisticCycleReview,
+        role: CoordinationRole::Reviewer,
+        action: StoredActionKind::Review,
+        target: "P02/I01/S01/C01",
+        next: LifecycleStage::InitiativeSprawlReview,
+        accept: true,
+    },
+    LifecycleStep {
+        stage: LifecycleStage::InitiativeSprawlReview,
+        role: CoordinationRole::Reviewer,
+        action: StoredActionKind::Review,
+        target: "P02/I01",
+        next: LifecycleStage::SemverClassification,
+        accept: true,
+    },
+    LifecycleStep {
+        stage: LifecycleStage::SemverClassification,
+        role: CoordinationRole::Coordinator,
+        action: StoredActionKind::Verify,
+        target: "P02/I01",
+        next: LifecycleStage::GeneratedPlanningSnapshot,
+        accept: true,
+    },
+    LifecycleStep {
+        stage: LifecycleStage::GeneratedPlanningSnapshot,
+        role: CoordinationRole::Coordinator,
+        action: StoredActionKind::Generate,
+        target: "P02",
+        next: LifecycleStage::AuthorizedPublication,
+        accept: true,
+    },
+    LifecycleStep {
+        stage: LifecycleStage::AuthorizedPublication,
+        role: CoordinationRole::Coordinator,
+        action: StoredActionKind::Publish,
+        target: "P02",
+        next: LifecycleStage::Complete,
+        accept: true,
+    },
+];
+
+#[tokio::test]
+async fn lifecycle_stage_table_blocks_skips_advances_once_and_replays_identically() {
+    let (store, workspace_id, project) = lifecycle_store().await;
+    for (index, step) in LIFECYCLE_STEPS.into_iter().enumerate() {
+        let status = store
+            .lifecycle_status(&workspace_id, &project)
+            .await
+            .expect("status before step");
+        assert_eq!(status.lifecycle_stage, step.stage.into(), "step {index}");
+        let action = store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("next lifecycle action");
+        assert_eq!(action.stage, step.stage, "step {index}");
+        assert_eq!(action.role, step.role, "step {index}");
+        assert_eq!(action.action, step.action, "step {index}");
+        assert_eq!(action.target_path.to_string(), step.target, "step {index}");
+        let context = checkout_lifecycle_action(&store, action.clone(), index).await;
+        assert!(matches!(
+            store
+                .transition_lifecycle(&workspace_id, &project, step.stage, step.next, &context)
+                .await,
+            Err(LifecycleError::InvalidLifecycleTransition { .. })
+        ));
+        assert_eq!(
+            store
+                .lifecycle_status(&workspace_id, &project)
+                .await
+                .expect("status after rejected skip")
+                .lifecycle_stage,
+            step.stage.into(),
+            "rejected skip changed stage at step {index}"
+        );
+        store
+            .transition_assignment(
+                &workspace_id,
+                &action.target_path,
+                action.generation,
+                &context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("action completion");
+        if step.accept {
+            assert_eq!(
+                store
+                    .lifecycle_status(&workspace_id, &project)
+                    .await
+                    .expect("status before acceptance")
+                    .lifecycle_stage,
+                step.stage.into(),
+                "completion skipped acceptance at step {index}"
+            );
+            store
+                .transition_assignment(
+                    &workspace_id,
+                    &action.target_path,
+                    action.generation,
+                    &context,
+                    SubmissionOutcome::Accepted,
+                )
+                .await
+                .expect("action acceptance");
+        }
+        assert_eq!(
+            store
+                .lifecycle_status(&workspace_id, &project)
+                .await
+                .expect("status after step")
+                .lifecycle_stage,
+            step.next.into(),
+            "step {index}"
+        );
+    }
+
+    let before = store
+        .lifecycle_status(&workspace_id, &project)
+        .await
+        .expect("complete status");
+    assert_eq!(before.lifecycle_stage, LifecycleStageInput::Complete);
+    assert!(matches!(
+        store.next_action(&workspace_id, &project).await,
+        Err(LifecycleError::NoEligibleAction(_))
+    ));
+    store.rebuild_projections().await.expect("lifecycle replay");
+    let after = store
+        .lifecycle_status(&workspace_id, &project)
+        .await
+        .expect("replayed status");
+    assert_eq!(after, before);
+    assert!(matches!(
+        store.next_action(&workspace_id, &project).await,
+        Err(LifecycleError::NoEligibleAction(_))
+    ));
+}
+
+#[tokio::test]
+async fn lifecycle_waits_for_every_implementation_and_task_review() {
+    let (store, workspace_id, project) = lifecycle_store_with_task_count(2).await;
+    for index in 0..2 {
+        let action = store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("planning action");
+        let context = checkout_lifecycle_action(&store, action.clone(), index).await;
+        store
+            .transition_assignment(
+                &workspace_id,
+                &action.target_path,
+                action.generation,
+                &context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("planning completion");
+        store
+            .transition_assignment(
+                &workspace_id,
+                &action.target_path,
+                action.generation,
+                &context,
+                SubmissionOutcome::Accepted,
+            )
+            .await
+            .expect("planning acceptance");
+    }
+    for index in 0..2 {
+        let action = store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("implementation");
+        let context = checkout_lifecycle_action(&store, action.clone(), index + 2).await;
+        store
+            .transition_assignment(
+                &workspace_id,
+                &action.target_path,
+                action.generation,
+                &context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("implementation completion");
+        assert_eq!(
+            store
+                .lifecycle_status(&workspace_id, &project)
+                .await
+                .expect("implementation status")
+                .lifecycle_stage,
+            if index == 0 {
+                LifecycleStageInput::Implementation
+            } else {
+                LifecycleStageInput::TaskReview
+            }
+        );
+    }
+    for index in 0..2 {
+        let action = store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("task review");
+        let context = checkout_lifecycle_action(&store, action.clone(), index + 4).await;
+        store
+            .transition_assignment(
+                &workspace_id,
+                &action.target_path,
+                action.generation,
+                &context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("review completion");
+        store
+            .transition_assignment(
+                &workspace_id,
+                &action.target_path,
+                action.generation,
+                &context,
+                SubmissionOutcome::Accepted,
+            )
+            .await
+            .expect("review acceptance");
+        assert_eq!(
+            store
+                .lifecycle_status(&workspace_id, &project)
+                .await
+                .expect("review status")
+                .lifecycle_stage,
+            if index == 0 {
+                LifecycleStageInput::TaskReview
+            } else {
+                LifecycleStageInput::HolisticCycleReview
+            }
+        );
+    }
+}
+
 struct PolicyRepository {
     root: PathBuf,
 }
@@ -332,4 +615,139 @@ fn git(root: &Path, arguments: &[&str]) -> String {
         .expect("Git UTF-8")
         .trim()
         .to_owned()
+}
+
+fn content_digest(bytes: &[u8]) -> super::domain::ContentDigest {
+    super::domain::ContentDigest::parse(crate::sha256::digest_hex(bytes)).expect("content digest")
+}
+
+fn repository_basis() -> RepositoryBasisView {
+    RepositoryBasisView {
+        repository_root: "/tmp/p02-lifecycle-advance/.git".into(),
+        worktree_root: "/tmp/p02-lifecycle-advance".into(),
+        branch: "refs/heads/main".into(),
+        base_commit: "1111111111111111111111111111111111111111".into(),
+        base_tree: "2222222222222222222222222222222222222222".into(),
+        status_digest: crate::sha256::digest_hex(b"status"),
+    }
+}
+
+async fn lifecycle_store() -> (P02Store, WorkspaceId, HierarchyPath) {
+    lifecycle_store_with_task_count(1).await
+}
+
+async fn lifecycle_store_with_task_count(
+    task_count: usize,
+) -> (P02Store, WorkspaceId, HierarchyPath) {
+    let store = P02Store::open_memory().await.expect("P02 store");
+    let workspace_id = WorkspaceId::generate();
+    store
+        .execute(&NormalizedCommand::CreateWorkspace(
+            AuthoredCreateWorkspace {
+                command_id: CommandId::generate().to_string(),
+                workspace_id: workspace_id.to_string(),
+                title: "Lifecycle table".into(),
+                expected_workspace_sequence: 0,
+            }
+            .normalize()
+            .expect("workspace command"),
+        ))
+        .await
+        .expect("workspace");
+    let mut entries = [
+        (
+            "P02-coordination-plane-directive.md",
+            "P02",
+            "Coordination Plane",
+        ),
+        (
+            "initiatives/P02-I01-path-driven.md",
+            "P02/I01",
+            "Path Driven",
+        ),
+        (
+            "sequences/P02-I01-S01-replacement.md",
+            "P02/I01/S01",
+            "Replacement",
+        ),
+        (
+            "cycles/P02-I01-S01-C01-replacement.md",
+            "P02/I01/S01/C01",
+            "Replacement",
+        ),
+    ]
+    .into_iter()
+    .map(|(relative, path, title)| {
+        (
+            relative.to_owned(),
+            format!("# {path} {title}\n\n## 01. Objective\n\nComplete {path}.\n").into_bytes(),
+        )
+    })
+    .collect::<Vec<_>>();
+    for task in 1..=task_count {
+        let path = format!("P02/I01/S01/C01/T{task:02}");
+        entries.push((
+            format!("tasks/P02-I01-S01-C01-T{task:02}-role-operations.md"),
+            format!("# {path} Role Operations\n\n## 01. Objective\n\nComplete {path}.\n")
+                .into_bytes(),
+        ));
+    }
+    let packet = BootstrapPacket::from_entries(
+        "P02-coordination-plane".into(),
+        HierarchyPath::parse("P02").expect("project"),
+        entries,
+    )
+    .expect("bootstrap packet");
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::new(CommandId::generate(), workspace_id.clone(), 1, packet),
+        ))
+        .await
+        .expect("bootstrap import");
+    let project = HierarchyPath::parse("P02").expect("project");
+    store
+        .bind_workspace(
+            &workspace_id,
+            "lifecycle-table",
+            &WorkspaceId::generate().to_string(),
+            "/tmp/p02-lifecycle-table",
+            &project,
+        )
+        .await
+        .expect("workspace binding");
+    store
+        .start_project_lifecycle(&workspace_id, &project)
+        .await
+        .expect("lifecycle start");
+    (store, workspace_id, project)
+}
+
+async fn checkout_lifecycle_action(
+    store: &P02Store,
+    action: super::lifecycle::ActionRecord,
+    index: usize,
+) -> ContextDigest {
+    let context = ContextDigest::parse(crate::sha256::digest_hex(
+        format!("lifecycle-step-{index}").as_bytes(),
+    ))
+    .expect("context digest");
+    store
+        .record_assignment_checkout(
+            action.clone(),
+            FrozenAssignmentContext {
+                assignment_id: AssignmentId::generate(),
+                context_digest: context.clone(),
+                policy_blob_id: "1111111111111111111111111111111111111111".into(),
+                policy_digest: content_digest(b"policy"),
+                snapshot_digest: action
+                    .planning_snapshot_digest
+                    .clone()
+                    .expect("snapshot digest"),
+                prompt_json: "{}".into(),
+                repository_basis: repository_basis(),
+            },
+        )
+        .await
+        .expect("assignment checkout");
+    context
 }

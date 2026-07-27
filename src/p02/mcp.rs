@@ -62,7 +62,7 @@ use super::{
     },
     search::DocumentSearchRequest,
     store::P02Store,
-    verification::verify_assignment,
+    verification::{validate_frozen_assignment, verify_assignment},
 };
 
 const SERVER_INSTRUCTIONS: &str = concat!(
@@ -461,7 +461,7 @@ impl P02Service {
         .map_err(tool_error)?;
         let (action, frozen) = self
             .store
-            .current_action_any_role(&workspace_id, &path)
+            .current_action_for_request(&workspace_id, &path, request.generation, &context)
             .await
             .map_err(tool_error)?;
         self.store
@@ -822,32 +822,18 @@ impl P02Service {
             .current_action_for_role(&workspace_id, &path, role)
             .await
             .map_err(tool_error)?;
-        self.store
-            .validate_frozen_planning_basis(&action, &frozen)
-            .await
-            .map_err(tool_error)?;
-        let accepted = load_accepted_policy(
-            &self.worktree_root,
-            super::domain::GitObjectId::parse(frozen.repository_basis.base_commit.clone())
-                .map_err(tool_error)?,
+        let validated = validate_frozen_assignment(
+            &self.store,
+            &workspace_id,
+            &path,
+            Some(role),
+            action.generation,
+            &frozen.context_digest,
         )
         .await
         .map_err(tool_error)?;
-        if accepted.blob_id().as_str() != frozen.policy_blob_id
-            || accepted.digest() != &frozen.policy_digest
-        {
-            return Err(invalid("frozen check policy is stale"));
-        }
-        let observation = inspect_worktree(&self.worktree_root)
-            .await
-            .map_err(tool_error)?;
-        if observation.worktree_root().as_str() != frozen.repository_basis.worktree_root
-            || observation.head_reference() != frozen.repository_basis.branch
-        {
-            return Err(invalid("frozen Git basis is stale"));
-        }
         let prompt: PromptEnvelope =
-            serde_json::from_str(&frozen.prompt_json).map_err(tool_error)?;
+            serde_json::from_str(&validated.frozen.prompt_json).map_err(tool_error)?;
         read_response(request.format, &prompt).map_err(P02ToolError::Protocol)
     }
 
@@ -1076,15 +1062,32 @@ impl P02Service {
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(&path).await?;
         let context = parse_context(&request.context_digest)?;
-        let (action, _) = self
-            .store
-            .current_action_any_role(&workspace_id, &path)
-            .await
-            .map_err(tool_error)?;
-        self.store
-            .validate_assignment_request(&action, request.generation, &context)
-            .await
-            .map_err(tool_error)?;
+        let validated = validate_frozen_assignment(
+            &self.store,
+            &workspace_id,
+            &path,
+            None,
+            request.generation,
+            &context,
+        )
+        .await
+        .map_err(tool_error)?;
+        let action = validated.action;
+        if request.outcome == SubmissionOutcome::Accepted
+            && validated
+                .policy
+                .policy()
+                .applicable(action.role, action.stage)
+                .iter()
+                .any(|definition| {
+                    definition.disposition() == super::check_policy::CheckDisposition::Required
+                })
+        {
+            self.store
+                .require_passing_verification_gate(&action)
+                .await
+                .map_err(tool_error)?;
+        }
         if request.outcome == SubmissionOutcome::Completed {
             let assignment_id = action
                 .assignment_id
@@ -1769,6 +1772,8 @@ impl P02CompactRead for DashboardOpenResult {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, process::Command};
+
     use super::*;
 
     #[tokio::test]
@@ -1832,6 +1837,318 @@ mod tests {
                 "{name_text}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn newer_planning_snapshot_rejects_submit_before_role_or_git_mutation() {
+        let (_repository, service, workspace_id, project, assignment) =
+            stale_submit_fixture().await;
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role events before stale submit");
+        let git_events_before = table_count(&service.store, "p02_git_events").await;
+        let spans_before = table_count(&service.store, "p02_git_spans").await;
+        publish_duplicate_snapshot(&service.store, &workspace_id, &project).await;
+        let result = submit_outcome(&service, &assignment, SubmissionOutcome::Completed).await;
+        assert!(result.is_err(), "stale assignment was submitted");
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role events after stale submit"),
+            role_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_events").await,
+            git_events_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_spans").await,
+            spans_before
+        );
+        assert_eq!(
+            service
+                .store
+                .current_action_for_request(
+                    &workspace_id,
+                    &HierarchyPath::parse(&assignment.path).expect("assignment path"),
+                    assignment.generation,
+                    &ContextDigest::parse(assignment.context_digest.clone()).expect("context"),
+                )
+                .await
+                .expect("assignment remains current")
+                .0
+                .state,
+            StoredAssignmentState::CheckedOut
+        );
+    }
+
+    async fn stale_submit_fixture() -> (
+        SubmitRepository,
+        P02Service,
+        WorkspaceId,
+        HierarchyPath,
+        AssignmentView,
+    ) {
+        let repository = SubmitRepository::new();
+        repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        repository.commit_all("accepted policy");
+        let service = P02Service::open_memory(P02ServiceConfig {
+            workspace_key: "stale-submit".into(),
+            worktree_root: repository.canonical_path(),
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        })
+        .await
+        .expect("P02 service");
+        let project = HierarchyPath::parse("P02").expect("project");
+        let workspace_id = service.ensure_workspace(&project).await.expect("workspace");
+        import_submit_project(&service, &workspace_id, &project).await;
+        service
+            .store
+            .register_git_worktree(&workspace_id, &project, repository.canonical_path())
+            .await
+            .expect("Git worktree");
+        service
+            .store
+            .start_project_lifecycle(&workspace_id, &project)
+            .await
+            .expect("lifecycle");
+        accept_planning_actions(&service, &workspace_id, &project).await;
+        let worker = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("worker action");
+        assert_eq!(worker.role, CoordinationRole::Worker);
+        let assignment = service
+            .checkout_action(worker)
+            .await
+            .expect("worker checkout");
+        (repository, service, workspace_id, project, assignment)
+    }
+
+    async fn import_submit_project(
+        service: &P02Service,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+    ) {
+        let packet = BootstrapPacket::from_entries(
+            "P02-coordination-plane".into(),
+            project.clone(),
+            bootstrap_entries(),
+        )
+        .expect("bootstrap packet");
+        service
+            .store
+            .execute(&NormalizedCommand::BootstrapImport(
+                super::super::bootstrap::NormalizedBootstrapImport::new(
+                    CommandId::generate(),
+                    workspace_id.clone(),
+                    1,
+                    packet,
+                ),
+            ))
+            .await
+            .expect("bootstrap import");
+        service
+            .ensure_project(workspace_id, project, "Coordination Plane")
+            .await
+            .expect("project repository");
+    }
+
+    async fn accept_planning_actions(
+        service: &P02Service,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+    ) {
+        for expected_role in [CoordinationRole::Coordinator, CoordinationRole::Reviewer] {
+            let action = service
+                .store
+                .next_action(workspace_id, project)
+                .await
+                .expect("planning action");
+            assert_eq!(action.role, expected_role);
+            let assignment = service
+                .checkout_action(action)
+                .await
+                .expect("planning checkout");
+            submit_outcome(service, &assignment, SubmissionOutcome::Completed)
+                .await
+                .expect("planning completion");
+            submit_outcome(service, &assignment, SubmissionOutcome::Accepted)
+                .await
+                .expect("planning acceptance");
+        }
+    }
+
+    async fn publish_duplicate_snapshot(
+        store: &P02Store,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+    ) {
+        let snapshot = store
+            .latest_snapshot(workspace_id, project)
+            .await
+            .expect("current snapshot");
+        let revisions = snapshot
+            .revisions()
+            .iter()
+            .map(|(_, revision)| revision.clone())
+            .collect::<Vec<_>>();
+        let cursor = store
+            .core_workspace_cursor(workspace_id)
+            .await
+            .expect("core cursor");
+        store
+            .execute(&NormalizedCommand::PublishSnapshot(
+                NormalizedPublishSnapshot::new(
+                    CommandId::generate(),
+                    workspace_id.clone(),
+                    cursor,
+                    project.clone(),
+                    revisions,
+                )
+                .expect("new snapshot command"),
+            ))
+            .await
+            .expect("new snapshot");
+    }
+
+    async fn submit_outcome(
+        service: &P02Service,
+        assignment: &AssignmentView,
+        outcome: SubmissionOutcome,
+    ) -> Result<OperationResult, P02ToolError> {
+        service
+            .submit(CoordinatorSubmitRequest {
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
+                outcome,
+                summary: None,
+            })
+            .await
+    }
+
+    async fn table_count(store: &P02Store, table: &str) -> u64 {
+        assert!(matches!(table, "p02_git_events" | "p02_git_spans"));
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                &format!("SELECT COUNT(*) FROM {table}"),
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("count query");
+        u64::try_from(
+            rows.next()
+                .await
+                .expect("count row")
+                .expect("count exists")
+                .get::<i64>(0)
+                .expect("count value"),
+        )
+        .expect("nonnegative count")
+    }
+
+    fn bootstrap_entries() -> Vec<(String, Vec<u8>)> {
+        [
+            (
+                "P02-coordination-plane-directive.md",
+                "P02",
+                "Coordination Plane",
+            ),
+            (
+                "initiatives/P02-I01-path-driven.md",
+                "P02/I01",
+                "Path Driven",
+            ),
+            (
+                "sequences/P02-I01-S01-replacement.md",
+                "P02/I01/S01",
+                "Replacement",
+            ),
+            (
+                "cycles/P02-I01-S01-C01-replacement.md",
+                "P02/I01/S01/C01",
+                "Replacement",
+            ),
+            (
+                "tasks/P02-I01-S01-C01-T01-role-operations.md",
+                "P02/I01/S01/C01/T01",
+                "Role Operations",
+            ),
+        ]
+        .into_iter()
+        .map(|(relative, path, title)| {
+            (
+                relative.into(),
+                format!("# {path} {title}\n\n## 01. Objective\n\nComplete {path}.\n").into_bytes(),
+            )
+        })
+        .collect()
+    }
+
+    struct SubmitRepository {
+        root: PathBuf,
+    }
+
+    impl SubmitRepository {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "surgeist-agent-t04-submit-{}",
+                uuid::Uuid::now_v7()
+            ));
+            fs::create_dir_all(root.join(".surgeist")).expect("repository");
+            git(&root, &["init", "-b", "main"]);
+            git(&root, &["config", "user.name", "Surgeist Test"]);
+            git(&root, &["config", "user.email", "surgeist@example.invalid"]);
+            Self { root }
+        }
+
+        fn canonical_path(&self) -> PathBuf {
+            self.root.canonicalize().expect("canonical repository")
+        }
+
+        fn write_policy(&self, bytes: &[u8]) {
+            fs::write(self.root.join(".surgeist/checks.json"), bytes).expect("policy");
+        }
+
+        fn commit_all(&self, message: &str) {
+            git(&self.root, &["add", "--all"]);
+            git(&self.root, &["commit", "-m", message]);
+        }
+    }
+
+    impl Drop for SubmitRepository {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn git(root: &Path, arguments: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(arguments)
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run Git");
+        assert!(
+            output.status.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("Git UTF-8")
+            .trim()
+            .into()
     }
 
     fn assert_closed_schema(value: &serde_json::Value, tool: &str) {

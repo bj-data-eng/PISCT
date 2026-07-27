@@ -4,7 +4,10 @@ use std::{
 };
 
 use super::{
-    domain::{CanonicalRepositoryRoot, GitObjectFormat, GitObjectId, GitReference, ModelError},
+    domain::{
+        CanonicalRepositoryRoot, GitObjectFormat, GitObjectId, GitReference, ModelError,
+        RepositoryRelativePath,
+    },
     git_status::{StatusError, StatusSnapshot},
 };
 
@@ -20,6 +23,11 @@ pub(super) enum GitAdapterError {
     BareRepository,
     DetachedHead,
     MissingHead,
+    MissingExecutable(RepositoryRelativePath),
+    InvalidExecutable {
+        path: RepositoryRelativePath,
+        kind: String,
+    },
     Model(ModelError),
     Status(StatusError),
 }
@@ -42,9 +50,44 @@ impl fmt::Display for GitAdapterError {
             Self::BareRepository => formatter.write_str("a Git worktree is required"),
             Self::DetachedHead => formatter.write_str("a symbolic Git HEAD reference is required"),
             Self::MissingHead => formatter.write_str("Git HEAD must identify a commit"),
+            Self::MissingExecutable(path) => {
+                write!(
+                    formatter,
+                    "accepted Git tree is missing repository executable '{}'",
+                    path.as_str()
+                )
+            }
+            Self::InvalidExecutable { path, kind } => {
+                write!(
+                    formatter,
+                    "accepted Git tree entry '{}' is {kind}, not an executable blob",
+                    path.as_str()
+                )
+            }
             Self::Model(error) => error.fmt(formatter),
             Self::Status(error) => error.fmt(formatter),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AcceptedRepositoryExecutable {
+    path: RepositoryRelativePath,
+    blob_id: GitObjectId,
+    content: Vec<u8>,
+}
+
+impl AcceptedRepositoryExecutable {
+    pub(super) const fn path(&self) -> &RepositoryRelativePath {
+        &self.path
+    }
+
+    pub(super) const fn blob_id(&self) -> &GitObjectId {
+        &self.blob_id
+    }
+
+    pub(super) fn content(&self) -> &[u8] {
+        &self.content
     }
 }
 
@@ -179,6 +222,55 @@ pub(super) fn inspect_worktree_blocking(
         head_commit: GitObjectId::parse(commit.id().to_string()).map_err(GitAdapterError::Model)?,
         head_tree: GitObjectId::parse(tree_id.to_string()).map_err(GitAdapterError::Model)?,
         status,
+    })
+}
+
+pub(super) fn accepted_repository_executable(
+    worktree_root: &Path,
+    commit: &GitObjectId,
+    path: &RepositoryRelativePath,
+) -> Result<AcceptedRepositoryExecutable, GitAdapterError> {
+    let repository = gix::open_opts(
+        worktree_root,
+        gix::open::Options::isolated()
+            .strict_config(true)
+            .bail_if_untrusted(true),
+    )
+    .map_err(|error| GitAdapterError::Open(error.to_string()))?;
+    let commit = repository
+        .rev_parse_single(commit.as_str())
+        .map_err(|error| GitAdapterError::Open(error.to_string()))?
+        .object()
+        .map_err(|error| GitAdapterError::Open(error.to_string()))?
+        .try_into_commit()
+        .map_err(|error| GitAdapterError::Open(error.to_string()))?;
+    let tree = commit
+        .tree()
+        .map_err(|error| GitAdapterError::Open(error.to_string()))?;
+    let entry = tree
+        .lookup_entry_by_path(path.as_str())
+        .map_err(|error| GitAdapterError::Open(error.to_string()))?
+        .ok_or_else(|| GitAdapterError::MissingExecutable(path.clone()))?;
+    if !entry.mode().is_executable() {
+        return Err(GitAdapterError::InvalidExecutable {
+            path: path.clone(),
+            kind: entry.mode().as_str().to_owned(),
+        });
+    }
+    let blob_id =
+        GitObjectId::parse(entry.object_id().to_string()).map_err(GitAdapterError::Model)?;
+    let mut blob = entry
+        .object()
+        .map_err(|error| GitAdapterError::Open(error.to_string()))?
+        .try_into_blob()
+        .map_err(|error| GitAdapterError::InvalidExecutable {
+            path: path.clone(),
+            kind: error.actual.to_string(),
+        })?;
+    Ok(AcceptedRepositoryExecutable {
+        path: path.clone(),
+        blob_id,
+        content: blob.take_data(),
     })
 }
 

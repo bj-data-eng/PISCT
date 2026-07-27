@@ -122,12 +122,14 @@ impl P02CompactRead for AssignmentView {
 impl P02CompactRead for VerificationBundle {
     fn compact(&self) -> String {
         let mut output = format!(
-            "{} generation={} context={}\npolicy={} {}\nrequired_passed={}\n",
+            "{} generation={} context={}\npolicy={} {}\nselected_passed={} gate_complete={} required_passed={}\n",
             self.path,
             self.generation,
             self.context_digest,
             self.policy_blob,
             self.policy_digest,
+            self.selected_passed,
+            self.gate_complete,
             self.required_passed
         );
         for result in &self.results {

@@ -45,6 +45,7 @@ pub(super) enum LifecycleError {
         to: LifecycleStage,
     },
     UnknownFinding(String),
+    IncompleteVerificationGate,
     ReplayConflict,
     Corrupt(String),
 }
@@ -87,6 +88,9 @@ impl fmt::Display for LifecycleError {
             }
             Self::UnknownFinding(id) => {
                 write!(formatter, "finding '{id}' does not exist or is closed")
+            }
+            Self::IncompleteVerificationGate => {
+                formatter.write_str("assignment has no complete passing required verification gate")
             }
             Self::ReplayConflict => {
                 formatter.write_str("role command was replayed with conflicting content")
@@ -215,6 +219,14 @@ pub(super) struct FrozenAssignmentContext {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct LifecycleAdvance {
+    decision_id: String,
+    from: LifecycleStage,
+    to: LifecycleStage,
+    basis_digest: ContextDigest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum RoleEventPayload {
     WorkspaceBound {
@@ -236,6 +248,7 @@ enum RoleEventPayload {
         action: ActionRecord,
         derived_actions: Vec<ActionRecord>,
         invalidated_action_ids: Vec<String>,
+        lifecycle_advance: Option<LifecycleAdvance>,
     },
     LifecycleTransitioned {
         decision_id: String,
@@ -488,13 +501,12 @@ impl P02Store {
             return role_cursor(&connection, workspace_id).await;
         }
         let snapshot = latest_snapshot_basis(&connection, workspace_id, project_path).await?;
-        let actions =
-            seed_actions(&connection, workspace_id, project_path, snapshot.as_ref()).await?;
-        let stage = if snapshot.is_some() {
-            LifecycleStage::PlanningReview
-        } else {
-            LifecycleStage::AuthoredPlanning
-        };
+        let actions = vec![authored_planning_action(
+            workspace_id,
+            project_path,
+            snapshot.as_ref(),
+        )];
+        let stage = LifecycleStage::AuthoredPlanning;
         let payload = RoleEventPayload::ProjectStarted {
             decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
             project_path: project_path.clone(),
@@ -517,26 +529,26 @@ impl P02Store {
         scope: &HierarchyPath,
     ) -> Result<ActionRecord, LifecycleError> {
         let connection = self.database.connect()?;
-        if project_stage(&connection, workspace_id, &project_of(scope))
+        let stage = project_stage(&connection, workspace_id, &project_of(scope))
             .await?
-            .is_none()
-        {
-            return Err(LifecycleError::NotStarted(project_of(scope)));
-        }
+            .ok_or_else(|| LifecycleError::NotStarted(project_of(scope)))?;
         let mut actions = read_actions(&connection, workspace_id, scope).await?;
         if let Some(existing) = actions
             .iter()
             .filter(|action| {
-                matches!(
-                    action.state,
-                    StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
-                )
+                action.stage == stage
+                    && matches!(
+                        action.state,
+                        StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
+                    )
             })
             .min_by(|left, right| action_order(left, right))
         {
             return Ok(existing.clone());
         }
-        actions.retain(|action| action.state == StoredAssignmentState::Pending);
+        actions.retain(|action| {
+            action.stage == stage && action.state == StoredAssignmentState::Pending
+        });
         actions.sort_by(action_order);
         for action in actions {
             if lower_precedence_satisfied(&connection, workspace_id, &action).await?
@@ -583,6 +595,7 @@ impl P02Store {
             action: action.clone(),
             derived_actions: Vec::new(),
             invalidated_action_ids: Vec::new(),
+            lifecycle_advance: None,
         };
         self.append_role_event(
             &action.workspace_id,
@@ -630,6 +643,24 @@ impl P02Store {
         Ok((action, context))
     }
 
+    pub(super) async fn current_action_for_request(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+    ) -> Result<(ActionRecord, FrozenAssignmentContext), LifecycleError> {
+        let connection = self.database.connect()?;
+        let action =
+            action_for_request(&connection, workspace_id, path, generation, context_digest).await?;
+        let assignment_id = action
+            .assignment_id
+            .as_ref()
+            .ok_or_else(|| LifecycleError::Corrupt("current action has no assignment".into()))?;
+        let context = read_frozen_context(&connection, assignment_id).await?;
+        Ok((action, context))
+    }
+
     pub(super) async fn validate_frozen_planning_basis(
         &self,
         action: &ActionRecord,
@@ -639,12 +670,35 @@ impl P02Store {
             return Err(LifecycleError::StaleContext);
         }
         let connection = self.database.connect()?;
-        if let Some(latest) =
-            latest_snapshot_basis(&connection, &action.workspace_id, &action.project_path).await?
-            && (action.planning_snapshot_id.as_ref() != Some(&latest.id)
-                || action.planning_snapshot_digest.as_ref() != Some(&latest.digest))
-        {
-            return Err(LifecycleError::StaleContext);
+        let latest =
+            latest_snapshot_basis(&connection, &action.workspace_id, &action.project_path).await?;
+        match latest {
+            Some(latest)
+                if action.planning_snapshot_id.as_ref() != Some(&latest.id)
+                    || action.planning_snapshot_digest.as_ref() != Some(&latest.digest) =>
+            {
+                return Err(LifecycleError::StaleContext);
+            }
+            None if action.stage != LifecycleStage::AuthoredPlanning => {
+                return Err(LifecycleError::StaleContext);
+            }
+            Some(latest) if action.action == StoredActionKind::Implement => {
+                let tasks =
+                    project_task_paths(&connection, &action.workspace_id, &action.project_path)
+                        .await?;
+                let expected =
+                    recorded_dependencies(&connection, &action.workspace_id, &latest.id, &tasks)
+                        .await?
+                        .into_iter()
+                        .filter_map(|(target, dependency)| {
+                            (target == action.target_path).then_some(dependency)
+                        })
+                        .collect::<Vec<_>>();
+                if action.dependencies != expected {
+                    return Err(LifecycleError::StaleContext);
+                }
+            }
+            Some(_) | None => {}
         }
         Ok(())
     }
@@ -668,7 +722,8 @@ impl P02Store {
         outcome: SubmissionOutcome,
     ) -> Result<(ActionRecord, u64), LifecycleError> {
         let connection = self.database.connect()?;
-        let mut action = current_action(&connection, workspace_id, path).await?;
+        let mut action =
+            action_for_request(&connection, workspace_id, path, generation, context_digest).await?;
         validate_assignment_identity(&connection, &action, generation, context_digest).await?;
         let from: AssignmentStateInput = action.state.into();
         action.state = transition_state(action.state, outcome)
@@ -688,10 +743,30 @@ impl P02Store {
             implementation.state = StoredAssignmentState::Accepted;
             derived_actions.push(implementation);
         }
+        if action.state == StoredAssignmentState::Accepted
+            && action.stage == LifecycleStage::AuthoredPlanning
+        {
+            let snapshot =
+                latest_snapshot_basis(&connection, workspace_id, &action.project_path)
+                    .await?
+                    .ok_or_else(|| {
+                        LifecycleError::Corrupt(
+                            "authored planning cannot be accepted before a planning snapshot is published"
+                                .into(),
+                        )
+                    })?;
+            derived_actions.extend(
+                seed_planned_actions(&connection, workspace_id, &action.project_path, &snapshot)
+                    .await?,
+            );
+        }
+        let lifecycle_advance =
+            lifecycle_advance_after(&connection, &action, &derived_actions, context_digest).await?;
         let payload = RoleEventPayload::AssignmentTransitioned {
             action: action.clone(),
             derived_actions,
             invalidated_action_ids: Vec::new(),
+            lifecycle_advance,
         };
         let cursor = self
             .append_role_event(
@@ -761,43 +836,18 @@ impl P02Store {
         &self,
         workspace_id: &WorkspaceId,
         project_path: &HierarchyPath,
-        expected: LifecycleStage,
+        _expected: LifecycleStage,
         next: LifecycleStage,
-        context_digest: &ContextDigest,
+        _context_digest: &ContextDigest,
     ) -> Result<u64, LifecycleError> {
         let connection = self.database.connect()?;
         let observed = project_stage(&connection, workspace_id, project_path)
             .await?
             .ok_or_else(|| LifecycleError::NotStarted(project_path.clone()))?;
-        if observed != expected || !valid_lifecycle_transition(expected, next) {
-            return Err(LifecycleError::InvalidLifecycleTransition {
-                from: observed,
-                to: next,
-            });
-        }
-        let action = current_action(&connection, workspace_id, project_path).await?;
-        validate_assignment_identity(&connection, &action, action.generation, context_digest)
-            .await?;
-        if action.role != CoordinationRole::Coordinator {
-            return Err(LifecycleError::WrongRole {
-                expected: CoordinationRole::Coordinator,
-                observed: action.role,
-            });
-        }
-        let payload = RoleEventPayload::LifecycleTransitioned {
-            decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
-            project_path: project_path.clone(),
-            from: expected,
+        Err(LifecycleError::InvalidLifecycleTransition {
+            from: observed,
             to: next,
-        };
-        self.append_role_event(
-            workspace_id,
-            "lifecycle_transitioned",
-            project_path,
-            &payload,
-            &payload,
-        )
-        .await
+        })
     }
 
     pub(super) async fn reopen_accepted(
@@ -951,6 +1001,9 @@ impl P02Store {
         context: &FrozenAssignmentContext,
         bundle: &super::role::VerificationBundle,
     ) -> Result<u64, LifecycleError> {
+        if !bundle.gate_complete {
+            return Err(LifecycleError::IncompleteVerificationGate);
+        }
         let assignment_id = action
             .assignment_id
             .clone()
@@ -986,6 +1039,34 @@ impl P02Store {
             &payload,
         )
         .await
+    }
+
+    pub(super) async fn require_passing_verification_gate(
+        &self,
+        action: &ActionRecord,
+    ) -> Result<(), LifecycleError> {
+        let assignment_id = action
+            .assignment_id
+            .as_ref()
+            .ok_or(LifecycleError::IncompleteVerificationGate)?;
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT bundle_json FROM p02_verification_runs
+                 WHERE assignment_id = ?
+                 ORDER BY recorded_sequence DESC LIMIT 1",
+                vec![Value::Text(assignment_id.to_string())],
+            )
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Err(LifecycleError::IncompleteVerificationGate);
+        };
+        let bundle =
+            serde_json::from_str::<super::role::VerificationBundle>(&row.get::<String>(0)?)?;
+        if !bundle.gate_complete || !bundle.required_passed {
+            return Err(LifecycleError::IncompleteVerificationGate);
+        }
+        Ok(())
     }
 
     pub(super) async fn role_projection_bytes(&self) -> Result<Vec<u8>, LifecycleError> {
@@ -1282,6 +1363,7 @@ async fn apply_role_payload(
             action,
             derived_actions,
             invalidated_action_ids,
+            lifecycle_advance,
         } => {
             upsert_action(connection, action, event_sequence).await?;
             for id in invalidated_action_ids {
@@ -1300,6 +1382,16 @@ async fn apply_role_payload(
             }
             for derived in derived_actions {
                 upsert_action(connection, derived, event_sequence).await?;
+            }
+            if let Some(advance) = lifecycle_advance {
+                insert_lifecycle_advance(
+                    connection,
+                    workspace_id,
+                    &action.project_path,
+                    advance,
+                    event_sequence,
+                )
+                .await?;
             }
         }
         RoleEventPayload::LifecycleTransitioned {
@@ -1515,36 +1607,43 @@ async fn upsert_action(
     Ok(())
 }
 
+async fn insert_lifecycle_advance(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    advance: &LifecycleAdvance,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    connection
+        .execute(
+            "INSERT INTO p02_lifecycle_decisions (
+                decision_id, workspace_id, project_path, from_stage, to_stage,
+                basis_digest, recorded_sequence
+             ) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(advance.decision_id.clone()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+                Value::Text(stage_text(advance.from).to_owned()),
+                Value::Text(stage_text(advance.to).to_owned()),
+                Value::Text(advance.basis_digest.as_str().to_owned()),
+                Value::Integer(to_i64(event_sequence)?),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the complete precedence graph is seeded together to keep ordering auditable"
 )]
-async fn seed_actions(
+async fn seed_planned_actions(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     project_path: &HierarchyPath,
-    snapshot: Option<&SnapshotBasis>,
+    snapshot: &SnapshotBasis,
 ) -> Result<Vec<ActionRecord>, LifecycleError> {
-    let Some(snapshot) = snapshot else {
-        let empty_snapshot = PlanningSnapshotId::generate();
-        let empty_digest = ContentDigest::parse(sha256::digest_hex(
-            b"surgeist-agent:p02:unpublished-planning:v1",
-        ))
-        .expect("sha256 helper emits a content digest");
-        return Ok(vec![new_action(
-            workspace_id,
-            project_path,
-            project_path,
-            1,
-            CoordinationRole::Coordinator,
-            StoredActionKind::Author,
-            LifecycleStage::AuthoredPlanning,
-            2,
-            Some(empty_snapshot),
-            Some(empty_digest),
-            Vec::new(),
-        )]);
-    };
     let mut actions = vec![new_action(
         workspace_id,
         project_path,
@@ -1558,22 +1657,7 @@ async fn seed_actions(
         Some(snapshot.digest.clone()),
         Vec::new(),
     )];
-    let mut rows = connection
-        .query(
-            "SELECT canonical_path FROM p02_entity_projection
-             WHERE workspace_id = ? AND kind = 'task' AND archived = 0
-               AND canonical_path LIKE ?
-             ORDER BY numeric_code, canonical_path",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(format!("{project_path}/%")),
-            ],
-        )
-        .await?;
-    let mut tasks = Vec::new();
-    while let Some(row) = rows.next().await? {
-        tasks.push(HierarchyPath::parse(&row.get::<String>(0)?)?);
-    }
+    let tasks = project_task_paths(connection, workspace_id, project_path).await?;
     let dependency_edges =
         recorded_dependencies(connection, workspace_id, &snapshot.id, &tasks).await?;
     for task in &tasks {
@@ -1668,7 +1752,6 @@ async fn seed_actions(
             LifecycleStage::AuthorizedPublication,
             10,
         ),
-        (StoredActionKind::Complete, LifecycleStage::Complete, 11),
     ] {
         actions.push(new_action(
             workspace_id,
@@ -1685,6 +1768,62 @@ async fn seed_actions(
         ));
     }
     Ok(actions)
+}
+
+async fn project_task_paths(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<Vec<HierarchyPath>, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT canonical_path FROM p02_entity_projection
+             WHERE workspace_id = ? AND kind = 'task' AND archived = 0
+               AND canonical_path LIKE ?
+             ORDER BY numeric_code, canonical_path",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(format!("{project_path}/%")),
+            ],
+        )
+        .await?;
+    let mut tasks = Vec::new();
+    while let Some(row) = rows.next().await? {
+        tasks.push(HierarchyPath::parse(&row.get::<String>(0)?)?);
+    }
+    Ok(tasks)
+}
+
+fn authored_planning_action(
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    snapshot: Option<&SnapshotBasis>,
+) -> ActionRecord {
+    let (snapshot_id, snapshot_digest) = snapshot.map_or_else(
+        || {
+            (
+                PlanningSnapshotId::generate(),
+                ContentDigest::parse(sha256::digest_hex(
+                    b"surgeist-agent:p02:unpublished-planning:v1",
+                ))
+                .expect("sha256 helper emits a content digest"),
+            )
+        },
+        |basis| (basis.id.clone(), basis.digest.clone()),
+    );
+    new_action(
+        workspace_id,
+        project_path,
+        project_path,
+        1,
+        CoordinationRole::Coordinator,
+        StoredActionKind::Author,
+        LifecycleStage::AuthoredPlanning,
+        2,
+        Some(snapshot_id),
+        Some(snapshot_digest),
+        Vec::new(),
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -1894,6 +2033,37 @@ async fn current_action(
     read_action(connection, &row.get::<String>(0)?).await
 }
 
+async fn action_for_request(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+    generation: u64,
+    context_digest: &ContextDigest,
+) -> Result<ActionRecord, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT action.action_id
+             FROM p02_action_projection action
+             JOIN p02_role_assignment_context context
+               ON context.assignment_id = action.assignment_id
+             WHERE action.workspace_id = ? AND action.target_path = ?
+               AND action.generation = ? AND context.context_digest = ?
+               AND action.invalidated_sequence IS NULL
+               AND action.state IN ('checked_out', 'blocked', 'completed')
+             ORDER BY action.precedence, action.action_id
+             LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_string()),
+                Value::Integer(to_i64(generation)?),
+                Value::Text(context_digest.as_str().to_owned()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or(LifecycleError::StaleContext)?;
+    read_action(connection, &row.get::<String>(0)?).await
+}
+
 async fn latest_action(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -2062,11 +2232,18 @@ async fn lower_precedence_satisfied(
     workspace_id: &WorkspaceId,
     action: &ActionRecord,
 ) -> Result<bool, LifecycleError> {
+    let accepted_states = if action.stage == LifecycleStage::TaskReview {
+        "state NOT IN ('accepted', 'completed')"
+    } else {
+        "state <> 'accepted'"
+    };
     let incomplete = scalar_u64(
         connection,
-        "SELECT COUNT(*) FROM p02_action_projection
-         WHERE workspace_id = ? AND project_path = ? AND invalidated_sequence IS NULL
-           AND precedence < ? AND state <> 'accepted'",
+        &format!(
+            "SELECT COUNT(*) FROM p02_action_projection
+             WHERE workspace_id = ? AND project_path = ? AND invalidated_sequence IS NULL
+               AND precedence < ? AND {accepted_states}"
+        ),
         vec![
             Value::Text(workspace_id.to_string()),
             Value::Text(action.project_path.to_string()),
@@ -2130,44 +2307,104 @@ fn transition_state(
     }
 }
 
-const fn valid_lifecycle_transition(from: LifecycleStage, to: LifecycleStage) -> bool {
-    matches!(
-        (from, to),
-        (LifecycleStage::Directive, LifecycleStage::AuthoredPlanning)
-            | (
-                LifecycleStage::AuthoredPlanning,
-                LifecycleStage::PlanningReview
-            )
-            | (
-                LifecycleStage::PlanningReview,
-                LifecycleStage::Implementation
-            )
-            | (LifecycleStage::Implementation, LifecycleStage::TaskReview)
-            | (
-                LifecycleStage::TaskReview,
-                LifecycleStage::HolisticCycleReview
-            )
-            | (
-                LifecycleStage::HolisticCycleReview,
-                LifecycleStage::InitiativeSprawlReview
-            )
-            | (
-                LifecycleStage::InitiativeSprawlReview,
-                LifecycleStage::SemverClassification
-            )
-            | (
-                LifecycleStage::SemverClassification,
-                LifecycleStage::GeneratedPlanningSnapshot
-            )
-            | (
-                LifecycleStage::GeneratedPlanningSnapshot,
-                LifecycleStage::AuthorizedPublication
-            )
-            | (
-                LifecycleStage::AuthorizedPublication,
-                LifecycleStage::Complete
-            )
-    )
+async fn lifecycle_advance_after(
+    connection: &Connection,
+    action: &ActionRecord,
+    derived_actions: &[ActionRecord],
+    basis_digest: &ContextDigest,
+) -> Result<Option<LifecycleAdvance>, LifecycleError> {
+    let observed = project_stage(connection, &action.workspace_id, &action.project_path)
+        .await?
+        .ok_or_else(|| LifecycleError::NotStarted(action.project_path.clone()))?;
+    if observed != action.stage {
+        return Err(LifecycleError::InvalidLifecycleTransition {
+            from: observed,
+            to: action.stage,
+        });
+    }
+    let triggered = match action.stage {
+        LifecycleStage::AuthoredPlanning => {
+            action.action == StoredActionKind::Author
+                && action.state == StoredAssignmentState::Accepted
+        }
+        LifecycleStage::Implementation => {
+            action.action == StoredActionKind::Implement
+                && action.state == StoredAssignmentState::Completed
+        }
+        LifecycleStage::PlanningReview
+        | LifecycleStage::TaskReview
+        | LifecycleStage::HolisticCycleReview
+        | LifecycleStage::InitiativeSprawlReview
+        | LifecycleStage::SemverClassification
+        | LifecycleStage::GeneratedPlanningSnapshot
+        | LifecycleStage::AuthorizedPublication => action.state == StoredAssignmentState::Accepted,
+        LifecycleStage::Directive | LifecycleStage::Complete => false,
+    };
+    if !triggered {
+        return Ok(None);
+    }
+
+    let mut projected =
+        read_actions(connection, &action.workspace_id, &action.project_path).await?;
+    replace_projected_action(&mut projected, action);
+    for derived in derived_actions {
+        replace_projected_action(&mut projected, derived);
+    }
+    let stage_actions = projected
+        .iter()
+        .filter(|candidate| candidate.stage == observed)
+        .collect::<Vec<_>>();
+    let ready = !stage_actions.is_empty()
+        && stage_actions.iter().all(|candidate| match observed {
+            LifecycleStage::Implementation => matches!(
+                candidate.state,
+                StoredAssignmentState::Completed | StoredAssignmentState::Accepted
+            ),
+            _ => candidate.state == StoredAssignmentState::Accepted,
+        });
+    if !ready {
+        return Ok(None);
+    }
+    let Some(next) = next_lifecycle_stage(observed) else {
+        return Ok(None);
+    };
+    Ok(Some(LifecycleAdvance {
+        decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+        from: observed,
+        to: next,
+        basis_digest: basis_digest.clone(),
+    }))
+}
+
+fn replace_projected_action(actions: &mut Vec<ActionRecord>, replacement: &ActionRecord) {
+    if let Some(existing) = actions
+        .iter_mut()
+        .find(|candidate| candidate.action_id == replacement.action_id)
+    {
+        *existing = replacement.clone();
+    } else {
+        actions.push(replacement.clone());
+    }
+}
+
+const fn next_lifecycle_stage(stage: LifecycleStage) -> Option<LifecycleStage> {
+    match stage {
+        LifecycleStage::Directive => Some(LifecycleStage::AuthoredPlanning),
+        LifecycleStage::AuthoredPlanning => Some(LifecycleStage::PlanningReview),
+        LifecycleStage::PlanningReview => Some(LifecycleStage::Implementation),
+        LifecycleStage::Implementation => Some(LifecycleStage::TaskReview),
+        LifecycleStage::TaskReview => Some(LifecycleStage::HolisticCycleReview),
+        LifecycleStage::HolisticCycleReview => Some(LifecycleStage::InitiativeSprawlReview),
+        LifecycleStage::InitiativeSprawlReview => Some(LifecycleStage::SemverClassification),
+        LifecycleStage::SemverClassification => Some(LifecycleStage::GeneratedPlanningSnapshot),
+        LifecycleStage::GeneratedPlanningSnapshot => Some(LifecycleStage::AuthorizedPublication),
+        LifecycleStage::AuthorizedPublication => Some(LifecycleStage::Complete),
+        LifecycleStage::Complete => None,
+    }
+}
+
+fn valid_lifecycle_transition(from: LifecycleStage, to: LifecycleStage) -> bool {
+    matches!(next_lifecycle_stage(from), Some(expected) if expected == to)
 }
 
 async fn read_frozen_context(

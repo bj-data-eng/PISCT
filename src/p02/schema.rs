@@ -309,7 +309,7 @@ CREATE TABLE p02_assignments (
     planning_snapshot_id TEXT NOT NULL,
     git_basis_id TEXT NOT NULL,
     last_sequence INTEGER NOT NULL,
-    UNIQUE (workspace_id, target_path, generation)
+    UNIQUE (workspace_id, target_path, generation, role, action_kind)
 );
 CREATE TABLE p02_assignment_dependencies (
     assignment_id TEXT NOT NULL,

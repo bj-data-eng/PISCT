@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
-    fmt,
-    io::Read,
+    fmt, fs,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -18,10 +18,11 @@ use super::{
         CargoOperation, ContextDigest, CoordinationRole, GeneratedPlansMode, GitIntegrityOperation,
         RustEdition, WorkspaceId,
     },
-    git_adapter::inspect_worktree,
+    git_adapter::{AcceptedRepositoryExecutable, accepted_repository_executable, inspect_worktree},
     lifecycle::{ActionRecord, FrozenAssignmentContext, LifecycleError},
     role::{
-        CheckDispositionInput, CheckResult, CheckResultClass, ProcessInvocation, VerificationBundle,
+        CheckDispositionInput, CheckResult, CheckResultClass, ProcessInvocation, PromptEnvelope,
+        VerificationBundle,
     },
     store::P02Store,
 };
@@ -31,6 +32,8 @@ pub(super) enum VerificationError {
     Lifecycle(LifecycleError),
     Policy(CheckPolicyError),
     Serialize(serde_json::Error),
+    EmptyCheckSelection,
+    DuplicateCheck(String),
     UnknownCheck(String),
     StalePolicy,
     Join(tokio::task::JoinError),
@@ -44,6 +47,12 @@ impl fmt::Display for VerificationError {
             Self::Policy(error) => error.fmt(formatter),
             Self::Serialize(error) => {
                 write!(formatter, "verification serialization failed: {error}")
+            }
+            Self::EmptyCheckSelection => {
+                formatter.write_str("explicit check selection cannot be empty")
+            }
+            Self::DuplicateCheck(id) => {
+                write!(formatter, "check '{id}' is requested more than once")
             }
             Self::UnknownCheck(id) => write!(formatter, "check '{id}' is not applicable"),
             Self::StalePolicy => {
@@ -81,6 +90,8 @@ pub(super) struct ProcessSpec {
     executable: PathBuf,
     arguments: Vec<String>,
     working_directory: PathBuf,
+    repository_root: PathBuf,
+    accepted_executable: Option<AcceptedRepositoryExecutable>,
 }
 
 impl ProcessSpec {
@@ -90,8 +101,92 @@ impl ProcessSpec {
             executable: self.executable.to_string_lossy().into_owned(),
             arguments: self.arguments.clone(),
             working_directory: self.working_directory.to_string_lossy().into_owned(),
+            accepted_blob_id: self
+                .accepted_executable
+                .as_ref()
+                .map(|executable| executable.blob_id().as_str().to_owned()),
         }
     }
+}
+
+struct SelectedChecks<'a> {
+    definitions: Vec<&'a CheckDefinition>,
+    gate_complete: bool,
+}
+
+pub(super) struct ValidatedFrozenAssignment {
+    pub(super) action: ActionRecord,
+    pub(super) frozen: FrozenAssignmentContext,
+    pub(super) policy: AcceptedCheckPolicy,
+}
+
+pub(super) async fn validate_frozen_assignment(
+    store: &P02Store,
+    workspace_id: &WorkspaceId,
+    path: &super::path::HierarchyPath,
+    required_role: Option<CoordinationRole>,
+    generation: u64,
+    context_digest: &ContextDigest,
+) -> Result<ValidatedFrozenAssignment, VerificationError> {
+    let (action, frozen) = store
+        .current_action_for_request(workspace_id, path, generation, context_digest)
+        .await?;
+    if let Some(role) = required_role
+        && action.role != role
+    {
+        return Err(VerificationError::Lifecycle(LifecycleError::WrongRole {
+            expected: role,
+            observed: action.role,
+        }));
+    }
+    validate_frozen(&action, &frozen, generation, context_digest)?;
+    store
+        .validate_frozen_planning_basis(&action, &frozen)
+        .await?;
+    let assignment_id = action
+        .assignment_id
+        .as_ref()
+        .ok_or_else(|| VerificationError::Internal("assignment has no Git basis".into()))?;
+    store
+        .validate_frozen_git_basis(assignment_id, &frozen.repository_basis)
+        .await
+        .map_err(|error| VerificationError::Internal(error.to_string()))?;
+    let worktree_root = Path::new(&frozen.repository_basis.worktree_root);
+    let observation = inspect_worktree(worktree_root)
+        .await
+        .map_err(|error| VerificationError::Internal(error.to_string()))?;
+    if observation.repository_directory().as_str() != frozen.repository_basis.repository_root
+        || observation.worktree_root().as_str() != frozen.repository_basis.worktree_root
+        || observation.head_reference() != frozen.repository_basis.branch
+    {
+        return Err(VerificationError::Lifecycle(LifecycleError::StaleContext));
+    }
+    let accepted = load_accepted_policy(
+        worktree_root,
+        super::domain::GitObjectId::parse(frozen.repository_basis.base_commit.clone())
+            .map_err(|error| VerificationError::Internal(error.to_string()))?,
+    )
+    .await?;
+    if accepted.blob_id().as_str() != frozen.policy_blob_id
+        || accepted.digest() != &frozen.policy_digest
+    {
+        return Err(VerificationError::StalePolicy);
+    }
+    let prompt: PromptEnvelope = serde_json::from_str(&frozen.prompt_json)?;
+    if prompt.path != action.target_path.to_string()
+        || prompt.role != action.role.into()
+        || prompt.action != action.action.into()
+        || prompt.stage != action.stage.into()
+        || prompt.context_digest != frozen.context_digest.as_str()
+        || prompt.repository_basis != frozen.repository_basis
+    {
+        return Err(VerificationError::Lifecycle(LifecycleError::StaleContext));
+    }
+    Ok(ValidatedFrozenAssignment {
+        action,
+        frozen,
+        policy: accepted,
+    })
 }
 
 pub(super) async fn verify_assignment(
@@ -103,46 +198,24 @@ pub(super) async fn verify_assignment(
     context_digest: &ContextDigest,
     check_ids: Option<&[String]>,
 ) -> Result<VerificationBundle, VerificationError> {
-    let (action, frozen) = match required_role {
-        Some(role) => {
-            store
-                .current_action_for_role(workspace_id, path, role)
-                .await?
-        }
-        None => store.current_action_any_role(workspace_id, path).await?,
-    };
-    validate_frozen(&action, &frozen, generation, context_digest)?;
-    store
-        .validate_frozen_planning_basis(&action, &frozen)
-        .await?;
-    let observation = inspect_worktree(Path::new(&frozen.repository_basis.worktree_root))
-        .await
-        .map_err(|error| VerificationError::Internal(error.to_string()))?;
-    if observation.worktree_root().as_str() != frozen.repository_basis.worktree_root
-        || observation.head_reference() != frozen.repository_basis.branch
-    {
-        return Err(VerificationError::Lifecycle(LifecycleError::StaleContext));
-    }
-    let accepted = load_accepted_policy(
-        Path::new(&frozen.repository_basis.worktree_root),
-        super::domain::GitObjectId::parse(frozen.repository_basis.base_commit.clone())
-            .map_err(|error| VerificationError::Internal(error.to_string()))?,
+    let validated = validate_frozen_assignment(
+        store,
+        workspace_id,
+        path,
+        required_role,
+        generation,
+        context_digest,
     )
     .await?;
-    if accepted.blob_id().as_str() != frozen.policy_blob_id
-        || accepted.digest() != &frozen.policy_digest
-    {
-        return Err(VerificationError::StalePolicy);
-    }
+    let action = validated.action;
+    let frozen = validated.frozen;
+    let accepted = validated.policy;
     let selected = select_checks(&accepted, &action, check_ids)?;
-    let mut results = Vec::with_capacity(selected.len());
-    for definition in selected {
+    let mut results = Vec::with_capacity(selected.definitions.len());
+    for definition in selected.definitions {
         results.push(run_definition(store, workspace_id, &action, &frozen, definition).await?);
     }
-    let required_passed = results.iter().all(|result| {
-        result.disposition == CheckDispositionInput::Advisory
-            || result.class == CheckResultClass::Passed
-    });
+    let (selected_passed, required_passed) = verification_outcome(selected.gate_complete, &results);
     let digest_input = serde_json::to_vec(&(
         path.to_string(),
         generation,
@@ -150,6 +223,9 @@ pub(super) async fn verify_assignment(
         accepted.blob_id().as_str(),
         accepted.digest().as_str(),
         &results,
+        selected_passed,
+        selected.gate_complete,
+        required_passed,
     ))?;
     Ok(VerificationBundle {
         path: path.to_string(),
@@ -160,9 +236,23 @@ pub(super) async fn verify_assignment(
         role: action.role.into(),
         stage: action.stage.into(),
         results,
+        selected_passed,
+        gate_complete: selected.gate_complete,
         required_passed,
         bundle_digest: sha256::digest_hex(&digest_input),
     })
+}
+
+fn verification_outcome(gate_complete: bool, results: &[CheckResult]) -> (bool, bool) {
+    let selected_passed = results
+        .iter()
+        .all(|result| result.class == CheckResultClass::Passed);
+    let required_passed = gate_complete
+        && results.iter().all(|result| {
+            result.disposition == CheckDispositionInput::Advisory
+                || result.class == CheckResultClass::Passed
+        });
+    (selected_passed, required_passed)
 }
 
 fn validate_frozen(
@@ -189,26 +279,50 @@ fn select_checks<'a>(
     accepted: &'a AcceptedCheckPolicy,
     action: &ActionRecord,
     check_ids: Option<&[String]>,
-) -> Result<Vec<&'a CheckDefinition>, VerificationError> {
+) -> Result<SelectedChecks<'a>, VerificationError> {
     let applicable = accepted.policy().applicable(action.role, action.stage);
+    let required = applicable
+        .iter()
+        .filter(|definition| definition.disposition() == CheckDisposition::Required)
+        .map(|definition| definition.id())
+        .collect::<BTreeSet<_>>();
     let Some(check_ids) = check_ids else {
-        return Ok(applicable);
+        return Ok(SelectedChecks {
+            definitions: applicable,
+            gate_complete: true,
+        });
     };
+    if check_ids.is_empty() {
+        return Err(VerificationError::EmptyCheckSelection);
+    }
     let requested = check_ids.iter().cloned().collect::<BTreeSet<_>>();
     if requested.len() != check_ids.len() {
-        return Err(VerificationError::UnknownCheck(
-            "duplicate requested check ID".into(),
-        ));
+        let duplicate = check_ids
+            .iter()
+            .find(|id| {
+                check_ids
+                    .iter()
+                    .filter(|candidate| *candidate == *id)
+                    .count()
+                    > 1
+            })
+            .cloned()
+            .unwrap_or_else(|| "unknown".into());
+        return Err(VerificationError::DuplicateCheck(duplicate));
     }
     for id in &requested {
         if !applicable.iter().any(|definition| definition.id() == id) {
             return Err(VerificationError::UnknownCheck(id.clone()));
         }
     }
-    Ok(applicable
-        .into_iter()
-        .filter(|definition| requested.contains(definition.id()))
-        .collect())
+    let gate_complete = required.iter().all(|id| requested.contains(*id));
+    Ok(SelectedChecks {
+        definitions: applicable
+            .into_iter()
+            .filter(|definition| requested.contains(definition.id()))
+            .collect(),
+        gate_complete,
+    })
 }
 
 async fn run_definition(
@@ -288,14 +402,9 @@ fn process_spec(
             arguments.extend(["--edition".into(), rust_edition(*edition).into()]);
             ("rustfmt", PathBuf::from("cargo"), arguments)
         }
-        CheckProvider::RepositoryTask {
-            executable,
-            arguments,
-        } => (
-            "repository_task",
-            root.join(executable.as_str()),
-            arguments.clone(),
-        ),
+        CheckProvider::RepositoryTask { .. } => {
+            return repository_task_spec(provider, working_directory, root, base_commit);
+        }
         CheckProvider::GitIntegrity { operation } => {
             let arguments = match operation {
                 GitIntegrityOperation::Ancestry => vec![
@@ -326,6 +435,37 @@ fn process_spec(
         executable,
         arguments,
         working_directory: cwd,
+        repository_root: root.to_path_buf(),
+        accepted_executable: None,
+    })
+}
+
+fn repository_task_spec(
+    provider: &CheckProvider,
+    working_directory: &WorkingDirectory,
+    root: &Path,
+    base_commit: &str,
+) -> Result<ProcessSpec, VerificationError> {
+    let CheckProvider::RepositoryTask {
+        executable,
+        arguments,
+    } = provider
+    else {
+        return Err(VerificationError::Internal(
+            "repository task resolver received another provider".into(),
+        ));
+    };
+    let commit = super::domain::GitObjectId::parse(base_commit.to_owned())
+        .map_err(|error| VerificationError::Internal(error.to_string()))?;
+    let accepted = accepted_repository_executable(root, &commit, executable)
+        .map_err(|error| VerificationError::Internal(error.to_string()))?;
+    Ok(ProcessSpec {
+        provider: "repository_task",
+        executable: root.join(executable.as_str()),
+        arguments: arguments.clone(),
+        working_directory: working_directory.resolve(root),
+        repository_root: root.to_path_buf(),
+        accepted_executable: Some(accepted),
     })
 }
 
@@ -361,6 +501,7 @@ async fn run_generated_plans(
             format!("{mode:?}").to_ascii_lowercase(),
         ],
         working_directory: frozen.repository_basis.worktree_root.clone(),
+        accepted_blob_id: None,
     };
     let outcome = async {
         let candidate = store
@@ -425,7 +566,22 @@ fn run_process_blocking(
             invocation,
         );
     }
-    let mut child = match Command::new(&spec.executable)
+    let (executable, _materialized) = match executable_for_run(spec) {
+        Ok(executable) => executable,
+        Err(error) => {
+            return check_result(
+                definition,
+                CheckResultClass::RejectedExecutable,
+                None,
+                false,
+                false,
+                String::new(),
+                error,
+                invocation,
+            );
+        }
+    };
+    let mut child = match Command::new(&executable)
         .args(&spec.arguments)
         .current_dir(&spec.working_directory)
         .stdin(Stdio::null())
@@ -493,6 +649,116 @@ fn run_process_blocking(
     )
 }
 
+struct MaterializedExecutable {
+    directory: PathBuf,
+    executable: PathBuf,
+}
+
+impl Drop for MaterializedExecutable {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.executable);
+        let _ = fs::remove_dir(&self.directory);
+    }
+}
+
+fn executable_for_run(
+    spec: &ProcessSpec,
+) -> Result<(PathBuf, Option<MaterializedExecutable>), String> {
+    let Some(accepted) = &spec.accepted_executable else {
+        return Ok((spec.executable.clone(), None));
+    };
+    validate_worktree_executable(&spec.repository_root, &spec.executable, accepted)?;
+    let directory = std::env::temp_dir().join(format!(
+        "surgeist-agent-repository-task-{}",
+        uuid::Uuid::now_v7()
+    ));
+    fs::create_dir(&directory)
+        .map_err(|error| format!("cannot create repository-task materialization: {error}"))?;
+    let executable = directory.join("accepted-task");
+    let materialized = MaterializedExecutable {
+        directory,
+        executable: executable.clone(),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&materialized.directory, fs::Permissions::from_mode(0o700))
+            .map_err(|error| format!("cannot secure repository-task materialization: {error}"))?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&executable)
+        .map_err(|error| format!("cannot create accepted repository task: {error}"))?;
+    file.write_all(accepted.content())
+        .map_err(|error| format!("cannot materialize accepted repository task: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("cannot sync accepted repository task: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))
+            .map_err(|error| format!("cannot make accepted repository task executable: {error}"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        return Err("repository tasks require executable-mode verification".into());
+    }
+    Ok((executable, Some(materialized)))
+}
+
+fn validate_worktree_executable(
+    root: &Path,
+    executable: &Path,
+    accepted: &AcceptedRepositoryExecutable,
+) -> Result<(), String> {
+    let expected = root.join(accepted.path().as_str());
+    if expected != executable {
+        return Err("repository-task path is not bound to the accepted tree".into());
+    }
+    let mut current = root.to_path_buf();
+    for component in Path::new(accepted.path().as_str()).components() {
+        current.push(component.as_os_str());
+        let metadata = fs::symlink_metadata(&current).map_err(|error| {
+            format!(
+                "cannot inspect repository task '{}': {error}",
+                current.display()
+            )
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!(
+                "repository task '{}' contains a worktree symlink",
+                accepted.path().as_str()
+            ));
+        }
+    }
+    let metadata = fs::symlink_metadata(executable)
+        .map_err(|error| format!("cannot inspect repository task: {error}"))?;
+    if !metadata.file_type().is_file() {
+        return Err("repository task is not a regular worktree file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err("repository task lost executable mode".into());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        return Err("repository tasks require executable-mode verification".into());
+    }
+    let observed = fs::read(executable)
+        .map_err(|error| format!("cannot read repository task bytes: {error}"))?;
+    if observed != accepted.content() {
+        return Err(format!(
+            "repository task bytes differ from accepted blob {}",
+            accepted.blob_id().as_str()
+        ));
+    }
+    Ok(())
+}
+
 fn read_bounded<R: Read>(reader: Option<R>, limit: usize) -> (Vec<u8>, bool) {
     let Some(reader) = reader else {
         return (Vec::new(), false);
@@ -554,6 +820,20 @@ pub(super) fn mapped_process(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use super::super::{
+        check_policy::CheckPolicy,
+        domain::{
+            AssignmentId, ContentDigest, ContextDigest, LifecycleStage, PlanningSnapshotId,
+            RepositoryRelativePath,
+        },
+        lifecycle::{
+            FrozenAssignmentContext, LifecycleError, StoredActionKind, StoredAssignmentState,
+        },
+        path::HierarchyPath,
+        role::{RepositoryBasisView, RoleInput},
+    };
     use super::*;
 
     fn definition() -> CheckDefinition {
@@ -576,6 +856,8 @@ mod tests {
                 executable: PathBuf::from("yes"),
                 arguments: Vec::new(),
                 working_directory: cwd.clone(),
+                repository_root: cwd.clone(),
+                accepted_executable: None,
             },
             &definition(),
             Duration::from_secs(2),
@@ -589,7 +871,9 @@ mod tests {
                 provider: "test",
                 executable: PathBuf::from("sleep"),
                 arguments: vec!["2".into()],
-                working_directory: cwd,
+                working_directory: cwd.clone(),
+                repository_root: cwd,
+                accepted_executable: None,
             },
             &definition(),
             Duration::from_millis(100),
@@ -607,6 +891,8 @@ mod tests {
                 executable: PathBuf::from("cargo"),
                 arguments: vec!["--version".into()],
                 working_directory: PathBuf::from("/definitely/not/a/p02/directory"),
+                repository_root: PathBuf::from("/definitely/not/a/p02/directory"),
+                accepted_executable: None,
             },
             &definition(),
             Duration::from_secs(1),
@@ -620,11 +906,465 @@ mod tests {
                 executable: PathBuf::from("surgeist-t04-no-such-program"),
                 arguments: Vec::new(),
                 working_directory: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+                repository_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+                accepted_executable: None,
             },
             &definition(),
             Duration::from_secs(1),
             256,
         );
         assert_eq!(missing_program.class, CheckResultClass::SpawnFailed);
+    }
+
+    #[tokio::test]
+    async fn explicit_empty_check_selection_is_rejected() {
+        let repository = VerificationRepository::new();
+        repository.write_policy(selection_policy());
+        repository.commit_all("policy");
+        let accepted = load_accepted_policy(repository.path(), repository.head())
+            .await
+            .expect("accepted policy");
+        let action = action(CoordinationRole::Worker, LifecycleStage::Implementation);
+
+        assert!(select_checks(&accepted, &action, Some(&[])).is_err());
+    }
+
+    #[tokio::test]
+    async fn check_selection_distinguishes_exploration_from_a_complete_gate() {
+        let repository = VerificationRepository::new();
+        repository.write_policy(selection_policy());
+        repository.commit_all("policy");
+        let accepted = load_accepted_policy(repository.path(), repository.head())
+            .await
+            .expect("accepted policy");
+        let action = action(CoordinationRole::Worker, LifecycleStage::Implementation);
+
+        let all = select_checks(&accepted, &action, None).expect("all applicable checks");
+        assert_eq!(selected_ids(&all), ["advisory", "required"]);
+        assert!(all.gate_complete);
+
+        let partial = select_checks(&accepted, &action, Some(&["advisory".into()]))
+            .expect("advisory exploration");
+        assert_eq!(selected_ids(&partial), ["advisory"]);
+        assert!(!partial.gate_complete);
+        assert_eq!(
+            verification_outcome(
+                false,
+                &[result("advisory", CheckDispositionInput::Advisory, true)]
+            ),
+            (true, false)
+        );
+
+        let complete = select_checks(&accepted, &action, Some(&["required".into()]))
+            .expect("complete required gate");
+        assert!(complete.gate_complete);
+        assert_eq!(
+            verification_outcome(
+                true,
+                &[result("required", CheckDispositionInput::Required, true)]
+            ),
+            (true, true)
+        );
+
+        assert!(matches!(
+            select_checks(
+                &accepted,
+                &action,
+                Some(&["required".into(), "required".into()])
+            ),
+            Err(VerificationError::DuplicateCheck(id)) if id == "required"
+        ));
+        assert!(matches!(
+            select_checks(&accepted, &action, Some(&["unknown".into()])),
+            Err(VerificationError::UnknownCheck(id)) if id == "unknown"
+        ));
+    }
+
+    #[test]
+    fn advisory_only_gate_is_complete_but_reports_selected_failure_separately() {
+        assert_eq!(
+            verification_outcome(
+                true,
+                &[result("advisory", CheckDispositionInput::Advisory, false)]
+            ),
+            (false, true)
+        );
+    }
+
+    #[tokio::test]
+    async fn partial_bundle_is_rejected_before_persistence() {
+        let store = P02Store::open_memory().await.expect("store");
+        let action = action(CoordinationRole::Worker, LifecycleStage::Implementation);
+        let context =
+            ContextDigest::parse(crate::sha256::digest_hex(b"context")).expect("context digest");
+        let frozen = FrozenAssignmentContext {
+            assignment_id: action.assignment_id.clone().expect("assignment"),
+            context_digest: context.clone(),
+            policy_blob_id: "1111111111111111111111111111111111111111".into(),
+            policy_digest: ContentDigest::parse(crate::sha256::digest_hex(b"policy"))
+                .expect("policy digest"),
+            snapshot_digest: action
+                .planning_snapshot_digest
+                .clone()
+                .expect("snapshot digest"),
+            prompt_json: "{}".into(),
+            repository_basis: RepositoryBasisView {
+                repository_root: "/tmp/repository/.git".into(),
+                worktree_root: "/tmp/repository".into(),
+                branch: "refs/heads/main".into(),
+                base_commit: "1111111111111111111111111111111111111111".into(),
+                base_tree: "2222222222222222222222222222222222222222".into(),
+                status_digest: crate::sha256::digest_hex(b"status"),
+            },
+        };
+        let bundle = VerificationBundle {
+            path: action.target_path.to_string(),
+            generation: action.generation,
+            context_digest: context.as_str().to_owned(),
+            policy_blob: frozen.policy_blob_id.clone(),
+            policy_digest: frozen.policy_digest.as_str().to_owned(),
+            role: RoleInput::Worker,
+            stage: LifecycleStage::Implementation.into(),
+            results: vec![result("advisory", CheckDispositionInput::Advisory, true)],
+            selected_passed: true,
+            gate_complete: false,
+            required_passed: false,
+            bundle_digest: crate::sha256::digest_hex(b"partial bundle"),
+        };
+
+        assert!(matches!(
+            store
+                .record_verification_bundle(&action.workspace_id, &action, &frozen, &bundle)
+                .await,
+            Err(LifecycleError::IncompleteVerificationGate)
+        ));
+        assert_eq!(store.event_count().await.expect("event count"), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repository_task_executes_the_exact_accepted_executable_blob() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let repository = VerificationRepository::new();
+        repository.write("checks/run", "#!/bin/sh\nprintf accepted\n");
+        fs::set_permissions(
+            repository.path().join("checks/run"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .expect("accepted executable mode");
+        repository.commit_all("accepted task");
+        let spec =
+            repository_task_spec_for(&repository, "checks/run").expect("accepted repository task");
+        let accepted_blob = spec
+            .invocation()
+            .accepted_blob_id
+            .expect("accepted blob binding");
+        let result = run_process_blocking(
+            &spec,
+            &repository_task_definition(),
+            Duration::from_secs(2),
+            1024,
+        );
+
+        assert_eq!(result.class, CheckResultClass::Passed);
+        assert_eq!(result.stdout, "accepted");
+        assert_eq!(result.command.accepted_blob_id, Some(accepted_blob));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repository_task_rejects_committed_and_worktree_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let outside = std::env::temp_dir().join(format!(
+            "surgeist-agent-t04-outside-{}",
+            uuid::Uuid::now_v7()
+        ));
+        fs::write(&outside, "#!/bin/sh\nprintf escaped\n").expect("outside executable");
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755))
+            .expect("outside executable mode");
+
+        let committed_link = VerificationRepository::new();
+        fs::create_dir_all(committed_link.path().join("checks")).expect("checks directory");
+        symlink(&outside, committed_link.path().join("checks/run")).expect("committed link");
+        committed_link.commit_all("committed link");
+        assert!(repository_task_spec_for(&committed_link, "checks/run").is_err());
+
+        let replacement = VerificationRepository::new();
+        replacement.write("checks/run", "#!/bin/sh\nprintf accepted\n");
+        fs::set_permissions(
+            replacement.path().join("checks/run"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .expect("accepted executable mode");
+        replacement.commit_all("accepted task");
+        let spec =
+            repository_task_spec_for(&replacement, "checks/run").expect("accepted repository task");
+        fs::remove_file(replacement.path().join("checks/run")).expect("remove worktree task");
+        symlink(&outside, replacement.path().join("checks/run")).expect("replacement link");
+        let result = run_process_blocking(
+            &spec,
+            &repository_task_definition(),
+            Duration::from_secs(2),
+            1024,
+        );
+        assert_eq!(result.class, CheckResultClass::RejectedExecutable);
+        assert!(!result.stdout.contains("escaped"));
+        fs::remove_file(outside).expect("remove outside executable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repository_task_rejects_changed_worktree_executable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let repository = VerificationRepository::new();
+        repository.write("checks/run", "#!/bin/sh\nprintf accepted\n");
+        fs::set_permissions(
+            repository.path().join("checks/run"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .expect("accepted executable mode");
+        repository.commit_all("accepted task");
+        let base = repository.head();
+        repository.write("checks/run", "#!/bin/sh\nprintf changed\n");
+        fs::set_permissions(
+            repository.path().join("checks/run"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .expect("changed executable mode");
+        let provider = CheckProvider::RepositoryTask {
+            executable: RepositoryRelativePath::normalize("checks/run")
+                .expect("repository task path"),
+            arguments: Vec::new(),
+        };
+        let spec = process_spec(
+            &provider,
+            &WorkingDirectory::RepositoryRoot,
+            repository.path(),
+            base.as_str(),
+        )
+        .expect("repository task process");
+        let result = run_process_blocking(
+            &spec,
+            &repository_task_definition(),
+            Duration::from_secs(2),
+            1024,
+        );
+
+        assert_ne!(result.class, CheckResultClass::Passed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repository_task_rejects_non_executable_and_absent_blobs() {
+        let repository = VerificationRepository::new();
+        repository.write("checks/run", "#!/bin/sh\nprintf inactive\n");
+        repository.commit_all("non executable task");
+        assert!(repository_task_spec_for(&repository, "checks/run").is_err());
+        assert!(repository_task_spec_for(&repository, "checks/missing").is_err());
+    }
+
+    fn action(role: CoordinationRole, stage: LifecycleStage) -> ActionRecord {
+        ActionRecord {
+            action_id: AssignmentId::generate().to_string(),
+            workspace_id: WorkspaceId::generate(),
+            project_path: HierarchyPath::parse("P02").expect("project"),
+            target_path: HierarchyPath::parse("P02/I01/S01/C01/T01").expect("task"),
+            generation: 1,
+            role,
+            action: StoredActionKind::Implement,
+            stage,
+            state: StoredAssignmentState::CheckedOut,
+            precedence: 4,
+            assignment_id: Some(AssignmentId::generate()),
+            planning_snapshot_id: Some(PlanningSnapshotId::generate()),
+            planning_snapshot_digest: Some(
+                ContentDigest::parse(crate::sha256::digest_hex(b"snapshot"))
+                    .expect("snapshot digest"),
+            ),
+            dependencies: Vec::new(),
+        }
+    }
+
+    fn selection_policy() -> &'static [u8] {
+        br#"{
+          "schema": 1,
+          "checks": [
+            {
+              "id": "required",
+              "provider": {
+                "kind": "git_integrity",
+                "operation": "object_connectivity"
+              },
+              "roles": ["worker"],
+              "stages": ["implementation"],
+              "disposition": "required",
+              "working_directory": {"kind": "repository_root"},
+              "timeout_ms": 1000,
+              "output_limit_bytes": 1024
+            },
+            {
+              "id": "advisory",
+              "provider": {
+                "kind": "git_integrity",
+                "operation": "worktree_scope"
+              },
+              "roles": ["worker"],
+              "stages": ["implementation"],
+              "disposition": "advisory",
+              "working_directory": {"kind": "repository_root"},
+              "timeout_ms": 1000,
+              "output_limit_bytes": 1024
+            }
+          ]
+        }"#
+    }
+
+    fn selected_ids<'a>(selected: &'a SelectedChecks<'a>) -> Vec<&'a str> {
+        selected
+            .definitions
+            .iter()
+            .map(|definition| definition.id())
+            .collect()
+    }
+
+    fn result(id: &str, disposition: CheckDispositionInput, passed: bool) -> CheckResult {
+        CheckResult {
+            id: id.into(),
+            disposition,
+            class: if passed {
+                CheckResultClass::Passed
+            } else {
+                CheckResultClass::Failed
+            },
+            exit_code: Some(i32::from(!passed)),
+            timed_out: false,
+            output_truncated: false,
+            stdout: String::new(),
+            stderr: String::new(),
+            stdout_digest: crate::sha256::digest_hex(b""),
+            stderr_digest: crate::sha256::digest_hex(b""),
+            command: ProcessInvocation {
+                provider: "test".into(),
+                executable: "test".into(),
+                arguments: Vec::new(),
+                working_directory: "/tmp".into(),
+                accepted_blob_id: None,
+            },
+        }
+    }
+
+    fn repository_task_definition() -> CheckDefinition {
+        CheckPolicy::parse(
+            br#"{
+              "schema": 1,
+              "checks": [{
+                "id": "repository-task",
+                "provider": {
+                  "kind": "repository_task",
+                  "executable": "checks/run",
+                  "arguments": []
+                },
+                "roles": ["worker"],
+                "stages": ["implementation"],
+                "disposition": "required",
+                "working_directory": {"kind": "repository_root"},
+                "timeout_ms": 1000,
+                "output_limit_bytes": 1024
+              }]
+            }"#,
+        )
+        .expect("repository task policy")
+        .checks()
+        .first()
+        .expect("repository task definition")
+        .clone()
+    }
+
+    fn repository_task_spec_for(
+        repository: &VerificationRepository,
+        executable: &str,
+    ) -> Result<ProcessSpec, VerificationError> {
+        let provider = CheckProvider::RepositoryTask {
+            executable: RepositoryRelativePath::normalize(executable)
+                .expect("repository task path"),
+            arguments: Vec::new(),
+        };
+        process_spec(
+            &provider,
+            &WorkingDirectory::RepositoryRoot,
+            repository.path(),
+            repository.head().as_str(),
+        )
+    }
+
+    struct VerificationRepository {
+        root: PathBuf,
+    }
+
+    impl VerificationRepository {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "surgeist-agent-t04-verification-{}",
+                uuid::Uuid::now_v7()
+            ));
+            fs::create_dir_all(root.join(".surgeist")).expect("verification repository");
+            git(&root, &["init", "-b", "main"]);
+            git(&root, &["config", "user.name", "Surgeist Test"]);
+            git(&root, &["config", "user.email", "surgeist@example.invalid"]);
+            Self { root }
+        }
+
+        fn path(&self) -> &Path {
+            &self.root
+        }
+
+        fn write(&self, relative: &str, content: &str) {
+            let path = self.root.join(relative);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).expect("file parent");
+            }
+            fs::write(path, content).expect("write repository file");
+        }
+
+        fn write_policy(&self, bytes: &[u8]) {
+            fs::write(self.root.join(".surgeist/checks.json"), bytes).expect("write policy");
+        }
+
+        fn commit_all(&self, message: &str) {
+            git(&self.root, &["add", "--all"]);
+            git(&self.root, &["commit", "-m", message]);
+        }
+
+        fn head(&self) -> super::super::domain::GitObjectId {
+            super::super::domain::GitObjectId::parse(git(&self.root, &["rev-parse", "HEAD"]))
+                .expect("Git object identity")
+        }
+    }
+
+    impl Drop for VerificationRepository {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn git(root: &Path, arguments: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(arguments)
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("run Git");
+        assert!(
+            output.status.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("Git UTF-8")
+            .trim()
+            .to_owned()
     }
 }
