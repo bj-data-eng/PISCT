@@ -73,18 +73,7 @@ pub enum EntityKind {
     Task,
 }
 
-impl EntityKind {
-    #[must_use]
-    pub const fn parent(self) -> Option<Self> {
-        match self {
-            Self::Project => None,
-            Self::Initiative => Some(Self::Project),
-            Self::Sequence => Some(Self::Initiative),
-            Self::Cycle => Some(Self::Sequence),
-            Self::Task => Some(Self::Cycle),
-        }
-    }
-}
+impl EntityKind {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum HierarchyPath {

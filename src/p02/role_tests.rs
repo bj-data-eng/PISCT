@@ -637,7 +637,7 @@ fn repository_basis(repository: &PolicyRepository) -> RepositoryBasisView {
         branch: git(repository.path(), &["symbolic-ref", "HEAD"]),
         base_commit: git(repository.path(), &["rev-parse", "HEAD"]),
         base_tree: git(repository.path(), &["rev-parse", "HEAD^{tree}"]),
-        status_digest: crate::sha256::digest_hex(b"status"),
+        status_digest: super::sha256::digest_hex(b"status"),
     }
 }
 
@@ -759,7 +759,7 @@ async fn checkout_lifecycle_action(
     action: super::lifecycle::ActionRecord,
     index: usize,
 ) -> ContextDigest {
-    let context = ContextDigest::parse(crate::sha256::digest_hex(
+    let context = ContextDigest::parse(super::sha256::digest_hex(
         format!("lifecycle-step-{index}").as_bytes(),
     ))
     .expect("context digest");

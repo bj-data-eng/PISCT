@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use crate::sha256;
+use super::sha256;
 
 use super::{
     bootstrap::parse_document_file, domain::ContentDigest, path::HierarchyPath,

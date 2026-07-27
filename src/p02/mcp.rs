@@ -19,19 +19,11 @@ use serde::Serialize;
 use serde_json::json;
 use turso::Value;
 
-use crate::{
-    commit_message::validate_commit_message,
-    mcp::{
-        TelemetryService, WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, inline_tool_router_schemas,
-        read_output_schema,
-    },
-    model::{DashboardInfo, OpenDashboardRequest},
-};
-
 use super::{
     bootstrap::BootstrapPacket,
     check_policy::load_accepted_policy,
     command_boundary::{P02CommandBoundary, PublishDocumentRevision},
+    commit_message::validate_commit_message,
     document::{
         DocumentEditOperation, NormalizedPublishSnapshot, SectionContent, SectionPlacement,
     },
@@ -46,6 +38,10 @@ use super::{
     git_span::AuthorizedWriteSet,
     git_store::{GitCheckoutRequest, ReservationRelease},
     lifecycle::{ActionRecord, FrozenAssignmentContext, StoredAssignmentState, project_of},
+    mcp_support::{
+        WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, inline_tool_router_schemas, read_output_schema,
+        widget_meta,
+    },
     path::{EntityKind, HierarchyPath, RevisionPath},
     prompt::compile_prompt,
     read_output::{P02CompactRead, read_response},
@@ -53,10 +49,10 @@ use super::{
         AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest, AdminPurgeRequest,
         AssignmentView, CommitMessageValidationResult, CoordinatorEditRequest,
         CoordinatorGenerateRequest, CoordinatorPublishOperation, CoordinatorPublishRequest,
-        CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardOpenResult,
-        DependencyEditInput, DocumentEditInput, DocumentReadRequest, DocumentSearchInput,
-        DocumentSearchView, DocumentSectionView, DocumentView, GenerationMode, GenerationResult,
-        ImportResult, LifecycleStageInput, OperationResult, PathRequest, PromptEnvelope,
+        CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
+        DocumentEditInput, DocumentReadRequest, DocumentSearchInput, DocumentSearchView,
+        DocumentSectionView, DocumentView, GenerationMode, GenerationResult, ImportResult,
+        LifecycleStageInput, OpenDashboardRequest, OperationResult, PathRequest, PromptEnvelope,
         PromptRequest, PublicationTargetInput, PurgePreview, RequiredGateOutcome, SectionKindInput,
         StatusRequest, StatusView, SubmissionOutcome, ValidateCommitMessageRequest,
         VerificationBundle, VerifyRequest,
@@ -228,7 +224,7 @@ pub struct P02Service {
 
 #[tool_router(router = tool_router)]
 impl P02Service {
-    /// Opens the staged P02 role service on an exact P02 database and trusted worktree.
+    /// Opens the P02 role service on an exact P02 database and trusted worktree.
     ///
     /// # Errors
     ///
@@ -244,7 +240,7 @@ impl P02Service {
         Self::from_store(store, config).await
     }
 
-    /// Opens the staged P02 role service with an in-memory exact P02 database.
+    /// Opens the P02 role service with an in-memory exact P02 database.
     ///
     /// # Errors
     ///
@@ -693,7 +689,7 @@ impl P02Service {
         Parameters(request): Parameters<ValidateCommitMessageRequest>,
     ) -> Result<CallToolResult, P02ToolError> {
         let result = validate_commit_message(&request.message);
-        crate::read_output::read_response(request.format, &result).map_err(P02ToolError::Protocol)
+        read_response(request.format, &result).map_err(P02ToolError::Protocol)
     }
 
     #[tool(
@@ -982,7 +978,7 @@ impl P02Service {
             .await
             .map_err(tool_error)?;
         let assignment_id = AssignmentId::generate();
-        let placeholder = ContextDigest::parse(crate::sha256::digest_hex(
+        let placeholder = ContextDigest::parse(super::sha256::digest_hex(
             format!(
                 "surgeist-agent:p02:checkout-placeholder:v1:{}:{}",
                 action.target_path, action.generation
@@ -1316,32 +1312,6 @@ impl P02Service {
         }
     }
 
-    async fn edit_dependencies(
-        &self,
-        workspace_id: &WorkspaceId,
-        path: &HierarchyPath,
-        generation: u64,
-        operations: &[DependencyEditInput],
-    ) -> Result<(), P02ToolError> {
-        let mut additions = Vec::new();
-        let mut removals = Vec::new();
-        for operation in operations {
-            match operation {
-                DependencyEditInput::Add { depends_on } => {
-                    additions.push(parse_path(depends_on)?);
-                }
-                DependencyEditInput::Remove { depends_on } => {
-                    removals.push(parse_path(depends_on)?);
-                }
-            }
-        }
-        self.store
-            .edit_action_dependencies(workspace_id, path, generation, additions, removals)
-            .await
-            .map_err(tool_error)?;
-        Ok(())
-    }
-
     async fn correct(
         &self,
         request: AdminCorrectionRequest,
@@ -1510,7 +1480,7 @@ impl ServerHandler for P02Service {
             .with_description("Launches the local P02 coordination dashboard")
             .with_mime_type(WIDGET_MIME_TYPE)
             .with_size(WIDGET_HTML.len().try_into().unwrap_or(u64::MAX))
-            .with_meta(TelemetryService::widget_meta());
+            .with_meta(widget_meta());
         Ok(ListResourcesResult::with_all_items(vec![resource]))
     }
 
@@ -1527,7 +1497,7 @@ impl ServerHandler for P02Service {
         }
         let contents = ResourceContents::text(WIDGET_HTML, WIDGET_URI)
             .with_mime_type(WIDGET_MIME_TYPE)
-            .with_meta(TelemetryService::widget_meta());
+            .with_meta(widget_meta());
         Ok(ReadResourceResult::new(vec![contents]))
     }
 }
@@ -1910,7 +1880,7 @@ mod tests {
             .join("src")
             .canonicalize()
             .expect("alternate root");
-        register_dashboard_workspace(&store, "alpha", "P01", &alternate_root).await;
+        register_dashboard_workspace(&store, "alpha", "P07", &alternate_root).await;
         register_dashboard_workspace(&store, WORKSPACE_KEY, "P02", &worktree_root).await;
         let server = P02DashboardServer::bind(
             store.clone(),
@@ -1936,7 +1906,7 @@ mod tests {
 
         let structured = service
             .dashboard_open(Parameters(OpenDashboardRequest {
-                format: Some(crate::model::ReadFormat::Json),
+                format: Some(crate::ReadFormat::Json),
             }))
             .await
             .expect("structured dashboard output");
@@ -1955,7 +1925,7 @@ mod tests {
 
         let summary = service
             .dashboard_open(Parameters(OpenDashboardRequest {
-                format: Some(crate::model::ReadFormat::Summary),
+                format: Some(crate::ReadFormat::Summary),
             }))
             .await
             .expect("summary dashboard output");
@@ -2006,7 +1976,7 @@ mod tests {
 
         let opened = service
             .dashboard_open(Parameters(OpenDashboardRequest {
-                format: Some(crate::model::ReadFormat::Json),
+                format: Some(crate::ReadFormat::Json),
             }))
             .await
             .expect("dashboard output");
@@ -2510,7 +2480,7 @@ mod tests {
         let stale = service
             .worker_prompt(Parameters(PromptRequest {
                 path: assignment.path,
-                format: Some(crate::model::ReadFormat::Json),
+                format: Some(crate::ReadFormat::Json),
             }))
             .await
             .expect_err("changed ancestor revision must invalidate the frozen prompt");
@@ -3180,7 +3150,7 @@ mod tests {
                     generation: assignment.generation,
                     context_digest: assignment.context_digest.clone(),
                     check_ids: None,
-                    format: Some(crate::model::ReadFormat::Json),
+                    format: Some(crate::ReadFormat::Json),
                 }))
                 .await
                 .expect("not-applicable verification output");
@@ -3268,7 +3238,7 @@ mod tests {
         let still_valid = service
             .worker_prompt(Parameters(PromptRequest {
                 path: assignment.path.clone(),
-                format: Some(crate::model::ReadFormat::Json),
+                format: Some(crate::ReadFormat::Json),
             }))
             .await
             .expect("unrelated sibling revision must not invalidate the frozen prompt")
@@ -3295,7 +3265,7 @@ mod tests {
         let stale = service
             .worker_prompt(Parameters(PromptRequest {
                 path: assignment.path.clone(),
-                format: Some(crate::model::ReadFormat::Json),
+                format: Some(crate::ReadFormat::Json),
             }))
             .await
             .expect_err("changed dependency snapshot must invalidate the frozen prompt");
@@ -3311,14 +3281,14 @@ mod tests {
     ) -> String {
         let revision_id = super::super::domain::DocumentRevisionId::generate().to_string();
         let snapshot_id = super::super::domain::PlanningSnapshotId::generate().to_string();
-        let revision_digest = crate::sha256::digest_hex(
+        let revision_digest = super::super::sha256::digest_hex(
             format!(
                 "changed revision:{}:{}",
                 replacement.entity_path, replacement.replacement_revision_path
             )
             .as_bytes(),
         );
-        let snapshot_digest = crate::sha256::digest_hex(
+        let snapshot_digest = super::super::sha256::digest_hex(
             format!(
                 "changed snapshot:{prior_snapshot_id}:{}",
                 replacement.replacement_revision_path
@@ -3429,7 +3399,7 @@ mod tests {
                 generation: assignment.generation,
                 context_digest: assignment.context_digest.clone(),
                 check_ids,
-                format: Some(crate::model::ReadFormat::Json),
+                format: Some(crate::ReadFormat::Json),
             }))
             .await
             .expect("verification")

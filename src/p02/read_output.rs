@@ -4,11 +4,9 @@ use rmcp::{
 };
 use serde::Serialize;
 
-use crate::model::ReadFormat;
-
 use super::role::{
-    AssignmentView, DocumentSearchView, DocumentView, PromptEnvelope, StatusView,
-    VerificationBundle,
+    AssignmentView, CommitMessageValidationResult, DocumentSearchView, DocumentView,
+    PromptEnvelope, ReadFormat, StatusView, VerificationBundle,
 };
 
 pub(super) trait P02CompactRead {
@@ -225,6 +223,62 @@ impl P02CompactRead for StatusView {
         }
         output
     }
+}
+
+impl P02CompactRead for CommitMessageValidationResult {
+    fn compact(&self) -> String {
+        let mut output = format!(
+            "{}\t{}\n",
+            if self.valid { "VALID" } else { "INVALID" },
+            encode_compact_field(&self.subject)
+        );
+        for error in &self.errors {
+            let line = error
+                .line
+                .map_or_else(|| String::from(r"\N"), |line| line.to_string());
+            let _ = writeln!(
+                output,
+                "ERR\t{}\t{}\t{}",
+                error.code.as_str(),
+                line,
+                encode_compact_field(&error.message)
+            );
+        }
+        output
+    }
+}
+
+fn encode_compact_field(value: &str) -> String {
+    if value.is_empty() {
+        return String::from(r"\E");
+    }
+    let characters = value.chars().collect::<Vec<_>>();
+    let first_interior = characters.iter().position(|value| !value.is_whitespace());
+    let last_interior = characters.iter().rposition(|value| !value.is_whitespace());
+    let mut encoded = String::new();
+    for (index, character) in characters.iter().copied().enumerate() {
+        let boundary = first_interior.is_none_or(|first| index < first)
+            || last_interior.is_none_or(|last| index > last);
+        encode_scalar(&mut encoded, character, boundary);
+    }
+    encoded
+}
+
+fn encode_scalar(encoded: &mut String, character: char, boundary: bool) {
+    match character {
+        '\\' => encoded.push_str(r"\\"),
+        '\t' => encoded.push_str(r"\t"),
+        '\r' => encoded.push_str(r"\r"),
+        '\n' => encoded.push_str(r"\n"),
+        ' ' if boundary => encoded.push_str(r"\s"),
+        value if boundary && value.is_whitespace() => push_unicode_escape(encoded, value),
+        value if value.is_control() => push_unicode_escape(encoded, value),
+        value => encoded.push(value),
+    }
+}
+
+fn push_unicode_escape(encoded: &mut String, character: char) {
+    let _ = write!(encoded, "\\u{{{:X}}}", u32::from(character));
 }
 
 fn append_list(output: &mut String, heading: &str, values: &[String]) {

@@ -119,10 +119,9 @@ impl P02Runtime {
     }
 }
 
-/// Resolve the fresh P02 database path without opening or inspecting any P01 file.
+/// Resolve the fresh P02 database path.
 ///
-/// `SURGEIST_P02_DB` is the only database override. The legacy
-/// `SURGEIST_TELEMETRY_DB` variable is intentionally not consulted.
+/// `SURGEIST_P02_DB` is the database override.
 ///
 /// # Errors
 ///

@@ -16,15 +16,16 @@ use super::{
         CanonicalRepositoryRoot, CommandId, DocumentId, EntityId, EventId, ModelError,
         NormalizedCommand, RepositoryId, Title, WorkspaceId,
     },
-    git_journal::{
-        GitJournalError, apply_snapshot as apply_git_snapshot, reduce_events as reduce_git_events,
-    },
+    git_journal::GitJournalError,
     path::HierarchyPath,
-    planning_store::{
-        PlanningEventPayload, apply_planning_event, prepare_planning_event,
-        validate_planning_replay,
-    },
+    planning_store::{PlanningEventPayload, apply_planning_event, prepare_planning_event},
     schema::{SCHEMA, SCHEMA_IDENTITY},
+};
+
+#[cfg(test)]
+use super::{
+    git_journal::{apply_snapshot as apply_git_snapshot, reduce_events as reduce_git_events},
+    planning_store::validate_planning_replay,
 };
 
 #[derive(Debug)]
@@ -69,6 +70,7 @@ pub enum P02StoreError {
     FindingTargetMismatch,
     CorruptPlanningData(String),
     InvalidSearchBound(&'static str),
+    #[cfg(test)]
     UnknownFinding(super::domain::FindingId),
     UnknownSnapshot(HierarchyPath),
     ProjectSnapshotRequired(HierarchyPath),
@@ -170,6 +172,7 @@ impl fmt::Display for P02StoreError {
             Self::InvalidSearchBound(field) => {
                 write!(formatter, "document search {field} is outside its bound")
             }
+            #[cfg(test)]
             Self::UnknownFinding(finding_id) => {
                 write!(formatter, "planning finding '{finding_id}' does not exist")
             }
@@ -354,6 +357,7 @@ impl StoredEventPayload {
         }
     }
 
+    #[cfg(test)]
     const fn workspace_id(&self) -> &WorkspaceId {
         match self {
             Self::WorkspaceCreated { workspace_id, .. }
@@ -375,11 +379,6 @@ pub struct StoredEvent {
 }
 
 impl StoredEvent {
-    #[must_use]
-    pub const fn sequence(&self) -> u64 {
-        self.sequence
-    }
-
     #[must_use]
     pub const fn workspace_sequence(&self) -> u64 {
         self.workspace_sequence
@@ -430,6 +429,7 @@ impl ProjectProjection {
         &self.path
     }
 
+    #[cfg(test)]
     #[must_use]
     pub const fn repository_root(&self) -> &CanonicalRepositoryRoot {
         &self.repository_root
@@ -442,6 +442,7 @@ pub struct ProjectionSnapshot {
 }
 
 impl ProjectionSnapshot {
+    #[cfg(test)]
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, P02StoreError> {
         serde_json::to_vec(self).map_err(P02StoreError::Serialize)
     }
@@ -640,6 +641,7 @@ impl P02Store {
         projection_snapshot(&self.database).await
     }
 
+    #[cfg(test)]
     pub async fn rebuild_projections(&self) -> Result<(), P02StoreError> {
         let _writer = self.writer.lock().await;
         let events = read_all_events(&self.database).await?;
@@ -832,6 +834,7 @@ impl P02Store {
     }
 }
 
+#[cfg(test)]
 async fn table_names(connection: &Connection) -> Result<Vec<String>, P02StoreError> {
     let mut rows = connection
         .query(
@@ -1212,11 +1215,13 @@ fn is_unique_violation(error: &TursoError) -> bool {
     rendered.contains("unique") || rendered.contains("constraint")
 }
 
+#[cfg(test)]
 struct ReplayEvent {
     envelope: StoredEvent,
     payload: StoredEventPayload,
 }
 
+#[cfg(test)]
 async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, P02StoreError> {
     let connection = database.connect()?;
     let mut rows = connection
@@ -1309,6 +1314,7 @@ async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, P02Sto
     Ok(events)
 }
 
+#[cfg(test)]
 fn validate_replay_event(
     envelope: &StoredEvent,
     command: &NormalizedCommand,
@@ -1318,6 +1324,7 @@ fn validate_replay_event(
     validate_replay_payload(envelope.sequence, command, payload)
 }
 
+#[cfg(test)]
 fn validate_replay_envelope(
     envelope: &StoredEvent,
     command: &NormalizedCommand,
@@ -1367,6 +1374,7 @@ fn validate_replay_envelope(
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_replay_payload(
     sequence: u64,
     command: &NormalizedCommand,
@@ -1434,6 +1442,7 @@ fn validate_replay_payload(
     Ok(())
 }
 
+#[cfg(test)]
 fn replay_text(
     row: &turso::Row,
     index: usize,
@@ -1444,6 +1453,7 @@ fn replay_text(
         .map_err(|error| corrupt_ledger(sequence, format!("invalid {field}: {error}")))
 }
 
+#[cfg(test)]
 fn corrupt_ledger(sequence: u64, reason: impl fmt::Display) -> P02StoreError {
     P02StoreError::CorruptLedger {
         sequence,

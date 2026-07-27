@@ -164,7 +164,7 @@ function dashboardSnapshot() {
       {
         workspace_key: "workspace-a",
         title: "Workspace A",
-        projects: [project("P01"), project("P02", "P02/I01/S01/C01/T06")]
+        projects: [project("P07"), project("P02", "P02/I01/S01/C01/T06")]
       },
       {
         workspace_key: "workspace-b",
@@ -338,7 +338,7 @@ test("initial and invalid routes are rewritten to explicit selected scope", asyn
   const bare = await runDashboard("http://127.0.0.1:4100/dashboard");
   assert.equal(
     bare.location.href,
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&project=P01&path=P01"
+    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&project=P07&path=P07"
   );
 
   const invalid = await runDashboard(
@@ -346,7 +346,7 @@ test("initial and invalid routes are rewritten to explicit selected scope", asyn
   );
   assert.equal(
     invalid.location.href,
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&project=P01&path=P01"
+    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&project=P07&path=P07"
   );
 
   const invalidProject = await runDashboard(

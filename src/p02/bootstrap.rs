@@ -6,7 +6,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::sha256;
+use super::sha256;
 
 use super::{
     document::{
@@ -177,6 +177,7 @@ pub(super) struct BootstrapDocument {
 }
 
 impl BootstrapDocument {
+    #[cfg(test)]
     pub(super) fn relative_path(&self) -> &str {
         &self.relative_path
     }
@@ -340,6 +341,7 @@ impl BootstrapPacket {
         &self.documents
     }
 
+    #[cfg(test)]
     pub(super) fn reparse_canonical(&self) -> Result<Self, BootstrapError> {
         Self::from_entries(
             self.project_folder_name.clone(),

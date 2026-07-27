@@ -1,0 +1,43 @@
+# P02 Authority
+
+P02 is one local, path-driven coordination plane. Canonical paths identify a
+project, initiative, sequence, cycle, or task:
+
+```text
+P02
+P02/I01
+P02/I01/S01
+P02/I01/S01/C01
+P02/I01/S01/C01/T01
+```
+
+Each hierarchy entity owns one structured document. Draft sections have stable
+identities, typed semantic kinds, parent relationships, sibling ordinals, and a
+generation. Accepted edits are atomic and generation-guarded. Publication
+creates an immutable revision; planning snapshots bind an exact, complete set
+of revisions to a project.
+
+Turso is authoritative for those documents and for current coordination state.
+The append-only coordination ledger records workspace, project, document,
+revision, snapshot, finding, and bootstrap commands. Role and Git ledgers record
+assignment/lifecycle and repository operation evidence. Current projections are
+derived state and are verified by focused replay tests.
+
+The coordinator is the only ordinary coordination-state writer. Workers and
+reviewers receive frozen prompts and return bounded verification evidence.
+Assignments bind role, action, lifecycle stage, dependency state, planning
+snapshot, accepted check policy, Git basis, generation, and context digest.
+Submissions with stale or mismatched identity are rejected.
+
+Git remains authoritative for repository facts. Checkout captures the exact
+repository/worktree, branch, base commit and tree, status digest, accepted check
+set, and authorized paths. Submission spans derive from Git topology. Generated
+plan and publication operations use durable prepared state and repository-scoped
+mutation guards.
+
+The canonical packet at
+[`plans/P02-coordination-plane`](../plans/P02-coordination-plane) is the strict
+bootstrap input for this project. `admin_import` validates and applies it
+atomically. `coordinator_generate` renders accepted structured documents from a
+bound snapshot and reports deterministic drift or a resulting Git commit,
+according to its typed mode.

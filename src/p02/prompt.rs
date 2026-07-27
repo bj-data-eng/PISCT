@@ -6,7 +6,7 @@ use std::{
 use serde::Serialize;
 use turso::{Error as TursoError, Value};
 
-use crate::sha256;
+use super::sha256;
 
 use super::{
     check_policy::{AcceptedCheckPolicy, CheckDisposition},
@@ -27,7 +27,6 @@ pub(super) enum PromptError {
     Serialize(serde_json::Error),
     Model(super::domain::ModelError),
     MissingSnapshot,
-    MissingObjective,
     MissingDependencyRevision(String),
     InvalidSectionGraph,
 }
@@ -40,9 +39,6 @@ impl fmt::Display for PromptError {
             Self::Model(error) => error.fmt(formatter),
             Self::MissingSnapshot => {
                 formatter.write_str("assignment has no frozen planning snapshot")
-            }
-            Self::MissingObjective => {
-                formatter.write_str("assignment has no relevant objective section")
             }
             Self::MissingDependencyRevision(path) => {
                 write!(

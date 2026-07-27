@@ -7,7 +7,7 @@ use std::{
 use gix::bstr::ByteSlice;
 use serde::{Deserialize, Serialize};
 
-use crate::sha256;
+use super::sha256;
 
 use super::domain::{ContentDigest, ModelError, RepositoryRelativePath};
 
@@ -158,10 +158,12 @@ impl StatusSnapshot {
         &self.digest
     }
 
+    #[cfg(test)]
     pub(super) const fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
+    #[cfg(test)]
     pub(super) const fn len(&self) -> usize {
         self.entries.len()
     }

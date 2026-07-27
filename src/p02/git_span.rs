@@ -12,11 +12,12 @@ use super::{
         CanonicalRepositoryRoot, ContentDigest, GitObjectFormat, GitObjectId, GitReference,
         ModelError, RepositoryRelativePath,
     },
-    git_adapter::{
-        GitAdapterError, RepositoryObservation, inspect_worktree, inspect_worktree_blocking,
-    },
+    git_adapter::{GitAdapterError, RepositoryObservation, inspect_worktree_blocking},
     git_status::StatusSnapshot,
 };
+
+#[cfg(test)]
+use super::git_adapter::inspect_worktree;
 
 #[derive(Debug)]
 pub(super) enum SpanError {
@@ -243,6 +244,7 @@ impl DerivedGitSpan {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn capture_basis(
     path: impl AsRef<Path>,
     check_policy_digest: ContentDigest,
@@ -252,6 +254,7 @@ pub(super) async fn capture_basis(
     AssignmentGitBasis::capture(&observation, check_policy_digest, authorized_write_set)
 }
 
+#[cfg(test)]
 pub(super) async fn derive_submission_span(
     basis: AssignmentGitBasis,
 ) -> Result<DerivedGitSpan, SpanError> {

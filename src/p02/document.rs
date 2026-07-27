@@ -5,14 +5,14 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::sha256;
+use super::sha256;
 
 use super::{
     domain::{
         Body, CommandId, ContentDigest, DocumentId, DocumentRevisionId, EntityId, FindingId,
         FindingSeverity, PlanningSnapshotId, SectionId, Title, WorkspaceId,
     },
-    path::{EntityKind, HierarchyPath, RevisionPath},
+    path::{HierarchyPath, RevisionPath},
 };
 
 pub(super) use super::domain::SectionKind;
@@ -118,6 +118,7 @@ pub(super) struct SectionPlacement {
 }
 
 impl SectionPlacement {
+    #[cfg(test)]
     pub(super) fn root(ordinal: u32) -> Result<Self, DocumentError> {
         Ok(Self {
             parent_id: None,
@@ -125,6 +126,7 @@ impl SectionPlacement {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn child(parent_id: SectionId, ordinal: u32) -> Result<Self, DocumentError> {
         Ok(Self {
             parent_id: Some(parent_id),
@@ -137,14 +139,6 @@ impl SectionPlacement {
             parent_id,
             ordinal: SectionOrdinal::new(ordinal)?,
         })
-    }
-
-    pub(super) const fn parent_id(&self) -> Option<&SectionId> {
-        self.parent_id.as_ref()
-    }
-
-    pub(super) const fn ordinal(&self) -> SectionOrdinal {
-        self.ordinal
     }
 }
 
@@ -162,18 +156,6 @@ impl SectionContent {
             body,
             kind,
         }
-    }
-
-    pub(super) const fn heading(&self) -> &Title {
-        &self.heading
-    }
-
-    pub(super) const fn body(&self) -> &Body {
-        &self.body
-    }
-
-    pub(super) const fn kind(&self) -> SectionKind {
-        self.kind
     }
 }
 
@@ -236,10 +218,6 @@ impl SectionSnapshot {
     pub(super) const fn archived(&self) -> bool {
         self.archived
     }
-
-    pub(super) const fn last_sequence(&self) -> u64 {
-        self.last_sequence
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,10 +266,6 @@ impl DocumentEditBatch {
             operations,
         })
     }
-
-    pub(super) const fn expected_generation(&self) -> u64 {
-        self.expected_generation
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,6 +276,7 @@ pub(super) struct DocumentDraft {
 }
 
 impl DocumentDraft {
+    #[cfg(test)]
     pub(super) const fn empty(title: Title) -> Self {
         Self {
             title,
@@ -778,6 +753,7 @@ pub(super) struct NormalizedCreateEntity {
 }
 
 impl NormalizedCreateEntity {
+    #[cfg(test)]
     pub(super) fn new(
         command_id: CommandId,
         workspace_id: WorkspaceId,
@@ -785,7 +761,7 @@ impl NormalizedCreateEntity {
         path: HierarchyPath,
         title: Title,
     ) -> Result<Self, DocumentError> {
-        if path.kind() == EntityKind::Project {
+        if path.kind() == super::path::EntityKind::Project {
             return Err(DocumentError::InvalidEntityKind);
         }
         Ok(Self {
@@ -990,6 +966,7 @@ impl NormalizedRecordFinding {
         clippy::too_many_arguments,
         reason = "the normalized finding identity and content are one atomic command"
     )]
+    #[cfg(test)]
     pub(super) const fn new(
         command_id: CommandId,
         workspace_id: WorkspaceId,

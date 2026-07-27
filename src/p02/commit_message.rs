@@ -1,7 +1,7 @@
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::model::ReadFormat;
+use super::role::ReadFormat;
 
 const MAX_COMMIT_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_SUBJECT_CHARACTERS: usize = 72;

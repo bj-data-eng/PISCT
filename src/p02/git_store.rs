@@ -1,8 +1,10 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
     fmt,
     path::{Path, PathBuf},
 };
+
+#[cfg(test)]
+use std::collections::{BTreeMap, BTreeSet};
 
 use turso::{Connection, Error as TursoError, Value};
 
@@ -12,7 +14,7 @@ use super::{
         GitObjectId, GitSpanId, PlanningSnapshotId, RepositoryId, WorkspaceId, WorktreeId,
     },
     git_adapter::{GitAdapterError, RepositoryObservation, inspect_worktree},
-    git_journal::{GitJournalError, append_checkpoint, reduce_events},
+    git_journal::{GitJournalError, append_checkpoint},
     git_span::{
         AssignmentGitBasis, AuthorizedWriteSet, DerivedCommit, DerivedGitSpan, SpanError,
         derive_generated_submission_span, derive_stable_submission_span,
@@ -21,6 +23,9 @@ use super::{
     role::RepositoryBasisView,
     store::P02Store,
 };
+
+#[cfg(test)]
+use super::git_journal::reduce_events;
 
 #[derive(Debug)]
 pub(super) enum GitStoreError {
@@ -111,15 +116,8 @@ impl From<GitJournalError> for GitStoreError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RegisteredWorktree {
-    id: WorktreeId,
     repository_id: RepositoryId,
     observation: RepositoryObservation,
-}
-
-impl RegisteredWorktree {
-    pub(super) const fn id(&self) -> &WorktreeId {
-        &self.id
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -141,11 +139,11 @@ pub(super) struct GitCheckoutRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CheckedOutGitAssignment {
     assignment_id: AssignmentId,
-    basis_id: GitBasisId,
     basis: AssignmentGitBasis,
 }
 
 impl CheckedOutGitAssignment {
+    #[cfg(test)]
     pub(super) const fn assignment_id(&self) -> &AssignmentId {
         &self.assignment_id
     }
@@ -153,24 +151,23 @@ impl CheckedOutGitAssignment {
     pub(super) const fn basis(&self) -> &AssignmentGitBasis {
         &self.basis
     }
-
-    pub(super) const fn basis_id(&self) -> &GitBasisId {
-        &self.basis_id
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReservationRelease {
     Completion,
     CheckIn,
+    #[cfg(test)]
     CoordinatorRecovery,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReviewGitEvidence {
     commits: Vec<DerivedCommit>,
 }
 
+#[cfg(test)]
 impl ReviewGitEvidence {
     pub(super) fn commits(&self) -> &[DerivedCommit] {
         &self.commits
@@ -248,7 +245,6 @@ impl P02Store {
             validate_registered_observation(&existing, &observation)?;
             transaction.commit().await?;
             return Ok(RegisteredWorktree {
-                id: existing.id,
                 repository_id,
                 observation,
             });
@@ -287,7 +283,6 @@ impl P02Store {
         .await?;
         transaction.commit().await?;
         Ok(RegisteredWorktree {
-            id: worktree_id,
             repository_id,
             observation,
         })
@@ -344,7 +339,6 @@ impl P02Store {
         transaction.commit().await?;
         Ok(CheckedOutGitAssignment {
             assignment_id: request.assignment_id,
-            basis_id,
             basis,
         })
     }
@@ -361,7 +355,9 @@ impl P02Store {
             .await?;
         let state = match release {
             ReservationRelease::Completion => "completed",
-            ReservationRelease::CheckIn | ReservationRelease::CoordinatorRecovery => "returned",
+            ReservationRelease::CheckIn => "returned",
+            #[cfg(test)]
+            ReservationRelease::CoordinatorRecovery => "returned",
         };
         transaction
             .execute(
@@ -420,6 +416,7 @@ impl P02Store {
         .await
     }
 
+    #[cfg(test)]
     pub(super) async fn submit_generated_git_assignment(
         &self,
         assignment_id: &AssignmentId,
@@ -481,6 +478,7 @@ impl P02Store {
         Ok(span)
     }
 
+    #[cfg(test)]
     pub(super) async fn review_git_evidence(
         &self,
         workspace_id: &WorkspaceId,
@@ -516,6 +514,7 @@ impl P02Store {
         })
     }
 
+    #[cfg(test)]
     pub(super) async fn validate_git_event_replay(&self) -> Result<(), GitStoreError> {
         let _ = reduce_events(&self.database).await?;
         Ok(())
@@ -683,7 +682,6 @@ struct RegisteredRow {
     repository_id: RepositoryId,
     canonical_root: String,
     git_directory: String,
-    active_assignment: Option<AssignmentId>,
 }
 
 async fn read_registered_worktree(
@@ -693,8 +691,7 @@ async fn read_registered_worktree(
 ) -> Result<Option<RegisteredRow>, GitStoreError> {
     let mut rows = connection
         .query(
-            "SELECT worktree_id, repository_id, canonical_root, git_directory,
-                    active_assignment_id
+            "SELECT worktree_id, repository_id, canonical_root, git_directory
              FROM p02_git_worktrees
              WHERE workspace_id = ? AND canonical_root = ?
              LIMIT 1",
@@ -712,11 +709,6 @@ async fn read_registered_worktree(
                 .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
             canonical_root: row.get::<String>(2)?,
             git_directory: row.get::<String>(3)?,
-            active_assignment: row
-                .get::<Option<String>>(4)?
-                .map(AssignmentId::parse)
-                .transpose()
-                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
         }))
     })
 }
@@ -896,6 +888,7 @@ async fn read_span_commits(
     Ok(commits)
 }
 
+#[cfg(test)]
 fn topology_order(
     mut commits: BTreeMap<GitObjectId, DerivedCommit>,
 ) -> Result<Vec<DerivedCommit>, GitStoreError> {
@@ -978,8 +971,4 @@ fn is_unique_violation(error: &TursoError) -> bool {
 fn to_i64(value: u64) -> Result<i64, GitStoreError> {
     i64::try_from(value)
         .map_err(|_| GitStoreError::Corrupt("value exceeds SQLite integer range".to_owned()))
-}
-
-fn from_i64(value: i64) -> Result<u64, GitStoreError> {
-    u64::try_from(value).map_err(|_| GitStoreError::Corrupt("negative sequence".to_owned()))
 }

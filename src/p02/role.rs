@@ -1,9 +1,31 @@
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{DashboardInfo, ReadFormat};
+pub use super::commit_message::{
+    CommitMessageTrailer, CommitMessageValidationResult, CommitMessageViolation,
+    CommitMessageViolationCode, CommitTrailerKind, CommitType, ValidateCommitMessageRequest,
+};
 
-pub use crate::commit_message::{CommitMessageValidationResult, ValidateCommitMessageRequest};
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadFormat {
+    #[default]
+    Summary,
+    Json,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DashboardInfo {
+    pub dashboard_url: String,
+    pub binding: String,
+    pub local_only: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpenDashboardRequest {
+    pub format: Option<ReadFormat>,
+}
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

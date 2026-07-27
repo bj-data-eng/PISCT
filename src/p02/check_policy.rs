@@ -6,7 +6,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::sha256;
+use super::sha256;
 
 use super::{
     domain::{
@@ -105,6 +105,7 @@ impl CheckPolicy {
         serde_json::to_vec(self).map_err(CheckPolicyError::Parse)
     }
 
+    #[cfg(test)]
     pub(super) fn checks(&self) -> &[CheckDefinition] {
         &self.checks
     }

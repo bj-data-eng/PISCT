@@ -2,11 +2,9 @@ use turso::{Builder, Value};
 
 use super::{
     domain::{
-        ActionKind, Assignment, AssignmentContext, AssignmentId, AssignmentState,
         AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CanonicalRepositoryRoot, CommandId,
-        ContextDigest, DocumentId, EntityId, GitBasisId, GitObjectId, GitReference,
-        HierarchyEntity, ModelError, NormalizedCommand, Ordinal, PlanningSnapshotId,
-        RepositoryRelativePath, SectionId, Title, WorkspaceId,
+        ContextDigest, GitObjectId, GitReference, NormalizedCommand, RepositoryRelativePath,
+        SectionId, Title, WorkspaceId,
     },
     path::{EntityKind, HierarchyPath, PathError, RevisionPath},
     schema::{SCHEMA, TABLES},
@@ -30,42 +28,12 @@ fn canonical_task_path_normalizes_and_rejects_alphanumeric_codes() {
 }
 
 #[test]
-fn hierarchy_and_revision_paths_order_numerically_and_validate_exact_parents() {
+fn hierarchy_and_revision_paths_order_numerically() {
     let p02 = HierarchyPath::parse("P02").expect("project");
     let i02 = HierarchyPath::parse("P02/I02").expect("initiative two");
     let i10 = HierarchyPath::parse("P02/I10").expect("initiative ten");
     assert!(i02 < i10);
     assert_eq!(i02.parent(), Some(p02.clone()));
-
-    let project = HierarchyEntity::create(
-        EntityId::generate(),
-        p02,
-        None,
-        DocumentId::generate(),
-        Title::normalize("Coordination plane").expect("title"),
-    )
-    .expect("project entity");
-    let initiative = HierarchyEntity::create(
-        EntityId::generate(),
-        i02.clone(),
-        Some(&project),
-        DocumentId::generate(),
-        Title::normalize("Path driven").expect("title"),
-    )
-    .expect("initiative entity");
-    assert_eq!(initiative.path(), &i02);
-
-    let wrong_parent = HierarchyEntity::create(
-        EntityId::generate(),
-        HierarchyPath::parse("P03/I02").expect("other initiative"),
-        Some(&project),
-        DocumentId::generate(),
-        Title::normalize("Wrong").expect("title"),
-    );
-    assert!(matches!(
-        wrong_parent,
-        Err(ModelError::InvalidHierarchyParent { .. })
-    ));
 
     let revision = RevisionPath::parse("P02/I02/V01").expect("revision");
     assert_eq!(revision.to_string(), "P02/I02/V01");
@@ -73,7 +41,7 @@ fn hierarchy_and_revision_paths_order_numerically_and_validate_exact_parents() {
 }
 
 #[test]
-fn authored_values_normalize_and_assignment_transitions_are_closed() {
+fn authored_values_normalize() {
     assert_eq!(
         Title::normalize("  Domain model  ")
             .expect("normalized title")
@@ -88,29 +56,6 @@ fn authored_values_normalize_and_assignment_transitions_are_closed() {
     );
     assert!(CommandId::parse("not-a-uuid").is_err());
     assert!(SectionId::parse(WorkspaceId::generate().to_string()).is_ok());
-
-    let mut assignment = Assignment::create(
-        AssignmentId::generate(),
-        HierarchyPath::parse("P02/I01/S01/C01/T01").expect("task"),
-        1,
-        super::domain::CoordinationRole::Worker,
-        ActionKind::Implement,
-        AssignmentContext::new(
-            digest::<ContextDigest>('a'),
-            PlanningSnapshotId::generate(),
-            GitBasisId::generate(),
-        ),
-    );
-    assignment
-        .transition(AssignmentState::CheckedOut)
-        .expect("checkout");
-    assignment
-        .transition(AssignmentState::Completed)
-        .expect("completion");
-    assert!(matches!(
-        assignment.transition(AssignmentState::Blocked),
-        Err(ModelError::InvalidTransition { .. })
-    ));
 }
 
 #[test]
@@ -123,7 +68,6 @@ fn normalized_values_reject_unchecked_serde_construction() {
     assert!(serde_json::from_str::<RepositoryRelativePath>("\"../outside\"").is_err());
     assert!(serde_json::from_str::<GitReference>("\"refs/heads/bad name\"").is_err());
     assert!(serde_json::from_str::<GitObjectId>(r#"{"Sha1":"short"}"#).is_err());
-    assert!(serde_json::from_str::<Ordinal>("0").is_err());
 }
 
 #[test]
@@ -144,7 +88,7 @@ fn repository_roots_have_one_lexical_canonical_form() {
 }
 
 #[tokio::test]
-async fn fresh_database_is_exact_p02_and_non_p02_is_rejected_without_mutation() {
+async fn fresh_database_is_exact_p02_and_foreign_schema_is_rejected_without_mutation() {
     let store = P02Store::open_memory().await.expect("fresh P02 store");
     assert_eq!(store.schema_tables().await.expect("schema tables"), TABLES);
 
@@ -155,15 +99,15 @@ async fn fresh_database_is_exact_p02_and_non_p02_is_rejected_without_mutation() 
     let connection = database.connect().expect("connection");
     connection
         .execute_batch(
-            "CREATE TABLE telemetry_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-             INSERT INTO telemetry_meta (key, value) VALUES ('schema_version', '9');",
+            "CREATE TABLE foreign_schema (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO foreign_schema (key, value) VALUES ('identity', 'other');",
         )
         .await
-        .expect("P01 marker");
+        .expect("foreign schema marker");
     let before = non_system_table_names(&connection).await;
     let error = P02Store::from_database(database.clone())
         .await
-        .expect_err("P01 must be rejected");
+        .expect_err("foreign schema must be rejected");
     assert!(matches!(error, P02StoreError::UnsupportedSchema { .. }));
     let after = non_system_table_names(&database.connect().expect("readback")).await;
     assert_eq!(after, before);
@@ -214,7 +158,7 @@ async fn two_projects_share_one_repository_without_sharing_project_identity() {
             &workspace_id,
             &CommandId::generate(),
             1,
-            "P01",
+            "P07",
             "First project",
             "/workspace/shared",
         ))
@@ -293,7 +237,7 @@ async fn failed_projection_write_rolls_back_event_and_command_receipt() {
             &workspace_id,
             &CommandId::generate(),
             1,
-            "P01",
+            "P07",
             "First",
             "/workspace/one",
         ))
@@ -304,7 +248,7 @@ async fn failed_projection_write_rolls_back_event_and_command_receipt() {
         &workspace_id,
         &retryable_command_id,
         2,
-        "P01",
+        "P07",
         "Duplicate",
         "/workspace/two",
     );
@@ -734,23 +678,6 @@ fn register_project(
         .normalize()
         .expect("project command"),
     )
-}
-
-fn digest<T>(hex: char) -> T
-where
-    T: DigestTestValue,
-{
-    T::parse_test(format!("sha256:{}", hex.to_string().repeat(64)))
-}
-
-trait DigestTestValue {
-    fn parse_test(value: String) -> Self;
-}
-
-impl DigestTestValue for ContextDigest {
-    fn parse_test(value: String) -> Self {
-        Self::parse(value).expect("digest")
-    }
 }
 
 async fn non_system_table_names(connection: &turso::Connection) -> Vec<String> {

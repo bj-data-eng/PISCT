@@ -1,7 +1,10 @@
 use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
-use turso::{Connection, Database, Error as TursoError, Value};
+use turso::{Connection, Error as TursoError, Value};
+
+#[cfg(test)]
+use turso::Database;
 
 use super::{domain::WorkspaceId, path::HierarchyPath};
 
@@ -71,6 +74,7 @@ impl From<JournalValue> for Value {
 }
 
 impl JournalValue {
+    #[cfg(test)]
     fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text(value) => Some(value),
@@ -97,6 +101,7 @@ impl Default for GitProjectionSnapshot {
 }
 
 impl GitProjectionSnapshot {
+    #[cfg(test)]
     pub(super) fn canonical_bytes(&self) -> Result<Vec<u8>, GitJournalError> {
         Ok(serde_json::to_vec(self)?)
     }
@@ -124,6 +129,7 @@ struct TableSpec {
     name: &'static str,
     columns: &'static str,
     order: &'static str,
+    #[cfg(test)]
     placeholders: &'static str,
 }
 
@@ -132,48 +138,56 @@ const TABLES: &[TableSpec] = &[
         name: "p02_git_worktrees",
         columns: "worktree_id, workspace_id, repository_id, canonical_root, git_directory, active_assignment_id",
         order: "worktree_id",
+        #[cfg(test)]
         placeholders: "?, ?, ?, ?, ?, ?",
     },
     TableSpec {
         name: "p02_git_bases",
         columns: "git_basis_id, workspace_id, assignment_id, repository_id, worktree_id, head_reference, base_commit, base_tree, status_digest, status_json, check_set_digest, authorized_paths_json, basis_json",
         order: "git_basis_id",
+        #[cfg(test)]
         placeholders: "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?",
     },
     TableSpec {
         name: "p02_assignments",
         columns: "assignment_id, workspace_id, target_path, generation, role, action_kind, state, context_digest, planning_snapshot_id, git_basis_id, last_sequence",
         order: "assignment_id",
+        #[cfg(test)]
         placeholders: "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?",
     },
     TableSpec {
         name: "p02_git_spans",
         columns: "git_span_id, workspace_id, git_basis_id, assignment_id, target_path, head_commit",
         order: "git_span_id",
+        #[cfg(test)]
         placeholders: "?, ?, ?, ?, ?, ?",
     },
     TableSpec {
         name: "p02_git_span_commits",
         columns: "git_span_id, ordinal, commit_id, tree_id, parents_json, changed_paths_json",
         order: "git_span_id, ordinal",
+        #[cfg(test)]
         placeholders: "?, ?, ?, ?, ?, ?",
     },
     TableSpec {
         name: "p02_git_operations",
         columns: "operation_id, workspace_id, assignment_id, project_path, operation_kind, state, prepared_digest, expected_head, resulting_commit, worktree_root, git_directory, head_reference, snapshot_digest, project_folder, target_json, external_before, failure",
         order: "operation_id",
+        #[cfg(test)]
         placeholders: "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?",
     },
     TableSpec {
         name: "p02_git_operation_files",
         columns: "operation_id, ordinal, relative_path, content, content_digest",
         order: "operation_id, ordinal",
+        #[cfg(test)]
         placeholders: "?, ?, ?, ?, ?",
     },
     TableSpec {
         name: "p02_publication_attestations",
         columns: "attestation_digest, operation_id, project_path, publication_kind, target_json, snapshot_digest, expected_head, prepared_operation_digest, state",
         order: "attestation_digest",
+        #[cfg(test)]
         placeholders: "?, ?, ?, ?, ?, ?, ?, ?, ?",
     },
 ];
@@ -261,6 +275,7 @@ pub(super) async fn append_checkpoint(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) async fn reduce_events(
     database: &Database,
 ) -> Result<GitProjectionSnapshot, GitJournalError> {
@@ -310,6 +325,7 @@ pub(super) async fn reduce_events(
     Ok(state)
 }
 
+#[cfg(test)]
 pub(super) async fn apply_snapshot(
     connection: &Connection,
     snapshot: GitProjectionSnapshot,
@@ -376,6 +392,7 @@ fn valid_transition(value: &str) -> bool {
     )
 }
 
+#[cfg(test)]
 fn validate_snapshot(
     sequence: u64,
     snapshot: &GitProjectionSnapshot,
@@ -417,6 +434,7 @@ fn validate_snapshot(
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_transition(sequence: u64, checkpoint: &GitCheckpoint) -> Result<(), GitJournalError> {
     let rows = |table: &str| {
         checkpoint
@@ -491,6 +509,7 @@ fn validate_transition(sequence: u64, checkpoint: &GitCheckpoint) -> Result<(), 
     Ok(())
 }
 
+#[cfg(test)]
 fn corrupt(sequence: u64, reason: impl Into<String>) -> GitJournalError {
     GitJournalError::Corrupt {
         sequence,

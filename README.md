@@ -1,136 +1,104 @@
-# Surgeist Agent Coordination
+# Surgeist Agent P02 Coordination Plane
 
-## Purpose
+`surgeist-agent` is the local P02 coordination plane for Surgeist work. It
+serves exactly twenty typed MCP tools over stdio, stores structured PISCT
+documents and current coordination state in local Turso, binds decisions to
+authoritative Git observations, and serves one loopback dashboard and MCP
+widget.
 
-`surgeist-agent` is a local MCP coordination server and Codex plugin for
-Surgeist development. It records coordination commands in an append-only event
-ledger, maintains a rebuildable current-state projection, validates authored
-commit messages, and serves a read-only dashboard.
+The public Rust front door is [`src/lib.rs`](src/lib.rs). `P02Service` and
+`P02Runtime` are the only public server and runtime types. Backend types,
+including the Turso store and `gix` integration, remain private.
 
-The ledger owns execution coordination only. Plans and specifications remain
-the semantic authority, Git remains authoritative for repository history, and
-commit-message validation is stateless and read-only.
+## Authority
 
-## Plugin And Server Quick Start
+Turso owns:
 
-The plugin registers the local stdio server through [`.mcp.json`](.mcp.json) and
-provides focused skills so a task loads only the policy it needs:
+- structured project, initiative, sequence, cycle, and task documents;
+- immutable document revisions and generated planning snapshots;
+- current lifecycle, assignment, dependency, finding, verification, generation,
+  publication, and purge state;
+- append-only coordination and Git event ledgers; and
+- rebuildable current-state projections.
 
-| Skill | Use |
+Git owns repository identity and topology, accepted-tree check policy, branch,
+HEAD, trees and commits, worktree status, changed paths, and publication facts.
+The coordination plane records typed Git bases, spans, operations, and
+attestations without replacing Git as source of truth.
+
+Generated plans are derived from the accepted structured documents and an exact
+planning snapshot. The canonical bootstrap packet is
+[`plans/P02-coordination-plane`](plans/P02-coordination-plane); runtime state is
+created through `admin_import`, not by editing Turso or maintaining a separate
+manual workflow.
+
+See [P02 authority](docs/p02-authority.md), the
+[MCP reference](docs/mcp-reference.md), [storage](docs/storage.md), and the
+[dashboard](docs/dashboard.md).
+
+## Exact Tool Inventory
+
+The server exposes these twenty tools and no aliases:
+
+| Role | Tools |
 | --- | --- |
-| `$surgeist-agent:workflow` | Coordinate complete planning-to-publication or cross-repository work. |
-| `$surgeist-agent:coordination` | Read or mutate the live hierarchy, queue, lifecycle, attribution, handoffs, or dashboard. |
-| `$surgeist-agent:history-import` | Preview and apply retrospective repository-history imports. |
-| `$surgeist-agent:worker` | Implement one bounded assignment. |
-| `$surgeist-agent:review` | Perform one read-only planning or correctness review. |
-| `$surgeist-agent:investigation` | Investigate or diagnose without implementation or coordination writes. |
-| `$surgeist-agent:rust-modeling` | Design or review focused Rust domain models and APIs. |
-| `$surgeist-agent:agents-template` | Create or normalize a Surgeist `AGENTS.md`. |
-| `$surgeist-agent:git-commits` | Compose and validate authored commit messages. |
-| `$surgeist-agent:clippy` | Evaluate or maintain crate-owned Clippy policy. |
-| `$surgeist-agent:sprawl-review` | Review a completed initiative for mechanical refactor opportunities. |
-| `$surgeist-agent:versioning` | Apply initiative-closing Cargo-led SemVer synchronization. |
+| Coordinator | `coordinator_start`, `coordinator_next`, `coordinator_prompt`, `coordinator_edit`, `coordinator_publish`, `coordinator_verify`, `coordinator_submit`, `coordinator_status`, `coordinator_generate` |
+| Worker | `worker_prompt`, `worker_verify` |
+| Reviewer | `reviewer_prompt`, `reviewer_verify` |
+| Documents | `document_read`, `document_search` |
+| Shared | `commit_validate`, `dashboard_open` |
+| Administration | `admin_correct`, `admin_import`, `admin_purge` |
 
-Use the focused skill directly for bounded work; use `workflow` when the request
-really spans the complete delivery lifecycle. Only the coordinator writes to
-the coordination plane. Workers and reviewers return evidence to that
-coordinator instead of acquiring coordination identities.
+Requests and results are typed Rust models with generated, fully inlined MCP
+schemas. Read operations default to compact text and accept `"format": "json"`
+for complete structured output. Role prompts and submissions retain their exact
+generation and context digest.
 
-Plugin activation runs Cargo with `--offline --locked`, so Rust 1.97 or newer
-and the dependencies pinned by `Cargo.lock` must already be available locally.
-Activation does not fetch missing software.
+## Local Runtime
 
-## Work Model
+The runtime opens a fresh-schema database named `coordination-p02.db`.
+`SURGEIST_P02_DB` selects an explicit local path. Otherwise the file is under
+the platform user-data directory:
 
-Execution uses one deterministic hierarchy:
-
-```text
-Workspace (storage and concurrency partition)
-└── Project (semantic and review scope)
-    └── Initiative
-        └── Sequence
-            └── Cycle
-                └── Task
-```
-
-Canonical paths use at least two digits per component:
-`P01/I01/S01/C01/T01`. A workspace is the local storage and concurrency
-partition; its registered projects remain autonomous. Specifications are
-immutable revisions, while checkout, blocking, completion, review, publication,
-and closure are current projection state.
-
-See the [coordination model](docs/coordination-model.md) for path ordering,
-revision binding, concurrency, task lifecycle, cycle closure, cross-project
-handoffs, and Git review scopes.
-
-## Local Storage
-
-The server uses the native `turso` crate in local mode. It configures no cloud
-URL, token, remote replica, synchronization call, or upload path.
-
-| Platform | Default database |
+| Platform | Default |
 | --- | --- |
-| macOS | `${XDG_DATA_HOME}/surgeist-agent/telemetry.db` when set; otherwise `~/Library/Application Support/surgeist-agent/telemetry.db` |
-| Linux and other Unix | `${XDG_DATA_HOME}/surgeist-agent/telemetry.db` when set; otherwise `~/.local/share/surgeist-agent/telemetry.db` |
-| Windows | `%LOCALAPPDATA%\surgeist-agent\telemetry.db` when set; otherwise `%XDG_DATA_HOME%\surgeist-agent\telemetry.db` |
+| macOS | `~/Library/Application Support/surgeist-agent/coordination-p02.db` |
+| Linux and other Unix | `${XDG_DATA_HOME:-~/.local/share}/surgeist-agent/coordination-p02.db` |
+| Windows | `%LOCALAPPDATA%\surgeist-agent\coordination-p02.db` |
 
-Set `SURGEIST_TELEMETRY_DB` to choose another local file, or run `print-path`
-below to resolve the active default. The dashboard is also local-only and
-rejects non-loopback bindings.
-
-See [storage and history](docs/storage-and-history.md) for schema, replay,
-migration, guarded purge, and history-import behavior.
-
-## Build And Run
-
-Build the binary and start the stdio MCP server with its loopback dashboard:
-
-```sh
-cargo build --release --locked --bin surgeist-agent-mcp
-./target/release/surgeist-agent-mcp serve
-```
-
-Run only the dashboard and print its URL:
-
-```sh
-cargo run --offline --locked --bin surgeist-agent-mcp -- dashboard
-```
-
-Inspect the database path or command help:
+Print the resolved path without opening the database:
 
 ```sh
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
-cargo run --offline --locked --bin surgeist-agent-mcp -- --help
 ```
 
-`SURGEIST_DASHBOARD_ADDR` defaults to `127.0.0.1:0`; only loopback addresses
-are accepted. See [dashboard and launcher](docs/dashboard-and-launcher.md) for
-the HTTP surface, display behavior, and bounded platform launcher.
+`serve` runs stdio MCP and the dashboard together. `dashboard` runs only the
+dashboard until interrupted. `SURGEIST_DASHBOARD_ADDR` defaults to
+`127.0.0.1:0`; non-loopback addresses are rejected.
+
+```sh
+cargo run --offline --locked --bin surgeist-agent-mcp -- serve
+cargo run --offline --locked --bin surgeist-agent-mcp -- dashboard
+```
+
+The `dashboard_open` tool returns the service-owned URL, scoped with explicit
+workspace, project, and path selectors when a project exists. The MCP widget is
+the single resource `ui://surgeist/dashboard-launcher.html` and opens that URL
+through the host link capability.
 
 ## Verification
 
-Run the common repository checks with already-present locked dependencies:
+All commands use the checked-in lockfile and already-present dependencies:
 
 ```sh
-node --test tests/widget_bridge.test.mjs
 cargo fmt --check
 cargo test --offline --locked --all-targets
+node --test tests/*.test.cjs tests/*.test.mjs
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
+cargo build --offline --locked --release --bin surgeist-agent-mcp
+cargo run --offline --locked --bin surgeist-agent-mcp -- --help
+cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
+cargo doc --offline --locked --no-deps
 ```
 
 Surgeist-owned Rust forbids `unsafe` code.
-
-## Durable Documentation
-
-- [Coordination model](docs/coordination-model.md): hierarchy, revisions,
-  concurrency, lifecycle, handoffs, and review scope.
-- [Storage and history](docs/storage-and-history.md): local Turso storage,
-  ledger/projection behavior, schema migration, purge, and history import.
-- [MCP reference](docs/mcp-reference.md): transport modes, tool responsibilities,
-  error behavior, and protocol-authority boundaries.
-- [Dashboard and launcher](docs/dashboard-and-launcher.md): loopback server,
-  read-only UI, MCP presentation, and operating-system launcher.
-
-Exact MCP request and response fields are not duplicated in these documents.
-The source types and the schemas generated and exposed by the running MCP server
-are authoritative.

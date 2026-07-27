@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, fmt};
 
 use serde::Serialize;
 
-use crate::sha256;
+use super::sha256;
 
 use super::{
     bootstrap::slugify,

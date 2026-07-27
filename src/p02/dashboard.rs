@@ -8,12 +8,13 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::model::DashboardInfo;
-
 use super::{
     command_boundary::{P02CommandBoundary, PublishDocumentRevision},
     mcp::{P02ToolError, ToolFailure, invalid},
-    role::{CoordinatorEditRequest, DocumentReadRequest, DocumentSearchInput, StatusRequest},
+    role::{
+        CoordinatorEditRequest, DashboardInfo, DocumentReadRequest, DocumentSearchInput,
+        StatusRequest,
+    },
     store::P02Store,
 };
 
@@ -905,7 +906,7 @@ mod tests {
 
         let content_type = request(
             &server,
-            b"POST /api/coordinator/edit?workspace=x&project=P01 HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{}",
+            b"POST /api/coordinator/edit?workspace=x&project=P07 HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n{}",
         )
         .await;
         assert!(content_type.starts_with("HTTP/1.1 415 Unsupported Media Type\r\n"));
@@ -1397,8 +1398,8 @@ mod tests {
 
     #[tokio::test]
     async fn same_workspace_projects_never_share_findings_verification_or_git_evidence() {
-        let (store, workspace_id) = same_repository_projects(&["P01", "P10"]).await;
-        seed_project_evidence(&store, &workspace_id, "P01").await;
+        let (store, workspace_id) = same_repository_projects(&["P07", "P10"]).await;
+        seed_project_evidence(&store, &workspace_id, "P07").await;
         seed_project_evidence(&store, &workspace_id, "P10").await;
 
         let snapshot = P02CommandBoundary::new(store)
@@ -1406,7 +1407,7 @@ mod tests {
             .await
             .expect("dashboard snapshot");
         let workspace = snapshot.workspaces.first().expect("workspace");
-        for project_path in ["P01", "P10"] {
+        for project_path in ["P07", "P10"] {
             let project = workspace
                 .projects
                 .iter()
@@ -1440,7 +1441,7 @@ mod tests {
                 format!("head-{project_path}")
             );
         }
-        assert!(!path_belongs_to_project("P010", "P01"));
+        assert!(!path_belongs_to_project("P070", "P07"));
     }
 
     #[tokio::test]
@@ -1482,14 +1483,14 @@ mod tests {
 
     #[tokio::test]
     async fn corrupt_dashboard_evidence_is_a_visible_store_failure() {
-        let (store, workspace_id) = same_repository_projects(&["P01"]).await;
-        seed_project_evidence(&store, &workspace_id, "P01").await;
+        let (store, workspace_id) = same_repository_projects(&["P07"]).await;
+        seed_project_evidence(&store, &workspace_id, "P07").await;
         store
             .database
             .connect()
             .expect("connection")
             .execute(
-                "UPDATE p02_verification_runs SET bundle_json = '{' WHERE run_id = 'run-P01'",
+                "UPDATE p02_verification_runs SET bundle_json = '{' WHERE run_id = 'run-P07'",
                 Vec::<Value>::new(),
             )
             .await
@@ -1507,7 +1508,7 @@ mod tests {
 
     #[tokio::test]
     async fn negative_dashboard_projection_numbers_are_a_visible_store_failure() {
-        let (store, workspace_id) = same_repository_projects(&["P01"]).await;
+        let (store, workspace_id) = same_repository_projects(&["P07"]).await;
         let connection = store.database.connect().expect("connection");
         connection
             .execute("PRAGMA ignore_check_constraints = ON", Vec::<Value>::new())

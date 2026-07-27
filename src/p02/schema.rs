@@ -1,5 +1,6 @@
 pub(super) const SCHEMA_IDENTITY: &str = "surgeist-agent:p02:v1";
 
+#[cfg(test)]
 pub(super) const TABLES: &[&str] = &[
     "p02_action_dependencies",
     "p02_action_projection",

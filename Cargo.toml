@@ -4,7 +4,7 @@ version = "0.5.1"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
-description = "Local MCP operations ledger for Surgeist agents"
+description = "Local P02 coordination plane for Surgeist agents"
 repository = "https://github.com/bj-data-eng/surgeist-agent"
 
 [lib]

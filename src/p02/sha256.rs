@@ -77,7 +77,7 @@ const ROUND_CONSTANTS: [u32; 64] = [
 ];
 
 #[must_use]
-pub(crate) fn digest(bytes: &[u8]) -> [u8; 32] {
+pub(super) fn digest(bytes: &[u8]) -> [u8; 32] {
     let bit_len = (bytes.len() as u64).wrapping_mul(8);
     let padded_len = (bytes.len() + 9).div_ceil(64) * 64;
     let mut padded = Vec::with_capacity(padded_len);
@@ -99,7 +99,7 @@ pub(crate) fn digest(bytes: &[u8]) -> [u8; 32] {
 }
 
 #[must_use]
-pub(crate) fn digest_hex(bytes: &[u8]) -> String {
+pub(super) fn digest_hex(bytes: &[u8]) -> String {
     let mut output = String::with_capacity(71);
     output.push_str("sha256:");
     for byte in digest(bytes) {

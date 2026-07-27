@@ -6,17 +6,22 @@ use std::{
 use serde::Serialize;
 use turso::Value;
 
-use crate::sha256;
+use super::sha256;
 
 use super::{
-    document::{DocumentRead, RevisionSnapshot, SectionRead, display_numbers, truncate_utf8},
+    document::{DocumentRead, RevisionSnapshot, truncate_utf8},
     domain::{
-        ContentDigest, DocumentRevisionId, FindingId, PlanningSnapshotId, SectionId, Title,
-        WorkspaceId,
+        ContentDigest, DocumentRevisionId, PlanningSnapshotId, SectionId, Title, WorkspaceId,
     },
     path::{EntityKind, HierarchyPath, RevisionPath},
     planning_store::{load_document, load_revision_by_path},
     store::{P02Store, P02StoreError},
+};
+
+#[cfg(test)]
+use super::{
+    document::{SectionRead, display_numbers},
+    domain::FindingId,
 };
 
 pub(super) const MAX_SEARCH_RESULTS: usize = 100;
@@ -24,12 +29,14 @@ pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 256;
 pub(super) const MAX_SEARCH_EXCERPT_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub(super) enum SectionDocumentSelector {
     Draft(HierarchyPath),
     Revision(RevisionPath),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(test)]
 pub(super) struct SectionReadRequest {
     workspace_id: WorkspaceId,
     document: SectionDocumentSelector,
@@ -37,6 +44,7 @@ pub(super) struct SectionReadRequest {
     body_limit: usize,
 }
 
+#[cfg(test)]
 impl SectionReadRequest {
     pub(super) fn new(
         workspace_id: WorkspaceId,
@@ -144,6 +152,7 @@ impl DocumentSearchResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg(test)]
 pub(super) struct FindingRead {
     finding_id: FindingId,
     snapshot_id: PlanningSnapshotId,
@@ -152,6 +161,7 @@ pub(super) struct FindingRead {
     current: bool,
 }
 
+#[cfg(test)]
 impl FindingRead {
     pub(super) const fn finding_id(&self) -> &FindingId {
         &self.finding_id
@@ -163,6 +173,7 @@ impl FindingRead {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg(test)]
 pub(super) struct SnapshotRead {
     snapshot_id: PlanningSnapshotId,
     scope: HierarchyPath,
@@ -191,6 +202,7 @@ impl ValidatedProjectSnapshotRead {
     }
 }
 
+#[cfg(test)]
 impl SnapshotRead {
     pub(super) const fn snapshot_id(&self) -> &PlanningSnapshotId {
         &self.snapshot_id
@@ -253,6 +265,7 @@ impl P02Store {
         })
     }
 
+    #[cfg(test)]
     pub(super) async fn read_section(
         &self,
         request: &SectionReadRequest,
@@ -415,6 +428,7 @@ impl P02Store {
         Ok(DocumentSearchResult { matches, truncated })
     }
 
+    #[cfg(test)]
     pub(super) async fn read_finding(
         &self,
         finding_id: &FindingId,
@@ -442,6 +456,7 @@ impl P02Store {
         })
     }
 
+    #[cfg(test)]
     pub(super) async fn latest_finding_for_section(
         &self,
         workspace_id: &WorkspaceId,
@@ -470,6 +485,7 @@ impl P02Store {
         self.read_finding(&finding_id).await
     }
 
+    #[cfg(test)]
     pub(super) async fn latest_snapshot(
         &self,
         workspace_id: &WorkspaceId,

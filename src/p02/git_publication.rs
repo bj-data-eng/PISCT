@@ -7,7 +7,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use turso::{Connection, Error as TursoError, Value};
 
-use crate::sha256;
+use super::sha256;
 
 use super::{
     domain::{
@@ -265,7 +265,6 @@ impl PublicationAttestation {
 struct StoredPublication {
     operation_id: GitOperationId,
     workspace_id: WorkspaceId,
-    assignment_id: AssignmentId,
     project_path: HierarchyPath,
     state: String,
     prepared_digest: ContentDigest,
@@ -454,6 +453,7 @@ impl P02Store {
             .await
     }
 
+    #[cfg(test)]
     pub(super) async fn reconcile_publication_operation(
         &self,
         operation_id: &GitOperationId,
@@ -536,6 +536,7 @@ impl P02Store {
         .await
     }
 
+    #[cfg(test)]
     pub(super) async fn cancel_publication_attestation(
         &self,
         operation_id: &GitOperationId,
@@ -565,6 +566,7 @@ impl P02Store {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) async fn supersede_publication_attestations(
         &self,
         project_path: &HierarchyPath,
@@ -786,8 +788,6 @@ async fn read_publication(
     Ok(StoredPublication {
         operation_id: operation_id.clone(),
         workspace_id: WorkspaceId::parse(row.get::<String>(0)?).map_err(PublicationError::Model)?,
-        assignment_id: AssignmentId::parse(row.get::<String>(1)?)
-            .map_err(PublicationError::Model)?,
         project_path: HierarchyPath::parse(&row.get::<String>(2)?)
             .map_err(|_| PublicationError::InvalidTarget)?,
         state: row.get::<String>(3)?,
@@ -922,6 +922,7 @@ fn external_contains_expected(observation: &ExternalObservation, expected: &GitO
     )
 }
 
+#[cfg(test)]
 async fn read_operation_attestation_digest(
     connection: &Connection,
     operation_id: &GitOperationId,

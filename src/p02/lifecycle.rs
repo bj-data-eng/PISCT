@@ -1,9 +1,12 @@
 use std::{collections::BTreeSet, fmt, path::Path};
 
 use serde::{Deserialize, Serialize};
-use turso::{Connection, Database, Error as TursoError, Value};
+use turso::{Connection, Error as TursoError, Value};
 
-use crate::sha256;
+#[cfg(test)]
+use turso::Database;
+
+use super::sha256;
 
 use super::{
     check_policy::{CheckDisposition, load_accepted_policy},
@@ -32,7 +35,6 @@ pub(super) enum LifecycleError {
         expected: CoordinationRole,
         observed: CoordinationRole,
     },
-    WrongPath,
     StaleGeneration {
         expected: u64,
         observed: u64,
@@ -70,7 +72,6 @@ impl fmt::Display for LifecycleError {
                 formatter,
                 "assignment role is {observed:?}; {expected:?} was required"
             ),
-            Self::WrongPath => formatter.write_str("path does not address the current assignment"),
             Self::StaleGeneration { expected, observed } => write!(
                 formatter,
                 "assignment generation is stale: expected {expected}, observed {observed}"
@@ -293,6 +294,7 @@ enum RoleEventPayload {
 }
 
 #[derive(Debug)]
+#[cfg(test)]
 pub(super) struct RoleLedgerEvent {
     sequence: u64,
     workspace_sequence: u64,
@@ -300,6 +302,7 @@ pub(super) struct RoleLedgerEvent {
     payload: RoleEventPayload,
 }
 
+#[cfg(test)]
 pub(super) async fn read_role_events(
     database: &Database,
 ) -> Result<Vec<RoleLedgerEvent>, LifecycleError> {
@@ -356,6 +359,7 @@ pub(super) async fn read_role_events(
     Ok(events)
 }
 
+#[cfg(test)]
 pub(super) async fn apply_role_events(
     connection: &Connection,
     events: Vec<RoleLedgerEvent>,
@@ -387,6 +391,7 @@ pub(super) async fn apply_role_events(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) async fn apply_role_assignment_digests(
     connection: &Connection,
 ) -> Result<(), LifecycleError> {
@@ -713,16 +718,6 @@ impl P02Store {
             }
         }
         Ok(())
-    }
-
-    pub(super) async fn validate_assignment_request(
-        &self,
-        action: &ActionRecord,
-        generation: u64,
-        context_digest: &ContextDigest,
-    ) -> Result<(), LifecycleError> {
-        let connection = self.database.connect()?;
-        validate_assignment_identity(&connection, action, generation, context_digest).await
     }
 
     pub(super) async fn transition_assignment(
@@ -1205,6 +1200,7 @@ impl P02Store {
         Ok(Some(stored_observation))
     }
 
+    #[cfg(test)]
     pub(super) async fn role_projection_bytes(&self) -> Result<Vec<u8>, LifecycleError> {
         let connection = self.database.connect()?;
         let mut rows = connection
@@ -2544,10 +2540,6 @@ const fn next_lifecycle_stage(stage: LifecycleStage) -> Option<LifecycleStage> {
         LifecycleStage::AuthorizedPublication => Some(LifecycleStage::Complete),
         LifecycleStage::Complete => None,
     }
-}
-
-fn valid_lifecycle_transition(from: LifecycleStage, to: LifecycleStage) -> bool {
-    matches!(next_lifecycle_stage(from), Some(expected) if expected == to)
 }
 
 async fn read_frozen_context(

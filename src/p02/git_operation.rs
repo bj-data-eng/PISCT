@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use turso::{Connection, Error as TursoError, Value};
 
-use crate::sha256;
+use super::sha256;
 
 use super::{
     domain::{
@@ -144,6 +144,7 @@ pub(super) enum GeneratedOperationStop {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PreparedGeneratedOperation {
     id: GitOperationId,
+    #[cfg(test)]
     digest: ContentDigest,
 }
 
@@ -152,16 +153,19 @@ impl PreparedGeneratedOperation {
         &self.id
     }
 
+    #[cfg(test)]
     pub(super) const fn digest(&self) -> &ContentDigest {
         &self.digest
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReconciledGeneratedOperation {
     commit: GitObjectId,
 }
 
+#[cfg(test)]
 impl ReconciledGeneratedOperation {
     pub(super) const fn commit(&self) -> &GitObjectId {
         &self.commit
@@ -171,7 +175,6 @@ impl ReconciledGeneratedOperation {
 #[derive(Debug, Clone)]
 struct OperationBasis {
     workspace_id: WorkspaceId,
-    assignment_id: AssignmentId,
     basis: AssignmentGitBasis,
     active_assignment: Option<AssignmentId>,
 }
@@ -204,7 +207,6 @@ struct StoredGeneratedOperation {
     worktree_root: PathBuf,
     git_directory: PathBuf,
     head_reference: String,
-    snapshot_digest: ContentDigest,
     project_folder: RepositoryRelativePath,
     metadata: GeneratedOperationMetadata,
     files: Vec<PreparedFile>,
@@ -306,6 +308,7 @@ impl P02Store {
         transaction.commit().await?;
         Ok(PreparedGeneratedOperation {
             id: operation_id,
+            #[cfg(test)]
             digest: prepared_digest,
         })
     }
@@ -386,6 +389,7 @@ impl P02Store {
         Ok(commit)
     }
 
+    #[cfg(test)]
     pub(super) async fn reconcile_generated_operation(
         &self,
         operation_id: &GitOperationId,
@@ -451,6 +455,7 @@ impl P02Store {
         Ok(ReconciledGeneratedOperation { commit })
     }
 
+    #[cfg(test)]
     pub(super) async fn cancel_generated_operation(
         &self,
         operation_id: &GitOperationId,
@@ -519,7 +524,6 @@ async fn operation_basis(
     Ok(OperationBasis {
         workspace_id: WorkspaceId::parse(row.get::<String>(0)?)
             .map_err(GitOperationError::Model)?,
-        assignment_id: assignment_id.clone(),
         basis: serde_json::from_str(&row.get::<String>(1)?)?,
         active_assignment: row
             .get::<Option<String>>(2)?
@@ -586,8 +590,6 @@ async fn read_generated_operation(
         worktree_root: PathBuf::from(row.get::<String>(7)?),
         git_directory: PathBuf::from(row.get::<String>(8)?),
         head_reference: row.get::<String>(9)?,
-        snapshot_digest: ContentDigest::parse(row.get::<String>(10)?)
-            .map_err(GitOperationError::Model)?,
         project_folder: RepositoryRelativePath::normalize(row.get::<Option<String>>(11)?.ok_or(
             GitOperationError::InvalidCandidate("missing project folder"),
         )?)

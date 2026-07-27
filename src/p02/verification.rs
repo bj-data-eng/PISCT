@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::sha256;
+use super::sha256;
 
 use super::{
     check_policy::{
@@ -1075,12 +1075,12 @@ mod tests {
         .expect("repository observation");
         let action = action(CoordinationRole::Worker, LifecycleStage::Implementation);
         let context =
-            ContextDigest::parse(crate::sha256::digest_hex(b"context")).expect("context digest");
+            ContextDigest::parse(super::sha256::digest_hex(b"context")).expect("context digest");
         let frozen = FrozenAssignmentContext {
             assignment_id: action.assignment_id.clone().expect("assignment"),
             context_digest: context.clone(),
             policy_blob_id: "1111111111111111111111111111111111111111".into(),
-            policy_digest: ContentDigest::parse(crate::sha256::digest_hex(b"policy"))
+            policy_digest: ContentDigest::parse(super::sha256::digest_hex(b"policy"))
                 .expect("policy digest"),
             snapshot_digest: action
                 .planning_snapshot_digest
@@ -1094,7 +1094,7 @@ mod tests {
                 branch: "refs/heads/main".into(),
                 base_commit: "1111111111111111111111111111111111111111".into(),
                 base_tree: "2222222222222222222222222222222222222222".into(),
-                status_digest: crate::sha256::digest_hex(b"status"),
+                status_digest: super::sha256::digest_hex(b"status"),
             },
         };
         let bundle = VerificationBundle {
@@ -1111,7 +1111,7 @@ mod tests {
             selected_passed: true,
             required_check_count: 1,
             required_gate: RequiredGateOutcome::Incomplete,
-            bundle_digest: crate::sha256::digest_hex(b"partial bundle"),
+            bundle_digest: super::sha256::digest_hex(b"partial bundle"),
         };
 
         for required_gate in [
@@ -1290,7 +1290,7 @@ mod tests {
             assignment_id: Some(AssignmentId::generate()),
             planning_snapshot_id: Some(PlanningSnapshotId::generate()),
             planning_snapshot_digest: Some(
-                ContentDigest::parse(crate::sha256::digest_hex(b"snapshot"))
+                ContentDigest::parse(super::sha256::digest_hex(b"snapshot"))
                     .expect("snapshot digest"),
             ),
             dependencies: Vec::new(),
@@ -1353,8 +1353,8 @@ mod tests {
             output_truncated: false,
             stdout: String::new(),
             stderr: String::new(),
-            stdout_digest: crate::sha256::digest_hex(b""),
-            stderr_digest: crate::sha256::digest_hex(b""),
+            stdout_digest: super::sha256::digest_hex(b""),
+            stderr_digest: super::sha256::digest_hex(b""),
             command: ProcessInvocation {
                 provider: "test".into(),
                 executable: "test".into(),
