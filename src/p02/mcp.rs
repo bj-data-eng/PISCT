@@ -2006,7 +2006,8 @@ mod tests {
                     "offline": true,
                     "locked": true,
                     "deny_warnings": false,
-                    "forbid_unsafe": false
+                    "forbid_unsafe": false,
+                    "lint_levels": []
                 },
                 "roles": ["worker"],
                 "stages": ["implementation"],
@@ -2947,6 +2948,60 @@ mod tests {
         fixture.repository.remove_worktree(&linked);
     }
 
+    #[tokio::test]
+    async fn finding_recovery_is_path_scoped_for_planning_and_implementation() {
+        let fixture = accepted_recovery_fixture().await;
+        let planning_in_scope = format!("finding-{}", uuid::Uuid::now_v7());
+        let planning_out_of_scope = format!("finding-{}", uuid::Uuid::now_v7());
+        let implementation_out_of_scope = format!("finding-{}", uuid::Uuid::now_v7());
+        insert_planning_finding(
+            &fixture.service.store,
+            &fixture.workspace_id,
+            &fixture.assignment.path,
+            &planning_in_scope,
+        )
+        .await;
+        insert_planning_finding(
+            &fixture.service.store,
+            &fixture.workspace_id,
+            "P02",
+            &planning_out_of_scope,
+        )
+        .await;
+        insert_out_of_scope_implementation_finding(
+            &fixture.service.store,
+            &fixture.workspace_id,
+            &fixture.assignment.path,
+            &implementation_out_of_scope,
+        )
+        .await;
+
+        for finding_id in [&planning_out_of_scope, &implementation_out_of_scope] {
+            let error = resolve_fixture_finding(&fixture, finding_id)
+                .await
+                .err()
+                .expect("out-of-scope finding must be rejected");
+            assert_eq!(
+                error.into_failure().message,
+                format!("finding '{finding_id}' does not exist or is closed")
+            );
+            assert_eq!(
+                finding_disposition(&fixture.service.store, finding_id).await,
+                "open"
+            );
+        }
+
+        for finding_id in [&planning_in_scope, &fixture.finding_id] {
+            resolve_fixture_finding(&fixture, finding_id)
+                .await
+                .expect("in-scope finding must resolve");
+            assert_eq!(
+                finding_disposition(&fixture.service.store, finding_id).await,
+                "resolved"
+            );
+        }
+    }
+
     struct AcceptedRecoveryFixture {
         repository: SubmitRepository,
         service: P02Service,
@@ -3045,6 +3100,139 @@ mod tests {
             )
             .await
             .expect("implementation finding");
+    }
+
+    async fn insert_planning_finding(
+        store: &P02Store,
+        workspace_id: &WorkspaceId,
+        entity_path: &str,
+        finding_id: &str,
+    ) {
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT revision.revision_id, section.section_id, selection.snapshot_id
+                 FROM p02_document_revisions revision
+                 JOIN p02_revision_sections section
+                   ON section.revision_id = revision.revision_id
+                 JOIN p02_snapshot_revisions selection
+                   ON selection.revision_id = revision.revision_id
+                 WHERE revision.workspace_id = ? AND revision.entity_path = ?
+                 ORDER BY revision.revision_number DESC, section.ordinal
+                 LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(entity_path.to_owned()),
+                ],
+            )
+            .await
+            .expect("planning finding revision query");
+        let row = rows
+            .next()
+            .await
+            .expect("planning finding revision row")
+            .expect("planning finding revision exists");
+        connection
+            .execute(
+                "INSERT INTO p02_findings (
+                    finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
+                    section_id, assignment_id, severity, summary, detail, disposition,
+                    recorded_sequence, invalidated_sequence
+                 ) VALUES (?, ?, 'planning', ?, ?, ?, NULL, 'high',
+                           'planning finding', 'planning detail', 'open', 1, NULL)",
+                vec![
+                    Value::Text(finding_id.to_owned()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(row.get::<String>(2).expect("planning snapshot")),
+                    Value::Text(row.get::<String>(0).expect("planning revision")),
+                    Value::Text(row.get::<String>(1).expect("planning section")),
+                ],
+            )
+            .await
+            .expect("planning finding");
+    }
+
+    async fn insert_out_of_scope_implementation_finding(
+        store: &P02Store,
+        workspace_id: &WorkspaceId,
+        guarded_path: &str,
+        finding_id: &str,
+    ) {
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT assignment_id FROM p02_assignments
+                 WHERE workspace_id = ? AND target_path <> ?
+                   AND target_path NOT LIKE ? || '/%'
+                 ORDER BY target_path, generation, assignment_id LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(guarded_path.to_owned()),
+                    Value::Text(guarded_path.to_owned()),
+                ],
+            )
+            .await
+            .expect("out-of-scope assignment query");
+        let assignment_id = rows
+            .next()
+            .await
+            .expect("out-of-scope assignment row")
+            .expect("out-of-scope assignment exists")
+            .get::<String>(0)
+            .expect("out-of-scope assignment ID");
+        insert_implementation_finding_by_assignment(
+            store,
+            workspace_id,
+            &assignment_id,
+            finding_id,
+        )
+        .await;
+    }
+
+    async fn insert_implementation_finding_by_assignment(
+        store: &P02Store,
+        workspace_id: &WorkspaceId,
+        assignment_id: &str,
+        finding_id: &str,
+    ) {
+        let connection = store.database.connect().expect("connection");
+        connection
+            .execute(
+                "INSERT INTO p02_findings (
+                    finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
+                    section_id, assignment_id, severity, summary, detail, disposition,
+                    recorded_sequence, invalidated_sequence
+                 ) VALUES (?, ?, 'implementation', NULL, NULL, NULL, ?, 'high',
+                           'review finding', 'review detail', 'open', 1, NULL)",
+                vec![
+                    Value::Text(finding_id.to_owned()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(assignment_id.to_owned()),
+                ],
+            )
+            .await
+            .expect("implementation finding by assignment");
+    }
+
+    async fn resolve_fixture_finding(
+        fixture: &AcceptedRecoveryFixture,
+        finding_id: &str,
+    ) -> Result<Json<OperationResult>, P02ToolError> {
+        fixture
+            .service
+            .admin_correct(
+                Parameters(AdminCorrectionRequest {
+                    correction: AdminCorrectionOperation::ResolveFinding {
+                        path: fixture.assignment.path.clone(),
+                        generation: fixture.assignment.generation,
+                        context_digest: fixture.assignment.context_digest.clone(),
+                        finding_id: finding_id.to_owned(),
+                        reason: "resolve scoped finding".into(),
+                    },
+                }),
+                caller_metadata(&fixture.repository.canonical_path()),
+            )
+            .await
     }
 
     fn guarded_recovery_operations(

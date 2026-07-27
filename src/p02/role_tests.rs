@@ -94,7 +94,7 @@ fn check_policy_denies_unknown_fields_and_duplicate_ids() {
         "checks": [],
         "command": "cargo test"
     }"#;
-    assert!(CheckPolicy::parse(unknown).is_err());
+    CheckPolicy::parse(unknown).expect_err("unknown top-level field");
 
     let duplicate = br#"{
         "schema": 1,
@@ -102,15 +102,8 @@ fn check_policy_denies_unknown_fields_and_duplicate_ids() {
             {
                 "id": "test",
                 "provider": {
-                    "kind": "cargo",
-                    "operation": "test",
-                    "all_targets": true,
-                    "release": false,
-                    "offline": true,
-                    "locked": true,
-                    "binary": null,
-                    "deny_warnings": false,
-                    "forbid_unsafe": false
+                    "kind": "git_integrity",
+                    "operation": "ancestry"
                 },
                 "roles": ["worker"],
                 "stages": ["implementation"],
@@ -123,7 +116,7 @@ fn check_policy_denies_unknown_fields_and_duplicate_ids() {
                 "id": "test",
                 "provider": {
                     "kind": "git_integrity",
-                    "operation": "worktree_clean"
+                    "operation": "ancestry"
                 },
                 "roles": ["worker"],
                 "stages": ["implementation"],
@@ -134,7 +127,103 @@ fn check_policy_denies_unknown_fields_and_duplicate_ids() {
             }
         ]
     }"#;
-    assert!(CheckPolicy::parse(duplicate).is_err());
+    CheckPolicy::parse(duplicate).expect_err("duplicate check ID");
+}
+
+fn cargo_policy_with_lint_levels(
+    operation: &str,
+    deny_warnings: bool,
+    disposition: &str,
+    lint_levels: serde_json::Value,
+) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "schema": 1,
+        "checks": [{
+            "id": "lint",
+            "provider": {
+                "kind": "cargo",
+                "operation": operation,
+                "target": {"kind": "all_targets"},
+                "profile": "dev",
+                "offline": true,
+                "locked": true,
+                "deny_warnings": deny_warnings,
+                "forbid_unsafe": false,
+                "lint_levels": lint_levels
+            },
+            "roles": ["reviewer"],
+            "stages": ["initiative_sprawl_review"],
+            "disposition": disposition,
+            "working_directory": {"kind": "repository_root"},
+            "timeout_ms": 1000,
+            "output_limit_bytes": 1024
+        }]
+    }))
+    .expect("lint policy fixture")
+}
+
+#[test]
+fn check_policy_validates_typed_clippy_levels() {
+    let valid = cargo_policy_with_lint_levels(
+        "clippy",
+        false,
+        "advisory",
+        serde_json::json!([
+            {"lint": "warnings", "level": "allow"},
+            {"lint": "clippy::pedantic", "level": "warn"}
+        ]),
+    );
+    CheckPolicy::parse(&valid).expect("valid typed Clippy levels");
+
+    for invalid in [
+        cargo_policy_with_lint_levels(
+            "test",
+            false,
+            "advisory",
+            serde_json::json!([{"lint": "clippy::pedantic", "level": "warn"}]),
+        ),
+        cargo_policy_with_lint_levels(
+            "clippy",
+            false,
+            "advisory",
+            serde_json::json!([
+                {"lint": "clippy::pedantic", "level": "warn"},
+                {"lint": "clippy::pedantic", "level": "allow"}
+            ]),
+        ),
+        cargo_policy_with_lint_levels(
+            "clippy",
+            true,
+            "advisory",
+            serde_json::json!([{"lint": "warnings", "level": "allow"}]),
+        ),
+        cargo_policy_with_lint_levels(
+            "clippy",
+            false,
+            "advisory",
+            serde_json::json!([{"lint": "-Dwarnings", "level": "warn"}]),
+        ),
+        cargo_policy_with_lint_levels(
+            "clippy",
+            false,
+            "required",
+            serde_json::json!([{"lint": "clippy::pedantic", "level": "warn"}]),
+        ),
+        cargo_policy_with_lint_levels(
+            "clippy",
+            false,
+            "advisory",
+            serde_json::json!([{"lint": "clippy::pedantic", "level": "deny"}]),
+        ),
+        cargo_policy_with_lint_levels(
+            "clippy",
+            false,
+            "advisory",
+            serde_json::json!([{"lint": "clippy::pedantic::nested", "level": "warn"}]),
+        ),
+    ] {
+        CheckPolicy::parse(&invalid).expect_err("invalid Clippy levels");
+    }
 }
 
 #[tokio::test]
@@ -211,6 +300,22 @@ fn every_process_provider_maps_to_fixed_non_shell_arguments() {
             "unsafe-code",
             "-D",
             "warnings"
+        ]
+    );
+    assert_eq!(
+        commands["rust-clippy-advisory"].arguments,
+        [
+            "clippy",
+            "--offline",
+            "--locked",
+            "--all-targets",
+            "--",
+            "-A",
+            "warnings",
+            "-W",
+            "clippy::pedantic",
+            "-W",
+            "clippy::nursery"
         ]
     );
     assert_eq!(

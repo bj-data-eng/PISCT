@@ -137,6 +137,13 @@ A Required occurrence is fixed; it cannot receive a review marker.
 If a valid occurrence exists, refine the scope or classify the applicable row
 Advisory. Never leave a contradictory Required row and hide the site.
 
+Lint groups do not inherit one class. A Required command may enable a group only
+when every active member has an applicable Required row; otherwise enumerate
+the classified Required lints. Broad `pedantic`, `nursery`, `restriction`, and
+`cargo` probes remain non-denying evaluation or Advisory inputs.
+`clippy::too_many_lines` is Advisory and cannot be promoted by enabling its
+containing group in a Required command.
+
 ### 4.2 Advisory
 
 Classify a lint Advisory when source context decides whether the signal is

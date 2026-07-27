@@ -47,6 +47,7 @@ descriptive crate list for them.
 | Implemented behavior and crate boundary | `README.md` and `src/` |
 | MCP and plugin registration | `.mcp.json` and `.codex-plugin/plugin.json` |
 | Bundled skills, profiles, and local UI assets | `skills/`, `.codex/agents/`, and `assets/` |
+| Rust and Clippy policy, settings, and check applicability | `Cargo.toml`, `clippy.toml`, and `.surgeist/checks.json` |
 | Focused verification | Tracked `#[cfg(test)]` modules in `src/` |
 | Additional local commands | Cargo targets in `Cargo.toml`, `src/main.rs`, and `README.md` |
 

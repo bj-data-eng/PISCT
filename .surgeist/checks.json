@@ -29,7 +29,8 @@
         "offline": true,
         "locked": true,
         "deny_warnings": false,
-        "forbid_unsafe": false
+        "forbid_unsafe": false,
+        "lint_levels": []
       },
       "roles": ["worker", "reviewer", "coordinator"],
       "stages": ["implementation", "task_review", "holistic_cycle_review"],
@@ -52,11 +53,49 @@
         "offline": true,
         "locked": true,
         "deny_warnings": true,
-        "forbid_unsafe": true
+        "forbid_unsafe": true,
+        "lint_levels": []
       },
       "roles": ["worker", "reviewer", "coordinator"],
       "stages": ["implementation", "task_review", "holistic_cycle_review"],
       "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 600000,
+      "output_limit_bytes": 1048576
+    },
+    {
+      "id": "rust-clippy-advisory",
+      "provider": {
+        "kind": "cargo",
+        "operation": "clippy",
+        "target": {
+          "kind": "all_targets"
+        },
+        "profile": "dev",
+        "offline": true,
+        "locked": true,
+        "deny_warnings": false,
+        "forbid_unsafe": false,
+        "lint_levels": [
+          {
+            "lint": "warnings",
+            "level": "allow"
+          },
+          {
+            "lint": "clippy::pedantic",
+            "level": "warn"
+          },
+          {
+            "lint": "clippy::nursery",
+            "level": "warn"
+          }
+        ]
+      },
+      "roles": ["reviewer", "coordinator"],
+      "stages": ["initiative_sprawl_review"],
+      "disposition": "advisory",
       "working_directory": {
         "kind": "repository_root"
       },
@@ -76,7 +115,8 @@
         "offline": true,
         "locked": true,
         "deny_warnings": false,
-        "forbid_unsafe": false
+        "forbid_unsafe": false,
+        "lint_levels": []
       },
       "roles": ["reviewer", "coordinator"],
       "stages": ["holistic_cycle_review", "authorized_publication"],

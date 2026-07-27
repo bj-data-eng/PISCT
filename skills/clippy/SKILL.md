@@ -27,6 +27,10 @@ with invariant violations.
   adopted Advisory, correctness-review, and sprawl-review commands never use a
   candidate configuration.
 - One crate's evaluation cannot establish a universal Surgeist baseline.
+- A lint group is an inventory convenience, not a policy class. Never place
+  unclassified `pedantic`, `nursery`, `restriction`, or `cargo` members behind
+  a warning-denied Required gate. `clippy::too_many_lines` is Advisory and must
+  not become Required through group-level configuration.
 
 ## Use Four Classes
 

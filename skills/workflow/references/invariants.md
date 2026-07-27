@@ -133,8 +133,8 @@ Surgeist-owned code contains no `unsafe` code. This is not a risk tier and has n
 - Keep implementation tasks narrow and logical; inspect status, diff stat, detailed diff, and commit range before every review and publication.
 - Every Rust worker result and implementation-review gate is clean under the
   repository's adopted warning-denied Required Clippy command. Every new
-  Advisory diagnostic and affected review marker is inspected under the adopted
-  non-denying Advisory command when present. Required diagnostics are fixed;
+  Advisory diagnostic and affected review marker is inspected under the
+  applicable adopted non-denying Advisory command when present. Required diagnostics are fixed;
   intentional Advisory occurrences use only the narrow review-marker contract
   owned by `$surgeist-agent:clippy`.
 - Before accepting any Clippy result, resolve its working directory,

@@ -394,6 +394,7 @@ fn process_spec(
             locked,
             deny_warnings,
             forbid_unsafe,
+            lint_levels,
         } => {
             let mut arguments = vec![cargo_operation(*operation).into()];
             if *offline {
@@ -413,13 +414,17 @@ fn process_spec(
             if *profile == CargoProfile::Release {
                 arguments.push("--release".into());
             }
-            if *forbid_unsafe || *deny_warnings {
+            if *forbid_unsafe || *deny_warnings || !lint_levels.is_empty() {
                 arguments.push("--".into());
                 if *forbid_unsafe {
                     arguments.extend(["-F".into(), "unsafe-code".into()]);
                 }
                 if *deny_warnings {
                     arguments.extend(["-D".into(), "warnings".into()]);
+                }
+                for lint_level in lint_levels {
+                    arguments.push(lint_level.level().flag().into());
+                    arguments.push(lint_level.lint().into());
                 }
             }
             ("cargo", PathBuf::from("cargo"), arguments)

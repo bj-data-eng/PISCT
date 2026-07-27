@@ -21,6 +21,8 @@ const MAX_CHECKS: usize = 128;
 const MAX_CHECK_ID_BYTES: usize = 64;
 const MAX_ARGUMENTS: usize = 64;
 const MAX_ARGUMENT_BYTES: usize = 512;
+const MAX_LINT_LEVELS: usize = 128;
+const MAX_LINT_NAME_BYTES: usize = 128;
 const MIN_TIMEOUT_MS: u64 = 100;
 const MAX_TIMEOUT_MS: u64 = 30 * 60 * 1_000;
 const MIN_OUTPUT_BYTES: u64 = 256;
@@ -189,6 +191,7 @@ impl CheckDefinition {
             return Err(CheckPolicyError::Invalid("output limit"));
         }
         self.provider.validate()?;
+        self.provider.validate_disposition(self.disposition)?;
         self.working_directory.validate()
     }
 
@@ -268,6 +271,50 @@ pub(super) enum CargoProfile {
     Release,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum LintLevel {
+    Allow,
+    Warn,
+    Deny,
+    Forbid,
+}
+
+impl LintLevel {
+    pub(super) const fn flag(self) -> &'static str {
+        match self {
+            Self::Allow => "-A",
+            Self::Warn => "-W",
+            Self::Deny => "-D",
+            Self::Forbid => "-F",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ClippyLintLevel {
+    lint: String,
+    level: LintLevel,
+}
+
+impl ClippyLintLevel {
+    fn validate(&self) -> Result<(), CheckPolicyError> {
+        if !valid_lint_name(&self.lint) {
+            return Err(CheckPolicyError::Invalid("Clippy lint name"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn lint(&self) -> &str {
+        &self.lint
+    }
+
+    pub(super) const fn level(&self) -> LintLevel {
+        self.level
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum CheckProvider {
@@ -279,6 +326,7 @@ pub(super) enum CheckProvider {
         locked: bool,
         deny_warnings: bool,
         forbid_unsafe: bool,
+        lint_levels: Vec<ClippyLintLevel>,
     },
     Rustfmt {
         edition: RustEdition,
@@ -315,6 +363,7 @@ impl CheckProvider {
                 target,
                 deny_warnings,
                 forbid_unsafe,
+                lint_levels,
                 ..
             } => {
                 if let CargoTargetSelector::Binary { name } = target
@@ -322,8 +371,25 @@ impl CheckProvider {
                 {
                     return Err(CheckPolicyError::Invalid("Cargo binary target"));
                 }
-                if (*deny_warnings || *forbid_unsafe) && *operation != CargoOperation::Clippy {
+                if (*deny_warnings || *forbid_unsafe || !lint_levels.is_empty())
+                    && *operation != CargoOperation::Clippy
+                {
                     return Err(CheckPolicyError::Invalid("Cargo lint flags"));
+                }
+                if lint_levels.len() > MAX_LINT_LEVELS {
+                    return Err(CheckPolicyError::Invalid("Clippy lint-level count"));
+                }
+                let mut lint_names = BTreeSet::new();
+                for lint_level in lint_levels {
+                    lint_level.validate()?;
+                    if !lint_names.insert(lint_level.lint.as_str()) {
+                        return Err(CheckPolicyError::Invalid("duplicate Clippy lint level"));
+                    }
+                }
+                if (*deny_warnings && lint_names.contains("warnings"))
+                    || (*forbid_unsafe && lint_names.contains("unsafe-code"))
+                {
+                    return Err(CheckPolicyError::Invalid("conflicting Cargo lint flags"));
                 }
             }
             Self::Rustfmt { check, .. } => {
@@ -355,6 +421,43 @@ impl CheckProvider {
         }
         Ok(())
     }
+
+    fn validate_disposition(&self, disposition: CheckDisposition) -> Result<(), CheckPolicyError> {
+        let Self::Cargo {
+            deny_warnings,
+            forbid_unsafe,
+            lint_levels,
+            ..
+        } = self
+        else {
+            return Ok(());
+        };
+        match disposition {
+            CheckDisposition::Required => {
+                if lint_levels
+                    .iter()
+                    .any(|setting| matches!(setting.level, LintLevel::Allow | LintLevel::Warn))
+                {
+                    return Err(CheckPolicyError::Invalid(
+                        "Required Clippy lint-level weakening",
+                    ));
+                }
+            }
+            CheckDisposition::Advisory => {
+                if *deny_warnings
+                    || *forbid_unsafe
+                    || lint_levels
+                        .iter()
+                        .any(|setting| matches!(setting.level, LintLevel::Deny | LintLevel::Forbid))
+                {
+                    return Err(CheckPolicyError::Invalid(
+                        "Advisory Clippy lint-level escalation",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn valid_binary_name(value: &str) -> bool {
@@ -363,6 +466,30 @@ fn valid_binary_name(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn valid_lint_name(value: &str) -> bool {
+    if value.is_empty() || value.len() > MAX_LINT_NAME_BYTES {
+        return false;
+    }
+    let mut segments = value.split("::");
+    let Some(first) = segments.next() else {
+        return false;
+    };
+    valid_lint_segment(first)
+        && segments.next().is_none_or(valid_lint_segment)
+        && segments.next().is_none()
+}
+
+fn valid_lint_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.bytes().enumerate().all(|(index, byte)| {
+            if index == 0 {
+                byte.is_ascii_lowercase()
+            } else {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+            }
+        })
 }
 
 pub(super) async fn load_accepted_policy(
