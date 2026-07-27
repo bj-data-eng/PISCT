@@ -1252,7 +1252,8 @@ impl AuthoredCreateWorkspace {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NormalizedCreateWorkspace {
     command_id: CommandId,
     workspace_id: WorkspaceId,
@@ -1299,7 +1300,8 @@ impl AuthoredRegisterProject {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NormalizedRegisterProject {
     command_id: CommandId,
     workspace_id: WorkspaceId,
@@ -1331,8 +1333,8 @@ impl NormalizedRegisterProject {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "command", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NormalizedCommand {
     CreateWorkspace(NormalizedCreateWorkspace),
     RegisterProject(NormalizedRegisterProject),

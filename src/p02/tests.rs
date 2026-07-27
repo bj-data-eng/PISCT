@@ -418,6 +418,7 @@ async fn replay_maps_malformed_normalized_payload_values_to_corrupt_ledger() {
         (2, "repository_root", serde_json::json!("../outside")),
     ] {
         let store = store_with_project().await;
+        let before = projection_bytes(&store).await;
         let mut payload = serde_json::from_str::<serde_json::Value>(
             &store.event_payload(sequence).await.expect("event payload"),
         )
@@ -440,6 +441,219 @@ async fn replay_maps_malformed_normalized_payload_values_to_corrupt_ledger() {
             ),
             "field {field} was admitted during replay"
         );
+        assert_eq!(projection_bytes(&store).await, before);
+    }
+}
+
+#[tokio::test]
+async fn replay_maps_malformed_normalized_command_values_to_corrupt_ledger() {
+    for (field, malformed) in [
+        ("command_id", serde_json::json!("not-a-uuid")),
+        ("workspace_id", serde_json::json!("not-a-uuid")),
+        ("path", serde_json::json!("P1")),
+        ("title", serde_json::json!("  not canonical  ")),
+        ("repository_root", serde_json::json!("../outside")),
+    ] {
+        let store = store_with_project().await;
+        let before = projection_bytes(&store).await;
+        let mut command = serde_json::from_str::<serde_json::Value>(
+            &store.event_command(2).await.expect("project command"),
+        )
+        .expect("valid project command");
+        command[field] = malformed;
+        store
+            .replace_event_field(
+                2,
+                "command_json",
+                Value::Text(serde_json::to_string(&command).expect("command JSON")),
+            )
+            .await
+            .expect("replace command field");
+        assert!(
+            matches!(
+                store.rebuild_projections().await,
+                Err(P02StoreError::CorruptLedger { sequence: 2, .. })
+            ),
+            "command field {field} was admitted during replay"
+        );
+        assert_eq!(projection_bytes(&store).await, before);
+    }
+}
+
+#[tokio::test]
+async fn replay_rejects_valid_payload_from_another_event_without_changing_projection() {
+    let store = store_with_project().await;
+    let before = projection_bytes(&store).await;
+    let mut replacement = serde_json::from_str::<serde_json::Value>(
+        &store.event_payload(1).await.expect("workspace payload"),
+    )
+    .expect("valid workspace-created payload");
+    replacement["workspace_id"] = serde_json::json!(WorkspaceId::generate().to_string());
+    store
+        .replace_event_payload(
+            2,
+            serde_json::to_string(&replacement).expect("replacement payload JSON"),
+        )
+        .await
+        .expect("replace project payload");
+
+    assert!(matches!(
+        store.rebuild_projections().await,
+        Err(P02StoreError::CorruptLedger { sequence: 2, .. })
+    ));
+    assert_eq!(projection_bytes(&store).await, before);
+}
+
+#[tokio::test]
+async fn replay_validates_every_event_envelope_relation_before_changing_projection() {
+    for (field, value) in [
+        ("event_id", Value::Text("not-a-uuid".to_owned())),
+        ("workspace_id", Value::Text("not-a-uuid".to_owned())),
+        (
+            "workspace_id",
+            Value::Text(WorkspaceId::generate().to_string()),
+        ),
+        ("command_id", Value::Text("not-a-uuid".to_owned())),
+        ("command_id", Value::Text(CommandId::generate().to_string())),
+        ("kind", Value::Text("workspace_created".to_owned())),
+        ("subject_path", Value::Text("P1".to_owned())),
+        ("subject_path", Value::Text("P03".to_owned())),
+        ("subject_path", Value::Null),
+        ("workspace_sequence", Value::Integer(3)),
+        ("sequence", Value::Integer(3)),
+    ] {
+        let store = store_with_project().await;
+        let before = projection_bytes(&store).await;
+        store
+            .replace_event_field(2, field, value)
+            .await
+            .expect("replace envelope field");
+        assert!(
+            matches!(
+                store.rebuild_projections().await,
+                Err(P02StoreError::CorruptLedger { sequence, .. }) if sequence == 2 || field == "sequence" && sequence == 3
+            ),
+            "field {field} was admitted during replay"
+        );
+        assert_eq!(
+            projection_bytes(&store).await,
+            before,
+            "field {field} changed projection before replay validation completed"
+        );
+    }
+
+    let store = store_with_project().await;
+    let before = projection_bytes(&store).await;
+    let other_event_command = store.event_command(1).await.expect("workspace command");
+    store
+        .replace_event_field(2, "command_json", Value::Text(other_event_command))
+        .await
+        .expect("replace command");
+    assert!(matches!(
+        store.rebuild_projections().await,
+        Err(P02StoreError::CorruptLedger { sequence: 2, .. })
+    ));
+    assert_eq!(projection_bytes(&store).await, before);
+}
+
+#[tokio::test]
+async fn replay_rejects_each_valid_command_and_payload_mismatch_before_mutation() {
+    for (field, value) in [
+        (
+            "command_id",
+            serde_json::json!(CommandId::generate().to_string()),
+        ),
+        (
+            "workspace_id",
+            serde_json::json!(WorkspaceId::generate().to_string()),
+        ),
+        ("expected_workspace_sequence", serde_json::json!(0)),
+        ("path", serde_json::json!("P03")),
+        ("title", serde_json::json!("Changed project")),
+        ("repository_root", serde_json::json!("/workspace/changed")),
+    ] {
+        let store = store_with_project().await;
+        let before = projection_bytes(&store).await;
+        let mut command = serde_json::from_str::<serde_json::Value>(
+            &store.event_command(2).await.expect("project command"),
+        )
+        .expect("valid project command");
+        command[field] = value;
+        store
+            .replace_event_field(
+                2,
+                "command_json",
+                Value::Text(serde_json::to_string(&command).expect("command JSON")),
+            )
+            .await
+            .expect("replace command field");
+        assert!(
+            matches!(
+                store.rebuild_projections().await,
+                Err(P02StoreError::CorruptLedger { sequence: 2, .. })
+            ),
+            "command field {field} was admitted during replay"
+        );
+        assert_eq!(projection_bytes(&store).await, before);
+    }
+
+    let store = store_with_project().await;
+    let before = projection_bytes(&store).await;
+    let mut command = serde_json::from_str::<serde_json::Value>(
+        &store.event_command(2).await.expect("project command"),
+    )
+    .expect("valid project command");
+    command["command"] = serde_json::json!("create_workspace");
+    command
+        .as_object_mut()
+        .expect("command object")
+        .remove("path");
+    command
+        .as_object_mut()
+        .expect("command object")
+        .remove("repository_root");
+    store
+        .replace_event_field(
+            2,
+            "command_json",
+            Value::Text(serde_json::to_string(&command).expect("command JSON")),
+        )
+        .await
+        .expect("replace command kind");
+    assert!(matches!(
+        store.rebuild_projections().await,
+        Err(P02StoreError::CorruptLedger { sequence: 2, .. })
+    ));
+    assert_eq!(projection_bytes(&store).await, before);
+
+    for (field, value) in [
+        (
+            "workspace_id",
+            serde_json::json!(WorkspaceId::generate().to_string()),
+        ),
+        ("path", serde_json::json!("P03")),
+        ("title", serde_json::json!("Changed project")),
+        ("repository_root", serde_json::json!("/workspace/changed")),
+    ] {
+        let store = store_with_project().await;
+        let before = projection_bytes(&store).await;
+        let mut payload = serde_json::from_str::<serde_json::Value>(
+            &store.event_payload(2).await.expect("project payload"),
+        )
+        .expect("valid project payload");
+        payload[field] = value;
+        store
+            .replace_event_payload(2, serde_json::to_string(&payload).expect("payload JSON"))
+            .await
+            .expect("replace payload field");
+        assert!(
+            matches!(
+                store.rebuild_projections().await,
+                Err(P02StoreError::CorruptLedger { sequence: 2, .. })
+            ),
+            "payload field {field} was admitted during replay"
+        );
+        assert_eq!(projection_bytes(&store).await, before);
     }
 }
 
@@ -625,4 +839,13 @@ async fn store_with_project() -> P02Store {
         .await
         .expect("project");
     store
+}
+
+async fn projection_bytes(store: &P02Store) -> Vec<u8> {
+    store
+        .snapshot()
+        .await
+        .expect("projection snapshot")
+        .canonical_bytes()
+        .expect("canonical projection bytes")
 }

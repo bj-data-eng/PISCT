@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -158,7 +159,7 @@ impl StoredEventKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
+#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum StoredEventPayload {
     WorkspaceCreated {
         workspace_id: WorkspaceId,
@@ -187,6 +188,13 @@ impl StoredEventPayload {
         match self {
             Self::WorkspaceCreated { .. } => None,
             Self::ProjectRegistered { path, .. } => Some(path),
+        }
+    }
+
+    const fn workspace_id(&self) -> &WorkspaceId {
+        match self {
+            Self::WorkspaceCreated { workspace_id, .. }
+            | Self::ProjectRegistered { workspace_id, .. } => workspace_id,
         }
     }
 }
@@ -453,8 +461,8 @@ impl P02Store {
             apply_payload(
                 &transaction,
                 &event.payload,
-                event.workspace_sequence,
-                event.sequence,
+                event.envelope.workspace_sequence,
+                event.envelope.sequence,
             )
             .await?;
         }
@@ -494,6 +502,25 @@ impl P02Store {
     }
 
     #[cfg(test)]
+    pub(super) async fn event_command(&self, sequence: u64) -> Result<String, P02StoreError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT command_json FROM p02_events WHERE sequence = ?",
+                vec![Value::Integer(to_i64(sequence)?)],
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or_else(|| P02StoreError::CorruptLedger {
+                sequence,
+                reason: "test event command is missing".to_owned(),
+            })?;
+        Ok(row.get::<String>(0)?)
+    }
+
+    #[cfg(test)]
     pub(super) async fn replace_event_payload(
         &self,
         sequence: u64,
@@ -508,6 +535,41 @@ impl P02Store {
                 "UPDATE p02_events SET payload_json = ? WHERE sequence = ?",
                 vec![Value::Text(payload_json), Value::Integer(to_i64(sequence)?)],
             )
+            .await?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) async fn replace_event_field(
+        &self,
+        sequence: u64,
+        field: &str,
+        value: Value,
+    ) -> Result<(), P02StoreError> {
+        let sql = match field {
+            "sequence" => "UPDATE p02_events SET sequence = ? WHERE sequence = ?",
+            "event_id" => "UPDATE p02_events SET event_id = ? WHERE sequence = ?",
+            "workspace_sequence" => {
+                "UPDATE p02_events SET workspace_sequence = ? WHERE sequence = ?"
+            }
+            "workspace_id" => "UPDATE p02_events SET workspace_id = ? WHERE sequence = ?",
+            "command_id" => "UPDATE p02_events SET command_id = ? WHERE sequence = ?",
+            "kind" => "UPDATE p02_events SET kind = ? WHERE sequence = ?",
+            "subject_path" => "UPDATE p02_events SET subject_path = ? WHERE sequence = ?",
+            "command_json" => "UPDATE p02_events SET command_json = ? WHERE sequence = ?",
+            _ => {
+                return Err(P02StoreError::CorruptLedger {
+                    sequence,
+                    reason: format!("unknown test event field '{field}'"),
+                });
+            }
+        };
+        let connection = self.database.connect()?;
+        connection
+            .execute_batch("DROP TRIGGER IF EXISTS p02_events_no_update;")
+            .await?;
+        connection
+            .execute(sql, vec![value, Value::Integer(to_i64(sequence)?)])
             .await?;
         Ok(())
     }
@@ -893,8 +955,7 @@ fn is_unique_violation(error: &TursoError) -> bool {
 }
 
 struct ReplayEvent {
-    sequence: u64,
-    workspace_sequence: u64,
+    envelope: StoredEvent,
     payload: StoredEventPayload,
 }
 
@@ -902,29 +963,206 @@ async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, P02Sto
     let connection = database.connect()?;
     let mut rows = connection
         .query(
-            "SELECT sequence, workspace_sequence, payload_json
+            "SELECT sequence, workspace_sequence, event_id, workspace_id, command_id,
+                    kind, subject_path, command_json, payload_json
              FROM p02_events
              ORDER BY sequence",
             Vec::<Value>::new(),
         )
         .await?;
     let mut events = Vec::new();
+    let mut expected_event_sequence = 1;
+    let mut workspace_sequences = BTreeMap::new();
     while let Some(row) = rows.next().await? {
         let sequence = from_i64(row.get::<i64>(0)?, 0)?;
-        let workspace_sequence = from_i64(row.get::<i64>(1)?, sequence)?;
-        let payload_json = row.get::<String>(2)?;
-        let payload =
-            serde_json::from_str(&payload_json).map_err(|error| P02StoreError::CorruptLedger {
+        if sequence != expected_event_sequence {
+            return Err(corrupt_ledger(
                 sequence,
-                reason: error.to_string(),
-            })?;
-        events.push(ReplayEvent {
+                format!(
+                    "global event sequence is not contiguous: expected {expected_event_sequence}"
+                ),
+            ));
+        }
+        let workspace_sequence = from_i64(row.get::<i64>(1)?, sequence)?;
+        if workspace_sequence == 0 {
+            return Err(corrupt_ledger(
+                sequence,
+                "workspace sequence must be positive",
+            ));
+        }
+        let event_id = EventId::parse(replay_text(&row, 2, sequence, "event_id")?)
+            .map_err(|error| corrupt_ledger(sequence, error))?;
+        let workspace_id = WorkspaceId::parse(replay_text(&row, 3, sequence, "workspace_id")?)
+            .map_err(|error| corrupt_ledger(sequence, error))?;
+        let command_id = CommandId::parse(replay_text(&row, 4, sequence, "command_id")?)
+            .map_err(|error| corrupt_ledger(sequence, error))?;
+        let kind = StoredEventKind::parse(&replay_text(&row, 5, sequence, "kind")?, sequence)?;
+        let subject_path = row
+            .get::<Option<String>>(6)
+            .map_err(|error| corrupt_ledger(sequence, format!("invalid subject_path: {error}")))?
+            .map(|path| HierarchyPath::parse(&path))
+            .transpose()
+            .map_err(|error| corrupt_ledger(sequence, error))?;
+        let command = serde_json::from_str::<NormalizedCommand>(&replay_text(
+            &row,
+            7,
+            sequence,
+            "command_json",
+        )?)
+        .map_err(|error| corrupt_ledger(sequence, format!("invalid command_json: {error}")))?;
+        let payload = serde_json::from_str::<StoredEventPayload>(&replay_text(
+            &row,
+            8,
+            sequence,
+            "payload_json",
+        )?)
+        .map_err(|error| corrupt_ledger(sequence, format!("invalid payload_json: {error}")))?;
+        let envelope = StoredEvent {
             sequence,
             workspace_sequence,
-            payload,
-        });
+            event_id,
+            workspace_id,
+            command_id,
+            kind,
+            subject_path,
+        };
+        validate_replay_event(&envelope, &command, &payload)?;
+
+        let expected_workspace_sequence = workspace_sequences
+            .get(&envelope.workspace_id)
+            .copied()
+            .unwrap_or(0_u64)
+            .checked_add(1)
+            .ok_or_else(|| corrupt_ledger(sequence, "workspace sequence overflow"))?;
+        if workspace_sequence != expected_workspace_sequence {
+            return Err(corrupt_ledger(
+                sequence,
+                format!(
+                    "workspace sequence is not contiguous: expected {expected_workspace_sequence}"
+                ),
+            ));
+        }
+        workspace_sequences.insert(envelope.workspace_id.clone(), workspace_sequence);
+        events.push(ReplayEvent { envelope, payload });
+        expected_event_sequence = expected_event_sequence
+            .checked_add(1)
+            .ok_or_else(|| corrupt_ledger(sequence, "global event sequence overflow"))?;
     }
     Ok(events)
+}
+
+fn validate_replay_event(
+    envelope: &StoredEvent,
+    command: &NormalizedCommand,
+    payload: &StoredEventPayload,
+) -> Result<(), P02StoreError> {
+    let sequence = envelope.sequence;
+    if payload.kind() != envelope.kind {
+        return Err(corrupt_ledger(
+            sequence,
+            "payload kind does not match event kind",
+        ));
+    }
+    if payload.workspace_id() != &envelope.workspace_id {
+        return Err(corrupt_ledger(
+            sequence,
+            "payload workspace does not match event workspace",
+        ));
+    }
+    if payload.subject_path() != envelope.subject_path.as_ref() {
+        return Err(corrupt_ledger(
+            sequence,
+            "payload subject does not match event subject",
+        ));
+    }
+    if command.command_id() != &envelope.command_id {
+        return Err(corrupt_ledger(
+            sequence,
+            "command identity does not match event command identity",
+        ));
+    }
+    if command.workspace_id() != &envelope.workspace_id {
+        return Err(corrupt_ledger(
+            sequence,
+            "command workspace does not match event workspace",
+        ));
+    }
+    if command.expected_workspace_sequence()
+        != envelope.workspace_sequence.checked_sub(1).ok_or_else(|| {
+            corrupt_ledger(sequence, "workspace sequence cannot precede its command")
+        })?
+    {
+        return Err(corrupt_ledger(
+            sequence,
+            "command expectation does not precede event workspace sequence",
+        ));
+    }
+
+    match (command, payload) {
+        (
+            NormalizedCommand::CreateWorkspace(command),
+            StoredEventPayload::WorkspaceCreated { title, .. },
+        ) => {
+            if command.title() != title {
+                return Err(corrupt_ledger(
+                    sequence,
+                    "workspace payload title does not match command title",
+                ));
+            }
+        }
+        (
+            NormalizedCommand::RegisterProject(command),
+            StoredEventPayload::ProjectRegistered {
+                path,
+                title,
+                repository_root,
+                ..
+            },
+        ) => {
+            if command.path() != path {
+                return Err(corrupt_ledger(
+                    sequence,
+                    "project payload path does not match command path",
+                ));
+            }
+            if command.title() != title {
+                return Err(corrupt_ledger(
+                    sequence,
+                    "project payload title does not match command title",
+                ));
+            }
+            if command.repository_root() != repository_root {
+                return Err(corrupt_ledger(
+                    sequence,
+                    "project payload repository does not match command repository",
+                ));
+            }
+        }
+        _ => {
+            return Err(corrupt_ledger(
+                sequence,
+                "command kind does not match event payload kind",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn replay_text(
+    row: &turso::Row,
+    index: usize,
+    sequence: u64,
+    field: &str,
+) -> Result<String, P02StoreError> {
+    row.get::<String>(index)
+        .map_err(|error| corrupt_ledger(sequence, format!("invalid {field}: {error}")))
+}
+
+fn corrupt_ledger(sequence: u64, reason: impl fmt::Display) -> P02StoreError {
+    P02StoreError::CorruptLedger {
+        sequence,
+        reason: reason.to_string(),
+    }
 }
 
 async fn read_event(
