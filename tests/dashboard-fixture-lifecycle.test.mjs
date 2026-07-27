@@ -5,11 +5,14 @@ import { access, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const FIXTURE = path.join(SCRIPT_DIR, "dashboard-fixture.mjs");
+const FIXTURE = path.join(SCRIPT_DIR, "p02-dashboard-fixture.mjs");
+const DATABASE = "coordination-p02.db";
 const DEADLINE_MS = 120_000;
+const SHUTDOWN_DEADLINE_MS = 30_000;
 
 function withTimeout(promise, milliseconds, message) {
   let timer;
@@ -24,35 +27,57 @@ async function findDatabase(root) {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const fixtureDirectory = path.join(root, entry.name);
-    const databasePath = path.join(fixtureDirectory, "dashboard.db");
+    const databasePath = path.join(fixtureDirectory, DATABASE);
     try {
       await access(databasePath);
-      return { databasePath, fixtureDirectory };
+      return {
+        databasePath,
+        entries: entries.map(({ name }) => name),
+        fixtureDirectory
+      };
     } catch {
       // The MCP process has not created its disposable database yet.
     }
   }
-  return undefined;
+  return { entries: entries.map(({ name }) => name) };
 }
 
-async function waitForDatabase(root, child) {
+function childState(child, stdout, stderr) {
+  return JSON.stringify({
+    exitCode: child.exitCode,
+    signalCode: child.signalCode,
+    stderr,
+    stdout
+  });
+}
+
+async function waitForDatabase(root, child, output) {
   const deadline = Date.now() + DEADLINE_MS;
   let lastState = "fixture directory not created";
   while (Date.now() < deadline) {
-    const database = await findDatabase(root);
-    if (database) return database;
-    const entries = await readdir(root);
-    if (entries.length > 0) {
-      lastState = `fixture entries without dashboard.db: ${entries.join(", ")}`;
+    const state = await findDatabase(root);
+    if (state.databasePath) return state;
+    if (state.entries.length > 0) {
+      lastState = `fixture entries without ${DATABASE}: ${state.entries.join(", ")}`;
     }
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
-        `fixture exited before database creation (${child.signalCode || child.exitCode}); ${lastState}`
+        `fixture exited before database creation; ${lastState}; ${childState(
+          child,
+          output.stdout,
+          output.stderr
+        )}`
       );
     }
-    await new Promise((resolve) => setImmediate(resolve));
+    await delay(10);
   }
-  throw new Error(`fixture database was not created within ${DEADLINE_MS}ms; ${lastState}`);
+  throw new Error(
+    `fixture database was not created within ${DEADLINE_MS}ms; ${lastState}; ${childState(
+      child,
+      output.stdout,
+      output.stderr
+    )}`
+  );
 }
 
 function processGroupExists(pid) {
@@ -65,23 +90,25 @@ function processGroupExists(pid) {
   }
 }
 
-async function waitForProcessGroupExit(pid) {
-  const deadline = Date.now() + DEADLINE_MS;
+async function waitForProcessGroupExit(pid, milliseconds = SHUTDOWN_DEADLINE_MS) {
+  const deadline = Date.now() + milliseconds;
   while (Date.now() < deadline) {
     if (!processGroupExists(pid)) return;
-    await new Promise((resolve) => setImmediate(resolve));
+    await delay(10);
   }
-  throw new Error(`fixture process group ${pid} remained after ${DEADLINE_MS}ms`);
+  throw new Error(`fixture process group ${pid} remained after ${milliseconds}ms`);
 }
 
 test(
-  "SIGTERM during MCP setup removes every fixture resource exactly once",
+  "SIGTERM during P02 setup removes its process group and resources exactly once",
   { skip: process.platform === "win32" },
   async (t) => {
     const temporaryRoot = await mkdtemp(
-      path.join(tmpdir(), "surgeist-dashboard-lifecycle-test-")
+      path.join(tmpdir(), "surgeist-p02-dashboard-lifecycle-test-")
     );
-    const child = spawn(process.execPath, [FIXTURE, "verify"], {
+    assert.deepEqual(await readdir(temporaryRoot), []);
+
+    const child = spawn(process.execPath, [FIXTURE, "serve"], {
       detached: true,
       env: { ...process.env, TMPDIR: temporaryRoot },
       stdio: ["ignore", "pipe", "pipe"]
@@ -105,26 +132,50 @@ test(
       await rm(temporaryRoot, { recursive: true, force: true });
     });
 
-    const { databasePath, fixtureDirectory } = await waitForDatabase(
+    const fixture = await waitForDatabase(
       temporaryRoot,
-      child
+      child,
+      { get stdout() { return stdout; }, get stderr() { return stderr; } }
     );
+    const { databasePath, fixtureDirectory } = fixture;
+    assert.equal(
+      fixture.entries.filter((entry) => /^surgeist-p02-dashboard-/u.test(entry)).length,
+      1
+    );
+    assert.match(path.basename(fixtureDirectory), /^surgeist-p02-dashboard-/u);
     assert.equal(processGroupExists(child.pid), true);
 
-    const exited = withTimeout(
-      once(child, "exit"),
-      DEADLINE_MS,
-      `fixture did not exit within ${DEADLINE_MS}ms after SIGTERM`
+    const closed = withTimeout(
+      once(child, "close"),
+      SHUTDOWN_DEADLINE_MS,
+      `fixture did not close within ${SHUTDOWN_DEADLINE_MS}ms after SIGTERM`
     );
     assert.equal(child.kill("SIGTERM"), true);
-    const [code, signal] = await exited;
+    let code;
+    let signal;
+    try {
+      [code, signal] = await closed;
+    } catch (error) {
+      throw new Error(
+        `${error.message}; ${childState(child, stdout, stderr)}; root entries: ${(
+          await readdir(temporaryRoot)
+        ).join(", ")}`
+      );
+    }
 
     assert.equal(signal, null);
     assert.equal(code, 143);
-    assert.equal(stdout, "CLEANED\n");
     assert.equal(stderr, "");
+    const outputLines = stdout.trimEnd().split("\n");
+    assert.equal(
+      outputLines.filter((line) => line === "CLEANED").length,
+      1,
+      childState(child, stdout, stderr)
+    );
+    assert.equal(outputLines.at(-1), "CLEANED", childState(child, stdout, stderr));
     await assert.rejects(access(fixtureDirectory), { code: "ENOENT" });
     await assert.rejects(access(databasePath), { code: "ENOENT" });
+    assert.deepEqual(await readdir(temporaryRoot), []);
     await waitForProcessGroupExit(child.pid);
   }
 );

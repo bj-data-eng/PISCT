@@ -10,10 +10,31 @@ import { fileURLToPath } from "node:url";
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const binary = path.join(repository, "target", "release", "surgeist-agent-mcp");
 const packet = path.join(repository, "plans", "P02-coordination-plane");
+const CLEANUP_TIMEOUT_MS = 30_000;
+
+function withTimeout(promise, milliseconds, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), milliseconds);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function waitForExit(child, label) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve([child.exitCode, child.signalCode]);
+  }
+  return withTimeout(
+    once(child, "exit"),
+    CLEANUP_TIMEOUT_MS,
+    `${label} did not exit within ${CLEANUP_TIMEOUT_MS}ms`
+  );
+}
 
 class Client {
   constructor(child) {
     this.child = child;
+    this.closePromise = undefined;
     this.id = 1;
     this.pending = new Map();
     this.lines = readline.createInterface({ input: child.stdout });
@@ -58,9 +79,29 @@ class Client {
   }
 
   async close() {
-    this.child.stdin.end();
-    await once(this.child, "exit");
-    this.lines.close();
+    if (!this.closePromise) this.closePromise = this.closeOnce();
+    return this.closePromise;
+  }
+
+  async closeOnce() {
+    try {
+      if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+      this.child.stdin.end();
+      try {
+        await waitForExit(this.child, "P02 fixture MCP");
+      } catch (error) {
+        this.child.kill("SIGTERM");
+        try {
+          await waitForExit(this.child, "terminated P02 fixture MCP");
+        } catch {
+          this.child.kill("SIGKILL");
+          await waitForExit(this.child, "killed P02 fixture MCP");
+        }
+        throw error;
+      }
+    } finally {
+      this.lines.close();
+    }
   }
 }
 
@@ -80,12 +121,44 @@ async function main() {
     stdio: ["pipe", "pipe", "inherit"]
   });
   const client = new Client(child);
-  const cleanup = async () => {
-    await client.close().catch(() => {});
-    await rm(directory, { recursive: true, force: true });
+  let cleanupPromise;
+  const cleanResources = async () => {
+    const failures = [];
+    try {
+      await client.close();
+    } catch (error) {
+      failures.push(error);
+    }
+    try {
+      await withTimeout(
+        rm(directory, { recursive: true, force: true }),
+        CLEANUP_TIMEOUT_MS,
+        `P02 fixture directory cleanup timed out after ${CLEANUP_TIMEOUT_MS}ms`
+      );
+    } catch (error) {
+      failures.push(error);
+    }
+    process.stdout.write("CLEANED\n");
+    if (failures.length > 0) {
+      throw new AggregateError(failures, "P02 fixture cleanup failed");
+    }
   };
-  process.once("SIGINT", () => void cleanup().then(() => process.exit(130)));
-  process.once("SIGTERM", () => void cleanup().then(() => process.exit(143)));
+  const cleanup = () => {
+    if (!cleanupPromise) cleanupPromise = cleanResources();
+    return cleanupPromise;
+  };
+  let signalExitCode;
+  const cleanupAfterSignal = (exitCode) => {
+    if (signalExitCode !== undefined) return;
+    signalExitCode = exitCode;
+    process.exitCode = exitCode;
+    void cleanup().catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+    });
+  };
+  process.once("SIGINT", () => cleanupAfterSignal(130));
+  process.once("SIGTERM", () => cleanupAfterSignal(143));
   try {
     await client.initialize();
     const tools = await client.request("tools/list", {});
