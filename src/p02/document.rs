@@ -1080,6 +1080,16 @@ pub(super) struct RevisionSnapshot {
     pub(super) sections: Vec<SectionSnapshot>,
 }
 
+impl RevisionSnapshot {
+    pub(super) fn ordered_sections(&self) -> Result<Vec<&SectionSnapshot>, DocumentError> {
+        ordered_sections(&self.sections)
+    }
+
+    pub(super) fn validated_content_digest(&self) -> Result<ContentDigest, DocumentError> {
+        DocumentDraft::from_parts(self.title.clone(), 0, self.sections.clone())?.content_digest()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct PlanningInvalidation {
     pub(super) target_kind: PlanningInvalidationTarget,

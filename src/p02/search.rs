@@ -1,15 +1,20 @@
-use std::cmp::Ordering;
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use serde::Serialize;
 use turso::Value;
 
+use crate::sha256;
+
 use super::{
-    document::{DocumentRead, SectionRead, display_numbers, truncate_utf8},
+    document::{DocumentRead, RevisionSnapshot, SectionRead, display_numbers, truncate_utf8},
     domain::{
         ContentDigest, DocumentRevisionId, FindingId, PlanningSnapshotId, SectionId, Title,
         WorkspaceId,
     },
-    path::{HierarchyPath, RevisionPath},
+    path::{EntityKind, HierarchyPath, RevisionPath},
     planning_store::{load_document, load_revision_by_path},
     store::{P02Store, P02StoreError},
 };
@@ -153,6 +158,27 @@ pub(super) struct SnapshotRead {
     revisions: Vec<(HierarchyPath, RevisionPath)>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ValidatedProjectSnapshotRead {
+    scope: HierarchyPath,
+    digest: ContentDigest,
+    revisions: Vec<RevisionSnapshot>,
+}
+
+impl ValidatedProjectSnapshotRead {
+    pub(super) const fn scope(&self) -> &HierarchyPath {
+        &self.scope
+    }
+
+    pub(super) const fn digest(&self) -> &ContentDigest {
+        &self.digest
+    }
+
+    pub(super) fn revisions(&self) -> &[RevisionSnapshot] {
+        &self.revisions
+    }
+}
+
 impl SnapshotRead {
     pub(super) const fn snapshot_id(&self) -> &PlanningSnapshotId {
         &self.snapshot_id
@@ -168,6 +194,53 @@ impl SnapshotRead {
 }
 
 impl P02Store {
+    pub(super) async fn resolve_project_snapshot(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+    ) -> Result<ValidatedProjectSnapshotRead, P02StoreError> {
+        if scope.kind() != EntityKind::Project {
+            return Err(P02StoreError::ProjectSnapshotRequired(scope.clone()));
+        }
+
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Deferred)
+            .await?;
+        let (snapshot_id, observed_snapshot_digest) =
+            snapshot_header(&transaction, workspace_id, scope).await?;
+
+        let (all_paths, required_paths) =
+            scoped_entity_paths(&transaction, workspace_id, scope).await?;
+        validate_active_hierarchy(scope, &all_paths, &required_paths)?;
+        let selected = snapshot_revisions(&transaction, workspace_id, &snapshot_id).await?;
+
+        let selected_paths = selected.keys().cloned().collect::<BTreeSet<_>>();
+        if selected_paths != required_paths {
+            return Err(P02StoreError::IncompleteSnapshot {
+                required: required_paths.into_iter().collect(),
+                selected: selected_paths.into_iter().collect(),
+            });
+        }
+
+        let (revisions, mut digest_selections) =
+            validate_selected_revisions(&transaction, workspace_id, selected).await?;
+        let expected_snapshot_digest = snapshot_digest(scope, &mut digest_selections);
+        if expected_snapshot_digest != observed_snapshot_digest {
+            return Err(P02StoreError::SnapshotDigestMismatch {
+                expected: expected_snapshot_digest,
+                observed: observed_snapshot_digest,
+            });
+        }
+        transaction.commit().await?;
+
+        Ok(ValidatedProjectSnapshotRead {
+            scope: scope.clone(),
+            digest: expected_snapshot_digest,
+            revisions,
+        })
+    }
+
     pub(super) async fn read_section(
         &self,
         request: &SectionReadRequest,
@@ -530,6 +603,223 @@ impl P02Store {
         }
         serde_json::to_vec(&state).map_err(P02StoreError::Serialize)
     }
+}
+
+const SNAPSHOT_DIGEST_FRAME: &[u8] = b"surgeist-agent:p02:planning-snapshot:v1";
+
+async fn snapshot_header(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+) -> Result<(PlanningSnapshotId, ContentDigest), P02StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT snapshot_id, content_digest
+             FROM p02_planning_snapshots
+             WHERE workspace_id = ? AND scope_path = ?
+             ORDER BY published_sequence DESC
+             LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(scope.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| P02StoreError::UnknownSnapshot(scope.clone()))?;
+    Ok((
+        PlanningSnapshotId::parse(row.get::<String>(0)?)?,
+        ContentDigest::parse(row.get::<String>(1)?)?,
+    ))
+}
+
+async fn snapshot_revisions(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    snapshot_id: &PlanningSnapshotId,
+) -> Result<BTreeMap<HierarchyPath, RevisionSnapshot>, P02StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT selection.entity_path, selection.revision_id, revision.revision_path
+             FROM p02_snapshot_revisions selection
+             LEFT JOIN p02_document_revisions revision
+               ON revision.revision_id = selection.revision_id
+             WHERE selection.snapshot_id = ?
+             ORDER BY selection.entity_path COLLATE BINARY,
+                      selection.revision_id COLLATE BINARY",
+            vec![Value::Text(snapshot_id.to_string())],
+        )
+        .await?;
+    let mut selected = BTreeMap::new();
+    while let Some(row) = rows.next().await? {
+        let selected_path = HierarchyPath::parse(&row.get::<String>(0)?)
+            .map_err(super::domain::ModelError::from)?;
+        let selected_revision_id = DocumentRevisionId::parse(row.get::<String>(1)?)?;
+        let revision_path = row
+            .get::<Option<String>>(2)?
+            .ok_or_else(|| P02StoreError::MissingSnapshotRevision(selected_path.clone()))
+            .and_then(|path| {
+                RevisionPath::parse(&path)
+                    .map_err(super::domain::ModelError::from)
+                    .map_err(P02StoreError::from)
+            })?;
+        let revision = load_revision_by_path(connection, workspace_id, &revision_path).await?;
+        if revision.revision_id != selected_revision_id
+            || revision.entity_path != selected_path
+            || revision.revision_path.document() != &selected_path
+        {
+            return Err(P02StoreError::MissingSnapshotRevision(selected_path));
+        }
+        if selected.insert(selected_path.clone(), revision).is_some() {
+            return Err(P02StoreError::DuplicateSnapshotEntity(selected_path));
+        }
+    }
+    Ok(selected)
+}
+
+async fn validate_selected_revisions(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    selected: BTreeMap<HierarchyPath, RevisionSnapshot>,
+) -> Result<
+    (
+        Vec<RevisionSnapshot>,
+        Vec<(HierarchyPath, RevisionPath, ContentDigest)>,
+    ),
+    P02StoreError,
+> {
+    let mut revisions = Vec::with_capacity(selected.len());
+    let mut digest_selections = Vec::with_capacity(selected.len());
+    for (_, revision) in selected {
+        let mut rows = connection
+            .query(
+                "SELECT MAX(revision_number)
+                 FROM p02_document_revisions
+                 WHERE workspace_id = ? AND document_id = ?",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(revision.document_id.to_string()),
+                ],
+            )
+            .await?;
+        let latest = rows
+            .next()
+            .await?
+            .and_then(|row| row.get::<Option<i64>>(0).ok().flatten())
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or_else(|| P02StoreError::MissingSnapshotRevision(revision.entity_path.clone()))?;
+        if latest != revision.revision_path.revision().get() {
+            return Err(P02StoreError::StaleRevision(revision.revision_path.clone()));
+        }
+        let expected_digest = revision.validated_content_digest()?;
+        if expected_digest != revision.content_digest {
+            return Err(P02StoreError::RevisionDigestMismatch {
+                revision: revision.revision_path.clone(),
+                expected: expected_digest,
+                observed: revision.content_digest.clone(),
+            });
+        }
+        digest_selections.push((
+            revision.entity_path.clone(),
+            revision.revision_path.clone(),
+            revision.content_digest.clone(),
+        ));
+        revisions.push(revision);
+    }
+    revisions.sort_by(|left, right| left.entity_path.cmp(&right.entity_path));
+    Ok((revisions, digest_selections))
+}
+
+async fn scoped_entity_paths(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+) -> Result<(BTreeSet<HierarchyPath>, BTreeSet<HierarchyPath>), P02StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT canonical_path, archived
+             FROM p02_entity_projection
+             WHERE workspace_id = ?
+               AND (canonical_path = ? OR canonical_path LIKE ?)
+             ORDER BY canonical_path COLLATE BINARY",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(scope.to_string()),
+                Value::Text(format!("{scope}/%")),
+            ],
+        )
+        .await?;
+    let mut all = BTreeSet::new();
+    let mut active = BTreeSet::new();
+    while let Some(row) = rows.next().await? {
+        let path = HierarchyPath::parse(&row.get::<String>(0)?)
+            .map_err(super::domain::ModelError::from)?;
+        if row.get::<i64>(1)? == 0 {
+            active.insert(path.clone());
+        }
+        all.insert(path);
+    }
+    if !all.contains(scope) {
+        return Err(P02StoreError::UnknownEntity(scope.clone()));
+    }
+    Ok((all, active))
+}
+
+fn validate_active_hierarchy(
+    scope: &HierarchyPath,
+    all: &BTreeSet<HierarchyPath>,
+    active: &BTreeSet<HierarchyPath>,
+) -> Result<(), P02StoreError> {
+    if !active.contains(scope) {
+        return Err(P02StoreError::CorruptPlanningData(format!(
+            "project scope '{scope}' is archived"
+        )));
+    }
+    for path in all {
+        if path != scope && !path.is_descendant_of(scope) {
+            return Err(P02StoreError::CorruptPlanningData(format!(
+                "entity '{path}' escapes project scope '{scope}'"
+            )));
+        }
+    }
+    for path in active {
+        if path != scope && path.parent().is_none_or(|parent| !active.contains(&parent)) {
+            return Err(P02StoreError::CorruptPlanningData(format!(
+                "active entity '{path}' has a missing or archived parent"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn snapshot_digest(
+    scope: &HierarchyPath,
+    revisions: &mut [(HierarchyPath, RevisionPath, ContentDigest)],
+) -> ContentDigest {
+    revisions
+        .sort_by(|left, right| (&left.0, &left.1, &left.2).cmp(&(&right.0, &right.1, &right.2)));
+    let mut framed = Vec::new();
+    append_digest_part(&mut framed, SNAPSHOT_DIGEST_FRAME);
+    append_digest_part(&mut framed, scope.to_string().as_bytes());
+    framed.extend_from_slice(
+        &u64::try_from(revisions.len())
+            .unwrap_or(u64::MAX)
+            .to_be_bytes(),
+    );
+    for (entity_path, revision_path, content_digest) in revisions {
+        append_digest_part(&mut framed, entity_path.to_string().as_bytes());
+        append_digest_part(&mut framed, revision_path.to_string().as_bytes());
+        append_digest_part(&mut framed, content_digest.as_str().as_bytes());
+    }
+    ContentDigest::parse(sha256::digest_hex(&framed))
+        .expect("sha256 helper emits a canonical digest")
+}
+
+fn append_digest_part(output: &mut Vec<u8>, value: &[u8]) {
+    output.extend_from_slice(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
+    output.extend_from_slice(value);
 }
 
 fn compare_match(left: &DocumentSearchMatch, right: &DocumentSearchMatch) -> Ordering {

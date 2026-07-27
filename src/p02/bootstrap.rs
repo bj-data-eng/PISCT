@@ -448,7 +448,7 @@ fn canonical_slug(slug: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-fn parse_document_file(
+pub(super) fn parse_document_file(
     folder_name: &str,
     project_path: &HierarchyPath,
     relative_path: &str,
@@ -516,7 +516,7 @@ fn file_slug(path: &str, kind: EntityKind) -> Result<String, BootstrapError> {
         .join("-"))
 }
 
-fn slugify(title: &str) -> String {
+pub(super) fn slugify(title: &str) -> String {
     let mut output = String::new();
     let mut separator = false;
     for character in title.chars().flat_map(char::to_lowercase) {

@@ -68,6 +68,17 @@ pub enum P02StoreError {
     InvalidSearchBound(&'static str),
     UnknownFinding(super::domain::FindingId),
     UnknownSnapshot(HierarchyPath),
+    ProjectSnapshotRequired(HierarchyPath),
+    MissingSnapshotRevision(HierarchyPath),
+    SnapshotDigestMismatch {
+        expected: super::domain::ContentDigest,
+        observed: super::domain::ContentDigest,
+    },
+    RevisionDigestMismatch {
+        revision: super::path::RevisionPath,
+        expected: super::domain::ContentDigest,
+        observed: super::domain::ContentDigest,
+    },
     Document(DocumentError),
     Bootstrap(BootstrapError),
     ProjectionMismatch {
@@ -161,6 +172,10 @@ impl fmt::Display for P02StoreError {
             Self::UnknownSnapshot(scope) => {
                 write!(formatter, "planning snapshot for '{scope}' does not exist")
             }
+            Self::ProjectSnapshotRequired(_)
+            | Self::MissingSnapshotRevision(_)
+            | Self::SnapshotDigestMismatch { .. }
+            | Self::RevisionDigestMismatch { .. } => format_snapshot_error(self, formatter),
             Self::Document(error) => error.fmt(formatter),
             Self::Bootstrap(error) => error.fmt(formatter),
             Self::ProjectionMismatch {
@@ -171,6 +186,40 @@ impl fmt::Display for P02StoreError {
                 "projection sequence mismatch: expected {expected_workspace_sequence}, observed {observed_workspace_sequence}"
             ),
         }
+    }
+}
+
+fn format_snapshot_error(error: &P02StoreError, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match error {
+        P02StoreError::ProjectSnapshotRequired(scope) => {
+            write!(
+                formatter,
+                "generated planning snapshot scope '{scope}' is not a project"
+            )
+        }
+        P02StoreError::MissingSnapshotRevision(path) => {
+            write!(
+                formatter,
+                "planning snapshot selection for '{path}' has no immutable revision"
+            )
+        }
+        P02StoreError::SnapshotDigestMismatch { expected, observed } => write!(
+            formatter,
+            "planning snapshot digest is corrupt: expected {}, observed {}",
+            expected.as_str(),
+            observed.as_str()
+        ),
+        P02StoreError::RevisionDigestMismatch {
+            revision,
+            expected,
+            observed,
+        } => write!(
+            formatter,
+            "document revision '{revision}' digest is corrupt: expected {}, observed {}",
+            expected.as_str(),
+            observed.as_str()
+        ),
+        _ => unreachable!("only snapshot errors are delegated to this formatter"),
     }
 }
 
