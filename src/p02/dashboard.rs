@@ -11,7 +11,7 @@ use tokio::{
 use crate::model::DashboardInfo;
 
 use super::{
-    command_boundary::P02CommandBoundary,
+    command_boundary::{P02CommandBoundary, PublishDocumentRevision},
     mcp::{P02ToolError, ToolFailure, invalid},
     role::{CoordinatorEditRequest, DocumentReadRequest, DocumentSearchInput, StatusRequest},
     store::P02Store,
@@ -283,7 +283,10 @@ async fn publish_revision_route(
     }
     command_response(
         boundary
-            .publish_revision(&scope.workspace, &parsed.path, parsed.expected_generation)
+            .publish_revision(
+                &scope.workspace,
+                PublishDocumentRevision::new(parsed.path, parsed.expected_generation),
+            )
             .await,
     )
 }
@@ -830,6 +833,7 @@ mod tests {
         path::HierarchyPath,
         role::{DocumentEditInput, SectionKindInput},
     };
+    use turso::Value;
 
     async fn request(server: &P02DashboardServer, request: &[u8]) -> String {
         let address: SocketAddr = server.info().binding.parse().expect("dashboard address");
@@ -908,6 +912,10 @@ mod tests {
     }
 
     async fn same_repository_fixture() -> P02Store {
+        same_repository_projects(&["P02", "P03"]).await.0
+    }
+
+    async fn same_repository_projects(paths: &[&str]) -> (P02Store, WorkspaceId) {
         let store = P02Store::open_memory().await.expect("store");
         let workspace_id = WorkspaceId::generate();
         store
@@ -923,14 +931,15 @@ mod tests {
             ))
             .await
             .expect("workspace");
-        for (sequence, path) in [(1, "P02"), (2, "P03")] {
+        for (index, path) in paths.iter().enumerate() {
             store
                 .execute(&NormalizedCommand::RegisterProject(
                     AuthoredRegisterProject {
                         command_id: CommandId::generate().to_string(),
                         workspace_id: workspace_id.to_string(),
-                        expected_workspace_sequence: sequence,
-                        path: path.into(),
+                        expected_workspace_sequence: u64::try_from(index + 1)
+                            .expect("project sequence"),
+                        path: (*path).into(),
                         title: format!("Project {path}"),
                         repository_root: "/workspace/shared".into(),
                     }
@@ -940,7 +949,7 @@ mod tests {
                 .await
                 .expect("project");
         }
-        let project = HierarchyPath::parse("P02").expect("project path");
+        let project = HierarchyPath::parse(paths[0]).expect("project path");
         store
             .bind_workspace(
                 &workspace_id,
@@ -955,7 +964,280 @@ mod tests {
             .start_project_lifecycle(&workspace_id, &project)
             .await
             .expect("lifecycle");
-        store
+        (store, workspace_id)
+    }
+
+    struct ProjectEvidenceIds {
+        document: String,
+        repository: String,
+        revision: String,
+        snapshot: String,
+        assignment: String,
+        basis: String,
+        target: String,
+    }
+
+    async fn project_evidence_ids(
+        connection: &turso::Connection,
+        workspace_id: &WorkspaceId,
+        project: &str,
+    ) -> ProjectEvidenceIds {
+        let mut project_rows = connection
+            .query(
+                "SELECT document.document_id, repository.repository_id
+                 FROM p02_entity_projection entity
+                 JOIN p02_document_projection document ON document.entity_id = entity.entity_id
+                 JOIN p02_project_repository_projection link
+                   ON link.project_entity_id = entity.entity_id
+                 JOIN p02_repository_projection repository
+                   ON repository.repository_id = link.repository_id
+                 WHERE entity.workspace_id = ? AND entity.canonical_path = ?",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(project.to_owned()),
+                ],
+            )
+            .await
+            .expect("project query");
+        let project_row = project_rows
+            .next()
+            .await
+            .expect("project row read")
+            .expect("project row");
+        ProjectEvidenceIds {
+            document: project_row.get::<String>(0).expect("document ID"),
+            repository: project_row.get::<String>(1).expect("repository ID"),
+            revision: format!("revision-{project}"),
+            snapshot: format!("snapshot-{project}"),
+            assignment: format!("assignment-{project}"),
+            basis: format!("basis-{project}"),
+            target: format!("{project}/I01/S01/C01/T01"),
+        }
+    }
+
+    async fn seed_planning_evidence(
+        connection: &turso::Connection,
+        workspace_id: &WorkspaceId,
+        project: &str,
+        ids: &ProjectEvidenceIds,
+    ) {
+        connection
+            .execute(
+                "INSERT INTO p02_document_revisions (
+                    revision_id, workspace_id, document_id, revision_number, revision_path,
+                    entity_path, title, content_digest, published_sequence
+                 ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, 10)",
+                vec![
+                    Value::Text(ids.revision.clone()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(ids.document.clone()),
+                    Value::Text(format!("{project}/V01")),
+                    Value::Text(project.to_owned()),
+                    Value::Text(format!("Revision {project}")),
+                    Value::Text(format!("revision-digest-{project}")),
+                ],
+            )
+            .await
+            .expect("revision");
+        connection
+            .execute(
+                "INSERT INTO p02_planning_snapshots (
+                    snapshot_id, workspace_id, scope_path, content_digest, published_sequence
+                 ) VALUES (?, ?, ?, ?, 11)",
+                vec![
+                    Value::Text(ids.snapshot.clone()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(project.to_owned()),
+                    Value::Text(format!("snapshot-digest-{project}")),
+                ],
+            )
+            .await
+            .expect("snapshot");
+        connection
+            .execute(
+                "INSERT INTO p02_snapshot_revisions (snapshot_id, revision_id, entity_path)
+                 VALUES (?, ?, ?)",
+                vec![
+                    Value::Text(ids.snapshot.clone()),
+                    Value::Text(ids.revision.clone()),
+                    Value::Text(project.to_owned()),
+                ],
+            )
+            .await
+            .expect("snapshot revision");
+        insert_finding(
+            connection,
+            workspace_id,
+            project,
+            "planning",
+            Some(ids.snapshot.as_str()),
+            Some(ids.revision.as_str()),
+            None,
+        )
+        .await;
+    }
+
+    async fn seed_assignment_evidence(
+        connection: &turso::Connection,
+        workspace_id: &WorkspaceId,
+        project: &str,
+        ids: &ProjectEvidenceIds,
+    ) {
+        connection
+            .execute(
+                "INSERT INTO p02_assignments (
+                    assignment_id, workspace_id, target_path, generation, role, action_kind,
+                    state, context_digest, planning_snapshot_id, git_basis_id, last_sequence
+                 ) VALUES (?, ?, ?, 1, 'worker', 'implement', 'completed', ?, ?, ?, 12)",
+                vec![
+                    Value::Text(ids.assignment.clone()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(ids.target.clone()),
+                    Value::Text(format!("context-{project}")),
+                    Value::Text(ids.snapshot.clone()),
+                    Value::Text(ids.basis.clone()),
+                ],
+            )
+            .await
+            .expect("assignment");
+        connection
+            .execute(
+                "INSERT INTO p02_action_projection (
+                    action_id, workspace_id, project_path, target_path, generation, role,
+                    action_kind, lifecycle_stage, state, precedence, assignment_id,
+                    planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                    last_sequence
+                 ) VALUES (?, ?, ?, ?, 1, 'worker', 'implement', 'implementation',
+                           'completed', 1, ?, ?, ?, NULL, 12)",
+                vec![
+                    Value::Text(format!("action-{project}")),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(project.to_owned()),
+                    Value::Text(ids.target.clone()),
+                    Value::Text(ids.assignment.clone()),
+                    Value::Text(ids.snapshot.clone()),
+                    Value::Text(format!("snapshot-digest-{project}")),
+                ],
+            )
+            .await
+            .expect("action");
+        insert_finding(
+            connection,
+            workspace_id,
+            project,
+            "implementation",
+            None,
+            None,
+            Some(ids.assignment.as_str()),
+        )
+        .await;
+    }
+
+    async fn insert_finding(
+        connection: &turso::Connection,
+        workspace_id: &WorkspaceId,
+        project: &str,
+        kind: &str,
+        snapshot: Option<&str>,
+        revision: Option<&str>,
+        assignment: Option<&str>,
+    ) {
+        connection
+            .execute(
+                "INSERT INTO p02_findings (
+                    finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
+                    section_id, assignment_id, severity, summary, detail, disposition,
+                    recorded_sequence, invalidated_sequence
+                 ) VALUES (?, ?, ?, ?, ?, NULL, ?, 'high', ?, ?, 'open', 13, NULL)",
+                vec![
+                    Value::Text(format!("finding-{project}-{kind}")),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(kind.to_owned()),
+                    snapshot.map_or(Value::Null, |value| Value::Text(value.to_owned())),
+                    revision.map_or(Value::Null, |value| Value::Text(value.to_owned())),
+                    assignment.map_or(Value::Null, |value| Value::Text(value.to_owned())),
+                    Value::Text(format!("{project}-{kind}")),
+                    Value::Text(format!("{project} {kind} detail")),
+                ],
+            )
+            .await
+            .expect("finding");
+    }
+
+    async fn seed_verification_and_git_evidence(
+        connection: &turso::Connection,
+        workspace_id: &WorkspaceId,
+        project: &str,
+        ids: &ProjectEvidenceIds,
+    ) {
+        connection
+            .execute(
+                "INSERT INTO p02_verification_runs (
+                    run_id, workspace_id, assignment_id, context_digest, policy_blob_id,
+                    policy_digest, bundle_digest, bundle_json, git_observation_digest,
+                    git_observation_json, recorded_sequence
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 14)",
+                vec![
+                    Value::Text(format!("run-{project}")),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(ids.assignment.clone()),
+                    Value::Text(format!("context-{project}")),
+                    Value::Text(format!("policy-blob-{project}")),
+                    Value::Text(format!("policy-digest-{project}")),
+                    Value::Text(format!("bundle-digest-{project}")),
+                    Value::Text(format!(r#"{{"project":"{project}"}}"#)),
+                    Value::Text(format!("observation-{project}")),
+                ],
+            )
+            .await
+            .expect("verification");
+        connection
+            .execute(
+                "INSERT INTO p02_git_bases (
+                    git_basis_id, workspace_id, assignment_id, repository_id, worktree_id,
+                    head_reference, base_commit, base_tree, status_digest, status_json,
+                    check_set_digest, authorized_paths_json, basis_json
+                 ) VALUES (?, ?, ?, ?, ?, 'refs/heads/main', ?, ?, ?, '{}', ?, '[]', ?)",
+                vec![
+                    Value::Text(ids.basis.clone()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(ids.assignment.clone()),
+                    Value::Text(ids.repository.clone()),
+                    Value::Text(format!("worktree-{project}")),
+                    Value::Text(format!("base-{project}")),
+                    Value::Text(format!("tree-{project}")),
+                    Value::Text(format!("status-{project}")),
+                    Value::Text(format!("checks-{project}")),
+                    Value::Text(format!(r#"{{"project":"{project}"}}"#)),
+                ],
+            )
+            .await
+            .expect("Git basis");
+        connection
+            .execute(
+                "INSERT INTO p02_git_spans (
+                    git_span_id, workspace_id, git_basis_id, assignment_id,
+                    target_path, head_commit
+                 ) VALUES (?, ?, ?, ?, ?, ?)",
+                vec![
+                    Value::Text(format!("span-{project}")),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(ids.basis.clone()),
+                    Value::Text(ids.assignment.clone()),
+                    Value::Text(ids.target.clone()),
+                    Value::Text(format!("head-{project}")),
+                ],
+            )
+            .await
+            .expect("Git span");
+    }
+
+    async fn seed_project_evidence(store: &P02Store, workspace_id: &WorkspaceId, project: &str) {
+        let connection = store.database.connect().expect("connection");
+        let ids = project_evidence_ids(&connection, workspace_id, project).await;
+        seed_planning_evidence(&connection, workspace_id, project, &ids).await;
+        seed_assignment_evidence(&connection, workspace_id, project, &ids).await;
+        seed_verification_and_git_evidence(&connection, workspace_id, project, &ids).await;
     }
 
     #[tokio::test]
@@ -1031,5 +1313,106 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(response_body).expect("HTTP failure"),
             serde_json::to_value(direct_failure).expect("MCP-boundary failure")
         );
+    }
+
+    #[tokio::test]
+    async fn same_workspace_projects_never_share_findings_verification_or_git_evidence() {
+        let (store, workspace_id) = same_repository_projects(&["P01", "P10"]).await;
+        seed_project_evidence(&store, &workspace_id, "P01").await;
+        seed_project_evidence(&store, &workspace_id, "P10").await;
+
+        let snapshot = P02CommandBoundary::new(store)
+            .snapshot()
+            .await
+            .expect("dashboard snapshot");
+        let workspace = snapshot.workspaces.first().expect("workspace");
+        for project_path in ["P01", "P10"] {
+            let project = workspace
+                .projects
+                .iter()
+                .find(|project| project.path == project_path)
+                .expect("project");
+            assert_eq!(project.repository_root, "/workspace/shared");
+            let mut finding_summaries = project
+                .findings
+                .iter()
+                .map(|finding| finding.summary.as_str())
+                .collect::<Vec<_>>();
+            finding_summaries.sort_unstable();
+            assert_eq!(
+                finding_summaries,
+                [
+                    format!("{project_path}-implementation"),
+                    format!("{project_path}-planning"),
+                ]
+            );
+            assert_eq!(project.verification.len(), 1);
+            assert_eq!(project.verification[0]["project"], project_path);
+            assert_eq!(project.git.bases.len(), 1);
+            assert_eq!(project.git.bases[0]["project"], project_path);
+            assert_eq!(project.git.spans.len(), 1);
+            assert_eq!(
+                project.git.spans[0]["target_path"],
+                format!("{project_path}/I01/S01/C01/T01")
+            );
+            assert_eq!(
+                project.git.spans[0]["head_commit"],
+                format!("head-{project_path}")
+            );
+        }
+        assert!(!path_belongs_to_project("P010", "P01"));
+    }
+
+    #[tokio::test]
+    async fn corrupt_dashboard_evidence_is_a_visible_store_failure() {
+        let (store, workspace_id) = same_repository_projects(&["P01"]).await;
+        seed_project_evidence(&store, &workspace_id, "P01").await;
+        store
+            .database
+            .connect()
+            .expect("connection")
+            .execute(
+                "UPDATE p02_verification_runs SET bundle_json = '{' WHERE run_id = 'run-P01'",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("corrupt evidence");
+
+        let failure = P02CommandBoundary::new(store)
+            .snapshot()
+            .await
+            .expect_err("corrupt evidence must fail")
+            .into_failure();
+        assert_eq!(failure.code, "p02_rejected");
+        assert!(failure.message.contains("planning projection is corrupt"));
+        assert!(failure.message.contains("verification"));
+    }
+
+    #[tokio::test]
+    async fn negative_dashboard_projection_numbers_are_a_visible_store_failure() {
+        let (store, workspace_id) = same_repository_projects(&["P01"]).await;
+        let connection = store.database.connect().expect("connection");
+        connection
+            .execute("PRAGMA ignore_check_constraints = ON", Vec::<Value>::new())
+            .await
+            .expect("allow corruption fixture");
+        connection
+            .execute(
+                "UPDATE p02_document_projection
+                 SET generation = -1
+                 WHERE workspace_id = ?",
+                vec![Value::Text(workspace_id.to_string())],
+            )
+            .await
+            .expect("corrupt generation");
+
+        let failure = P02CommandBoundary::new(store)
+            .snapshot()
+            .await
+            .expect_err("negative generation must fail")
+            .into_failure();
+        assert_eq!(failure.code, "p02_rejected");
+        assert!(failure.message.contains("planning projection is corrupt"));
+        assert!(failure.message.contains("generation"));
     }
 }

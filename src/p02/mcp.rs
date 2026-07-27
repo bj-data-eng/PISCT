@@ -30,10 +30,9 @@ use crate::{
 use super::{
     bootstrap::BootstrapPacket,
     check_policy::load_accepted_policy,
-    command_boundary::P02CommandBoundary,
+    command_boundary::{P02CommandBoundary, PublishDocumentRevision},
     document::{
-        DocumentEditOperation, NormalizedPublishRevision, NormalizedPublishSnapshot,
-        SectionContent, SectionPlacement,
+        DocumentEditOperation, NormalizedPublishSnapshot, SectionContent, SectionPlacement,
     },
     domain::{
         AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CommandId,
@@ -1146,26 +1145,12 @@ impl P02Service {
                 path,
                 expected_generation,
             } => {
-                let path = parse_path(&path)?;
-                let workspace_id = self.resolve_workspace(&path).await?;
-                let cursor = self
-                    .store
-                    .core_workspace_cursor(&workspace_id)
+                P02CommandBoundary::for_service(self.store.clone(), self.worktree_root.clone())
+                    .publish_revision(
+                        &self.workspace_key,
+                        PublishDocumentRevision::new(path, expected_generation),
+                    )
                     .await
-                    .map_err(tool_error)?;
-                let command = NormalizedCommand::PublishRevision(NormalizedPublishRevision::new(
-                    CommandId::generate(),
-                    workspace_id,
-                    cursor,
-                    path.clone(),
-                    expected_generation,
-                ));
-                let result = self.store.execute(&command).await.map_err(tool_error)?;
-                Ok(operation_result(
-                    &path,
-                    "document_revision",
-                    result.event().workspace_sequence(),
-                ))
             }
             CoordinatorPublishOperation::PlanningSnapshot { path, revisions } => {
                 let path = parse_path(&path)?;
@@ -1736,10 +1721,20 @@ impl P02CompactRead for DashboardOpenResult {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeSet, fs, process::Command};
+    use std::{
+        collections::BTreeSet,
+        fs,
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+        process::Command,
+    };
 
     use super::super::lifecycle::LifecycleError;
     use super::*;
+    use crate::p02::dashboard::P02DashboardServer;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
 
     fn required_git_policy(ids: &[&str], roles: &[&str], stages: &[&str]) -> Vec<u8> {
         serde_json::to_vec(&serde_json::json!({
@@ -1794,6 +1789,159 @@ mod tests {
             }]
         }))
         .expect("failing required policy")
+    }
+
+    async fn publication_service(workspace_key: &str) -> P02Service {
+        let store = P02Store::open_memory().await.expect("store");
+        let workspace_id = WorkspaceId::generate();
+        let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .expect("canonical worktree");
+        store
+            .execute(&NormalizedCommand::CreateWorkspace(
+                AuthoredCreateWorkspace {
+                    command_id: CommandId::generate().to_string(),
+                    workspace_id: workspace_id.to_string(),
+                    title: "Publication parity".into(),
+                    expected_workspace_sequence: 0,
+                }
+                .normalize()
+                .expect("workspace command"),
+            ))
+            .await
+            .expect("workspace");
+        store
+            .execute(&NormalizedCommand::RegisterProject(
+                AuthoredRegisterProject {
+                    command_id: CommandId::generate().to_string(),
+                    workspace_id: workspace_id.to_string(),
+                    expected_workspace_sequence: 1,
+                    path: "P02".into(),
+                    title: "Project P02".into(),
+                    repository_root: worktree_root.to_string_lossy().into_owned(),
+                }
+                .normalize()
+                .expect("project command"),
+            ))
+            .await
+            .expect("project");
+        let project = HierarchyPath::parse("P02").expect("project");
+        store
+            .bind_workspace(
+                &workspace_id,
+                workspace_key,
+                &WorkspaceId::generate().to_string(),
+                &worktree_root.to_string_lossy(),
+                &project,
+            )
+            .await
+            .expect("workspace binding");
+        store
+            .start_project_lifecycle(&workspace_id, &project)
+            .await
+            .expect("lifecycle");
+        P02CommandBoundary::new(store.clone())
+            .edit(
+                workspace_key,
+                CoordinatorEditRequest {
+                    path: "P02".into(),
+                    expected_generation: 0,
+                    document_operations: vec![DocumentEditInput::Insert {
+                        parent_section_id: None,
+                        ordinal: 1,
+                        heading: "Purpose".into(),
+                        body: "Publication parity".into(),
+                        section_kind: SectionKindInput::Purpose,
+                    }],
+                    dependency_operations: Vec::new(),
+                },
+            )
+            .await
+            .expect("document edit");
+        P02Service::from_store(
+            store,
+            P02ServiceConfig {
+                workspace_key: workspace_key.into(),
+                worktree_root,
+                dashboard: DashboardInfo {
+                    dashboard_url: "http://127.0.0.1:1/".into(),
+                    binding: "127.0.0.1:1".into(),
+                    local_only: true,
+                },
+            },
+        )
+        .await
+        .expect("P02 service")
+    }
+
+    async fn dashboard_publication(service: &P02Service, expected_generation: u64) -> String {
+        let server = P02DashboardServer::bind(
+            service.store.clone(),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        )
+        .await
+        .expect("dashboard");
+        let address: SocketAddr = server.info().binding.parse().expect("dashboard address");
+        let body = serde_json::json!({
+            "path": "P02",
+            "expected_generation": expected_generation
+        })
+        .to_string();
+        let raw = format!(
+            "POST /api/coordinator/publish-revision?workspace={}&project=P02 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            service.workspace_key,
+            body.len()
+        );
+        let mut stream = TcpStream::connect(address).await.expect("connect");
+        stream.write_all(raw.as_bytes()).await.expect("request");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.expect("response");
+        String::from_utf8(response).expect("UTF-8 response")
+    }
+
+    #[tokio::test]
+    async fn mcp_and_http_document_publication_have_exact_success_parity() {
+        let mcp_service = publication_service("publish-success-mcp").await;
+        let mcp_result = mcp_service
+            .publish(CoordinatorPublishRequest {
+                command: CoordinatorPublishOperation::DocumentRevision {
+                    path: "P02".into(),
+                    expected_generation: 1,
+                },
+            })
+            .await
+            .expect("MCP publication");
+        let http_service = publication_service("publish-success-http").await;
+        let response = dashboard_publication(&http_service, 1).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+        let body = response.split_once("\r\n\r\n").expect("HTTP response").1;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).expect("HTTP result"),
+            serde_json::to_value(mcp_result).expect("MCP result")
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_and_http_document_publication_have_exact_stale_generation_parity() {
+        let mcp_service = publication_service("publish-stale-mcp").await;
+        let mcp_failure = mcp_service
+            .publish(CoordinatorPublishRequest {
+                command: CoordinatorPublishOperation::DocumentRevision {
+                    path: "P02".into(),
+                    expected_generation: 0,
+                },
+            })
+            .await
+            .expect_err("stale MCP publication")
+            .into_failure();
+        let http_service = publication_service("publish-stale-http").await;
+        let response = dashboard_publication(&http_service, 0).await;
+        assert!(response.starts_with("HTTP/1.1 409 Conflict\r\n"));
+        let body = response.split_once("\r\n\r\n").expect("HTTP response").1;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(body).expect("HTTP failure"),
+            serde_json::to_value(mcp_failure).expect("MCP failure")
+        );
     }
 
     #[tokio::test]

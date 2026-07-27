@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -19,7 +19,7 @@ use super::{
         StatusView,
     },
     search::DocumentSearchRequest,
-    store::P02Store,
+    store::{P02Store, P02StoreError},
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,11 +103,37 @@ pub(super) struct DashboardGeneration {
 #[derive(Debug, Clone)]
 pub(super) struct P02CommandBoundary {
     store: P02Store,
+    expected_worktree: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PublishDocumentRevision {
+    path: String,
+    expected_generation: u64,
+}
+
+impl PublishDocumentRevision {
+    pub(super) fn new(path: String, expected_generation: u64) -> Self {
+        Self {
+            path,
+            expected_generation,
+        }
+    }
 }
 
 impl P02CommandBoundary {
     pub(super) fn new(store: P02Store) -> Self {
-        Self { store }
+        Self {
+            store,
+            expected_worktree: None,
+        }
+    }
+
+    pub(super) fn for_service(store: P02Store, expected_worktree: PathBuf) -> Self {
+        Self {
+            store,
+            expected_worktree: Some(expected_worktree),
+        }
     }
 
     pub(super) async fn edit(
@@ -203,10 +229,9 @@ impl P02CommandBoundary {
     pub(super) async fn publish_revision(
         &self,
         workspace_key: &str,
-        path_value: &str,
-        expected_generation: u64,
+        request: PublishDocumentRevision,
     ) -> Result<OperationResult, P02ToolError> {
-        let path = parse_path(path_value)?;
+        let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(workspace_key, &path).await?;
         let cursor = self
             .store
@@ -218,7 +243,7 @@ impl P02CommandBoundary {
             workspace_id,
             cursor,
             path.clone(),
-            expected_generation,
+            request.expected_generation,
         ));
         let result = self
             .store
@@ -295,12 +320,19 @@ impl P02CommandBoundary {
         workspace_key: &str,
         path: &HierarchyPath,
     ) -> Result<WorkspaceId, P02ToolError> {
-        let (workspace_id, _, _) = self
+        let (workspace_id, _, canonical_worktree) = self
             .store
             .workspace_for_key(workspace_key)
             .await
             .map_err(tool_error)?
             .ok_or_else(|| invalid("workspace is not registered"))?;
+        if self
+            .expected_worktree
+            .as_ref()
+            .is_some_and(|expected| canonical_worktree != expected.to_string_lossy())
+        {
+            return Err(invalid("service launch worktree changed"));
+        }
         let connection = self.store.database.connect().map_err(tool_error)?;
         let mut rows = connection
             .query(
@@ -344,7 +376,7 @@ impl P02CommandBoundary {
     }
 }
 
-async fn dashboard_snapshot(store: &P02Store) -> Result<DashboardSnapshot, turso::Error> {
+async fn dashboard_snapshot(store: &P02Store) -> Result<DashboardSnapshot, P02StoreError> {
     let connection = store.database.connect()?;
     let mut revisions = BTreeMap::<String, Vec<String>>::new();
     let mut revision_rows = connection
@@ -413,7 +445,7 @@ async fn dashboard_snapshot(store: &P02Store) -> Result<DashboardSnapshot, turso
             workspace_id,
             workspace_key,
             title: workspace_row.get::<String>(2)?,
-            cursor: u64::try_from(workspace_row.get::<i64>(3)?).unwrap_or_default(),
+            cursor: dashboard_u64(workspace_row.get::<i64>(3)?, "workspace cursor")?,
             projects,
         });
     }
@@ -430,18 +462,30 @@ async fn load_dashboard_project(
     title: String,
     repository_root: String,
     revisions: &BTreeMap<String, Vec<String>>,
-) -> Result<DashboardProject, turso::Error> {
+) -> Result<DashboardProject, P02StoreError> {
     let entities = load_entities(connection, workspace_id, &path, revisions).await?;
     let assignments = load_assignments(connection, workspace_id, &path).await?;
-    let findings = load_findings(connection, workspace_id).await?;
+    let findings = load_findings(connection, workspace_id, &path).await?;
     let verification = json_rows(
         connection,
-        "SELECT bundle_json FROM p02_verification_runs
-         WHERE workspace_id = ? ORDER BY recorded_sequence DESC LIMIT 20",
-        workspace_id,
+        "SELECT verification.bundle_json
+         FROM p02_verification_runs verification
+         JOIN p02_assignments assignment
+           ON assignment.assignment_id = verification.assignment_id
+          AND assignment.workspace_id = verification.workspace_id
+         JOIN p02_action_projection action
+           ON action.assignment_id = assignment.assignment_id
+          AND action.workspace_id = assignment.workspace_id
+         WHERE verification.workspace_id = ? AND action.project_path = ?
+         ORDER BY verification.recorded_sequence DESC LIMIT 20",
+        vec![
+            Value::Text(workspace_id.to_owned()),
+            Value::Text(path.clone()),
+        ],
+        "verification bundle",
     )
     .await?;
-    let git = load_git(connection, workspace_id).await?;
+    let git = load_git(connection, workspace_id, &path).await?;
     let generation = load_generation(connection, workspace_id, &path).await?;
     let lifecycle_stage = load_stage(connection, workspace_id, &path).await?;
     Ok(DashboardProject {
@@ -463,7 +507,7 @@ async fn load_entities(
     workspace_id: &str,
     path: &str,
     revisions: &BTreeMap<String, Vec<String>>,
-) -> Result<Vec<DashboardEntity>, turso::Error> {
+) -> Result<Vec<DashboardEntity>, P02StoreError> {
     let mut entity_rows = connection
         .query(
             "SELECT entity.canonical_path, parent.canonical_path, entity.kind, entity.title,
@@ -491,7 +535,7 @@ async fn load_entities(
             kind: row.get::<String>(2)?,
             title: row.get::<String>(3)?,
             archived: row.get::<i64>(4)? != 0,
-            generation: u64::try_from(row.get::<i64>(5)?).unwrap_or_default(),
+            generation: dashboard_u64(row.get::<i64>(5)?, "document generation")?,
         });
     }
     Ok(entities)
@@ -501,7 +545,7 @@ async fn load_assignments(
     connection: &turso::Connection,
     workspace_id: &str,
     path: &str,
-) -> Result<Vec<DashboardAssignment>, turso::Error> {
+) -> Result<Vec<DashboardAssignment>, P02StoreError> {
     let mut assignment_rows = connection
         .query(
             "SELECT action.action_id, action.target_path, action.generation, action.role,
@@ -531,7 +575,7 @@ async fn load_assignments(
         }
         assignments.push(DashboardAssignment {
             path: row.get::<String>(1)?,
-            generation: u64::try_from(row.get::<i64>(2)?).unwrap_or_default(),
+            generation: dashboard_u64(row.get::<i64>(2)?, "assignment generation")?,
             role: row.get::<String>(3)?,
             action: row.get::<String>(4)?,
             stage: row.get::<String>(5)?,
@@ -545,15 +589,66 @@ async fn load_assignments(
 async fn load_findings(
     connection: &turso::Connection,
     workspace_id: &str,
-) -> Result<Vec<DashboardFinding>, turso::Error> {
+    path: &str,
+) -> Result<Vec<DashboardFinding>, P02StoreError> {
     let mut finding_rows = connection
         .query(
-            "SELECT finding_id, finding_kind, section_id, severity, summary, detail,
-                    disposition, invalidated_sequence
-             FROM p02_findings
-             WHERE workspace_id = ?
-             ORDER BY recorded_sequence DESC LIMIT 100",
-            vec![Value::Text(workspace_id.to_owned())],
+            "SELECT finding.finding_id, finding.finding_kind, finding.section_id,
+                    finding.severity, finding.summary, finding.detail,
+                    finding.disposition, finding.invalidated_sequence
+             FROM p02_findings finding
+             WHERE finding.workspace_id = ?
+               AND (
+                   (
+                       finding.finding_kind = 'planning'
+                       AND EXISTS (
+                           SELECT 1
+                           FROM p02_planning_snapshots snapshot
+                           JOIN p02_snapshot_revisions selection
+                             ON selection.snapshot_id = snapshot.snapshot_id
+                           JOIN p02_document_revisions revision
+                             ON revision.revision_id = selection.revision_id
+                            AND revision.entity_path = selection.entity_path
+                           JOIN p02_entity_projection entity
+                             ON entity.workspace_id = revision.workspace_id
+                            AND entity.canonical_path = revision.entity_path
+                           WHERE snapshot.snapshot_id = finding.snapshot_id
+                             AND snapshot.workspace_id = finding.workspace_id
+                             AND selection.revision_id = finding.revision_id
+                             AND revision.workspace_id = finding.workspace_id
+                             AND (
+                                 snapshot.scope_path = ?
+                                 OR snapshot.scope_path LIKE ?
+                             )
+                             AND (
+                                 entity.canonical_path = ?
+                                 OR entity.canonical_path LIKE ?
+                             )
+                       )
+                   )
+                   OR (
+                       finding.finding_kind = 'implementation'
+                       AND EXISTS (
+                           SELECT 1
+                           FROM p02_assignments assignment
+                           JOIN p02_action_projection action
+                             ON action.assignment_id = assignment.assignment_id
+                            AND action.workspace_id = assignment.workspace_id
+                           WHERE assignment.assignment_id = finding.assignment_id
+                             AND assignment.workspace_id = finding.workspace_id
+                             AND action.project_path = ?
+                       )
+                   )
+               )
+             ORDER BY finding.recorded_sequence DESC LIMIT 100",
+            vec![
+                Value::Text(workspace_id.to_owned()),
+                Value::Text(path.to_owned()),
+                Value::Text(format!("{path}/%")),
+                Value::Text(path.to_owned()),
+                Value::Text(format!("{path}/%")),
+                Value::Text(path.to_owned()),
+            ],
         )
         .await?;
     let mut findings = Vec::new();
@@ -575,19 +670,43 @@ async fn load_findings(
 async fn load_git(
     connection: &turso::Connection,
     workspace_id: &str,
-) -> Result<DashboardGit, turso::Error> {
+    path: &str,
+) -> Result<DashboardGit, P02StoreError> {
     let bases = json_rows(
         connection,
-        "SELECT basis_json FROM p02_git_bases
-         WHERE workspace_id = ? ORDER BY rowid DESC LIMIT 20",
-        workspace_id,
+        "SELECT basis.basis_json
+         FROM p02_git_bases basis
+         JOIN p02_assignments assignment
+           ON assignment.assignment_id = basis.assignment_id
+          AND assignment.workspace_id = basis.workspace_id
+         JOIN p02_action_projection action
+           ON action.assignment_id = assignment.assignment_id
+          AND action.workspace_id = assignment.workspace_id
+         WHERE basis.workspace_id = ? AND action.project_path = ?
+         ORDER BY basis.rowid DESC LIMIT 20",
+        vec![
+            Value::Text(workspace_id.to_owned()),
+            Value::Text(path.to_owned()),
+        ],
+        "Git basis",
     )
     .await?;
     let mut span_rows = connection
         .query(
-            "SELECT target_path, head_commit FROM p02_git_spans
-             WHERE workspace_id = ? ORDER BY rowid DESC LIMIT 20",
-            vec![Value::Text(workspace_id.to_owned())],
+            "SELECT span.target_path, span.head_commit
+             FROM p02_git_spans span
+             JOIN p02_assignments assignment
+               ON assignment.assignment_id = span.assignment_id
+              AND assignment.workspace_id = span.workspace_id
+             JOIN p02_action_projection action
+               ON action.assignment_id = assignment.assignment_id
+              AND action.workspace_id = assignment.workspace_id
+             WHERE span.workspace_id = ? AND action.project_path = ?
+             ORDER BY span.rowid DESC LIMIT 20",
+            vec![
+                Value::Text(workspace_id.to_owned()),
+                Value::Text(path.to_owned()),
+            ],
         )
         .await?;
     let mut spans = Vec::new();
@@ -604,7 +723,7 @@ async fn load_generation(
     connection: &turso::Connection,
     workspace_id: &str,
     path: &str,
-) -> Result<Vec<DashboardGeneration>, turso::Error> {
+) -> Result<Vec<DashboardGeneration>, P02StoreError> {
     let mut generation_rows = connection
         .query(
             "SELECT state, snapshot_digest, resulting_commit, project_folder, failure
@@ -634,7 +753,7 @@ async fn load_stage(
     connection: &turso::Connection,
     workspace_id: &str,
     path: &str,
-) -> Result<Option<String>, turso::Error> {
+) -> Result<Option<String>, P02StoreError> {
     let mut stage_rows = connection
         .query(
             "SELECT lifecycle_stage FROM p02_action_projection
@@ -646,27 +765,33 @@ async fn load_stage(
             ],
         )
         .await?;
-    stage_rows
+    Ok(stage_rows
         .next()
         .await?
         .map(|row| row.get::<String>(0))
-        .transpose()
+        .transpose()?)
 }
 
 async fn json_rows(
     connection: &turso::Connection,
     sql: &str,
-    workspace_id: &str,
-) -> Result<Vec<JsonValue>, turso::Error> {
-    let mut rows = connection
-        .query(sql, vec![Value::Text(workspace_id.to_owned())])
-        .await?;
+    parameters: Vec<Value>,
+    evidence_kind: &str,
+) -> Result<Vec<JsonValue>, P02StoreError> {
+    let mut rows = connection.query(sql, parameters).await?;
     let mut values = Vec::new();
     while let Some(row) = rows.next().await? {
         let text = row.get::<String>(0)?;
-        values.push(serde_json::from_str(&text).unwrap_or_else(
-            |_| serde_json::json!({ "error": "stored evidence is not valid JSON" }),
-        ));
+        values.push(serde_json::from_str(&text).map_err(|error| {
+            P02StoreError::CorruptPlanningData(format!(
+                "dashboard {evidence_kind} evidence is not valid JSON: {error}"
+            ))
+        })?);
     }
     Ok(values)
+}
+
+fn dashboard_u64(value: i64, field: &str) -> Result<u64, P02StoreError> {
+    u64::try_from(value)
+        .map_err(|_| P02StoreError::CorruptPlanningData(format!("dashboard {field} is negative")))
 }
