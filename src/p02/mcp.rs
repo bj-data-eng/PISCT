@@ -1,0 +1,1862 @@
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
+
+use rmcp::{
+    ErrorData, Json, RoleServer, ServerHandler,
+    handler::server::{router::tool::ToolRouter, tool::IntoCallToolResult, wrapper::Parameters},
+    model::{
+        CallToolResult, ExtensionCapabilities, Implementation, ListResourcesResult, Meta,
+        PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResult, Resource,
+        ResourceContents, ServerCapabilities, ServerInfo,
+    },
+    service::RequestContext,
+    tool, tool_handler, tool_router,
+};
+use serde::Serialize;
+use serde_json::json;
+use turso::Value;
+
+use crate::{
+    commit_message::validate_commit_message,
+    mcp::{
+        TelemetryService, WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, inline_tool_router_schemas,
+        read_output_schema,
+    },
+    model::{DashboardInfo, OpenDashboardRequest},
+};
+
+use super::{
+    bootstrap::BootstrapPacket,
+    check_policy::load_accepted_policy,
+    document::{
+        DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument,
+        NormalizedPublishRevision, NormalizedPublishSnapshot, SectionContent, SectionPlacement,
+    },
+    domain::{
+        AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CommandId,
+        ContentDigest, ContextDigest, CoordinationRole, LifecycleStage, NormalizedCommand,
+        RepositoryRelativePath, SectionId, SectionKind, Title, WorkspaceId,
+    },
+    git_adapter::inspect_worktree,
+    git_operation::GeneratedOperationStop,
+    git_publication::{PublicationTarget, RemoteName},
+    git_span::AuthorizedWriteSet,
+    git_store::{GitCheckoutRequest, ReservationRelease},
+    lifecycle::{ActionRecord, FrozenAssignmentContext, StoredAssignmentState, project_of},
+    path::{EntityKind, HierarchyPath, RevisionPath},
+    prompt::compile_prompt,
+    read_output::{P02CompactRead, read_response},
+    role::{
+        AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest, AdminPurgeRequest,
+        AssignmentView, CommitMessageValidationResult, CoordinatorEditRequest,
+        CoordinatorGenerateRequest, CoordinatorPublishOperation, CoordinatorPublishRequest,
+        CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardOpenResult,
+        DependencyEditInput, DocumentEditInput, DocumentReadRequest, DocumentSearchInput,
+        DocumentSearchMatchView, DocumentSearchView, DocumentSectionView, DocumentView,
+        GenerationMode, GenerationResult, ImportResult, LifecycleStageInput, OperationResult,
+        PathRequest, PromptEnvelope, PromptRequest, PublicationTargetInput, PurgePreview,
+        SectionKindInput, StatusRequest, StatusView, SubmissionOutcome,
+        ValidateCommitMessageRequest, VerificationBundle, VerifyRequest,
+    },
+    search::DocumentSearchRequest,
+    store::P02Store,
+    verification::verify_assignment,
+};
+
+const SERVER_INSTRUCTIONS: &str = concat!(
+    "P02 is a local path-driven coordination plane. Use canonical PISCT paths only. ",
+    "The coordinator is the sole state writer; worker and reviewer tools only compile ",
+    "frozen prompts or return verification evidence. Prompts and submissions must retain ",
+    "the exact generation and context digest. Checks come from the accepted Git tree, ",
+    "never the mutable worktree. No tool accepts shell commands or authored commit SHAs."
+);
+
+pub const P02_TOOL_NAMES: [&str; 20] = [
+    "coordinator_start",
+    "coordinator_next",
+    "coordinator_prompt",
+    "coordinator_edit",
+    "coordinator_publish",
+    "coordinator_verify",
+    "coordinator_submit",
+    "coordinator_status",
+    "coordinator_generate",
+    "worker_prompt",
+    "worker_verify",
+    "reviewer_prompt",
+    "reviewer_verify",
+    "document_read",
+    "document_search",
+    "commit_validate",
+    "dashboard_open",
+    "admin_correct",
+    "admin_import",
+    "admin_purge",
+];
+
+#[derive(Debug, Clone)]
+pub struct P02ServiceConfig {
+    pub workspace_key: String,
+    pub worktree_root: PathBuf,
+    pub dashboard: DashboardInfo,
+}
+
+#[derive(Debug)]
+pub struct P02ServiceOpenError(String);
+
+impl fmt::Display for P02ServiceOpenError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for P02ServiceOpenError {}
+
+#[derive(Debug, Serialize)]
+struct ToolFailure {
+    code: &'static str,
+    message: String,
+    retryable: bool,
+}
+
+#[derive(Debug)]
+enum P02ToolError {
+    Domain(ToolFailure),
+    Protocol(ErrorData),
+}
+
+impl IntoCallToolResult for P02ToolError {
+    fn into_call_tool_result(self) -> Result<CallToolResult, ErrorData> {
+        match self {
+            Self::Domain(failure) => serde_json::to_value(failure)
+                .map(CallToolResult::structured_error)
+                .map_err(|error| {
+                    ErrorData::internal_error(
+                        format!("failed to serialize a P02 tool failure: {error}"),
+                        None,
+                    )
+                }),
+            Self::Protocol(error) => Err(error),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct P02Service {
+    store: P02Store,
+    workspace_key: String,
+    worktree_root: PathBuf,
+    dashboard: DashboardInfo,
+    tool_router: ToolRouter<Self>,
+}
+
+#[tool_router(router = tool_router)]
+impl P02Service {
+    /// Opens the staged P02 role service on an exact P02 database and trusted worktree.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database schema, workspace key, worktree path, or Git
+    /// trust inspection is invalid.
+    pub async fn open(
+        database_path: impl AsRef<Path>,
+        config: P02ServiceConfig,
+    ) -> Result<Self, P02ServiceOpenError> {
+        let store = P02Store::open(database_path)
+            .await
+            .map_err(|error| P02ServiceOpenError(error.to_string()))?;
+        Self::from_store(store, config).await
+    }
+
+    /// Opens the staged P02 role service with an in-memory exact P02 database.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the workspace key, worktree path, or Git trust inspection
+    /// is invalid.
+    pub async fn open_memory(config: P02ServiceConfig) -> Result<Self, P02ServiceOpenError> {
+        let store = P02Store::open_memory()
+            .await
+            .map_err(|error| P02ServiceOpenError(error.to_string()))?;
+        Self::from_store(store, config).await
+    }
+
+    async fn from_store(
+        store: P02Store,
+        config: P02ServiceConfig,
+    ) -> Result<Self, P02ServiceOpenError> {
+        if config.workspace_key.trim() != config.workspace_key
+            || config.workspace_key.is_empty()
+            || config.workspace_key.len() > 160
+            || config.workspace_key.chars().any(char::is_control)
+        {
+            return Err(P02ServiceOpenError("workspace key is invalid".into()));
+        }
+        let canonical = config.worktree_root.canonicalize().map_err(|error| {
+            P02ServiceOpenError(format!("cannot canonicalize worktree: {error}"))
+        })?;
+        inspect_worktree(&canonical)
+            .await
+            .map_err(|error| P02ServiceOpenError(error.to_string()))?;
+        let mut tool_router = Self::tool_router();
+        inline_tool_router_schemas(&mut tool_router);
+        if let Some(route) = tool_router.map.get_mut("dashboard_open") {
+            let mut meta = Meta::new();
+            meta.0
+                .insert("ui".into(), json!({ "resourceUri": WIDGET_URI }));
+            meta.0
+                .insert("openai/outputTemplate".into(), json!(WIDGET_URI));
+            route.attr.meta = Some(meta);
+        }
+        Ok(Self {
+            store,
+            workspace_key: config.workspace_key,
+            worktree_root: canonical,
+            dashboard: config.dashboard,
+            tool_router,
+        })
+    }
+
+    #[must_use]
+    pub fn declared_tool_names() -> Vec<&'static str> {
+        P02_TOOL_NAMES.to_vec()
+    }
+
+    #[must_use]
+    pub fn routed_tool_names(&self) -> Vec<String> {
+        let mut names = self
+            .tool_router
+            .map
+            .keys()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    #[tool(
+        description = "Validate the accepted-tree check policy, bind the launch worktree to the canonical project, and initialize its replayable lifecycle.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn coordinator_start(
+        &self,
+        Parameters(request): Parameters<CoordinatorStartRequest>,
+    ) -> Result<Json<OperationResult>, P02ToolError> {
+        let project = parse_project(&request.path)?;
+        let observation = inspect_worktree(&self.worktree_root)
+            .await
+            .map_err(tool_error)?;
+        let policy = load_accepted_policy(&self.worktree_root, observation.head_commit().clone())
+            .await
+            .map_err(tool_error)?;
+        let workspace_id = self.ensure_workspace(&project).await?;
+        self.ensure_project(
+            &workspace_id,
+            &project,
+            request.title.as_deref().unwrap_or("Coordination Project"),
+        )
+        .await?;
+        self.store
+            .register_git_worktree(&workspace_id, &project, &self.worktree_root)
+            .await
+            .map_err(tool_error)?;
+        let cursor = self
+            .store
+            .start_project_lifecycle(&workspace_id, &project)
+            .await
+            .map_err(tool_error)?;
+        Ok(Json(OperationResult {
+            path: project.to_string(),
+            operation: "coordinator_start".into(),
+            workspace_cursor: cursor,
+            context_digest: Some(policy.digest().as_str().to_owned()),
+            detail: format!(
+                "accepted policy blob {} from {}",
+                policy.blob_id().as_str(),
+                observation.head_commit().as_str()
+            ),
+        }))
+    }
+
+    #[tool(
+        description = "Return the existing checkout or atomically reserve and check out one deterministic dependency-eligible next action in canonical precedence and numeric path order.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn coordinator_next(
+        &self,
+        Parameters(request): Parameters<PathRequest>,
+    ) -> Result<Json<AssignmentView>, P02ToolError> {
+        let scope = parse_path(&request.path)?;
+        let workspace_id = self.resolve_workspace(&scope).await?;
+        let action = self
+            .store
+            .next_action(&workspace_id, &scope)
+            .await
+            .map_err(tool_error)?;
+        if action.assignment_id.is_some() {
+            if action.state == StoredAssignmentState::Blocked {
+                self.store
+                    .resume_blocked_assignment(action.clone())
+                    .await
+                    .map_err(tool_error)?;
+                let resumed = self
+                    .store
+                    .next_action(&workspace_id, &action.target_path)
+                    .await
+                    .map_err(tool_error)?;
+                return self
+                    .store
+                    .assignment_view_for_action(&resumed)
+                    .await
+                    .map(Json)
+                    .map_err(tool_error);
+            }
+            return self
+                .store
+                .assignment_view_for_action(&action)
+                .await
+                .map(Json)
+                .map_err(tool_error);
+        }
+        self.checkout_action(action).await.map(Json)
+    }
+
+    #[tool(
+        description = "Read the frozen coordinator-role prompt resolved solely from the canonical path.",
+        output_schema = read_output_schema::<PromptEnvelope>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn coordinator_prompt(
+        &self,
+        Parameters(request): Parameters<PromptRequest>,
+    ) -> Result<CallToolResult, P02ToolError> {
+        self.role_prompt(request, CoordinationRole::Coordinator)
+            .await
+    }
+
+    #[tool(
+        description = "Apply one generation-checked batch of typed document section edits and recorded dependency operations.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn coordinator_edit(
+        &self,
+        Parameters(request): Parameters<CoordinatorEditRequest>,
+    ) -> Result<Json<OperationResult>, P02ToolError> {
+        let path = parse_path(&request.path)?;
+        let workspace_id = self.resolve_workspace(&path).await?;
+        if request.document_operations.is_empty() && request.dependency_operations.is_empty() {
+            return Err(invalid("edit batch is empty"));
+        }
+        if !request.document_operations.is_empty() {
+            let operations = request
+                .document_operations
+                .into_iter()
+                .map(normalize_document_edit)
+                .collect::<Result<Vec<_>, _>>()?;
+            let batch = DocumentEditBatch::new(request.expected_generation, operations)
+                .map_err(tool_error)?;
+            let core_cursor = self
+                .store
+                .core_workspace_cursor(&workspace_id)
+                .await
+                .map_err(tool_error)?;
+            let command = NormalizedCommand::EditDocument(NormalizedEditDocument::new(
+                CommandId::generate(),
+                workspace_id.clone(),
+                core_cursor,
+                path.clone(),
+                batch,
+            ));
+            self.store.execute(&command).await.map_err(tool_error)?;
+        }
+        if !request.dependency_operations.is_empty() {
+            self.edit_dependencies(
+                &workspace_id,
+                &path,
+                request.expected_generation,
+                &request.dependency_operations,
+            )
+            .await?;
+        }
+        let cursor = self
+            .store
+            .lifecycle_status(&workspace_id, &project_of(&path))
+            .await
+            .map_err(tool_error)?
+            .workspace_cursor;
+        Ok(Json(OperationResult {
+            path: path.to_string(),
+            operation: "coordinator_edit".into(),
+            workspace_cursor: cursor,
+            context_digest: None,
+            detail: "typed edit applied".into(),
+        }))
+    }
+
+    #[tool(
+        description = "Publish an immutable document revision, planning snapshot, lifecycle decision, or exact one-use publication attestation operation.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn coordinator_publish(
+        &self,
+        Parameters(request): Parameters<CoordinatorPublishRequest>,
+    ) -> Result<Json<OperationResult>, P02ToolError> {
+        self.publish(request).await.map(Json)
+    }
+
+    #[tool(
+        description = "Run the assignment's accepted-tree typed checks and persist the exact bounded evidence bundle through the coordinator command boundary.",
+        output_schema = read_output_schema::<VerificationBundle>(),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn coordinator_verify(
+        &self,
+        Parameters(request): Parameters<VerifyRequest>,
+    ) -> Result<CallToolResult, P02ToolError> {
+        let path = parse_path(&request.path)?;
+        let workspace_id = self.resolve_workspace(&path).await?;
+        let context = parse_context(&request.context_digest)?;
+        let bundle = verify_assignment(
+            &self.store,
+            &workspace_id,
+            &path,
+            None,
+            request.generation,
+            &context,
+            request.check_ids.as_deref(),
+        )
+        .await
+        .map_err(tool_error)?;
+        let (action, frozen) = self
+            .store
+            .current_action_any_role(&workspace_id, &path)
+            .await
+            .map_err(tool_error)?;
+        self.store
+            .record_verification_bundle(&workspace_id, &action, &frozen, &bundle)
+            .await
+            .map_err(tool_error)?;
+        read_response(request.format, &bundle).map_err(P02ToolError::Protocol)
+    }
+
+    #[tool(
+        description = "Record one exact blocked, returned, completed, or accepted result; derive and persist the T05 Git span automatically where the action owns source changes.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn coordinator_submit(
+        &self,
+        Parameters(request): Parameters<CoordinatorSubmitRequest>,
+    ) -> Result<Json<OperationResult>, P02ToolError> {
+        self.submit(request).await.map(Json)
+    }
+
+    #[tool(
+        description = "Read the smallest current lifecycle, assignment, finding, policy, and Git-basis status for a canonical scope.",
+        output_schema = read_output_schema::<StatusView>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn coordinator_status(
+        &self,
+        Parameters(request): Parameters<StatusRequest>,
+    ) -> Result<CallToolResult, P02ToolError> {
+        let path = parse_path(&request.path)?;
+        let workspace_id = self.resolve_workspace(&path).await?;
+        let status = self
+            .store
+            .lifecycle_status(&workspace_id, &path)
+            .await
+            .map_err(tool_error)?;
+        read_response(request.format, &status).map_err(P02ToolError::Protocol)
+    }
+
+    #[tool(
+        description = "Preview deterministic generated-plan drift or apply the exact T05 journaled candidate for the current generation action.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn coordinator_generate(
+        &self,
+        Parameters(request): Parameters<CoordinatorGenerateRequest>,
+    ) -> Result<Json<GenerationResult>, P02ToolError> {
+        self.generate(request).await.map(Json)
+    }
+
+    #[tool(
+        description = "Read the frozen worker prompt resolved solely from the canonical assignment path.",
+        output_schema = read_output_schema::<PromptEnvelope>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn worker_prompt(
+        &self,
+        Parameters(request): Parameters<PromptRequest>,
+    ) -> Result<CallToolResult, P02ToolError> {
+        self.role_prompt(request, CoordinationRole::Worker).await
+    }
+
+    #[tool(
+        description = "Run accepted-tree checks for the worker assignment and return bounded evidence without persisting identity, evidence, or state.",
+        output_schema = read_output_schema::<VerificationBundle>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn worker_verify(
+        &self,
+        Parameters(request): Parameters<VerifyRequest>,
+    ) -> Result<CallToolResult, P02ToolError> {
+        self.role_verify(request, CoordinationRole::Worker).await
+    }
+
+    #[tool(
+        description = "Read the frozen reviewer prompt resolved solely from the canonical assignment path.",
+        output_schema = read_output_schema::<PromptEnvelope>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn reviewer_prompt(
+        &self,
+        Parameters(request): Parameters<PromptRequest>,
+    ) -> Result<CallToolResult, P02ToolError> {
+        self.role_prompt(request, CoordinationRole::Reviewer).await
+    }
+
+    #[tool(
+        description = "Run accepted-tree checks for the reviewer assignment and return bounded evidence without persisting identity, evidence, or state.",
+        output_schema = read_output_schema::<VerificationBundle>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn reviewer_verify(
+        &self,
+        Parameters(request): Parameters<VerifyRequest>,
+    ) -> Result<CallToolResult, P02ToolError> {
+        self.role_verify(request, CoordinationRole::Reviewer).await
+    }
+
+    #[tool(
+        description = "Read one bounded draft or immutable revision; compact output is default and format json returns the complete typed view.",
+        output_schema = read_output_schema::<DocumentView>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn document_read(
+        &self,
+        Parameters(request): Parameters<DocumentReadRequest>,
+    ) -> Result<CallToolResult, P02ToolError> {
+        let (document_path, revision_path) = parse_document_address(&request.path)?;
+        let workspace_id = self.resolve_workspace(&document_path).await?;
+        let offset = usize::try_from(request.offset.unwrap_or(0))
+            .map_err(|_| invalid("offset is too large"))?;
+        let limit = usize::try_from(request.limit.unwrap_or(32))
+            .map_err(|_| invalid("limit is too large"))?;
+        let body_limit = usize::try_from(request.body_limit_bytes.unwrap_or(4096))
+            .map_err(|_| invalid("body limit is too large"))?;
+        let read = match revision_path {
+            Some(revision) => {
+                self.store
+                    .read_revision(&workspace_id, &revision, offset, limit, body_limit)
+                    .await
+            }
+            None => {
+                self.store
+                    .read_document(&workspace_id, &document_path, offset, limit, body_limit)
+                    .await
+            }
+        }
+        .map_err(tool_error)?;
+        let view = document_view(&read)?;
+        read_response(request.format, &view).map_err(P02ToolError::Protocol)
+    }
+
+    #[tool(
+        description = "Search bounded headings and bodies under the smallest canonical scope; compact output is default and format json is complete.",
+        output_schema = read_output_schema::<DocumentSearchView>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn document_search(
+        &self,
+        Parameters(request): Parameters<DocumentSearchInput>,
+    ) -> Result<CallToolResult, P02ToolError> {
+        let path = parse_path(&request.path)?;
+        let workspace_id = self.resolve_workspace(&path).await?;
+        let search = DocumentSearchRequest::new(
+            workspace_id,
+            path,
+            request.query,
+            usize::try_from(request.limit.unwrap_or(20))
+                .map_err(|_| invalid("limit is too large"))?,
+            usize::try_from(request.excerpt_bytes.unwrap_or(512))
+                .map_err(|_| invalid("excerpt limit is too large"))?,
+            request.include_revisions.unwrap_or(false),
+        )
+        .map_err(tool_error)?;
+        let result = self
+            .store
+            .search_documents(&search)
+            .await
+            .map_err(tool_error)?;
+        let view = DocumentSearchView {
+            matches: result
+                .matches()
+                .iter()
+                .map(|entry| DocumentSearchMatchView {
+                    path: entry.entity_path().to_string(),
+                    revision_path: entry.revision_path().map(ToString::to_string),
+                    section_id: entry.section_id().to_string(),
+                    heading: entry.heading().as_str().to_owned(),
+                    excerpt: entry.excerpt().to_owned(),
+                })
+                .collect(),
+            truncated: result.truncated(),
+        };
+        read_response(request.format, &view).map_err(P02ToolError::Protocol)
+    }
+
+    #[tool(
+        description = "Validate a Surgeist commit message statelessly under the final P02 name.",
+        output_schema = read_output_schema::<CommitMessageValidationResult>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn commit_validate(
+        &self,
+        Parameters(request): Parameters<ValidateCommitMessageRequest>,
+    ) -> Result<CallToolResult, P02ToolError> {
+        let result = validate_commit_message(&request.message);
+        crate::read_output::read_response(request.format, &result).map_err(P02ToolError::Protocol)
+    }
+
+    #[tool(
+        description = "Return the P02 loopback dashboard information supplied at service construction.",
+        output_schema = read_output_schema::<DashboardOpenResult>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn dashboard_open(
+        &self,
+        Parameters(request): Parameters<OpenDashboardRequest>,
+    ) -> Result<CallToolResult, P02ToolError> {
+        let snapshot = self.store.snapshot().await.map_err(tool_error)?;
+        let workspace_id = self
+            .store
+            .workspace_for_key(&self.workspace_key)
+            .await
+            .map_err(tool_error)?
+            .map(|(workspace_id, _, _)| workspace_id);
+        let project_path = workspace_id.and_then(|workspace_id| {
+            snapshot
+                .workspaces()
+                .iter()
+                .find(|workspace| workspace.workspace_id() == &workspace_id)
+                .and_then(|workspace| workspace.projects().first())
+                .map(|project| project.path().to_string())
+        });
+        let result = DashboardOpenResult {
+            dashboard: self.dashboard.clone(),
+            project_path,
+        };
+        read_response(request.format, &result).map_err(P02ToolError::Protocol)
+    }
+
+    #[tool(
+        description = "Apply one modeled recovery transition with exact path, generation, and context guards; no raw SQL or arbitrary transition is exposed.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn admin_correct(
+        &self,
+        Parameters(request): Parameters<AdminCorrectionRequest>,
+    ) -> Result<Json<OperationResult>, P02ToolError> {
+        self.correct(request).await.map(Json)
+    }
+
+    #[tool(
+        description = "Apply the strict T02 canonical bootstrap packet atomically into the launch workspace.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn admin_import(
+        &self,
+        Parameters(request): Parameters<AdminImportRequest>,
+    ) -> Result<Json<ImportResult>, P02ToolError> {
+        let packet =
+            BootstrapPacket::read(Path::new(&request.project_folder)).map_err(tool_error)?;
+        let project = packet.project_path().clone();
+        let document_count = u32::try_from(packet.documents().len())
+            .map_err(|_| invalid("bootstrap document count is too large"))?;
+        let digest = packet.digest().as_str().to_owned();
+        let workspace_id = self.ensure_workspace(&project).await?;
+        let cursor = self
+            .store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .map_err(tool_error)?;
+        let command =
+            NormalizedCommand::BootstrapImport(super::bootstrap::NormalizedBootstrapImport::new(
+                CommandId::generate(),
+                workspace_id,
+                cursor,
+                packet,
+            ));
+        let result = self.store.execute(&command).await.map_err(tool_error)?;
+        Ok(Json(ImportResult {
+            project_path: project.to_string(),
+            packet_digest: digest,
+            workspace_cursor: result.event().workspace_sequence(),
+            document_count,
+        }))
+    }
+
+    #[tool(
+        description = "Preview or execute only a whole-workspace purge bound to the exact current incarnation and cursor confirmation.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn admin_purge(
+        &self,
+        Parameters(request): Parameters<AdminPurgeRequest>,
+    ) -> Result<Json<PurgePreview>, P02ToolError> {
+        self.purge(request).await.map(Json)
+    }
+
+    async fn role_prompt(
+        &self,
+        request: PromptRequest,
+        role: CoordinationRole,
+    ) -> Result<CallToolResult, P02ToolError> {
+        let path = parse_path(&request.path)?;
+        let workspace_id = self.resolve_workspace(&path).await?;
+        let (action, frozen) = self
+            .store
+            .current_action_for_role(&workspace_id, &path, role)
+            .await
+            .map_err(tool_error)?;
+        self.store
+            .validate_frozen_planning_basis(&action, &frozen)
+            .await
+            .map_err(tool_error)?;
+        let accepted = load_accepted_policy(
+            &self.worktree_root,
+            super::domain::GitObjectId::parse(frozen.repository_basis.base_commit.clone())
+                .map_err(tool_error)?,
+        )
+        .await
+        .map_err(tool_error)?;
+        if accepted.blob_id().as_str() != frozen.policy_blob_id
+            || accepted.digest() != &frozen.policy_digest
+        {
+            return Err(invalid("frozen check policy is stale"));
+        }
+        let observation = inspect_worktree(&self.worktree_root)
+            .await
+            .map_err(tool_error)?;
+        if observation.worktree_root().as_str() != frozen.repository_basis.worktree_root
+            || observation.head_reference() != frozen.repository_basis.branch
+        {
+            return Err(invalid("frozen Git basis is stale"));
+        }
+        let prompt: PromptEnvelope =
+            serde_json::from_str(&frozen.prompt_json).map_err(tool_error)?;
+        read_response(request.format, &prompt).map_err(P02ToolError::Protocol)
+    }
+
+    async fn role_verify(
+        &self,
+        request: VerifyRequest,
+        role: CoordinationRole,
+    ) -> Result<CallToolResult, P02ToolError> {
+        let path = parse_path(&request.path)?;
+        let workspace_id = self.resolve_workspace(&path).await?;
+        let context = parse_context(&request.context_digest)?;
+        let bundle = verify_assignment(
+            &self.store,
+            &workspace_id,
+            &path,
+            Some(role),
+            request.generation,
+            &context,
+            request.check_ids.as_deref(),
+        )
+        .await
+        .map_err(tool_error)?;
+        read_response(request.format, &bundle).map_err(P02ToolError::Protocol)
+    }
+
+    async fn ensure_workspace(&self, subject: &HierarchyPath) -> Result<WorkspaceId, P02ToolError> {
+        if let Some((workspace_id, _, canonical_worktree)) = self
+            .store
+            .workspace_for_key(&self.workspace_key)
+            .await
+            .map_err(tool_error)?
+        {
+            if canonical_worktree != self.worktree_root.to_string_lossy() {
+                return Err(invalid("service worktree does not match workspace binding"));
+            }
+            return Ok(workspace_id);
+        }
+        let workspace_id = WorkspaceId::generate();
+        let command = NormalizedCommand::CreateWorkspace(
+            AuthoredCreateWorkspace {
+                command_id: CommandId::generate().to_string(),
+                workspace_id: workspace_id.to_string(),
+                title: self.workspace_key.clone(),
+                expected_workspace_sequence: 0,
+            }
+            .normalize()
+            .map_err(tool_error)?,
+        );
+        self.store.execute(&command).await.map_err(tool_error)?;
+        self.store
+            .bind_workspace(
+                &workspace_id,
+                &self.workspace_key,
+                &WorkspaceId::generate().to_string(),
+                &self.worktree_root.to_string_lossy(),
+                subject,
+            )
+            .await
+            .map_err(tool_error)?;
+        Ok(workspace_id)
+    }
+
+    async fn ensure_project(
+        &self,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+        title: &str,
+    ) -> Result<(), P02ToolError> {
+        let connection = self.store.database.connect().map_err(tool_error)?;
+        let mut rows = connection
+            .query(
+                "SELECT 1 FROM p02_entity_projection
+                 WHERE workspace_id = ? AND canonical_path = ? LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(project.to_string()),
+                ],
+            )
+            .await
+            .map_err(tool_error)?;
+        if rows.next().await.map_err(tool_error)?.is_some() {
+            self.store
+                .bind_project_repository(
+                    workspace_id,
+                    project,
+                    &self.worktree_root.to_string_lossy(),
+                )
+                .await
+                .map_err(tool_error)?;
+            return Ok(());
+        }
+        let cursor = self
+            .store
+            .core_workspace_cursor(workspace_id)
+            .await
+            .map_err(tool_error)?;
+        let command = NormalizedCommand::RegisterProject(
+            AuthoredRegisterProject {
+                command_id: CommandId::generate().to_string(),
+                workspace_id: workspace_id.to_string(),
+                expected_workspace_sequence: cursor,
+                path: project.to_string(),
+                title: title.to_owned(),
+                repository_root: self.worktree_root.to_string_lossy().into_owned(),
+            }
+            .normalize()
+            .map_err(tool_error)?,
+        );
+        self.store.execute(&command).await.map_err(tool_error)?;
+        Ok(())
+    }
+
+    async fn resolve_workspace(&self, path: &HierarchyPath) -> Result<WorkspaceId, P02ToolError> {
+        let (workspace_id, _, canonical_worktree) = self
+            .store
+            .workspace_for_key(&self.workspace_key)
+            .await
+            .map_err(tool_error)?
+            .ok_or_else(|| invalid("coordinator_start or admin_import is required"))?;
+        if canonical_worktree != self.worktree_root.to_string_lossy() {
+            return Err(invalid("service launch worktree changed"));
+        }
+        let connection = self.store.database.connect().map_err(tool_error)?;
+        let mut rows = connection
+            .query(
+                "SELECT 1 FROM p02_entity_projection
+                 WHERE workspace_id = ? AND canonical_path = ? LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(project_of(path).to_string()),
+                ],
+            )
+            .await
+            .map_err(tool_error)?;
+        if rows.next().await.map_err(tool_error)?.is_none() {
+            return Err(invalid("canonical project path is not registered"));
+        }
+        Ok(workspace_id)
+    }
+
+    async fn checkout_action(&self, action: ActionRecord) -> Result<AssignmentView, P02ToolError> {
+        let observation = inspect_worktree(&self.worktree_root)
+            .await
+            .map_err(tool_error)?;
+        let policy = load_accepted_policy(&self.worktree_root, observation.head_commit().clone())
+            .await
+            .map_err(tool_error)?;
+        let assignment_id = AssignmentId::generate();
+        let placeholder = ContextDigest::parse(crate::sha256::digest_hex(
+            format!(
+                "surgeist-agent:p02:checkout-placeholder:v1:{}:{}",
+                action.target_path, action.generation
+            )
+            .as_bytes(),
+        ))
+        .map_err(tool_error)?;
+        let write_set = default_write_set()?;
+        let checkout = self
+            .store
+            .checkout_git_assignment(GitCheckoutRequest {
+                assignment_id: assignment_id.clone(),
+                workspace_id: action.workspace_id.clone(),
+                project_path: action.project_path.clone(),
+                target_path: action.target_path.clone(),
+                generation: action.generation,
+                role: action.role,
+                action: action.action.git_action(),
+                context_digest: placeholder,
+                planning_snapshot_id: action
+                    .planning_snapshot_id
+                    .clone()
+                    .ok_or_else(|| invalid("action has no planning snapshot basis"))?,
+                worktree_root: self.worktree_root.clone(),
+                check_policy_digest: policy.digest().clone(),
+                authorized_write_set: write_set,
+            })
+            .await
+            .map_err(tool_error)?;
+        let prompt = compile_prompt(
+            &self.store,
+            &action.workspace_id,
+            &action,
+            checkout.basis(),
+            &policy,
+            None,
+        )
+        .await
+        .map_err(tool_error)?;
+        let context_digest = parse_context(&prompt.context_digest)?;
+        self.store
+            .set_assignment_context_digest(&assignment_id, &context_digest)
+            .await
+            .map_err(tool_error)?;
+        let snapshot_digest = action
+            .planning_snapshot_digest
+            .clone()
+            .ok_or_else(|| invalid("action has no snapshot digest"))?;
+        let frozen = FrozenAssignmentContext {
+            assignment_id,
+            context_digest,
+            policy_blob_id: policy.blob_id().as_str().to_owned(),
+            policy_digest: policy.digest().clone(),
+            snapshot_digest,
+            prompt_json: serde_json::to_string(&prompt).map_err(tool_error)?,
+            repository_basis: prompt.repository_basis.clone(),
+        };
+        self.store
+            .record_assignment_checkout(action.clone(), frozen)
+            .await
+            .map_err(tool_error)?;
+        let checked_out = self
+            .store
+            .next_action(&action.workspace_id, &action.target_path)
+            .await
+            .map_err(tool_error)?;
+        self.store
+            .assignment_view_for_action(&checked_out)
+            .await
+            .map_err(tool_error)
+    }
+
+    async fn submit(
+        &self,
+        request: CoordinatorSubmitRequest,
+    ) -> Result<OperationResult, P02ToolError> {
+        let path = parse_path(&request.path)?;
+        let workspace_id = self.resolve_workspace(&path).await?;
+        let context = parse_context(&request.context_digest)?;
+        let (action, _) = self
+            .store
+            .current_action_any_role(&workspace_id, &path)
+            .await
+            .map_err(tool_error)?;
+        self.store
+            .validate_assignment_request(&action, request.generation, &context)
+            .await
+            .map_err(tool_error)?;
+        if request.outcome == SubmissionOutcome::Completed {
+            let assignment_id = action
+                .assignment_id
+                .as_ref()
+                .ok_or_else(|| invalid("assignment has no T05 reservation"))?;
+            if action.role == CoordinationRole::Worker {
+                self.store
+                    .submit_git_assignment(assignment_id)
+                    .await
+                    .map_err(tool_error)?;
+            } else {
+                self.store
+                    .release_git_reservation(assignment_id, ReservationRelease::Completion)
+                    .await
+                    .map_err(tool_error)?;
+            }
+        } else if request.outcome == SubmissionOutcome::Returned {
+            let assignment_id = action
+                .assignment_id
+                .as_ref()
+                .ok_or_else(|| invalid("assignment has no T05 reservation"))?;
+            self.store
+                .release_git_reservation(assignment_id, ReservationRelease::CheckIn)
+                .await
+                .map_err(tool_error)?;
+        }
+        let (_, cursor) = self
+            .store
+            .transition_assignment(
+                &workspace_id,
+                &path,
+                request.generation,
+                &context,
+                request.outcome,
+            )
+            .await
+            .map_err(tool_error)?;
+        Ok(OperationResult {
+            path: path.to_string(),
+            operation: "coordinator_submit".into(),
+            workspace_cursor: cursor,
+            context_digest: Some(context.as_str().to_owned()),
+            detail: request
+                .summary
+                .unwrap_or_else(|| format!("{:?}", request.outcome)),
+        })
+    }
+
+    async fn generate(
+        &self,
+        request: CoordinatorGenerateRequest,
+    ) -> Result<GenerationResult, P02ToolError> {
+        let project = parse_project(&request.path)?;
+        let workspace_id = self.resolve_workspace(&project).await?;
+        let candidate = self
+            .store
+            .render_project_candidate(&workspace_id, &project)
+            .await
+            .map_err(tool_error)?;
+        let project_folder = self.worktree_root.join(candidate.project_folder());
+        let drift = candidate
+            .preview_drift(Some(&project_folder))
+            .map_err(tool_error)?;
+        let mut changed_paths = drift
+            .added()
+            .iter()
+            .chain(drift.removed())
+            .chain(drift.changed())
+            .chain(drift.unexpected())
+            .map(|entry| entry.path().to_owned())
+            .collect::<Vec<_>>();
+        changed_paths.sort();
+        let mut resulting_commit = None;
+        if request.mode == GenerationMode::Apply {
+            let (action, _) = self
+                .store
+                .current_action_for_role(&workspace_id, &project, CoordinationRole::Coordinator)
+                .await
+                .map_err(tool_error)?;
+            let assignment_id = action
+                .assignment_id
+                .as_ref()
+                .ok_or_else(|| invalid("generation assignment is not checked out"))?;
+            let operation = self
+                .store
+                .prepare_generated_operation(assignment_id, &candidate)
+                .await
+                .map_err(tool_error)?;
+            resulting_commit = Some(
+                self.store
+                    .advance_generated_operation(operation.id(), GeneratedOperationStop::Continue)
+                    .await
+                    .map_err(tool_error)?
+                    .as_str()
+                    .to_owned(),
+            );
+        }
+        Ok(GenerationResult {
+            path: project.to_string(),
+            mode: request.mode,
+            snapshot_digest: candidate.snapshot_digest().as_str().to_owned(),
+            candidate_digest: candidate.digest().as_str().to_owned(),
+            clean: drift.is_clean(),
+            changed_paths,
+            resulting_commit,
+        })
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one closed typed publication boundary dispatches four non-overlapping operations"
+    )]
+    async fn publish(
+        &self,
+        request: CoordinatorPublishRequest,
+    ) -> Result<OperationResult, P02ToolError> {
+        match request.command {
+            CoordinatorPublishOperation::DocumentRevision {
+                path,
+                expected_generation,
+            } => {
+                let path = parse_path(&path)?;
+                let workspace_id = self.resolve_workspace(&path).await?;
+                let cursor = self
+                    .store
+                    .core_workspace_cursor(&workspace_id)
+                    .await
+                    .map_err(tool_error)?;
+                let command = NormalizedCommand::PublishRevision(NormalizedPublishRevision::new(
+                    CommandId::generate(),
+                    workspace_id,
+                    cursor,
+                    path.clone(),
+                    expected_generation,
+                ));
+                let result = self.store.execute(&command).await.map_err(tool_error)?;
+                Ok(operation_result(
+                    &path,
+                    "document_revision",
+                    result.event().workspace_sequence(),
+                ))
+            }
+            CoordinatorPublishOperation::PlanningSnapshot { path, revisions } => {
+                let path = parse_path(&path)?;
+                let workspace_id = self.resolve_workspace(&path).await?;
+                let revisions = revisions
+                    .iter()
+                    .map(|revision| RevisionPath::parse(revision).map_err(tool_error))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let cursor = self
+                    .store
+                    .core_workspace_cursor(&workspace_id)
+                    .await
+                    .map_err(tool_error)?;
+                let command = NormalizedCommand::PublishSnapshot(
+                    NormalizedPublishSnapshot::new(
+                        CommandId::generate(),
+                        workspace_id,
+                        cursor,
+                        path.clone(),
+                        revisions,
+                    )
+                    .map_err(tool_error)?,
+                );
+                let result = self.store.execute(&command).await.map_err(tool_error)?;
+                Ok(operation_result(
+                    &path,
+                    "planning_snapshot",
+                    result.event().workspace_sequence(),
+                ))
+            }
+            CoordinatorPublishOperation::Lifecycle {
+                path,
+                expected_stage,
+                next_stage,
+                context_digest,
+            } => {
+                let project = parse_project(&path)?;
+                let workspace_id = self.resolve_workspace(&project).await?;
+                let context = parse_context(&context_digest)?;
+                let cursor = self
+                    .store
+                    .transition_lifecycle(
+                        &workspace_id,
+                        &project,
+                        lifecycle_stage(expected_stage),
+                        lifecycle_stage(next_stage),
+                        &context,
+                    )
+                    .await
+                    .map_err(tool_error)?;
+                Ok(OperationResult {
+                    path: project.to_string(),
+                    operation: "lifecycle_transition".into(),
+                    workspace_cursor: cursor,
+                    context_digest: Some(context.as_str().to_owned()),
+                    detail: format!("{expected_stage:?} -> {next_stage:?}"),
+                })
+            }
+            CoordinatorPublishOperation::PublicationAttestation {
+                path,
+                target,
+                snapshot_digest,
+                expected_head,
+                prepared_operation_digest,
+                one_use_proof,
+            } => {
+                let project = parse_project(&path)?;
+                let workspace_id = self.resolve_workspace(&project).await?;
+                let (action, _) = self
+                    .store
+                    .current_action_for_role(&workspace_id, &project, CoordinationRole::Coordinator)
+                    .await
+                    .map_err(tool_error)?;
+                let assignment_id = action
+                    .assignment_id
+                    .as_ref()
+                    .ok_or_else(|| invalid("publication assignment is not checked out"))?;
+                let target = publication_target(target)?;
+                let snapshot_digest = ContentDigest::parse(snapshot_digest).map_err(tool_error)?;
+                let prepared = self
+                    .store
+                    .prepare_publication_operation(assignment_id, &project, snapshot_digest, target)
+                    .await
+                    .map_err(tool_error)?;
+                if prepared.prepared_digest().as_str() != prepared_operation_digest {
+                    return Err(invalid("prepared operation digest does not match"));
+                }
+                if prepared.expected_head().as_str() != expected_head {
+                    return Err(invalid(
+                        "expected HEAD does not match the prepared operation",
+                    ));
+                }
+                let attestation = prepared.attest(one_use_proof).map_err(tool_error)?;
+                self.store
+                    .register_publication_attestation(prepared.operation_id(), &attestation)
+                    .await
+                    .map_err(tool_error)?;
+                self.store
+                    .execute_publication(prepared.operation_id(), Some(&attestation))
+                    .await
+                    .map_err(tool_error)?;
+                Ok(operation_result(&project, "authorized_publication", 0))
+            }
+        }
+    }
+
+    async fn edit_dependencies(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        operations: &[DependencyEditInput],
+    ) -> Result<(), P02ToolError> {
+        let mut additions = Vec::new();
+        let mut removals = Vec::new();
+        for operation in operations {
+            match operation {
+                DependencyEditInput::Add { depends_on } => {
+                    additions.push(parse_path(depends_on)?);
+                }
+                DependencyEditInput::Remove { depends_on } => {
+                    removals.push(parse_path(depends_on)?);
+                }
+            }
+        }
+        self.store
+            .edit_action_dependencies(workspace_id, path, generation, additions, removals)
+            .await
+            .map_err(tool_error)?;
+        Ok(())
+    }
+
+    async fn correct(
+        &self,
+        request: AdminCorrectionRequest,
+    ) -> Result<OperationResult, P02ToolError> {
+        match request.correction {
+            AdminCorrectionOperation::ReturnAssignment {
+                path,
+                generation,
+                context_digest,
+                reason,
+            } => {
+                let path = parse_path(&path)?;
+                let context = parse_context(&context_digest)?;
+                self.submit(CoordinatorSubmitRequest {
+                    path: path.to_string(),
+                    generation,
+                    context_digest: context.as_str().to_owned(),
+                    outcome: SubmissionOutcome::Returned,
+                    summary: Some(reason),
+                })
+                .await
+            }
+            AdminCorrectionOperation::ReleaseReservation {
+                path,
+                generation,
+                reason,
+            } => {
+                let path = parse_path(&path)?;
+                let workspace_id = self.resolve_workspace(&path).await?;
+                let (_, frozen) = self
+                    .store
+                    .current_action_any_role(&workspace_id, &path)
+                    .await
+                    .map_err(tool_error)?;
+                let context = frozen.context_digest;
+                let submit = CoordinatorSubmitRequest {
+                    path: path.to_string(),
+                    generation,
+                    context_digest: context.as_str().to_owned(),
+                    outcome: SubmissionOutcome::Returned,
+                    summary: Some(reason),
+                };
+                self.submit(submit).await
+            }
+            AdminCorrectionOperation::ReopenAccepted {
+                path,
+                generation,
+                reason,
+            } => {
+                let path = parse_path(&path)?;
+                let workspace_id = self.resolve_workspace(&path).await?;
+                let cursor = self
+                    .store
+                    .reopen_accepted(&workspace_id, &path, generation, reason)
+                    .await
+                    .map_err(tool_error)?;
+                Ok(operation_result(&path, "accepted_work_reopened", cursor))
+            }
+            AdminCorrectionOperation::ResolveFinding {
+                path,
+                finding_id,
+                reason,
+            } => {
+                let path = parse_path(&path)?;
+                let workspace_id = self.resolve_workspace(&path).await?;
+                let cursor = self
+                    .store
+                    .resolve_finding(&workspace_id, &path, finding_id, reason)
+                    .await
+                    .map_err(tool_error)?;
+                Ok(operation_result(&path, "finding_resolved", cursor))
+            }
+        }
+    }
+
+    async fn purge(&self, request: AdminPurgeRequest) -> Result<PurgePreview, P02ToolError> {
+        let path = parse_project(&request.path)?;
+        let (workspace_id, incarnation, _) = self
+            .store
+            .workspace_for_key(&self.workspace_key)
+            .await
+            .map_err(tool_error)?
+            .ok_or_else(|| invalid("workspace does not exist"))?;
+        let cursor = self
+            .store
+            .workspace_cursor(&workspace_id)
+            .await
+            .map_err(tool_error)?;
+        let snapshot = self.store.snapshot().await.map_err(tool_error)?;
+        let workspace = snapshot
+            .workspaces()
+            .iter()
+            .find(|workspace| workspace.workspace_id() == &workspace_id)
+            .ok_or_else(|| invalid("workspace projection does not exist"))?;
+        if !workspace
+            .projects()
+            .iter()
+            .any(|project| project.path() == &path)
+        {
+            return Err(invalid("purge path is not a project in this workspace"));
+        }
+        let project_paths = workspace
+            .projects()
+            .iter()
+            .map(|project| project.path().to_string())
+            .collect::<Vec<_>>();
+        let confirmation = format!("purge:{}#{}@{}", self.workspace_key, incarnation, cursor);
+        if let Some(supplied) = request.confirmation {
+            if supplied != confirmation {
+                return Err(invalid("purge confirmation is stale or mismatched"));
+            }
+            self.store
+                .purge_workspace(&workspace_id)
+                .await
+                .map_err(tool_error)?;
+            return Ok(PurgePreview {
+                workspace: self.workspace_key.clone(),
+                incarnation,
+                cursor,
+                project_paths,
+                confirmation,
+                purged: true,
+            });
+        }
+        Ok(PurgePreview {
+            workspace: self.workspace_key.clone(),
+            incarnation,
+            cursor,
+            project_paths,
+            confirmation,
+            purged: false,
+        })
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for P02Service {
+    fn get_info(&self) -> ServerInfo {
+        let mut extensions = ExtensionCapabilities::new();
+        extensions.insert(
+            "io.modelcontextprotocol/ui".into(),
+            rmcp::object!({ "mimeTypes": [WIDGET_MIME_TYPE] }),
+        );
+        ServerInfo::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_extensions_with(extensions)
+                .build(),
+        )
+        .with_server_info(
+            Implementation::new("surgeist-agent-p02", env!("CARGO_PKG_VERSION"))
+                .with_title("Surgeist P02 Coordination Plane")
+                .with_description("Local path-driven role coordination and verification"),
+        )
+        .with_instructions(SERVER_INSTRUCTIONS)
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        let resource = Resource::new(WIDGET_URI, "surgeist-p02-dashboard-launcher")
+            .with_title("Surgeist P02 dashboard")
+            .with_description("Launches the local P02 coordination dashboard")
+            .with_mime_type(WIDGET_MIME_TYPE)
+            .with_size(WIDGET_HTML.len().try_into().unwrap_or(u64::MAX))
+            .with_meta(TelemetryService::widget_meta());
+        Ok(ListResourcesResult::with_all_items(vec![resource]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResult, ErrorData> {
+        if request.uri != WIDGET_URI {
+            return Err(ErrorData::resource_not_found(
+                format!("resource '{}' was not found", request.uri),
+                None,
+            ));
+        }
+        let contents = ResourceContents::text(WIDGET_HTML, WIDGET_URI)
+            .with_mime_type(WIDGET_MIME_TYPE)
+            .with_meta(TelemetryService::widget_meta());
+        Ok(ReadResourceResult::new(vec![contents]))
+    }
+}
+
+fn parse_path(value: &str) -> Result<HierarchyPath, P02ToolError> {
+    HierarchyPath::parse(value).map_err(invalid)
+}
+
+fn parse_project(value: &str) -> Result<HierarchyPath, P02ToolError> {
+    let path = parse_path(value)?;
+    if path.kind() != EntityKind::Project {
+        return Err(invalid("a canonical project path is required"));
+    }
+    Ok(path)
+}
+
+fn parse_context(value: &str) -> Result<ContextDigest, P02ToolError> {
+    ContextDigest::parse(value.to_owned()).map_err(invalid)
+}
+
+fn parse_document_address(
+    value: &str,
+) -> Result<(HierarchyPath, Option<RevisionPath>), P02ToolError> {
+    if value
+        .rsplit('/')
+        .next()
+        .is_some_and(|part| part.starts_with('V'))
+    {
+        let revision = RevisionPath::parse(value).map_err(invalid)?;
+        Ok((revision.document().clone(), Some(revision)))
+    } else {
+        Ok((parse_path(value)?, None))
+    }
+}
+
+fn normalize_document_edit(
+    operation: DocumentEditInput,
+) -> Result<DocumentEditOperation, P02ToolError> {
+    match operation {
+        DocumentEditInput::Insert {
+            parent_section_id,
+            ordinal,
+            heading,
+            body,
+            section_kind,
+        } => Ok(DocumentEditOperation::Insert {
+            section_id: SectionId::generate(),
+            placement: placement(parent_section_id, ordinal)?,
+            content: section_content(heading, body, section_kind)?,
+        }),
+        DocumentEditInput::Replace {
+            section_id,
+            heading,
+            body,
+            section_kind,
+        } => Ok(DocumentEditOperation::Replace {
+            section_id: SectionId::parse(section_id).map_err(invalid)?,
+            content: section_content(heading, body, section_kind)?,
+        }),
+        DocumentEditInput::Move {
+            section_id,
+            parent_section_id,
+            ordinal,
+        } => Ok(DocumentEditOperation::Move {
+            section_id: SectionId::parse(section_id).map_err(invalid)?,
+            placement: placement(parent_section_id, ordinal)?,
+        }),
+        DocumentEditInput::Archive { section_id } => Ok(DocumentEditOperation::Archive {
+            section_id: SectionId::parse(section_id).map_err(invalid)?,
+        }),
+        DocumentEditInput::Restore { section_id, .. } => Ok(DocumentEditOperation::Restore {
+            section_id: SectionId::parse(section_id).map_err(invalid)?,
+        }),
+    }
+}
+
+fn placement(parent: Option<String>, ordinal: u32) -> Result<SectionPlacement, P02ToolError> {
+    SectionPlacement::new(
+        parent.map(SectionId::parse).transpose().map_err(invalid)?,
+        ordinal,
+    )
+    .map_err(tool_error)
+}
+
+fn section_content(
+    heading: String,
+    body: String,
+    kind: SectionKindInput,
+) -> Result<SectionContent, P02ToolError> {
+    Ok(SectionContent::new(
+        Title::normalize(heading).map_err(invalid)?,
+        Body::normalize(body).map_err(invalid)?,
+        match kind {
+            SectionKindInput::Purpose => SectionKind::Purpose,
+            SectionKindInput::Objective => SectionKind::Objective,
+            SectionKindInput::Scope => SectionKind::Scope,
+            SectionKindInput::Constraint => SectionKind::Constraint,
+            SectionKindInput::Acceptance => SectionKind::Acceptance,
+            SectionKindInput::Evidence => SectionKind::Evidence,
+            SectionKindInput::Dependency => SectionKind::Dependency,
+            SectionKindInput::ReturnContract => SectionKind::ReturnContract,
+            SectionKindInput::Narrative => SectionKind::Narrative,
+        },
+    ))
+}
+
+fn document_view(read: &super::document::DocumentRead) -> Result<DocumentView, P02ToolError> {
+    Ok(DocumentView {
+        path: read.path().to_string(),
+        revision_path: read.revision_path().map(ToString::to_string),
+        title: read.title().as_str().to_owned(),
+        generation: read.generation(),
+        total_sections: u32::try_from(read.total_sections())
+            .map_err(|_| invalid("document section count is too large"))?,
+        sections: read
+            .sections()
+            .iter()
+            .map(|section| DocumentSectionView {
+                section_id: section.section_id().to_string(),
+                parent_section_id: section.parent_section_id().map(ToString::to_string),
+                number: section.display_number().cloned(),
+                heading: section.heading().as_str().to_owned(),
+                body: section.body().as_str().to_owned(),
+                kind: section.kind().into(),
+                archived: section.archived(),
+            })
+            .collect(),
+    })
+}
+
+fn publication_target(input: PublicationTargetInput) -> Result<PublicationTarget, P02ToolError> {
+    match input {
+        PublicationTargetInput::Push {
+            remote,
+            destination,
+        } => PublicationTarget::push(RemoteName::new(remote).map_err(tool_error)?, destination)
+            .map_err(tool_error),
+        PublicationTargetInput::Fsck => Ok(PublicationTarget::Fsck),
+    }
+}
+
+const fn lifecycle_stage(input: LifecycleStageInput) -> LifecycleStage {
+    match input {
+        LifecycleStageInput::Directive => LifecycleStage::Directive,
+        LifecycleStageInput::AuthoredPlanning => LifecycleStage::AuthoredPlanning,
+        LifecycleStageInput::PlanningReview => LifecycleStage::PlanningReview,
+        LifecycleStageInput::Implementation => LifecycleStage::Implementation,
+        LifecycleStageInput::TaskReview => LifecycleStage::TaskReview,
+        LifecycleStageInput::HolisticCycleReview => LifecycleStage::HolisticCycleReview,
+        LifecycleStageInput::InitiativeSprawlReview => LifecycleStage::InitiativeSprawlReview,
+        LifecycleStageInput::SemverClassification => LifecycleStage::SemverClassification,
+        LifecycleStageInput::GeneratedPlanningSnapshot => LifecycleStage::GeneratedPlanningSnapshot,
+        LifecycleStageInput::AuthorizedPublication => LifecycleStage::AuthorizedPublication,
+        LifecycleStageInput::Complete => LifecycleStage::Complete,
+    }
+}
+
+fn default_write_set() -> Result<AuthorizedWriteSet, P02ToolError> {
+    [
+        "src",
+        "tests",
+        ".surgeist",
+        "plans",
+        "assets",
+        ".codex",
+        ".codex-plugin",
+        "Cargo.toml",
+        "Cargo.lock",
+        "README.md",
+        "AGENTS.md",
+        ".mcp.json",
+    ]
+    .into_iter()
+    .map(|path| RepositoryRelativePath::normalize(path.to_owned()).map_err(invalid))
+    .collect::<Result<Vec<_>, _>>()
+    .and_then(|paths| AuthorizedWriteSet::new(paths).map_err(invalid))
+}
+
+fn operation_result(path: &HierarchyPath, operation: &str, cursor: u64) -> OperationResult {
+    OperationResult {
+        path: path.to_string(),
+        operation: operation.to_owned(),
+        workspace_cursor: cursor,
+        context_digest: None,
+        detail: "accepted".into(),
+    }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "owned adapter supports direct map_err use for heterogeneous errors"
+)]
+fn tool_error(error: impl ToString) -> P02ToolError {
+    P02ToolError::Domain(ToolFailure {
+        code: "p02_rejected",
+        message: error.to_string(),
+        retryable: false,
+    })
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "owned adapter accepts both literals and constructed validation errors"
+)]
+fn invalid(error: impl ToString) -> P02ToolError {
+    P02ToolError::Domain(ToolFailure {
+        code: "invalid_input",
+        message: error.to_string(),
+        retryable: false,
+    })
+}
+
+impl P02CompactRead for DashboardOpenResult {
+    fn compact(&self) -> String {
+        format!(
+            "{} local_only={} project={}\n",
+            self.dashboard.dashboard_url,
+            self.dashboard.local_only,
+            self.project_path.as_deref().unwrap_or("-")
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
+        let service = P02Service::open_memory(P02ServiceConfig {
+            workspace_key: "p02-router-test".into(),
+            worktree_root: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        })
+        .await
+        .expect("P02 service");
+        assert_eq!(service.routed_tool_names(), {
+            let mut names = P02_TOOL_NAMES.map(str::to_owned).to_vec();
+            names.sort();
+            names
+        });
+        for (name, route) in &service.tool_router.map {
+            let name_text: &str = name.as_ref();
+            assert_closed_schema(
+                &serde_json::Value::Object(route.attr.input_schema.as_ref().clone()),
+                name_text,
+            );
+            if let Some(output) = &route.attr.output_schema {
+                assert_closed_schema(
+                    &serde_json::Value::Object(output.as_ref().clone()),
+                    name_text,
+                );
+            }
+            let annotations = route.attr.annotations.as_ref().expect("annotations");
+            let role_read = matches!(
+                name_text,
+                "coordinator_prompt"
+                    | "coordinator_status"
+                    | "worker_prompt"
+                    | "worker_verify"
+                    | "reviewer_prompt"
+                    | "reviewer_verify"
+                    | "document_read"
+                    | "document_search"
+                    | "commit_validate"
+                    | "dashboard_open"
+            );
+            assert_eq!(annotations.read_only_hint, Some(role_read), "{name_text}");
+            assert_eq!(
+                annotations.open_world_hint,
+                Some(name_text == "coordinator_publish")
+            );
+            assert_eq!(
+                annotations.destructive_hint,
+                Some(matches!(
+                    name_text,
+                    "coordinator_publish"
+                        | "coordinator_generate"
+                        | "admin_correct"
+                        | "admin_purge"
+                )),
+                "{name_text}"
+            );
+        }
+    }
+
+    fn assert_closed_schema(value: &serde_json::Value, tool: &str) {
+        match value {
+            serde_json::Value::Object(object) => {
+                assert!(
+                    !object.contains_key("$ref"),
+                    "{tool} contains a schema reference"
+                );
+                if object.get("type").and_then(serde_json::Value::as_str) == Some("array") {
+                    assert!(
+                        object.contains_key("items") || object.contains_key("prefixItems"),
+                        "{tool} contains an unconstrained array"
+                    );
+                }
+                for nested in object.values() {
+                    assert_closed_schema(nested, tool);
+                }
+            }
+            serde_json::Value::Array(values) => {
+                for nested in values {
+                    assert_closed_schema(nested, tool);
+                }
+            }
+            _ => {}
+        }
+    }
+}

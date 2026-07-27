@@ -9,7 +9,7 @@ mod mcp;
 mod model;
 #[expect(
     dead_code,
-    reason = "the private P02 core is staged for the T02 replacement front door"
+    reason = "P02 exports the role service while T06 retains staged core surfaces until cutover"
 )]
 mod p02;
 mod read_output;
@@ -55,6 +55,20 @@ pub use model::{
     TaskDefinitionInput, TaskSnapshot, TaskStatus, TaskTransition, TimelineRequest, TimelineResult,
     UpdateEntityRequest, WorkItemSnapshot, WorkQueue, WorkQueueRequest, WorkspaceCursor,
     WorkspaceCursorRequest, WorkspacePurgeResult, WorkspaceSummary, WorkspacesResult,
+};
+pub use p02::mcp::{P02Service, P02ServiceConfig, P02ServiceOpenError};
+pub use p02::role::{
+    ActionInput, AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest,
+    AdminPurgeRequest, AssignmentStateInput, AssignmentView, CheckDispositionInput, CheckResult,
+    CheckResultClass, CoordinatorEditRequest, CoordinatorGenerateRequest,
+    CoordinatorPublishOperation, CoordinatorPublishRequest, CoordinatorStartRequest,
+    CoordinatorSubmitRequest, DashboardOpenResult, DependencyEditInput, DocumentEditInput,
+    DocumentReadRequest, DocumentSearchInput, DocumentSearchMatchView, DocumentSearchView,
+    DocumentSectionView, DocumentView, GenerationMode, GenerationResult, ImportResult,
+    LifecycleStageInput, OperationResult, PathRequest, ProcessInvocation, PromptCheck,
+    PromptEnvelope, PromptRequest, PromptSection, PublicationTargetInput, PurgePreview,
+    RepositoryBasisView, ReturnContract, RoleInput, SectionKindInput, StatusRequest, StatusView,
+    SubmissionOutcome, VerificationBundle, VerifyRequest,
 };
 pub use read_output::{
     CompactFieldDecodeError, CompactRead, decode_compact_field, encode_compact_field,

@@ -1,0 +1,2435 @@
+use std::{collections::BTreeSet, fmt};
+
+use serde::{Deserialize, Serialize};
+use turso::{Connection, Database, Error as TursoError, Value};
+
+use crate::sha256;
+
+use super::{
+    domain::{
+        ActionKind, AssignmentId, ContentDigest, ContextDigest, CoordinationRole, EventId,
+        LifecycleStage, PlanningSnapshotId, RepositoryId, WorkspaceId,
+    },
+    path::{EntityKind, HierarchyPath},
+    role::{
+        ActionInput, AssignmentStateInput, AssignmentView, LifecycleStageInput,
+        RepositoryBasisView, RoleInput, StatusView, SubmissionOutcome,
+    },
+    store::P02Store,
+};
+
+#[derive(Debug)]
+pub(super) enum LifecycleError {
+    Backend(TursoError),
+    Serialize(serde_json::Error),
+    Model(super::domain::ModelError),
+    UnknownScope(HierarchyPath),
+    NotStarted(HierarchyPath),
+    NoEligibleAction(HierarchyPath),
+    WrongRole {
+        expected: CoordinationRole,
+        observed: CoordinationRole,
+    },
+    WrongPath,
+    StaleGeneration {
+        expected: u64,
+        observed: u64,
+    },
+    StaleContext,
+    InvalidTransition {
+        from: AssignmentStateInput,
+        to: SubmissionOutcome,
+    },
+    InvalidLifecycleTransition {
+        from: LifecycleStage,
+        to: LifecycleStage,
+    },
+    UnknownFinding(String),
+    ReplayConflict,
+    Corrupt(String),
+}
+
+impl fmt::Display for LifecycleError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Backend(error) => write!(formatter, "P02 lifecycle store failed: {error}"),
+            Self::Serialize(error) => write!(formatter, "P02 lifecycle data is invalid: {error}"),
+            Self::Model(error) => error.fmt(formatter),
+            Self::UnknownScope(path) => write!(formatter, "scope '{path}' does not exist"),
+            Self::NotStarted(path) => write!(formatter, "project '{path}' is not started"),
+            Self::NoEligibleAction(path) => {
+                write!(
+                    formatter,
+                    "scope '{path}' has no dependency-eligible action"
+                )
+            }
+            Self::WrongRole { expected, observed } => write!(
+                formatter,
+                "assignment role is {observed:?}; {expected:?} was required"
+            ),
+            Self::WrongPath => formatter.write_str("path does not address the current assignment"),
+            Self::StaleGeneration { expected, observed } => write!(
+                formatter,
+                "assignment generation is stale: expected {expected}, observed {observed}"
+            ),
+            Self::StaleContext => formatter.write_str("assignment context is stale"),
+            Self::InvalidTransition { from, to } => {
+                write!(
+                    formatter,
+                    "assignment cannot transition from {from:?} to {to:?}"
+                )
+            }
+            Self::InvalidLifecycleTransition { from, to } => {
+                write!(
+                    formatter,
+                    "lifecycle cannot transition from {from:?} to {to:?}"
+                )
+            }
+            Self::UnknownFinding(id) => {
+                write!(formatter, "finding '{id}' does not exist or is closed")
+            }
+            Self::ReplayConflict => {
+                formatter.write_str("role command was replayed with conflicting content")
+            }
+            Self::Corrupt(reason) => {
+                write!(formatter, "P02 lifecycle projection is corrupt: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LifecycleError {}
+
+impl From<TursoError> for LifecycleError {
+    fn from(error: TursoError) -> Self {
+        Self::Backend(error)
+    }
+}
+
+impl From<serde_json::Error> for LifecycleError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Serialize(error)
+    }
+}
+
+impl From<super::domain::ModelError> for LifecycleError {
+    fn from(error: super::domain::ModelError) -> Self {
+        Self::Model(error)
+    }
+}
+
+impl From<super::path::PathError> for LifecycleError {
+    fn from(error: super::path::PathError) -> Self {
+        Self::Model(super::domain::ModelError::from(error))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ActionRecord {
+    pub(super) action_id: String,
+    pub(super) workspace_id: WorkspaceId,
+    pub(super) project_path: HierarchyPath,
+    pub(super) target_path: HierarchyPath,
+    pub(super) generation: u64,
+    pub(super) role: CoordinationRole,
+    pub(super) action: StoredActionKind,
+    pub(super) stage: LifecycleStage,
+    pub(super) state: StoredAssignmentState,
+    pub(super) precedence: u32,
+    pub(super) assignment_id: Option<AssignmentId>,
+    pub(super) planning_snapshot_id: Option<PlanningSnapshotId>,
+    pub(super) planning_snapshot_digest: Option<ContentDigest>,
+    pub(super) dependencies: Vec<HierarchyPath>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum StoredActionKind {
+    Author,
+    Implement,
+    Review,
+    Verify,
+    Generate,
+    Publish,
+    Complete,
+}
+
+impl StoredActionKind {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Author => "author",
+            Self::Implement => "implement",
+            Self::Review => "review",
+            Self::Verify => "verify",
+            Self::Generate => "generate",
+            Self::Publish => "publish",
+            Self::Complete => "complete",
+        }
+    }
+
+    pub(super) const fn git_action(self) -> ActionKind {
+        match self {
+            Self::Author => ActionKind::Author,
+            Self::Implement => ActionKind::Implement,
+            Self::Review => ActionKind::Review,
+            Self::Verify => ActionKind::Verify,
+            Self::Generate => ActionKind::Generate,
+            Self::Publish | Self::Complete => ActionKind::Publish,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum StoredAssignmentState {
+    Pending,
+    CheckedOut,
+    Blocked,
+    Completed,
+    Accepted,
+    Returned,
+}
+
+impl StoredAssignmentState {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::CheckedOut => "checked_out",
+            Self::Blocked => "blocked",
+            Self::Completed => "completed",
+            Self::Accepted => "accepted",
+            Self::Returned => "returned",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct FrozenAssignmentContext {
+    pub(super) assignment_id: AssignmentId,
+    pub(super) context_digest: ContextDigest,
+    pub(super) policy_blob_id: String,
+    pub(super) policy_digest: ContentDigest,
+    pub(super) snapshot_digest: ContentDigest,
+    pub(super) prompt_json: String,
+    pub(super) repository_basis: RepositoryBasisView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
+enum RoleEventPayload {
+    WorkspaceBound {
+        workspace_key: String,
+        incarnation: String,
+        canonical_worktree: String,
+    },
+    ProjectStarted {
+        decision_id: String,
+        project_path: HierarchyPath,
+        stage: LifecycleStage,
+        actions: Vec<ActionRecord>,
+    },
+    AssignmentCheckedOut {
+        action: ActionRecord,
+        context: Box<FrozenAssignmentContext>,
+    },
+    AssignmentTransitioned {
+        action: ActionRecord,
+        derived_actions: Vec<ActionRecord>,
+        invalidated_action_ids: Vec<String>,
+    },
+    LifecycleTransitioned {
+        decision_id: String,
+        project_path: HierarchyPath,
+        from: LifecycleStage,
+        to: LifecycleStage,
+    },
+    DependenciesEdited {
+        action: ActionRecord,
+    },
+    AcceptedReopened {
+        accepted_action_id: String,
+        new_action: ActionRecord,
+        invalidated_action_ids: Vec<String>,
+        reason: String,
+    },
+    FindingResolved {
+        finding_id: String,
+        path: HierarchyPath,
+        reason: String,
+    },
+    ProjectRepositoryBound {
+        project_path: HierarchyPath,
+        entity_id: String,
+        repository_id: RepositoryId,
+        repository_root: String,
+    },
+    VerificationRecorded {
+        run_id: String,
+        assignment_id: AssignmentId,
+        context_digest: ContextDigest,
+        policy_blob_id: String,
+        policy_digest: ContentDigest,
+        bundle_digest: String,
+        bundle_json: String,
+    },
+}
+
+#[derive(Debug)]
+pub(super) struct RoleLedgerEvent {
+    sequence: u64,
+    workspace_sequence: u64,
+    workspace_id: WorkspaceId,
+    payload: RoleEventPayload,
+}
+
+pub(super) async fn read_role_events(
+    database: &Database,
+) -> Result<Vec<RoleLedgerEvent>, LifecycleError> {
+    let connection = database.connect()?;
+    let mut rows = connection
+        .query(
+            "SELECT sequence, workspace_sequence, workspace_id, command_json,
+                    command_digest, payload_json
+             FROM p02_role_events ORDER BY sequence",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let mut events = Vec::new();
+    let mut expected_sequence = 1;
+    let mut workspace_sequences = std::collections::BTreeMap::<WorkspaceId, u64>::new();
+    while let Some(row) = rows.next().await? {
+        let sequence = from_i64(row.get::<i64>(0)?)?;
+        if sequence != expected_sequence {
+            return Err(LifecycleError::Corrupt(format!(
+                "role event sequence gap: expected {expected_sequence}, observed {sequence}"
+            )));
+        }
+        expected_sequence = expected_sequence
+            .checked_add(1)
+            .ok_or_else(|| LifecycleError::Corrupt("role event sequence overflow".into()))?;
+        let workspace_sequence = from_i64(row.get::<i64>(1)?)?;
+        let workspace_id = WorkspaceId::parse(row.get::<String>(2)?)?;
+        let expected_workspace = workspace_sequences
+            .get(&workspace_id)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| LifecycleError::Corrupt("role workspace cursor overflow".into()))?;
+        if workspace_sequence != expected_workspace {
+            return Err(LifecycleError::Corrupt(format!(
+                "role workspace sequence gap: expected {expected_workspace}, observed {workspace_sequence}"
+            )));
+        }
+        workspace_sequences.insert(workspace_id.clone(), workspace_sequence);
+        let command_json = row.get::<String>(3)?;
+        let command_digest = row.get::<String>(4)?;
+        if sha256::digest_hex(command_json.as_bytes()) != command_digest {
+            return Err(LifecycleError::Corrupt(format!(
+                "role command digest mismatch at sequence {sequence}"
+            )));
+        }
+        events.push(RoleLedgerEvent {
+            sequence,
+            workspace_sequence,
+            workspace_id,
+            payload: serde_json::from_str(&row.get::<String>(5)?)?,
+        });
+    }
+    Ok(events)
+}
+
+pub(super) async fn apply_role_events(
+    connection: &Connection,
+    events: Vec<RoleLedgerEvent>,
+) -> Result<(), LifecycleError> {
+    for event in events {
+        apply_role_payload(
+            connection,
+            &event.workspace_id,
+            &event.payload,
+            event.sequence,
+        )
+        .await?;
+        connection
+            .execute(
+                "INSERT INTO p02_role_projection_metadata (
+                    workspace_id, last_workspace_sequence, last_event_sequence
+                 ) VALUES (?, ?, ?)
+                 ON CONFLICT (workspace_id) DO UPDATE SET
+                    last_workspace_sequence = excluded.last_workspace_sequence,
+                    last_event_sequence = excluded.last_event_sequence",
+                vec![
+                    Value::Text(event.workspace_id.to_string()),
+                    Value::Integer(to_i64(event.workspace_sequence)?),
+                    Value::Integer(to_i64(event.sequence)?),
+                ],
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn apply_role_assignment_digests(
+    connection: &Connection,
+) -> Result<(), LifecycleError> {
+    connection
+        .execute(
+            "UPDATE p02_assignments
+             SET context_digest = (
+                SELECT context.context_digest
+                FROM p02_role_assignment_context context
+                WHERE context.assignment_id = p02_assignments.assignment_id
+             )
+             WHERE assignment_id IN (
+                SELECT assignment_id FROM p02_role_assignment_context
+             )",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    Ok(())
+}
+
+impl P02Store {
+    pub(super) async fn workspace_for_key(
+        &self,
+        workspace_key: &str,
+    ) -> Result<Option<(WorkspaceId, String, String)>, LifecycleError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT workspace_id, incarnation, canonical_worktree
+                 FROM p02_workspace_runtime WHERE workspace_key = ? LIMIT 1",
+                vec![Value::Text(workspace_key.to_owned())],
+            )
+            .await?;
+        rows.next().await?.map_or(Ok(None), |row| {
+            Ok(Some((
+                WorkspaceId::parse(row.get::<String>(0)?)?,
+                row.get::<String>(1)?,
+                row.get::<String>(2)?,
+            )))
+        })
+    }
+
+    pub(super) async fn bind_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+        workspace_key: &str,
+        incarnation: &str,
+        canonical_worktree: &str,
+        subject: &HierarchyPath,
+    ) -> Result<u64, LifecycleError> {
+        let payload = RoleEventPayload::WorkspaceBound {
+            workspace_key: workspace_key.to_owned(),
+            incarnation: incarnation.to_owned(),
+            canonical_worktree: canonical_worktree.to_owned(),
+        };
+        self.append_role_event(workspace_id, "workspace_bound", subject, &payload, &payload)
+            .await
+    }
+
+    pub(super) async fn bind_project_repository(
+        &self,
+        workspace_id: &WorkspaceId,
+        project_path: &HierarchyPath,
+        repository_root: &str,
+    ) -> Result<u64, LifecycleError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT entity.entity_id, project_repository.repository_id
+                 FROM p02_entity_projection entity
+                 LEFT JOIN p02_project_repository_projection project_repository
+                   ON project_repository.project_entity_id = entity.entity_id
+                 WHERE entity.workspace_id = ? AND entity.canonical_path = ?
+                 LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(project_path.to_string()),
+                ],
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or_else(|| LifecycleError::UnknownScope(project_path.clone()))?;
+        if row.get::<Option<String>>(1)?.is_some() {
+            return role_cursor(&connection, workspace_id).await;
+        }
+        let payload = RoleEventPayload::ProjectRepositoryBound {
+            project_path: project_path.clone(),
+            entity_id: row.get::<String>(0)?,
+            repository_id: RepositoryId::generate(),
+            repository_root: repository_root.to_owned(),
+        };
+        self.append_role_event(
+            workspace_id,
+            "project_repository_bound",
+            project_path,
+            &payload,
+            &payload,
+        )
+        .await
+    }
+
+    pub(super) async fn start_project_lifecycle(
+        &self,
+        workspace_id: &WorkspaceId,
+        project_path: &HierarchyPath,
+    ) -> Result<u64, LifecycleError> {
+        if project_path.kind() != EntityKind::Project {
+            return Err(LifecycleError::UnknownScope(project_path.clone()));
+        }
+        let connection = self.database.connect()?;
+        if project_stage(&connection, workspace_id, project_path)
+            .await?
+            .is_some()
+        {
+            return role_cursor(&connection, workspace_id).await;
+        }
+        let snapshot = latest_snapshot_basis(&connection, workspace_id, project_path).await?;
+        let actions =
+            seed_actions(&connection, workspace_id, project_path, snapshot.as_ref()).await?;
+        let stage = if snapshot.is_some() {
+            LifecycleStage::PlanningReview
+        } else {
+            LifecycleStage::AuthoredPlanning
+        };
+        let payload = RoleEventPayload::ProjectStarted {
+            decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+            project_path: project_path.clone(),
+            stage,
+            actions,
+        };
+        self.append_role_event(
+            workspace_id,
+            "project_started",
+            project_path,
+            &payload,
+            &payload,
+        )
+        .await
+    }
+
+    pub(super) async fn next_action(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+    ) -> Result<ActionRecord, LifecycleError> {
+        let connection = self.database.connect()?;
+        if project_stage(&connection, workspace_id, &project_of(scope))
+            .await?
+            .is_none()
+        {
+            return Err(LifecycleError::NotStarted(project_of(scope)));
+        }
+        let mut actions = read_actions(&connection, workspace_id, scope).await?;
+        if let Some(existing) = actions
+            .iter()
+            .filter(|action| {
+                matches!(
+                    action.state,
+                    StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
+                )
+            })
+            .min_by(|left, right| action_order(left, right))
+        {
+            return Ok(existing.clone());
+        }
+        actions.retain(|action| action.state == StoredAssignmentState::Pending);
+        actions.sort_by(action_order);
+        for action in actions {
+            if lower_precedence_satisfied(&connection, workspace_id, &action).await?
+                && dependencies_satisfied(&connection, workspace_id, &action).await?
+            {
+                return Ok(action);
+            }
+        }
+        Err(LifecycleError::NoEligibleAction(scope.clone()))
+    }
+
+    pub(super) async fn record_assignment_checkout(
+        &self,
+        mut action: ActionRecord,
+        context: FrozenAssignmentContext,
+    ) -> Result<u64, LifecycleError> {
+        action.state = StoredAssignmentState::CheckedOut;
+        action.assignment_id = Some(context.assignment_id.clone());
+        let payload = RoleEventPayload::AssignmentCheckedOut {
+            action: action.clone(),
+            context: Box::new(context),
+        };
+        self.append_role_event(
+            &action.workspace_id,
+            "assignment_checked_out",
+            &action.target_path,
+            &payload,
+            &payload,
+        )
+        .await
+    }
+
+    pub(super) async fn resume_blocked_assignment(
+        &self,
+        mut action: ActionRecord,
+    ) -> Result<u64, LifecycleError> {
+        if action.state != StoredAssignmentState::Blocked || action.assignment_id.is_none() {
+            return Err(LifecycleError::Corrupt(
+                "only a reserved blocked assignment can resume".into(),
+            ));
+        }
+        action.state = StoredAssignmentState::CheckedOut;
+        let payload = RoleEventPayload::AssignmentTransitioned {
+            action: action.clone(),
+            derived_actions: Vec::new(),
+            invalidated_action_ids: Vec::new(),
+        };
+        self.append_role_event(
+            &action.workspace_id,
+            "assignment_resumed",
+            &action.target_path,
+            &payload,
+            &payload,
+        )
+        .await
+    }
+
+    pub(super) async fn current_action_for_role(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        role: CoordinationRole,
+    ) -> Result<(ActionRecord, FrozenAssignmentContext), LifecycleError> {
+        let connection = self.database.connect()?;
+        let action = current_action(&connection, workspace_id, path).await?;
+        if action.role != role {
+            return Err(LifecycleError::WrongRole {
+                expected: role,
+                observed: action.role,
+            });
+        }
+        let assignment_id = action.assignment_id.as_ref().ok_or_else(|| {
+            LifecycleError::Corrupt("checked-out action has no assignment".into())
+        })?;
+        let context = read_frozen_context(&connection, assignment_id).await?;
+        Ok((action, context))
+    }
+
+    pub(super) async fn current_action_any_role(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+    ) -> Result<(ActionRecord, FrozenAssignmentContext), LifecycleError> {
+        let connection = self.database.connect()?;
+        let action = current_action(&connection, workspace_id, path).await?;
+        let assignment_id = action
+            .assignment_id
+            .as_ref()
+            .ok_or_else(|| LifecycleError::Corrupt("current action has no assignment".into()))?;
+        let context = read_frozen_context(&connection, assignment_id).await?;
+        Ok((action, context))
+    }
+
+    pub(super) async fn validate_frozen_planning_basis(
+        &self,
+        action: &ActionRecord,
+        context: &FrozenAssignmentContext,
+    ) -> Result<(), LifecycleError> {
+        if action.planning_snapshot_digest.as_ref() != Some(&context.snapshot_digest) {
+            return Err(LifecycleError::StaleContext);
+        }
+        let connection = self.database.connect()?;
+        if let Some(latest) =
+            latest_snapshot_basis(&connection, &action.workspace_id, &action.project_path).await?
+            && (action.planning_snapshot_id.as_ref() != Some(&latest.id)
+                || action.planning_snapshot_digest.as_ref() != Some(&latest.digest))
+        {
+            return Err(LifecycleError::StaleContext);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn validate_assignment_request(
+        &self,
+        action: &ActionRecord,
+        generation: u64,
+        context_digest: &ContextDigest,
+    ) -> Result<(), LifecycleError> {
+        let connection = self.database.connect()?;
+        validate_assignment_identity(&connection, action, generation, context_digest).await
+    }
+
+    pub(super) async fn transition_assignment(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+        outcome: SubmissionOutcome,
+    ) -> Result<(ActionRecord, u64), LifecycleError> {
+        let connection = self.database.connect()?;
+        let mut action = current_action(&connection, workspace_id, path).await?;
+        validate_assignment_identity(&connection, &action, generation, context_digest).await?;
+        let from: AssignmentStateInput = action.state.into();
+        action.state = transition_state(action.state, outcome)
+            .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
+        let mut derived_actions = Vec::new();
+        if action.state == StoredAssignmentState::Completed
+            && action.role == CoordinationRole::Worker
+        {
+            derived_actions.push(review_action(&action));
+        }
+        if action.state == StoredAssignmentState::Accepted
+            && action.role == CoordinationRole::Reviewer
+            && action.target_path.kind() == EntityKind::Task
+            && let Some(mut implementation) =
+                completed_implementation(&connection, workspace_id, path).await?
+        {
+            implementation.state = StoredAssignmentState::Accepted;
+            derived_actions.push(implementation);
+        }
+        let payload = RoleEventPayload::AssignmentTransitioned {
+            action: action.clone(),
+            derived_actions,
+            invalidated_action_ids: Vec::new(),
+        };
+        let cursor = self
+            .append_role_event(
+                workspace_id,
+                "assignment_transitioned",
+                path,
+                &payload,
+                &payload,
+            )
+            .await?;
+        Ok((action, cursor))
+    }
+
+    pub(super) async fn edit_action_dependencies(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        additions: Vec<HierarchyPath>,
+        removals: Vec<HierarchyPath>,
+    ) -> Result<u64, LifecycleError> {
+        let connection = self.database.connect()?;
+        let mut action = latest_action(&connection, workspace_id, path).await?;
+        if action.generation != generation {
+            return Err(LifecycleError::StaleGeneration {
+                expected: action.generation,
+                observed: generation,
+            });
+        }
+        if action.action != StoredActionKind::Implement
+            || !matches!(
+                action.state,
+                StoredAssignmentState::Pending | StoredAssignmentState::Returned
+            )
+        {
+            return Err(LifecycleError::Corrupt(
+                "dependencies may change only on pending or returned implementation work".into(),
+            ));
+        }
+        let mut dependencies = action.dependencies.into_iter().collect::<BTreeSet<_>>();
+        for dependency in removals {
+            dependencies.remove(&dependency);
+        }
+        for dependency in additions {
+            if dependency == *path || project_of(&dependency) != action.project_path {
+                return Err(LifecycleError::Corrupt(
+                    "dependency must be a different task in the same project".into(),
+                ));
+            }
+            dependencies.insert(dependency);
+        }
+        action.dependencies = dependencies.into_iter().collect();
+        let payload = RoleEventPayload::DependenciesEdited {
+            action: action.clone(),
+        };
+        self.append_role_event(
+            workspace_id,
+            "dependencies_edited",
+            path,
+            &payload,
+            &payload,
+        )
+        .await
+    }
+
+    pub(super) async fn transition_lifecycle(
+        &self,
+        workspace_id: &WorkspaceId,
+        project_path: &HierarchyPath,
+        expected: LifecycleStage,
+        next: LifecycleStage,
+        context_digest: &ContextDigest,
+    ) -> Result<u64, LifecycleError> {
+        let connection = self.database.connect()?;
+        let observed = project_stage(&connection, workspace_id, project_path)
+            .await?
+            .ok_or_else(|| LifecycleError::NotStarted(project_path.clone()))?;
+        if observed != expected || !valid_lifecycle_transition(expected, next) {
+            return Err(LifecycleError::InvalidLifecycleTransition {
+                from: observed,
+                to: next,
+            });
+        }
+        let action = current_action(&connection, workspace_id, project_path).await?;
+        validate_assignment_identity(&connection, &action, action.generation, context_digest)
+            .await?;
+        if action.role != CoordinationRole::Coordinator {
+            return Err(LifecycleError::WrongRole {
+                expected: CoordinationRole::Coordinator,
+                observed: action.role,
+            });
+        }
+        let payload = RoleEventPayload::LifecycleTransitioned {
+            decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+            project_path: project_path.clone(),
+            from: expected,
+            to: next,
+        };
+        self.append_role_event(
+            workspace_id,
+            "lifecycle_transitioned",
+            project_path,
+            &payload,
+            &payload,
+        )
+        .await
+    }
+
+    pub(super) async fn reopen_accepted(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        reason: String,
+    ) -> Result<u64, LifecycleError> {
+        let connection = self.database.connect()?;
+        let accepted = latest_action(&connection, workspace_id, path).await?;
+        if accepted.generation != generation {
+            return Err(LifecycleError::StaleGeneration {
+                expected: accepted.generation,
+                observed: generation,
+            });
+        }
+        if accepted.state != StoredAssignmentState::Accepted {
+            return Err(LifecycleError::Corrupt(
+                "only accepted work can be reopened".into(),
+            ));
+        }
+        let next_generation = generation
+            .checked_add(1)
+            .ok_or_else(|| LifecycleError::Corrupt("assignment generation overflow".into()))?;
+        let mut reopened = new_action(
+            workspace_id,
+            &accepted.project_path,
+            path,
+            next_generation,
+            accepted.role,
+            accepted.action,
+            accepted.stage,
+            accepted.precedence,
+            accepted.planning_snapshot_id.clone(),
+            accepted.planning_snapshot_digest.clone(),
+            accepted.dependencies.clone(),
+        );
+        reopened.state = StoredAssignmentState::Pending;
+        let invalidated_action_ids =
+            dependent_action_ids(&connection, workspace_id, path, &accepted.action_id).await?;
+        let payload = RoleEventPayload::AcceptedReopened {
+            accepted_action_id: accepted.action_id,
+            new_action: reopened,
+            invalidated_action_ids,
+            reason,
+        };
+        self.append_role_event(workspace_id, "accepted_reopened", path, &payload, &payload)
+            .await
+    }
+
+    pub(super) async fn resolve_finding(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        finding_id: String,
+        reason: String,
+    ) -> Result<u64, LifecycleError> {
+        let connection = self.database.connect()?;
+        let count = scalar_u64(
+            &connection,
+            "SELECT COUNT(*) FROM p02_findings
+             WHERE workspace_id = ? AND finding_id = ? AND disposition = 'open'
+               AND invalidated_sequence IS NULL",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(finding_id.clone()),
+            ],
+        )
+        .await?;
+        if count != 1 {
+            return Err(LifecycleError::UnknownFinding(finding_id));
+        }
+        let payload = RoleEventPayload::FindingResolved {
+            finding_id,
+            path: path.clone(),
+            reason,
+        };
+        self.append_role_event(workspace_id, "finding_resolved", path, &payload, &payload)
+            .await
+    }
+
+    pub(super) async fn lifecycle_status(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+    ) -> Result<StatusView, LifecycleError> {
+        let connection = self.database.connect()?;
+        let project = project_of(scope);
+        let stage = project_stage(&connection, workspace_id, &project)
+            .await?
+            .ok_or_else(|| LifecycleError::NotStarted(project.clone()))?;
+        let actions = read_actions(&connection, workspace_id, scope).await?;
+        let mut assignments = Vec::new();
+        for action in actions {
+            if action.assignment_id.is_some() {
+                assignments.push(assignment_view(&connection, &action).await?);
+            }
+        }
+        let open_findings = scalar_u64(
+            &connection,
+            "SELECT COUNT(*) FROM p02_findings
+             WHERE workspace_id = ? AND disposition = 'open' AND invalidated_sequence IS NULL",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+        Ok(StatusView {
+            scope: scope.to_string(),
+            lifecycle_stage: stage.into(),
+            workspace_cursor: combined_cursor(&connection, workspace_id).await?,
+            assignments,
+            open_findings: u32::try_from(open_findings)
+                .map_err(|_| LifecycleError::Corrupt("finding count overflow".into()))?,
+        })
+    }
+
+    pub(super) async fn assignment_view_for_action(
+        &self,
+        action: &ActionRecord,
+    ) -> Result<AssignmentView, LifecycleError> {
+        let connection = self.database.connect()?;
+        assignment_view(&connection, action).await
+    }
+
+    pub(super) async fn core_workspace_cursor(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<u64, LifecycleError> {
+        let connection = self.database.connect()?;
+        scalar_u64(
+            &connection,
+            "SELECT COALESCE(MAX(last_workspace_sequence), 0)
+             FROM p02_projection_metadata WHERE workspace_id = ?",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+    }
+
+    pub(super) async fn workspace_cursor(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<u64, LifecycleError> {
+        let connection = self.database.connect()?;
+        combined_cursor(&connection, workspace_id).await
+    }
+
+    pub(super) async fn record_verification_bundle(
+        &self,
+        workspace_id: &WorkspaceId,
+        action: &ActionRecord,
+        context: &FrozenAssignmentContext,
+        bundle: &super::role::VerificationBundle,
+    ) -> Result<u64, LifecycleError> {
+        let assignment_id = action
+            .assignment_id
+            .clone()
+            .ok_or_else(|| LifecycleError::Corrupt("verification assignment is missing".into()))?;
+        let connection = self.database.connect()?;
+        let existing = scalar_u64(
+            &connection,
+            "SELECT COUNT(*) FROM p02_verification_runs
+             WHERE assignment_id = ? AND bundle_digest = ?",
+            vec![
+                Value::Text(assignment_id.to_string()),
+                Value::Text(bundle.bundle_digest.clone()),
+            ],
+        )
+        .await?;
+        if existing == 1 {
+            return role_cursor(&connection, workspace_id).await;
+        }
+        let payload = RoleEventPayload::VerificationRecorded {
+            run_id: super::domain::VerificationRunId::generate().to_string(),
+            assignment_id,
+            context_digest: context.context_digest.clone(),
+            policy_blob_id: context.policy_blob_id.clone(),
+            policy_digest: context.policy_digest.clone(),
+            bundle_digest: bundle.bundle_digest.clone(),
+            bundle_json: serde_json::to_string(bundle)?,
+        };
+        self.append_role_event(
+            workspace_id,
+            "verification_recorded",
+            &action.target_path,
+            &payload,
+            &payload,
+        )
+        .await
+    }
+
+    pub(super) async fn role_projection_bytes(&self) -> Result<Vec<u8>, LifecycleError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT payload_json FROM p02_role_events ORDER BY sequence",
+                Vec::<Value>::new(),
+            )
+            .await?;
+        let mut payloads = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let payload: RoleEventPayload = serde_json::from_str(&row.get::<String>(0)?)?;
+            payloads.push(payload);
+        }
+        serde_json::to_vec(&payloads).map_err(LifecycleError::Serialize)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one closed whole-workspace deletion manifest stays auditable in one boundary"
+    )]
+    pub(super) async fn purge_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+    ) -> Result<(), LifecycleError> {
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        let workspace = Value::Text(workspace_id.to_string());
+        transaction
+            .execute(
+                "INSERT INTO p02_purge_guard (workspace_id) VALUES (?)",
+                vec![workspace.clone()],
+            )
+            .await?;
+        for statement in [
+            "DELETE FROM p02_planning_dependency_invalidations WHERE
+                (target_kind = 'finding' AND target_id IN (
+                    SELECT finding_id FROM p02_findings WHERE workspace_id = ?
+                )) OR (target_kind = 'review_evidence' AND target_id IN (
+                    SELECT evidence_id FROM p02_planning_review_evidence WHERE workspace_id = ?
+                ))",
+            "DELETE FROM p02_publication_attestations WHERE operation_id IN (
+                SELECT operation_id FROM p02_git_operations WHERE workspace_id = ?
+            )",
+            "DELETE FROM p02_git_operation_files WHERE operation_id IN (
+                SELECT operation_id FROM p02_git_operations WHERE workspace_id = ?
+            )",
+            "DELETE FROM p02_git_span_commits WHERE git_span_id IN (
+                SELECT git_span_id FROM p02_git_spans WHERE workspace_id = ?
+            )",
+            "DELETE FROM p02_assignment_dependencies WHERE assignment_id IN (
+                SELECT assignment_id FROM p02_assignments WHERE workspace_id = ?
+            ) OR depends_on_assignment_id IN (
+                SELECT assignment_id FROM p02_assignments WHERE workspace_id = ?
+            )",
+            "DELETE FROM p02_action_dependencies WHERE action_id IN (
+                SELECT action_id FROM p02_action_projection WHERE workspace_id = ?
+            )",
+            "DELETE FROM p02_revision_sections WHERE revision_id IN (
+                SELECT revision_id FROM p02_document_revisions WHERE workspace_id = ?
+            )",
+            "DELETE FROM p02_snapshot_revisions WHERE snapshot_id IN (
+                SELECT snapshot_id FROM p02_planning_snapshots WHERE workspace_id = ?
+            )",
+            "DELETE FROM p02_project_repository_projection WHERE project_entity_id IN (
+                SELECT entity_id FROM p02_entity_projection WHERE workspace_id = ?
+            )",
+        ] {
+            let parameter_count = statement.bytes().filter(|byte| *byte == b'?').count();
+            transaction
+                .execute(statement, vec![workspace.clone(); parameter_count])
+                .await?;
+        }
+        for table in [
+            "p02_verification_evidence",
+            "p02_verification_definitions",
+            "p02_verification_runs",
+            "p02_findings",
+            "p02_planning_review_evidence",
+            "p02_bootstrap_packets",
+            "p02_planning_snapshots",
+            "p02_document_revisions",
+            "p02_document_sections",
+            "p02_git_operations",
+            "p02_git_spans",
+            "p02_git_bases",
+            "p02_assignments",
+            "p02_git_worktrees",
+            "p02_role_assignment_context",
+            "p02_action_projection",
+            "p02_lifecycle_decisions",
+            "p02_version_decisions",
+            "p02_document_projection",
+            "p02_entity_projection",
+            "p02_repository_projection",
+            "p02_projection_metadata",
+            "p02_role_projection_metadata",
+            "p02_workspace_runtime",
+            "p02_command_receipts",
+            "p02_role_events",
+            "p02_events",
+            "p02_workspace_projection",
+        ] {
+            let statement = format!("DELETE FROM {table} WHERE workspace_id = ?");
+            transaction
+                .execute(&statement, vec![workspace.clone()])
+                .await?;
+        }
+        transaction
+            .execute(
+                "DELETE FROM p02_git_events
+                 WHERE json_extract(envelope_json, '$.workspace_id') = ?",
+                vec![workspace.clone()],
+            )
+            .await?;
+        transaction
+            .execute(
+                "DELETE FROM p02_purge_guard WHERE workspace_id = ?",
+                vec![workspace],
+            )
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    async fn append_role_event<C: Serialize>(
+        &self,
+        workspace_id: &WorkspaceId,
+        command_kind: &str,
+        subject: &HierarchyPath,
+        command: &C,
+        payload: &RoleEventPayload,
+    ) -> Result<u64, LifecycleError> {
+        let _writer = self.writer.lock().await;
+        let command_json = serde_json::to_string(command)?;
+        let command_digest = sha256::digest_hex(command_json.as_bytes());
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        let mut prior = transaction
+            .query(
+                "SELECT command_json, workspace_sequence
+                 FROM p02_role_events WHERE workspace_id = ? AND command_digest = ? LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(command_digest.clone()),
+                ],
+            )
+            .await?;
+        if let Some(row) = prior.next().await? {
+            if row.get::<String>(0)? != command_json {
+                return Err(LifecycleError::ReplayConflict);
+            }
+            return u64::try_from(row.get::<i64>(1)?)
+                .map_err(|_| LifecycleError::Corrupt("negative role cursor".into()));
+        }
+        let workspace_sequence = role_cursor(&transaction, workspace_id)
+            .await?
+            .checked_add(1)
+            .ok_or_else(|| LifecycleError::Corrupt("role cursor overflow".into()))?;
+        let event_sequence = scalar_u64(
+            &transaction,
+            "SELECT COALESCE(MAX(sequence), 0) + 1 FROM p02_role_events",
+            Vec::new(),
+        )
+        .await?;
+        transaction
+            .execute(
+                "INSERT INTO p02_role_events (
+                    sequence, event_id, workspace_sequence, workspace_id, command_digest,
+                    command_kind, subject_path, command_json, payload_json
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                vec![
+                    Value::Integer(to_i64(event_sequence)?),
+                    Value::Text(EventId::generate().to_string()),
+                    Value::Integer(to_i64(workspace_sequence)?),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(command_digest),
+                    Value::Text(command_kind.to_owned()),
+                    Value::Text(subject.to_string()),
+                    Value::Text(command_json),
+                    Value::Text(serde_json::to_string(payload)?),
+                ],
+            )
+            .await?;
+        apply_role_payload(&transaction, workspace_id, payload, event_sequence).await?;
+        transaction
+            .execute(
+                "INSERT INTO p02_role_projection_metadata (
+                    workspace_id, last_workspace_sequence, last_event_sequence
+                 ) VALUES (?, ?, ?)
+                 ON CONFLICT (workspace_id) DO UPDATE SET
+                    last_workspace_sequence = excluded.last_workspace_sequence,
+                    last_event_sequence = excluded.last_event_sequence",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Integer(to_i64(workspace_sequence)?),
+                    Value::Integer(to_i64(event_sequence)?),
+                ],
+            )
+            .await?;
+        transaction.commit().await?;
+        Ok(workspace_sequence)
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the exhaustive replay reducer keeps every closed role event visibly centralized"
+)]
+async fn apply_role_payload(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    payload: &RoleEventPayload,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    match payload {
+        RoleEventPayload::WorkspaceBound {
+            workspace_key,
+            incarnation,
+            canonical_worktree,
+        } => {
+            connection
+                .execute(
+                    "INSERT INTO p02_workspace_runtime (
+                        workspace_id, workspace_key, incarnation, canonical_worktree
+                     ) VALUES (?, ?, ?, ?)",
+                    vec![
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(workspace_key.clone()),
+                        Value::Text(incarnation.clone()),
+                        Value::Text(canonical_worktree.clone()),
+                    ],
+                )
+                .await?;
+        }
+        RoleEventPayload::ProjectStarted {
+            decision_id,
+            project_path,
+            stage,
+            actions,
+        } => {
+            connection
+                .execute(
+                    "INSERT INTO p02_lifecycle_decisions (
+                        decision_id, workspace_id, project_path, from_stage, to_stage,
+                        basis_digest, recorded_sequence
+                     ) VALUES (?, ?, ?, 'directive', ?, ?, ?)",
+                    vec![
+                        Value::Text(decision_id.clone()),
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(project_path.to_string()),
+                        Value::Text(stage_text(*stage).to_owned()),
+                        Value::Text(empty_context_digest().as_str().to_owned()),
+                        Value::Integer(to_i64(event_sequence)?),
+                    ],
+                )
+                .await?;
+            for action in actions {
+                upsert_action(connection, action, event_sequence).await?;
+            }
+        }
+        RoleEventPayload::AssignmentCheckedOut { action, context } => {
+            upsert_action(connection, action, event_sequence).await?;
+            connection
+                .execute(
+                    "INSERT INTO p02_role_assignment_context (
+                        assignment_id, workspace_id, target_path, generation, context_digest,
+                        policy_blob_id, policy_digest, snapshot_digest, prompt_json,
+                        repository_basis_json, created_sequence
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    vec![
+                        Value::Text(context.assignment_id.to_string()),
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(action.target_path.to_string()),
+                        Value::Integer(to_i64(action.generation)?),
+                        Value::Text(context.context_digest.as_str().to_owned()),
+                        Value::Text(context.policy_blob_id.clone()),
+                        Value::Text(context.policy_digest.as_str().to_owned()),
+                        Value::Text(context.snapshot_digest.as_str().to_owned()),
+                        Value::Text(context.prompt_json.clone()),
+                        Value::Text(serde_json::to_string(&context.repository_basis)?),
+                        Value::Integer(to_i64(event_sequence)?),
+                    ],
+                )
+                .await?;
+        }
+        RoleEventPayload::AssignmentTransitioned {
+            action,
+            derived_actions,
+            invalidated_action_ids,
+        } => {
+            upsert_action(connection, action, event_sequence).await?;
+            for id in invalidated_action_ids {
+                connection
+                    .execute(
+                        "UPDATE p02_action_projection
+                         SET invalidated_sequence = ?, state = 'returned', last_sequence = ?
+                         WHERE action_id = ?",
+                        vec![
+                            Value::Integer(to_i64(event_sequence)?),
+                            Value::Integer(to_i64(event_sequence)?),
+                            Value::Text(id.clone()),
+                        ],
+                    )
+                    .await?;
+            }
+            for derived in derived_actions {
+                upsert_action(connection, derived, event_sequence).await?;
+            }
+        }
+        RoleEventPayload::LifecycleTransitioned {
+            decision_id,
+            project_path,
+            from,
+            to,
+        } => {
+            connection
+                .execute(
+                    "INSERT INTO p02_lifecycle_decisions (
+                        decision_id, workspace_id, project_path, from_stage, to_stage,
+                        basis_digest, recorded_sequence
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    vec![
+                        Value::Text(decision_id.clone()),
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(project_path.to_string()),
+                        Value::Text(stage_text(*from).to_owned()),
+                        Value::Text(stage_text(*to).to_owned()),
+                        Value::Text(empty_context_digest().as_str().to_owned()),
+                        Value::Integer(to_i64(event_sequence)?),
+                    ],
+                )
+                .await?;
+        }
+        RoleEventPayload::DependenciesEdited { action } => {
+            upsert_action(connection, action, event_sequence).await?;
+        }
+        RoleEventPayload::AcceptedReopened {
+            accepted_action_id: _,
+            new_action,
+            invalidated_action_ids,
+            reason: _,
+        } => {
+            for id in invalidated_action_ids {
+                connection
+                    .execute(
+                        "UPDATE p02_action_projection
+                         SET invalidated_sequence = ?, state = 'returned', last_sequence = ?
+                         WHERE action_id = ?",
+                        vec![
+                            Value::Integer(to_i64(event_sequence)?),
+                            Value::Integer(to_i64(event_sequence)?),
+                            Value::Text(id.clone()),
+                        ],
+                    )
+                    .await?;
+            }
+            upsert_action(connection, new_action, event_sequence).await?;
+            connection
+                .execute(
+                    "UPDATE p02_findings SET invalidated_sequence = ?
+                     WHERE workspace_id = ? AND assignment_id IN (
+                        SELECT assignment_id FROM p02_action_projection
+                        WHERE action_id IN (
+                            SELECT value FROM json_each(?)
+                        )
+                     ) AND invalidated_sequence IS NULL",
+                    vec![
+                        Value::Integer(to_i64(event_sequence)?),
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(serde_json::to_string(invalidated_action_ids)?),
+                    ],
+                )
+                .await?;
+        }
+        RoleEventPayload::FindingResolved {
+            finding_id,
+            path: _,
+            reason: _,
+        } => {
+            connection
+                .execute(
+                    "UPDATE p02_findings SET disposition = 'resolved'
+                     WHERE workspace_id = ? AND finding_id = ? AND disposition = 'open'",
+                    vec![
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(finding_id.clone()),
+                    ],
+                )
+                .await?;
+        }
+        RoleEventPayload::ProjectRepositoryBound {
+            entity_id,
+            repository_id,
+            repository_root,
+            ..
+        } => {
+            connection
+                .execute(
+                    "INSERT INTO p02_repository_projection (
+                        repository_id, workspace_id, canonical_root
+                     ) VALUES (?, ?, ?)",
+                    vec![
+                        Value::Text(repository_id.to_string()),
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(repository_root.clone()),
+                    ],
+                )
+                .await?;
+            connection
+                .execute(
+                    "INSERT INTO p02_project_repository_projection (
+                        project_entity_id, repository_id
+                     ) VALUES (?, ?)",
+                    vec![
+                        Value::Text(entity_id.clone()),
+                        Value::Text(repository_id.to_string()),
+                    ],
+                )
+                .await?;
+        }
+        RoleEventPayload::VerificationRecorded {
+            run_id,
+            assignment_id,
+            context_digest,
+            policy_blob_id,
+            policy_digest,
+            bundle_digest,
+            bundle_json,
+        } => {
+            connection
+                .execute(
+                    "INSERT OR IGNORE INTO p02_verification_runs (
+                        run_id, workspace_id, assignment_id, context_digest, policy_blob_id,
+                        policy_digest, bundle_digest, bundle_json, recorded_sequence
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    vec![
+                        Value::Text(run_id.clone()),
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(assignment_id.to_string()),
+                        Value::Text(context_digest.as_str().to_owned()),
+                        Value::Text(policy_blob_id.clone()),
+                        Value::Text(policy_digest.as_str().to_owned()),
+                        Value::Text(bundle_digest.clone()),
+                        Value::Text(bundle_json.clone()),
+                        Value::Integer(to_i64(event_sequence)?),
+                    ],
+                )
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn upsert_action(
+    connection: &Connection,
+    action: &ActionRecord,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    connection
+        .execute(
+            "INSERT INTO p02_action_projection (
+                action_id, workspace_id, project_path, target_path, generation, role,
+                action_kind, lifecycle_stage, state, precedence, assignment_id,
+                planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                last_sequence
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+             ON CONFLICT (action_id) DO UPDATE SET
+                state = excluded.state,
+                assignment_id = excluded.assignment_id,
+                planning_snapshot_id = excluded.planning_snapshot_id,
+                planning_snapshot_digest = excluded.planning_snapshot_digest,
+                last_sequence = excluded.last_sequence",
+            vec![
+                Value::Text(action.action_id.clone()),
+                Value::Text(action.workspace_id.to_string()),
+                Value::Text(action.project_path.to_string()),
+                Value::Text(action.target_path.to_string()),
+                Value::Integer(to_i64(action.generation)?),
+                Value::Text(role_text(action.role).to_owned()),
+                Value::Text(action.action.as_str().to_owned()),
+                Value::Text(stage_text(action.stage).to_owned()),
+                Value::Text(action.state.as_str().to_owned()),
+                Value::Integer(i64::from(action.precedence)),
+                action
+                    .assignment_id
+                    .as_ref()
+                    .map_or(Value::Null, |id| Value::Text(id.to_string())),
+                action
+                    .planning_snapshot_id
+                    .as_ref()
+                    .map_or(Value::Null, |id| Value::Text(id.to_string())),
+                action
+                    .planning_snapshot_digest
+                    .as_ref()
+                    .map_or(Value::Null, |digest| {
+                        Value::Text(digest.as_str().to_owned())
+                    }),
+                Value::Integer(to_i64(event_sequence)?),
+            ],
+        )
+        .await?;
+    connection
+        .execute(
+            "DELETE FROM p02_action_dependencies WHERE action_id = ?",
+            vec![Value::Text(action.action_id.clone())],
+        )
+        .await?;
+    for dependency in &action.dependencies {
+        connection
+            .execute(
+                "INSERT INTO p02_action_dependencies (action_id, dependency_path)
+                 VALUES (?, ?)",
+                vec![
+                    Value::Text(action.action_id.clone()),
+                    Value::Text(dependency.to_string()),
+                ],
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the complete precedence graph is seeded together to keep ordering auditable"
+)]
+async fn seed_actions(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    snapshot: Option<&SnapshotBasis>,
+) -> Result<Vec<ActionRecord>, LifecycleError> {
+    let Some(snapshot) = snapshot else {
+        let empty_snapshot = PlanningSnapshotId::generate();
+        let empty_digest = ContentDigest::parse(sha256::digest_hex(
+            b"surgeist-agent:p02:unpublished-planning:v1",
+        ))
+        .expect("sha256 helper emits a content digest");
+        return Ok(vec![new_action(
+            workspace_id,
+            project_path,
+            project_path,
+            1,
+            CoordinationRole::Coordinator,
+            StoredActionKind::Author,
+            LifecycleStage::AuthoredPlanning,
+            2,
+            Some(empty_snapshot),
+            Some(empty_digest),
+            Vec::new(),
+        )]);
+    };
+    let mut actions = vec![new_action(
+        workspace_id,
+        project_path,
+        project_path,
+        1,
+        CoordinationRole::Reviewer,
+        StoredActionKind::Review,
+        LifecycleStage::PlanningReview,
+        3,
+        Some(snapshot.id.clone()),
+        Some(snapshot.digest.clone()),
+        Vec::new(),
+    )];
+    let mut rows = connection
+        .query(
+            "SELECT canonical_path FROM p02_entity_projection
+             WHERE workspace_id = ? AND kind = 'task' AND archived = 0
+               AND canonical_path LIKE ?
+             ORDER BY numeric_code, canonical_path",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(format!("{project_path}/%")),
+            ],
+        )
+        .await?;
+    let mut tasks = Vec::new();
+    while let Some(row) = rows.next().await? {
+        tasks.push(HierarchyPath::parse(&row.get::<String>(0)?)?);
+    }
+    let dependency_edges =
+        recorded_dependencies(connection, workspace_id, &snapshot.id, &tasks).await?;
+    for task in &tasks {
+        let dependencies = dependency_edges
+            .iter()
+            .filter_map(|(target, dependency)| (target == task).then_some(dependency.clone()))
+            .collect();
+        actions.push(new_action(
+            workspace_id,
+            project_path,
+            task,
+            1,
+            CoordinationRole::Worker,
+            StoredActionKind::Implement,
+            LifecycleStage::Implementation,
+            4,
+            Some(snapshot.id.clone()),
+            Some(snapshot.digest.clone()),
+            dependencies,
+        ));
+    }
+    let cycles = tasks
+        .iter()
+        .filter_map(HierarchyPath::parent)
+        .collect::<BTreeSet<_>>();
+    for cycle in &cycles {
+        let dependencies = tasks
+            .iter()
+            .filter(|task| task.is_descendant_of(cycle))
+            .cloned()
+            .collect();
+        actions.push(new_action(
+            workspace_id,
+            project_path,
+            cycle,
+            1,
+            CoordinationRole::Reviewer,
+            StoredActionKind::Review,
+            LifecycleStage::HolisticCycleReview,
+            6,
+            Some(snapshot.id.clone()),
+            Some(snapshot.digest.clone()),
+            dependencies,
+        ));
+    }
+    let initiatives = cycles
+        .iter()
+        .filter_map(|cycle| cycle.parent().and_then(|sequence| sequence.parent()))
+        .collect::<BTreeSet<_>>();
+    for initiative in &initiatives {
+        let cycle_dependencies = cycles
+            .iter()
+            .filter(|cycle| cycle.is_descendant_of(initiative))
+            .cloned()
+            .collect();
+        actions.push(new_action(
+            workspace_id,
+            project_path,
+            initiative,
+            1,
+            CoordinationRole::Reviewer,
+            StoredActionKind::Review,
+            LifecycleStage::InitiativeSprawlReview,
+            7,
+            Some(snapshot.id.clone()),
+            Some(snapshot.digest.clone()),
+            cycle_dependencies,
+        ));
+        actions.push(new_action(
+            workspace_id,
+            project_path,
+            initiative,
+            1,
+            CoordinationRole::Coordinator,
+            StoredActionKind::Verify,
+            LifecycleStage::SemverClassification,
+            8,
+            Some(snapshot.id.clone()),
+            Some(snapshot.digest.clone()),
+            vec![initiative.clone()],
+        ));
+    }
+    let task_dependencies = tasks.clone();
+    for (action, stage, precedence) in [
+        (
+            StoredActionKind::Generate,
+            LifecycleStage::GeneratedPlanningSnapshot,
+            9,
+        ),
+        (
+            StoredActionKind::Publish,
+            LifecycleStage::AuthorizedPublication,
+            10,
+        ),
+        (StoredActionKind::Complete, LifecycleStage::Complete, 11),
+    ] {
+        actions.push(new_action(
+            workspace_id,
+            project_path,
+            project_path,
+            1,
+            CoordinationRole::Coordinator,
+            action,
+            stage,
+            precedence,
+            Some(snapshot.id.clone()),
+            Some(snapshot.digest.clone()),
+            task_dependencies.clone(),
+        ));
+    }
+    Ok(actions)
+}
+
+#[derive(Debug, Clone)]
+struct SnapshotBasis {
+    id: PlanningSnapshotId,
+    digest: ContentDigest,
+}
+
+async fn latest_snapshot_basis(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+) -> Result<Option<SnapshotBasis>, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT snapshot_id, content_digest FROM p02_planning_snapshots
+             WHERE workspace_id = ? AND scope_path = ?
+             ORDER BY published_sequence DESC LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await?;
+    rows.next().await?.map_or(Ok(None), |row| {
+        Ok(Some(SnapshotBasis {
+            id: PlanningSnapshotId::parse(row.get::<String>(0)?)?,
+            digest: ContentDigest::parse(row.get::<String>(1)?)?,
+        }))
+    })
+}
+
+async fn recorded_dependencies(
+    connection: &Connection,
+    _workspace_id: &WorkspaceId,
+    snapshot_id: &PlanningSnapshotId,
+    tasks: &[HierarchyPath],
+) -> Result<BTreeSet<(HierarchyPath, HierarchyPath)>, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT section.body
+             FROM p02_snapshot_revisions selection
+             JOIN p02_revision_sections section ON section.revision_id = selection.revision_id
+             WHERE selection.snapshot_id = ? AND section.section_kind = 'dependency'
+               AND section.archived = 0
+             ORDER BY selection.entity_path, section.ordinal, section.section_id",
+            vec![Value::Text(snapshot_id.to_string())],
+        )
+        .await?;
+    let mut edges = BTreeSet::new();
+    while let Some(row) = rows.next().await? {
+        parse_dependency_body(&row.get::<String>(0)?, tasks, &mut edges);
+    }
+    Ok(edges)
+}
+
+fn parse_dependency_body(
+    body: &str,
+    tasks: &[HierarchyPath],
+    output: &mut BTreeSet<(HierarchyPath, HierarchyPath)>,
+) {
+    for line in body.lines().filter(|line| line.contains("->")) {
+        let groups = line
+            .split("->")
+            .map(|group| {
+                group
+                    .split(['+', ',', ' '])
+                    .filter_map(|token| resolve_task_token(token, tasks))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|group| !group.is_empty())
+            .collect::<Vec<_>>();
+        for pair in groups.windows(2) {
+            for target in &pair[1] {
+                for dependency in &pair[0] {
+                    if target != dependency {
+                        output.insert((target.clone(), dependency.clone()));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn resolve_task_token(token: &str, tasks: &[HierarchyPath]) -> Option<HierarchyPath> {
+    let token = token.trim_matches(|character: char| {
+        !character.is_ascii_alphanumeric() && !matches!(character, '/' | '_')
+    });
+    if token.starts_with('P') {
+        return HierarchyPath::parse(token)
+            .ok()
+            .filter(|path| path.kind() == EntityKind::Task);
+    }
+    if token.len() >= 3
+        && token.starts_with('T')
+        && token[1..].bytes().all(|byte| byte.is_ascii_digit())
+    {
+        let suffix = format!("/{token}");
+        let mut matches = tasks
+            .iter()
+            .filter(|task| task.to_string().ends_with(&suffix));
+        let first = matches.next()?.clone();
+        return matches.next().is_none().then_some(first);
+    }
+    None
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one complete normalized action seed"
+)]
+fn new_action(
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    target_path: &HierarchyPath,
+    generation: u64,
+    role: CoordinationRole,
+    action: StoredActionKind,
+    stage: LifecycleStage,
+    precedence: u32,
+    planning_snapshot_id: Option<PlanningSnapshotId>,
+    planning_snapshot_digest: Option<ContentDigest>,
+    dependencies: Vec<HierarchyPath>,
+) -> ActionRecord {
+    ActionRecord {
+        action_id: super::domain::AssignmentId::generate().to_string(),
+        workspace_id: workspace_id.clone(),
+        project_path: project_path.clone(),
+        target_path: target_path.clone(),
+        generation,
+        role,
+        action,
+        stage,
+        state: StoredAssignmentState::Pending,
+        precedence,
+        assignment_id: None,
+        planning_snapshot_id,
+        planning_snapshot_digest,
+        dependencies,
+    }
+}
+
+fn review_action(completed: &ActionRecord) -> ActionRecord {
+    new_action(
+        &completed.workspace_id,
+        &completed.project_path,
+        &completed.target_path,
+        completed.generation,
+        CoordinationRole::Reviewer,
+        StoredActionKind::Review,
+        LifecycleStage::TaskReview,
+        5,
+        completed.planning_snapshot_id.clone(),
+        completed.planning_snapshot_digest.clone(),
+        Vec::new(),
+    )
+}
+
+async fn read_actions(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+) -> Result<Vec<ActionRecord>, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT action_id FROM p02_action_projection
+             WHERE workspace_id = ? AND invalidated_sequence IS NULL
+               AND (target_path = ? OR target_path LIKE ?)",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(scope.to_string()),
+                Value::Text(format!("{scope}/%")),
+            ],
+        )
+        .await?;
+    let mut actions = Vec::new();
+    while let Some(row) = rows.next().await? {
+        actions.push(read_action(connection, &row.get::<String>(0)?).await?);
+    }
+    Ok(actions)
+}
+
+async fn current_action(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+) -> Result<ActionRecord, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT action_id FROM p02_action_projection
+             WHERE workspace_id = ? AND target_path = ? AND invalidated_sequence IS NULL
+               AND state IN ('checked_out', 'blocked', 'completed')
+             ORDER BY generation DESC,
+               CASE state WHEN 'checked_out' THEN 1 WHEN 'blocked' THEN 2 ELSE 3 END,
+               precedence
+             LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::UnknownScope(path.clone()))?;
+    read_action(connection, &row.get::<String>(0)?).await
+}
+
+async fn latest_action(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+) -> Result<ActionRecord, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT action_id FROM p02_action_projection
+             WHERE workspace_id = ? AND target_path = ? AND invalidated_sequence IS NULL
+             ORDER BY generation DESC, precedence, action_id LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::UnknownScope(path.clone()))?;
+    read_action(connection, &row.get::<String>(0)?).await
+}
+
+async fn dependent_action_ids(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+    accepted_action_id: &str,
+) -> Result<Vec<String>, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT DISTINCT action.action_id
+             FROM p02_action_projection action
+             LEFT JOIN p02_action_dependencies dependency
+               ON dependency.action_id = action.action_id
+             WHERE action.workspace_id = ? AND action.invalidated_sequence IS NULL
+               AND action.action_id <> ?
+               AND (
+                    dependency.dependency_path = ?
+                    OR (action.target_path = ? AND action.action_kind = 'review')
+                    OR action.precedence >= 6
+               )
+             ORDER BY action.action_id",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(accepted_action_id.to_owned()),
+                Value::Text(path.to_string()),
+                Value::Text(path.to_string()),
+            ],
+        )
+        .await?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        ids.push(row.get::<String>(0)?);
+    }
+    Ok(ids)
+}
+
+async fn completed_implementation(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+) -> Result<Option<ActionRecord>, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT action_id FROM p02_action_projection
+             WHERE workspace_id = ? AND target_path = ? AND action_kind = 'implement'
+               AND state = 'completed' AND invalidated_sequence IS NULL
+             ORDER BY generation DESC LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_string()),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    read_action(connection, &row.get::<String>(0)?)
+        .await
+        .map(Some)
+}
+
+async fn read_action(
+    connection: &Connection,
+    action_id: &str,
+) -> Result<ActionRecord, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT workspace_id, project_path, target_path, generation, role, action_kind,
+                    lifecycle_stage, state, precedence, assignment_id, planning_snapshot_id,
+                    planning_snapshot_digest
+             FROM p02_action_projection WHERE action_id = ? LIMIT 1",
+            vec![Value::Text(action_id.to_owned())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("action disappeared".into()))?;
+    let mut dependency_rows = connection
+        .query(
+            "SELECT dependency_path FROM p02_action_dependencies
+             WHERE action_id = ? ORDER BY dependency_path",
+            vec![Value::Text(action_id.to_owned())],
+        )
+        .await?;
+    let mut dependencies = Vec::new();
+    while let Some(dependency) = dependency_rows.next().await? {
+        dependencies.push(HierarchyPath::parse(&dependency.get::<String>(0)?)?);
+    }
+    Ok(ActionRecord {
+        action_id: action_id.to_owned(),
+        workspace_id: WorkspaceId::parse(row.get::<String>(0)?)?,
+        project_path: HierarchyPath::parse(&row.get::<String>(1)?)?,
+        target_path: HierarchyPath::parse(&row.get::<String>(2)?)?,
+        generation: from_i64(row.get::<i64>(3)?)?,
+        role: parse_role(&row.get::<String>(4)?)?,
+        action: parse_action(&row.get::<String>(5)?)?,
+        stage: parse_stage(&row.get::<String>(6)?)?,
+        state: parse_state(&row.get::<String>(7)?)?,
+        precedence: u32::try_from(row.get::<i64>(8)?)
+            .map_err(|_| LifecycleError::Corrupt("invalid precedence".into()))?,
+        assignment_id: row
+            .get::<Option<String>>(9)?
+            .map(AssignmentId::parse)
+            .transpose()?,
+        planning_snapshot_id: row
+            .get::<Option<String>>(10)?
+            .map(PlanningSnapshotId::parse)
+            .transpose()?,
+        planning_snapshot_digest: row
+            .get::<Option<String>>(11)?
+            .map(ContentDigest::parse)
+            .transpose()?,
+        dependencies,
+    })
+}
+
+async fn dependencies_satisfied(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+) -> Result<bool, LifecycleError> {
+    for dependency in &action.dependencies {
+        let mut rows = connection
+            .query(
+                "SELECT 1 FROM p02_action_projection
+                 WHERE workspace_id = ? AND target_path = ? AND state = 'accepted'
+                   AND invalidated_sequence IS NULL LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(dependency.to_string()),
+                ],
+            )
+            .await?;
+        if rows.next().await?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn lower_precedence_satisfied(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+) -> Result<bool, LifecycleError> {
+    let incomplete = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM p02_action_projection
+         WHERE workspace_id = ? AND project_path = ? AND invalidated_sequence IS NULL
+           AND precedence < ? AND state <> 'accepted'",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(action.project_path.to_string()),
+            Value::Integer(i64::from(action.precedence)),
+        ],
+    )
+    .await?;
+    Ok(incomplete == 0)
+}
+
+fn action_order(left: &ActionRecord, right: &ActionRecord) -> std::cmp::Ordering {
+    left.precedence
+        .cmp(&right.precedence)
+        .then_with(|| left.target_path.cmp(&right.target_path))
+        .then_with(|| left.generation.cmp(&right.generation))
+        .then_with(|| left.action_id.cmp(&right.action_id))
+}
+
+async fn validate_assignment_identity(
+    connection: &Connection,
+    action: &ActionRecord,
+    generation: u64,
+    context_digest: &ContextDigest,
+) -> Result<(), LifecycleError> {
+    if generation != action.generation {
+        return Err(LifecycleError::StaleGeneration {
+            expected: action.generation,
+            observed: generation,
+        });
+    }
+    let assignment = action
+        .assignment_id
+        .as_ref()
+        .ok_or_else(|| LifecycleError::Corrupt("current action has no assignment".into()))?;
+    let context = read_frozen_context(connection, assignment).await?;
+    if &context.context_digest != context_digest {
+        return Err(LifecycleError::StaleContext);
+    }
+    Ok(())
+}
+
+fn transition_state(
+    from: StoredAssignmentState,
+    outcome: SubmissionOutcome,
+) -> Option<StoredAssignmentState> {
+    match (from, outcome) {
+        (StoredAssignmentState::CheckedOut, SubmissionOutcome::Blocked) => {
+            Some(StoredAssignmentState::Blocked)
+        }
+        (
+            StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked,
+            SubmissionOutcome::Returned,
+        ) => Some(StoredAssignmentState::Returned),
+        (StoredAssignmentState::CheckedOut, SubmissionOutcome::Completed) => {
+            Some(StoredAssignmentState::Completed)
+        }
+        (StoredAssignmentState::Completed, SubmissionOutcome::Accepted) => {
+            Some(StoredAssignmentState::Accepted)
+        }
+        _ => None,
+    }
+}
+
+const fn valid_lifecycle_transition(from: LifecycleStage, to: LifecycleStage) -> bool {
+    matches!(
+        (from, to),
+        (LifecycleStage::Directive, LifecycleStage::AuthoredPlanning)
+            | (
+                LifecycleStage::AuthoredPlanning,
+                LifecycleStage::PlanningReview
+            )
+            | (
+                LifecycleStage::PlanningReview,
+                LifecycleStage::Implementation
+            )
+            | (LifecycleStage::Implementation, LifecycleStage::TaskReview)
+            | (
+                LifecycleStage::TaskReview,
+                LifecycleStage::HolisticCycleReview
+            )
+            | (
+                LifecycleStage::HolisticCycleReview,
+                LifecycleStage::InitiativeSprawlReview
+            )
+            | (
+                LifecycleStage::InitiativeSprawlReview,
+                LifecycleStage::SemverClassification
+            )
+            | (
+                LifecycleStage::SemverClassification,
+                LifecycleStage::GeneratedPlanningSnapshot
+            )
+            | (
+                LifecycleStage::GeneratedPlanningSnapshot,
+                LifecycleStage::AuthorizedPublication
+            )
+            | (
+                LifecycleStage::AuthorizedPublication,
+                LifecycleStage::Complete
+            )
+    )
+}
+
+async fn read_frozen_context(
+    connection: &Connection,
+    assignment_id: &AssignmentId,
+) -> Result<FrozenAssignmentContext, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT context_digest, policy_blob_id, policy_digest, snapshot_digest,
+                    prompt_json, repository_basis_json
+             FROM p02_role_assignment_context WHERE assignment_id = ? LIMIT 1",
+            vec![Value::Text(assignment_id.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("assignment context is missing".into()))?;
+    Ok(FrozenAssignmentContext {
+        assignment_id: assignment_id.clone(),
+        context_digest: ContextDigest::parse(row.get::<String>(0)?)?,
+        policy_blob_id: row.get::<String>(1)?,
+        policy_digest: ContentDigest::parse(row.get::<String>(2)?)?,
+        snapshot_digest: ContentDigest::parse(row.get::<String>(3)?)?,
+        prompt_json: row.get::<String>(4)?,
+        repository_basis: serde_json::from_str(&row.get::<String>(5)?)?,
+    })
+}
+
+async fn assignment_view(
+    connection: &Connection,
+    action: &ActionRecord,
+) -> Result<AssignmentView, LifecycleError> {
+    let assignment_id = action
+        .assignment_id
+        .as_ref()
+        .ok_or_else(|| LifecycleError::Corrupt("assignment ID is missing".into()))?;
+    let context = read_frozen_context(connection, assignment_id).await?;
+    Ok(AssignmentView {
+        path: action.target_path.to_string(),
+        generation: action.generation,
+        role: action.role.into(),
+        action: action.action.into(),
+        stage: action.stage.into(),
+        state: action.state.into(),
+        context_digest: context.context_digest.as_str().to_owned(),
+        planning_snapshot_digest: context.snapshot_digest.as_str().to_owned(),
+        check_policy_blob: context.policy_blob_id,
+        check_policy_digest: context.policy_digest.as_str().to_owned(),
+        repository: context.repository_basis,
+    })
+}
+
+async fn project_stage(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+) -> Result<Option<LifecycleStage>, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT to_stage FROM p02_lifecycle_decisions
+             WHERE workspace_id = ? AND project_path = ?
+             ORDER BY recorded_sequence DESC LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
+            ],
+        )
+        .await?;
+    rows.next().await?.map_or(Ok(None), |row| {
+        parse_stage(&row.get::<String>(0)?).map(Some)
+    })
+}
+
+pub(super) fn project_of(path: &HierarchyPath) -> HierarchyPath {
+    let mut project = path.clone();
+    while let Some(parent) = project.parent() {
+        project = parent;
+    }
+    project
+}
+
+async fn role_cursor(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<u64, LifecycleError> {
+    scalar_u64(
+        connection,
+        "SELECT COALESCE(MAX(last_workspace_sequence), 0)
+         FROM p02_role_projection_metadata WHERE workspace_id = ?",
+        vec![Value::Text(workspace_id.to_string())],
+    )
+    .await
+}
+
+async fn combined_cursor(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<u64, LifecycleError> {
+    let core = scalar_u64(
+        connection,
+        "SELECT COALESCE(MAX(last_workspace_sequence), 0)
+         FROM p02_projection_metadata WHERE workspace_id = ?",
+        vec![Value::Text(workspace_id.to_string())],
+    )
+    .await?;
+    core.checked_add(role_cursor(connection, workspace_id).await?)
+        .ok_or_else(|| LifecycleError::Corrupt("combined cursor overflow".into()))
+}
+
+fn empty_context_digest() -> ContextDigest {
+    ContextDigest::parse(sha256::digest_hex(b"surgeist-agent:p02:lifecycle-empty:v1"))
+        .expect("sha256 helper emits a context digest")
+}
+
+const fn role_text(role: CoordinationRole) -> &'static str {
+    match role {
+        CoordinationRole::Coordinator => "coordinator",
+        CoordinationRole::Worker => "worker",
+        CoordinationRole::Reviewer => "reviewer",
+    }
+}
+
+fn parse_role(value: &str) -> Result<CoordinationRole, LifecycleError> {
+    match value {
+        "coordinator" => Ok(CoordinationRole::Coordinator),
+        "worker" => Ok(CoordinationRole::Worker),
+        "reviewer" => Ok(CoordinationRole::Reviewer),
+        _ => Err(LifecycleError::Corrupt(format!("unknown role '{value}'"))),
+    }
+}
+
+const fn stage_text(stage: LifecycleStage) -> &'static str {
+    match stage {
+        LifecycleStage::Directive => "directive",
+        LifecycleStage::AuthoredPlanning => "authored_planning",
+        LifecycleStage::PlanningReview => "planning_review",
+        LifecycleStage::Implementation => "implementation",
+        LifecycleStage::TaskReview => "task_review",
+        LifecycleStage::HolisticCycleReview => "holistic_cycle_review",
+        LifecycleStage::InitiativeSprawlReview => "initiative_sprawl_review",
+        LifecycleStage::SemverClassification => "semver_classification",
+        LifecycleStage::GeneratedPlanningSnapshot => "generated_planning_snapshot",
+        LifecycleStage::AuthorizedPublication => "authorized_publication",
+        LifecycleStage::Complete => "complete",
+    }
+}
+
+fn parse_stage(value: &str) -> Result<LifecycleStage, LifecycleError> {
+    match value {
+        "directive" => Ok(LifecycleStage::Directive),
+        "authored_planning" => Ok(LifecycleStage::AuthoredPlanning),
+        "planning_review" => Ok(LifecycleStage::PlanningReview),
+        "implementation" => Ok(LifecycleStage::Implementation),
+        "task_review" => Ok(LifecycleStage::TaskReview),
+        "holistic_cycle_review" => Ok(LifecycleStage::HolisticCycleReview),
+        "initiative_sprawl_review" => Ok(LifecycleStage::InitiativeSprawlReview),
+        "semver_classification" => Ok(LifecycleStage::SemverClassification),
+        "generated_planning_snapshot" => Ok(LifecycleStage::GeneratedPlanningSnapshot),
+        "authorized_publication" => Ok(LifecycleStage::AuthorizedPublication),
+        "complete" => Ok(LifecycleStage::Complete),
+        _ => Err(LifecycleError::Corrupt(format!("unknown stage '{value}'"))),
+    }
+}
+
+fn parse_action(value: &str) -> Result<StoredActionKind, LifecycleError> {
+    match value {
+        "author" => Ok(StoredActionKind::Author),
+        "implement" => Ok(StoredActionKind::Implement),
+        "review" => Ok(StoredActionKind::Review),
+        "verify" => Ok(StoredActionKind::Verify),
+        "generate" => Ok(StoredActionKind::Generate),
+        "publish" => Ok(StoredActionKind::Publish),
+        "complete" => Ok(StoredActionKind::Complete),
+        _ => Err(LifecycleError::Corrupt(format!("unknown action '{value}'"))),
+    }
+}
+
+fn parse_state(value: &str) -> Result<StoredAssignmentState, LifecycleError> {
+    match value {
+        "pending" => Ok(StoredAssignmentState::Pending),
+        "checked_out" => Ok(StoredAssignmentState::CheckedOut),
+        "blocked" => Ok(StoredAssignmentState::Blocked),
+        "completed" => Ok(StoredAssignmentState::Completed),
+        "accepted" => Ok(StoredAssignmentState::Accepted),
+        "returned" => Ok(StoredAssignmentState::Returned),
+        _ => Err(LifecycleError::Corrupt(format!("unknown state '{value}'"))),
+    }
+}
+
+impl From<CoordinationRole> for RoleInput {
+    fn from(value: CoordinationRole) -> Self {
+        match value {
+            CoordinationRole::Coordinator => Self::Coordinator,
+            CoordinationRole::Worker => Self::Worker,
+            CoordinationRole::Reviewer => Self::Reviewer,
+        }
+    }
+}
+
+impl From<StoredActionKind> for ActionInput {
+    fn from(value: StoredActionKind) -> Self {
+        match value {
+            StoredActionKind::Author => Self::Author,
+            StoredActionKind::Implement => Self::Implement,
+            StoredActionKind::Review => Self::Review,
+            StoredActionKind::Verify => Self::Verify,
+            StoredActionKind::Generate => Self::Generate,
+            StoredActionKind::Publish => Self::Publish,
+            StoredActionKind::Complete => Self::Complete,
+        }
+    }
+}
+
+impl From<StoredAssignmentState> for AssignmentStateInput {
+    fn from(value: StoredAssignmentState) -> Self {
+        match value {
+            StoredAssignmentState::Pending => Self::Pending,
+            StoredAssignmentState::CheckedOut => Self::CheckedOut,
+            StoredAssignmentState::Blocked => Self::Blocked,
+            StoredAssignmentState::Completed => Self::Completed,
+            StoredAssignmentState::Accepted => Self::Accepted,
+            StoredAssignmentState::Returned => Self::Returned,
+        }
+    }
+}
+
+impl From<LifecycleStage> for LifecycleStageInput {
+    fn from(value: LifecycleStage) -> Self {
+        match value {
+            LifecycleStage::Directive => Self::Directive,
+            LifecycleStage::AuthoredPlanning => Self::AuthoredPlanning,
+            LifecycleStage::PlanningReview => Self::PlanningReview,
+            LifecycleStage::Implementation => Self::Implementation,
+            LifecycleStage::TaskReview => Self::TaskReview,
+            LifecycleStage::HolisticCycleReview => Self::HolisticCycleReview,
+            LifecycleStage::InitiativeSprawlReview => Self::InitiativeSprawlReview,
+            LifecycleStage::SemverClassification => Self::SemverClassification,
+            LifecycleStage::GeneratedPlanningSnapshot => Self::GeneratedPlanningSnapshot,
+            LifecycleStage::AuthorizedPublication => Self::AuthorizedPublication,
+            LifecycleStage::Complete => Self::Complete,
+        }
+    }
+}
+
+async fn scalar_u64(
+    connection: &Connection,
+    sql: &str,
+    parameters: Vec<Value>,
+) -> Result<u64, LifecycleError> {
+    let mut rows = connection.query(sql, parameters).await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("scalar query returned no row".into()))?;
+    from_i64(row.get::<i64>(0)?)
+}
+
+fn to_i64(value: u64) -> Result<i64, LifecycleError> {
+    i64::try_from(value).map_err(|_| LifecycleError::Corrupt("integer overflow".into()))
+}
+
+fn from_i64(value: i64) -> Result<u64, LifecycleError> {
+    u64::try_from(value).map_err(|_| LifecycleError::Corrupt("negative integer".into()))
+}

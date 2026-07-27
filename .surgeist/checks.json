@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "checks": [
+    {
+      "id": "rust-format",
+      "provider": {
+        "kind": "rustfmt",
+        "edition": "2024",
+        "check": true
+      },
+      "roles": ["worker", "reviewer", "coordinator"],
+      "stages": ["implementation", "task_review", "holistic_cycle_review"],
+      "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 120000,
+      "output_limit_bytes": 262144
+    },
+    {
+      "id": "rust-test-all-targets",
+      "provider": {
+        "kind": "cargo",
+        "operation": "test",
+        "target": {
+          "kind": "all_targets"
+        },
+        "profile": "dev",
+        "offline": true,
+        "locked": true,
+        "deny_warnings": false,
+        "forbid_unsafe": false
+      },
+      "roles": ["worker", "reviewer", "coordinator"],
+      "stages": ["implementation", "task_review", "holistic_cycle_review"],
+      "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 600000,
+      "output_limit_bytes": 1048576
+    },
+    {
+      "id": "rust-clippy-required",
+      "provider": {
+        "kind": "cargo",
+        "operation": "clippy",
+        "target": {
+          "kind": "all_targets"
+        },
+        "profile": "dev",
+        "offline": true,
+        "locked": true,
+        "deny_warnings": true,
+        "forbid_unsafe": true
+      },
+      "roles": ["worker", "reviewer", "coordinator"],
+      "stages": ["implementation", "task_review", "holistic_cycle_review"],
+      "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 600000,
+      "output_limit_bytes": 1048576
+    },
+    {
+      "id": "release-mcp-build",
+      "provider": {
+        "kind": "cargo",
+        "operation": "build",
+        "target": {
+          "kind": "binary",
+          "name": "surgeist-agent-mcp"
+        },
+        "profile": "release",
+        "offline": true,
+        "locked": true,
+        "deny_warnings": false,
+        "forbid_unsafe": false
+      },
+      "roles": ["reviewer", "coordinator"],
+      "stages": ["holistic_cycle_review", "authorized_publication"],
+      "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 900000,
+      "output_limit_bytes": 1048576
+    },
+    {
+      "id": "generated-plans",
+      "provider": {
+        "kind": "generated_plans",
+        "project": "P02",
+        "mode": "verify"
+      },
+      "roles": ["reviewer", "coordinator"],
+      "stages": ["generated_planning_snapshot", "authorized_publication"],
+      "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 120000,
+      "output_limit_bytes": 262144
+    },
+    {
+      "id": "git-integrity",
+      "provider": {
+        "kind": "git_integrity",
+        "operation": "object_connectivity"
+      },
+      "roles": ["reviewer", "coordinator"],
+      "stages": ["task_review", "holistic_cycle_review", "authorized_publication"],
+      "disposition": "required",
+      "working_directory": {
+        "kind": "repository_root"
+      },
+      "timeout_ms": 300000,
+      "output_limit_bytes": 524288
+    }
+  ]
+}

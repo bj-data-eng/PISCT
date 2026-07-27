@@ -185,6 +185,14 @@ impl PreparedPublication {
         &self.operation_id
     }
 
+    pub(super) const fn prepared_digest(&self) -> &ContentDigest {
+        &self.prepared_digest
+    }
+
+    pub(super) const fn expected_head(&self) -> &GitObjectId {
+        &self.expected_head
+    }
+
     pub(super) fn attest(
         &self,
         one_use_proof: impl Into<String>,

@@ -39,9 +39,9 @@ use crate::read_output::read_response;
 use crate::store::StoreError;
 use crate::store::TelemetryStore;
 
-const WIDGET_URI: &str = "ui://surgeist/dashboard-launcher.html";
-const WIDGET_MIME_TYPE: &str = "text/html;profile=mcp-app";
-const WIDGET_HTML: &str = include_str!("../assets/widget.html");
+pub(crate) const WIDGET_URI: &str = "ui://surgeist/dashboard-launcher.html";
+pub(crate) const WIDGET_MIME_TYPE: &str = "text/html;profile=mcp-app";
+pub(crate) const WIDGET_HTML: &str = include_str!("../assets/widget.html");
 const SERVER_INSTRUCTIONS: &str = concat!(
     "Model autonomous work as project -> initiative -> sequence -> cycle -> task. ",
     "Address every hierarchy object only by its canonical path: P01, P01/I01, ",
@@ -113,7 +113,7 @@ impl std::fmt::Display for ToolSchemaInvariantError {
     }
 }
 
-fn inline_tool_router_schemas<S>(tool_router: &mut ToolRouter<S>) {
+pub(crate) fn inline_tool_router_schemas<S>(tool_router: &mut ToolRouter<S>) {
     for route in tool_router.map.values_mut() {
         let name = route.attr.name.clone();
         route.attr.input_schema = inline_schema(route.attr.input_schema.as_ref())
@@ -131,7 +131,8 @@ fn inline_tool_router_schemas<S>(tool_router: &mut ToolRouter<S>) {
     }
 }
 
-fn read_output_schema<T: rmcp::schemars::JsonSchema + 'static>() -> std::sync::Arc<JsonObject> {
+pub(crate) fn read_output_schema<T: rmcp::schemars::JsonSchema + 'static>()
+-> std::sync::Arc<JsonObject> {
     rmcp::handler::server::tool::schema_for_output::<T>()
         .unwrap_or_else(|error| panic!("read output schema invariant failed: {error}"))
 }
@@ -1374,7 +1375,7 @@ impl ServerHandler for TelemetryService {
 }
 
 impl TelemetryService {
-    fn widget_meta() -> Meta {
+    pub(crate) fn widget_meta() -> Meta {
         let mut meta = Meta::new();
         meta.0.insert(
             "ui".into(),

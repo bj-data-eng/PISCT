@@ -1,0 +1,422 @@
+use std::{
+    collections::BTreeSet,
+    fmt,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::sha256;
+
+use super::{
+    domain::{
+        CargoOperation, ContentDigest, CoordinationRole, GeneratedPlansMode, GitIntegrityOperation,
+        GitObjectId, LifecycleStage, RepositoryRelativePath, RustEdition,
+    },
+    path::HierarchyPath,
+};
+
+pub(super) const CHECK_POLICY_PATH: &str = ".surgeist/checks.json";
+const MAX_CHECKS: usize = 128;
+const MAX_CHECK_ID_BYTES: usize = 64;
+const MAX_ARGUMENTS: usize = 64;
+const MAX_ARGUMENT_BYTES: usize = 512;
+const MIN_TIMEOUT_MS: u64 = 100;
+const MAX_TIMEOUT_MS: u64 = 30 * 60 * 1_000;
+const MIN_OUTPUT_BYTES: u64 = 256;
+const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Debug)]
+pub enum CheckPolicyError {
+    Join(tokio::task::JoinError),
+    Open(String),
+    Missing,
+    NotBlob,
+    InvalidUtf8,
+    Parse(serde_json::Error),
+    Invalid(&'static str),
+    DuplicateId(String),
+    Model(super::domain::ModelError),
+}
+
+impl fmt::Display for CheckPolicyError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Join(error) => write!(formatter, "check-policy Git read failed: {error}"),
+            Self::Open(error) => write!(formatter, "check-policy Git read failed: {error}"),
+            Self::Missing => write!(
+                formatter,
+                "accepted Git tree is missing the regular UTF-8 blob '{CHECK_POLICY_PATH}'"
+            ),
+            Self::NotBlob => write!(
+                formatter,
+                "accepted Git tree entry '{CHECK_POLICY_PATH}' is not a regular blob"
+            ),
+            Self::InvalidUtf8 => formatter.write_str("check policy is not valid UTF-8"),
+            Self::Parse(error) => write!(formatter, "check policy schema is invalid: {error}"),
+            Self::Invalid(field) => write!(formatter, "check policy {field} is invalid"),
+            Self::DuplicateId(id) => write!(formatter, "check policy ID '{id}' is duplicated"),
+            Self::Model(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for CheckPolicyError {}
+
+impl From<super::domain::ModelError> for CheckPolicyError {
+    fn from(error: super::domain::ModelError) -> Self {
+        Self::Model(error)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckPolicy {
+    schema: u32,
+    checks: Vec<CheckDefinition>,
+}
+
+impl CheckPolicy {
+    pub fn parse(bytes: &[u8]) -> Result<Self, CheckPolicyError> {
+        std::str::from_utf8(bytes).map_err(|_| CheckPolicyError::InvalidUtf8)?;
+        let policy: Self = serde_json::from_slice(bytes).map_err(CheckPolicyError::Parse)?;
+        policy.validate()?;
+        Ok(policy)
+    }
+
+    fn validate(&self) -> Result<(), CheckPolicyError> {
+        if self.schema != 1 {
+            return Err(CheckPolicyError::Invalid("schema version"));
+        }
+        if self.checks.is_empty() || self.checks.len() > MAX_CHECKS {
+            return Err(CheckPolicyError::Invalid("check count"));
+        }
+        let mut ids = BTreeSet::new();
+        for check in &self.checks {
+            check.validate()?;
+            if !ids.insert(check.id.clone()) {
+                return Err(CheckPolicyError::DuplicateId(check.id.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn canonical_bytes(&self) -> Result<Vec<u8>, CheckPolicyError> {
+        serde_json::to_vec(self).map_err(CheckPolicyError::Parse)
+    }
+
+    pub(super) fn checks(&self) -> &[CheckDefinition] {
+        &self.checks
+    }
+
+    pub(super) fn applicable(
+        &self,
+        role: CoordinationRole,
+        stage: LifecycleStage,
+    ) -> Vec<&CheckDefinition> {
+        let mut selected = self
+            .checks
+            .iter()
+            .filter(|check| check.roles.contains(&role) && check.stages.contains(&stage))
+            .collect::<Vec<_>>();
+        selected.sort_by(|left, right| left.id.as_bytes().cmp(right.id.as_bytes()));
+        selected
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AcceptedCheckPolicy {
+    blob_id: GitObjectId,
+    digest: ContentDigest,
+    policy: CheckPolicy,
+}
+
+impl AcceptedCheckPolicy {
+    pub(super) const fn blob_id(&self) -> &GitObjectId {
+        &self.blob_id
+    }
+
+    pub(super) const fn digest(&self) -> &ContentDigest {
+        &self.digest
+    }
+
+    pub(super) const fn policy(&self) -> &CheckPolicy {
+        &self.policy
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CheckDefinition {
+    id: String,
+    provider: CheckProvider,
+    roles: Vec<CoordinationRole>,
+    stages: Vec<LifecycleStage>,
+    disposition: CheckDisposition,
+    working_directory: WorkingDirectory,
+    timeout_ms: u64,
+    output_limit_bytes: u64,
+}
+
+impl CheckDefinition {
+    fn validate(&self) -> Result<(), CheckPolicyError> {
+        if self.id.is_empty()
+            || self.id.len() > MAX_CHECK_ID_BYTES
+            || !self.id.bytes().enumerate().all(|(index, byte)| {
+                if index == 0 {
+                    byte.is_ascii_lowercase()
+                } else {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'-' | b'_' | b'.')
+                }
+            })
+        {
+            return Err(CheckPolicyError::Invalid("check ID"));
+        }
+        if self.roles.is_empty()
+            || self.stages.is_empty()
+            || !all_unique(&self.roles)
+            || !all_unique(&self.stages)
+        {
+            return Err(CheckPolicyError::Invalid("role/stage applicability"));
+        }
+        if !(MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(&self.timeout_ms) {
+            return Err(CheckPolicyError::Invalid("timeout"));
+        }
+        if !(MIN_OUTPUT_BYTES..=MAX_OUTPUT_BYTES).contains(&self.output_limit_bytes) {
+            return Err(CheckPolicyError::Invalid("output limit"));
+        }
+        self.provider.validate()?;
+        self.working_directory.validate()
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(super) const fn provider(&self) -> &CheckProvider {
+        &self.provider
+    }
+
+    pub(super) const fn disposition(&self) -> CheckDisposition {
+        self.disposition
+    }
+
+    pub(super) const fn working_directory(&self) -> &WorkingDirectory {
+        &self.working_directory
+    }
+
+    pub(super) const fn timeout_ms(&self) -> u64 {
+        self.timeout_ms
+    }
+
+    pub(super) const fn output_limit_bytes(&self) -> u64 {
+        self.output_limit_bytes
+    }
+}
+
+fn all_unique<T: Ord + Copy>(values: &[T]) -> bool {
+    values.iter().copied().collect::<BTreeSet<_>>().len() == values.len()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CheckDisposition {
+    Required,
+    Advisory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum WorkingDirectory {
+    RepositoryRoot,
+    Relative { path: RepositoryRelativePath },
+}
+
+impl WorkingDirectory {
+    fn validate(&self) -> Result<(), CheckPolicyError> {
+        if let Self::Relative { path } = self
+            && path.as_str() == CHECK_POLICY_PATH
+        {
+            return Err(CheckPolicyError::Invalid("working directory"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn resolve(&self, root: &Path) -> PathBuf {
+        match self {
+            Self::RepositoryRoot => root.to_path_buf(),
+            Self::Relative { path } => root.join(path.as_str()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum CargoTargetSelector {
+    AllTargets,
+    Library,
+    Binary { name: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CargoProfile {
+    Dev,
+    Release,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum CheckProvider {
+    Cargo {
+        operation: CargoOperation,
+        target: CargoTargetSelector,
+        profile: CargoProfile,
+        offline: bool,
+        locked: bool,
+        deny_warnings: bool,
+        forbid_unsafe: bool,
+    },
+    Rustfmt {
+        edition: RustEdition,
+        check: bool,
+    },
+    RepositoryTask {
+        executable: RepositoryRelativePath,
+        arguments: Vec<String>,
+    },
+    GeneratedPlans {
+        project: HierarchyPath,
+        mode: GeneratedPlansMode,
+    },
+    GitIntegrity {
+        operation: GitIntegrityOperation,
+    },
+}
+
+impl CheckProvider {
+    pub(super) const fn name(&self) -> &'static str {
+        match self {
+            Self::Cargo { .. } => "cargo",
+            Self::Rustfmt { .. } => "rustfmt",
+            Self::RepositoryTask { .. } => "repository_task",
+            Self::GeneratedPlans { .. } => "generated_plans",
+            Self::GitIntegrity { .. } => "git_integrity",
+        }
+    }
+
+    fn validate(&self) -> Result<(), CheckPolicyError> {
+        match self {
+            Self::Cargo {
+                operation,
+                target,
+                deny_warnings,
+                forbid_unsafe,
+                ..
+            } => {
+                if let CargoTargetSelector::Binary { name } = target
+                    && !valid_binary_name(name)
+                {
+                    return Err(CheckPolicyError::Invalid("Cargo binary target"));
+                }
+                if (*deny_warnings || *forbid_unsafe) && *operation != CargoOperation::Clippy {
+                    return Err(CheckPolicyError::Invalid("Cargo lint flags"));
+                }
+            }
+            Self::Rustfmt { check, .. } => {
+                if !check {
+                    return Err(CheckPolicyError::Invalid("rustfmt check mode"));
+                }
+            }
+            Self::RepositoryTask {
+                executable,
+                arguments,
+            } => {
+                if executable.as_str().starts_with('-')
+                    || arguments.len() > MAX_ARGUMENTS
+                    || arguments.iter().any(|argument| {
+                        argument.len() > MAX_ARGUMENT_BYTES
+                            || argument.contains('\0')
+                            || argument.chars().any(char::is_control)
+                    })
+                {
+                    return Err(CheckPolicyError::Invalid("repository task arguments"));
+                }
+            }
+            Self::GeneratedPlans { project, .. } => {
+                if project.kind() != super::path::EntityKind::Project {
+                    return Err(CheckPolicyError::Invalid("generated-plans project"));
+                }
+            }
+            Self::GitIntegrity { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+fn valid_binary_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+pub(super) async fn load_accepted_policy(
+    worktree_root: impl AsRef<Path>,
+    commit: GitObjectId,
+) -> Result<AcceptedCheckPolicy, CheckPolicyError> {
+    let worktree_root = worktree_root.as_ref().to_path_buf();
+    tokio::task::spawn_blocking(move || load_accepted_policy_blocking(&worktree_root, &commit))
+        .await
+        .map_err(CheckPolicyError::Join)?
+}
+
+fn load_accepted_policy_blocking(
+    worktree_root: &Path,
+    commit: &GitObjectId,
+) -> Result<AcceptedCheckPolicy, CheckPolicyError> {
+    let repository = gix::open_opts(
+        worktree_root,
+        gix::open::Options::isolated()
+            .strict_config(true)
+            .bail_if_untrusted(true),
+    )
+    .map_err(|error| CheckPolicyError::Open(error.to_string()))?;
+    let commit_id = repository
+        .rev_parse_single(commit.as_str())
+        .map_err(|error| CheckPolicyError::Open(error.to_string()))?;
+    let commit = commit_id
+        .object()
+        .map_err(|error| CheckPolicyError::Open(error.to_string()))?
+        .try_into_commit()
+        .map_err(|error| CheckPolicyError::Open(error.to_string()))?;
+    let tree = commit
+        .tree()
+        .map_err(|error| CheckPolicyError::Open(error.to_string()))?;
+    let entry = tree
+        .lookup_entry_by_path(CHECK_POLICY_PATH)
+        .map_err(|error| CheckPolicyError::Open(error.to_string()))?
+        .ok_or(CheckPolicyError::Missing)?;
+    if !entry.mode().is_blob() {
+        return Err(CheckPolicyError::NotBlob);
+    }
+    let blob_id =
+        GitObjectId::parse(entry.object_id().to_string()).map_err(CheckPolicyError::Model)?;
+    let blob = entry
+        .object()
+        .map_err(|error| CheckPolicyError::Open(error.to_string()))?
+        .try_into_blob()
+        .map_err(|_| CheckPolicyError::NotBlob)?;
+    let policy = CheckPolicy::parse(&blob.data)?;
+    let canonical = policy.canonical_bytes()?;
+    let digest =
+        ContentDigest::parse(sha256::digest_hex(&canonical)).map_err(CheckPolicyError::Model)?;
+    Ok(AcceptedCheckPolicy {
+        blob_id,
+        digest,
+        policy,
+    })
+}

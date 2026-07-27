@@ -117,6 +117,14 @@ impl DocumentSearchMatch {
     pub(super) const fn section_id(&self) -> &SectionId {
         &self.section_id
     }
+
+    pub(super) const fn heading(&self) -> &Title {
+        &self.heading
+    }
+
+    pub(super) fn excerpt(&self) -> &str {
+        &self.excerpt
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -128,6 +136,10 @@ pub(super) struct DocumentSearchResult {
 impl DocumentSearchResult {
     pub(super) fn matches(&self) -> &[DocumentSearchMatch] {
         &self.matches
+    }
+
+    pub(super) const fn truncated(&self) -> bool {
+        self.truncated
     }
 }
 

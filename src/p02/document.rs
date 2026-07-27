@@ -1184,6 +1184,26 @@ impl SectionRead {
     pub(super) const fn display_number(&self) -> Option<&String> {
         self.display_number.as_ref()
     }
+
+    pub(super) const fn parent_section_id(&self) -> Option<&SectionId> {
+        self.parent_section_id.as_ref()
+    }
+
+    pub(super) const fn heading(&self) -> &Title {
+        &self.heading
+    }
+
+    pub(super) const fn body(&self) -> &Body {
+        &self.body
+    }
+
+    pub(super) const fn kind(&self) -> SectionKind {
+        self.kind
+    }
+
+    pub(super) const fn archived(&self) -> bool {
+        self.archived
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1283,6 +1303,26 @@ impl DocumentRead {
 
     pub(super) fn sections(&self) -> &[SectionRead] {
         &self.sections
+    }
+
+    pub(super) const fn path(&self) -> &HierarchyPath {
+        &self.path
+    }
+
+    pub(super) const fn revision_path(&self) -> Option<&RevisionPath> {
+        self.revision_path.as_ref()
+    }
+
+    pub(super) const fn title(&self) -> &Title {
+        &self.title
+    }
+
+    pub(super) const fn generation(&self) -> Option<u64> {
+        self.generation
+    }
+
+    pub(super) const fn total_sections(&self) -> usize {
+        self.total_sections
     }
 }
 

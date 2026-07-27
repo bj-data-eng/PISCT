@@ -414,6 +414,10 @@ pub struct WorkspaceProjection {
 }
 
 impl WorkspaceProjection {
+    pub(super) const fn workspace_id(&self) -> &WorkspaceId {
+        &self.workspace_id
+    }
+
     #[must_use]
     pub fn projects(&self) -> &[ProjectProjection] {
         &self.projects
@@ -640,6 +644,12 @@ impl P02Store {
         let _writer = self.writer.lock().await;
         let events = read_all_events(&self.database).await?;
         let git_projection = reduce_git_events(&self.database).await?;
+        let role_events = super::lifecycle::read_role_events(&self.database)
+            .await
+            .map_err(|error| P02StoreError::CorruptLedger {
+                sequence: 0,
+                reason: error.to_string(),
+            })?;
         let mut connection = self.database.connect()?;
         let transaction = connection
             .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
@@ -647,6 +657,13 @@ impl P02Store {
         transaction
             .execute_batch(
                 "DELETE FROM p02_findings;
+                 DELETE FROM p02_verification_runs;
+                 DELETE FROM p02_role_assignment_context;
+                 DELETE FROM p02_action_dependencies;
+                 DELETE FROM p02_action_projection;
+                 DELETE FROM p02_lifecycle_decisions;
+                 DELETE FROM p02_workspace_runtime;
+                 DELETE FROM p02_role_projection_metadata;
                  DELETE FROM p02_publication_attestations;
                  DELETE FROM p02_git_operation_files;
                  DELETE FROM p02_git_operations;
@@ -673,7 +690,19 @@ impl P02Store {
             )
             .await?;
         }
+        super::lifecycle::apply_role_events(&transaction, role_events)
+            .await
+            .map_err(|error| P02StoreError::CorruptLedger {
+                sequence: 0,
+                reason: error.to_string(),
+            })?;
         apply_git_snapshot(&transaction, git_projection).await?;
+        super::lifecycle::apply_role_assignment_digests(&transaction)
+            .await
+            .map_err(|error| P02StoreError::CorruptLedger {
+                sequence: 0,
+                reason: error.to_string(),
+            })?;
         transaction.commit().await?;
         Ok(())
     }

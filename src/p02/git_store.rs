@@ -152,6 +152,10 @@ impl CheckedOutGitAssignment {
     pub(super) const fn basis(&self) -> &AssignmentGitBasis {
         &self.basis
     }
+
+    pub(super) const fn basis_id(&self) -> &GitBasisId {
+        &self.basis_id
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +177,28 @@ impl ReviewGitEvidence {
 }
 
 impl P02Store {
+    pub(super) async fn set_assignment_context_digest(
+        &self,
+        assignment_id: &AssignmentId,
+        context_digest: &ContextDigest,
+    ) -> Result<(), GitStoreError> {
+        let _writer = self.writer.lock().await;
+        let connection = self.database.connect()?;
+        let changed = connection
+            .execute(
+                "UPDATE p02_assignments SET context_digest = ? WHERE assignment_id = ?",
+                vec![
+                    Value::Text(context_digest.as_str().to_owned()),
+                    Value::Text(assignment_id.to_string()),
+                ],
+            )
+            .await?;
+        if changed != 1 {
+            return Err(GitStoreError::AssignmentNotReserved);
+        }
+        Ok(())
+    }
+
     pub(super) async fn register_git_worktree(
         &self,
         workspace_id: &WorkspaceId,

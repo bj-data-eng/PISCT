@@ -1,0 +1,430 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
+
+use serde::Serialize;
+use turso::{Error as TursoError, Value};
+
+use crate::sha256;
+
+use super::{
+    check_policy::{AcceptedCheckPolicy, CheckDisposition},
+    domain::{Body, ContextDigest, CoordinationRole, SectionKind, WorkspaceId},
+    git_span::AssignmentGitBasis,
+    lifecycle::{ActionRecord, StoredActionKind},
+    role::{
+        CheckDispositionInput, PromptCheck, PromptEnvelope, PromptSection, RepositoryBasisView,
+        ReturnContract, SectionKindInput,
+    },
+    store::P02Store,
+};
+
+#[derive(Debug)]
+pub(super) enum PromptError {
+    Backend(TursoError),
+    Serialize(serde_json::Error),
+    Model(super::domain::ModelError),
+    MissingSnapshot,
+    MissingObjective,
+    InvalidSectionGraph,
+}
+
+impl fmt::Display for PromptError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Backend(error) => write!(formatter, "prompt state read failed: {error}"),
+            Self::Serialize(error) => write!(formatter, "prompt serialization failed: {error}"),
+            Self::Model(error) => error.fmt(formatter),
+            Self::MissingSnapshot => {
+                formatter.write_str("assignment has no frozen planning snapshot")
+            }
+            Self::MissingObjective => {
+                formatter.write_str("assignment has no relevant objective section")
+            }
+            Self::InvalidSectionGraph => {
+                formatter.write_str("selected prompt section graph is invalid")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PromptError {}
+
+impl From<TursoError> for PromptError {
+    fn from(error: TursoError) -> Self {
+        Self::Backend(error)
+    }
+}
+
+impl From<serde_json::Error> for PromptError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Serialize(error)
+    }
+}
+
+impl From<super::domain::ModelError> for PromptError {
+    fn from(error: super::domain::ModelError) -> Self {
+        Self::Model(error)
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct ContextInputs<'a> {
+    frame: &'static str,
+    action: &'a ActionRecord,
+    summary: &'a Option<String>,
+    repository_basis: &'a RepositoryBasisView,
+    policy_blob: &'a str,
+    policy_digest: &'a str,
+    sections: &'a [PromptSection],
+    checks: &'a [PromptCheck],
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one compiler boundary assembles and digests the complete typed prompt envelope"
+)]
+pub(super) async fn compile_prompt(
+    store: &P02Store,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    basis: &AssignmentGitBasis,
+    policy: &AcceptedCheckPolicy,
+    summary: Option<String>,
+) -> Result<PromptEnvelope, PromptError> {
+    let snapshot_id = action
+        .planning_snapshot_id
+        .as_ref()
+        .ok_or(PromptError::MissingSnapshot)?;
+    let sections = relevant_sections(store, workspace_id, action, snapshot_id.as_str()).await?;
+    let objective = sections
+        .iter()
+        .find(|section| {
+            section.document_path == action.target_path.to_string()
+                && matches!(
+                    section.kind,
+                    SectionKindInput::Objective | SectionKindInput::Purpose
+                )
+        })
+        .or_else(|| {
+            sections.iter().find(|section| {
+                matches!(
+                    section.kind,
+                    SectionKindInput::Objective | SectionKindInput::Purpose
+                )
+            })
+        })
+        .map(|section| section.body.clone())
+        .or(summary.clone())
+        .unwrap_or_else(|| {
+            format!(
+                "Perform the {:?} action for {} at the {:?} stage.",
+                action.action, action.target_path, action.stage
+            )
+        });
+    let constraints = sections
+        .iter()
+        .filter(|section| section.kind == SectionKindInput::Constraint)
+        .map(|section| section.body.clone())
+        .collect::<Vec<_>>();
+    let acceptance = sections
+        .iter()
+        .filter(|section| {
+            section.document_path == action.target_path.to_string()
+                && section.kind == SectionKindInput::Acceptance
+        })
+        .map(|section| section.body.clone())
+        .collect::<Vec<_>>();
+    let checks = policy
+        .policy()
+        .applicable(action.role, action.stage)
+        .into_iter()
+        .map(|definition| PromptCheck {
+            id: definition.id().to_owned(),
+            disposition: match definition.disposition() {
+                CheckDisposition::Required => CheckDispositionInput::Required,
+                CheckDisposition::Advisory => CheckDispositionInput::Advisory,
+            },
+            provider: definition.provider().name().to_owned(),
+        })
+        .collect::<Vec<_>>();
+    let repository_basis = repository_basis(basis);
+    let inputs = ContextInputs {
+        frame: "surgeist-agent:p02:assignment-context:v1",
+        action,
+        summary: &summary,
+        repository_basis: &repository_basis,
+        policy_blob: policy.blob_id().as_str(),
+        policy_digest: policy.digest().as_str(),
+        sections: &sections,
+        checks: &checks,
+    };
+    let context_digest = ContextDigest::parse(sha256::digest_hex(&serde_json::to_vec(&inputs)?))?;
+    let (profile, required_skills) = profile(action, &sections);
+    let return_contract = ReturnContract {
+        required_fields: vec![
+            "path".into(),
+            "generation".into(),
+            "context_digest".into(),
+            "outcome".into(),
+            "summary".into(),
+        ],
+        rejects_authored_commit_sha: true,
+        exact_generation: action.generation,
+        exact_context_digest: context_digest.as_str().to_owned(),
+    };
+    Ok(PromptEnvelope {
+        path: action.target_path.to_string(),
+        role: action.role.into(),
+        action: action.action.into(),
+        stage: action.stage.into(),
+        context_digest: context_digest.as_str().to_owned(),
+        objective,
+        constraints,
+        acceptance,
+        relevant_sections: sections,
+        dependencies: action
+            .dependencies
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        repository_basis,
+        git_evidence: vec![
+            format!("base={}", basis.base_commit().as_str()),
+            format!("tree={}", basis.base_tree().as_str()),
+            format!("status={}", basis.preexisting_status().digest().as_str()),
+        ],
+        checks,
+        required_skills,
+        profile,
+        return_contract,
+    })
+}
+
+fn repository_basis(basis: &AssignmentGitBasis) -> RepositoryBasisView {
+    RepositoryBasisView {
+        repository_root: basis.repository_directory().as_str().to_owned(),
+        worktree_root: basis.worktree_root().as_str().to_owned(),
+        branch: basis.head_reference().as_str().to_owned(),
+        base_commit: basis.base_commit().as_str().to_owned(),
+        base_tree: basis.base_tree().as_str().to_owned(),
+        status_digest: basis.preexisting_status().digest().as_str().to_owned(),
+    }
+}
+
+fn profile(action: &ActionRecord, sections: &[PromptSection]) -> (String, Vec<String>) {
+    match action.role {
+        CoordinationRole::Coordinator => (
+            "coordinator".into(),
+            vec!["surgeist-agent:coordination".into()],
+        ),
+        CoordinationRole::Reviewer => ("reviewer".into(), vec!["surgeist-agent:review".into()]),
+        CoordinationRole::Worker => {
+            let mut skills = vec!["surgeist-agent:worker".into()];
+            if action.action == StoredActionKind::Implement
+                && sections.iter().any(|section| {
+                    let body = section.body.to_ascii_lowercase();
+                    body.contains("rust")
+                        || body.contains("state machine")
+                        || body.contains("public api")
+                })
+            {
+                skills.push("surgeist-agent:rust-modeling".into());
+            }
+            ("worker".into(), skills)
+        }
+    }
+}
+
+#[derive(Debug)]
+struct RawPromptSection {
+    document_path: String,
+    revision_path: String,
+    section_id: String,
+    parent_id: Option<String>,
+    ordinal: u32,
+    kind: SectionKind,
+    heading: String,
+    body: String,
+}
+
+async fn relevant_sections(
+    store: &P02Store,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    snapshot_id: &str,
+) -> Result<Vec<PromptSection>, PromptError> {
+    let connection = store.database.connect()?;
+    let mut rows = connection
+        .query(
+            "SELECT selection.entity_path, revision.revision_path, section.section_id,
+                    section.parent_section_id, section.ordinal, section.section_kind,
+                    section.heading, section.body
+             FROM p02_snapshot_revisions selection
+             JOIN p02_document_revisions revision ON revision.revision_id = selection.revision_id
+             JOIN p02_revision_sections section ON section.revision_id = revision.revision_id
+             WHERE selection.snapshot_id = ? AND revision.workspace_id = ?
+               AND section.archived = 0
+             ORDER BY selection.entity_path, section.parent_section_id, section.ordinal,
+                      section.section_id",
+            vec![
+                Value::Text(snapshot_id.to_owned()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    let ancestors = ancestors_inclusive(&action.target_path);
+    let mut raw = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let document_path = row.get::<String>(0)?;
+        if !ancestors
+            .iter()
+            .any(|path| path.to_string() == document_path)
+        {
+            continue;
+        }
+        let kind = parse_section_kind(&row.get::<String>(5)?)?;
+        let exact = document_path == action.target_path.to_string();
+        if !selected_kind(exact, kind) {
+            continue;
+        }
+        raw.push(RawPromptSection {
+            document_path,
+            revision_path: row.get::<String>(1)?,
+            section_id: row.get::<String>(2)?,
+            parent_id: row.get::<Option<String>>(3)?,
+            ordinal: u32::try_from(row.get::<i64>(4)?)
+                .map_err(|_| PromptError::InvalidSectionGraph)?,
+            kind,
+            heading: row.get::<String>(6)?,
+            body: Body::normalize(row.get::<String>(7)?)?.as_str().to_owned(),
+        });
+    }
+    let numbers = display_numbers(&raw)?;
+    let mut selected = raw
+        .into_iter()
+        .map(|section| {
+            let number = numbers
+                .get(&section.section_id)
+                .cloned()
+                .ok_or(PromptError::InvalidSectionGraph)?;
+            Ok(PromptSection {
+                document_path: section.document_path,
+                revision_path: section.revision_path,
+                section_id: section.section_id,
+                number,
+                kind: section.kind.into(),
+                heading: section.heading,
+                body: section.body,
+            })
+        })
+        .collect::<Result<Vec<_>, PromptError>>()?;
+    selected.sort_by(|left, right| {
+        left.document_path
+            .cmp(&right.document_path)
+            .then_with(|| left.number.cmp(&right.number))
+            .then_with(|| left.section_id.cmp(&right.section_id))
+    });
+    Ok(selected)
+}
+
+fn ancestors_inclusive(path: &super::path::HierarchyPath) -> Vec<super::path::HierarchyPath> {
+    let mut values = vec![path.clone()];
+    let mut current = path.clone();
+    while let Some(parent) = current.parent() {
+        values.push(parent.clone());
+        current = parent;
+    }
+    values
+}
+
+const fn selected_kind(exact: bool, kind: SectionKind) -> bool {
+    if exact {
+        matches!(
+            kind,
+            SectionKind::Objective
+                | SectionKind::Purpose
+                | SectionKind::Scope
+                | SectionKind::Constraint
+                | SectionKind::Acceptance
+                | SectionKind::Evidence
+                | SectionKind::Dependency
+                | SectionKind::ReturnContract
+        )
+    } else {
+        matches!(
+            kind,
+            SectionKind::Objective
+                | SectionKind::Purpose
+                | SectionKind::Constraint
+                | SectionKind::Dependency
+        )
+    }
+}
+
+fn display_numbers(sections: &[RawPromptSection]) -> Result<BTreeMap<String, String>, PromptError> {
+    let mut by_id = BTreeMap::new();
+    for section in sections {
+        by_id.insert(section.section_id.clone(), section);
+    }
+    let mut output = BTreeMap::new();
+    for section in sections {
+        let mut ordinals = vec![section.ordinal];
+        let mut parent = section.parent_id.as_ref();
+        let mut visited = BTreeSet::new();
+        while let Some(parent_id) = parent {
+            if !visited.insert(parent_id) {
+                return Err(PromptError::InvalidSectionGraph);
+            }
+            let Some(parent_section) = by_id.get(parent_id) else {
+                // A selected child may have an unselected narrative parent. The stable
+                // section ID remains sufficient; its own ordinal is still deterministic.
+                break;
+            };
+            ordinals.push(parent_section.ordinal);
+            parent = parent_section.parent_id.as_ref();
+        }
+        ordinals.reverse();
+        output.insert(
+            section.section_id.clone(),
+            ordinals
+                .into_iter()
+                .map(|ordinal| format!("{ordinal:02}"))
+                .collect::<Vec<_>>()
+                .join("."),
+        );
+    }
+    Ok(output)
+}
+
+fn parse_section_kind(value: &str) -> Result<SectionKind, PromptError> {
+    match value {
+        "purpose" => Ok(SectionKind::Purpose),
+        "objective" => Ok(SectionKind::Objective),
+        "scope" => Ok(SectionKind::Scope),
+        "constraint" => Ok(SectionKind::Constraint),
+        "acceptance" => Ok(SectionKind::Acceptance),
+        "evidence" => Ok(SectionKind::Evidence),
+        "dependency" => Ok(SectionKind::Dependency),
+        "return_contract" => Ok(SectionKind::ReturnContract),
+        "narrative" => Ok(SectionKind::Narrative),
+        _ => Err(PromptError::InvalidSectionGraph),
+    }
+}
+
+impl From<SectionKind> for SectionKindInput {
+    fn from(value: SectionKind) -> Self {
+        match value {
+            SectionKind::Purpose => Self::Purpose,
+            SectionKind::Objective => Self::Objective,
+            SectionKind::Scope => Self::Scope,
+            SectionKind::Constraint => Self::Constraint,
+            SectionKind::Acceptance => Self::Acceptance,
+            SectionKind::Evidence => Self::Evidence,
+            SectionKind::Dependency => Self::Dependency,
+            SectionKind::ReturnContract => Self::ReturnContract,
+            SectionKind::Narrative => Self::Narrative,
+        }
+    }
+}

@@ -1,6 +1,8 @@
 pub(super) const SCHEMA_IDENTITY: &str = "surgeist-agent:p02:v1";
 
 pub(super) const TABLES: &[&str] = &[
+    "p02_action_dependencies",
+    "p02_action_projection",
     "p02_assignment_dependencies",
     "p02_assignments",
     "p02_bootstrap_packets",
@@ -25,14 +27,20 @@ pub(super) const TABLES: &[&str] = &[
     "p02_project_repository_projection",
     "p02_projection_metadata",
     "p02_publication_attestations",
+    "p02_purge_guard",
     "p02_repository_projection",
     "p02_revision_sections",
+    "p02_role_assignment_context",
+    "p02_role_events",
+    "p02_role_projection_metadata",
     "p02_schema_metadata",
     "p02_snapshot_revisions",
     "p02_verification_definitions",
     "p02_verification_evidence",
+    "p02_verification_runs",
     "p02_version_decisions",
     "p02_workspace_projection",
+    "p02_workspace_runtime",
 ];
 
 pub(super) const SCHEMA: &str = r"
@@ -42,6 +50,10 @@ CREATE TABLE p02_schema_metadata (
 );
 INSERT INTO p02_schema_metadata (key, value)
 VALUES ('schema_identity', 'surgeist-agent:p02:v1');
+
+CREATE TABLE p02_purge_guard (
+    workspace_id TEXT PRIMARY KEY
+);
 
 CREATE TABLE p02_events (
     sequence INTEGER PRIMARY KEY,
@@ -69,6 +81,7 @@ BEGIN
 END;
 CREATE TRIGGER p02_events_no_delete
 BEFORE DELETE ON p02_events
+WHEN NOT EXISTS (SELECT 1 FROM p02_purge_guard)
 BEGIN
     SELECT RAISE(ABORT, 'P02 events are append-only');
 END;
@@ -88,6 +101,7 @@ BEGIN
 END;
 CREATE TRIGGER p02_command_receipts_no_delete
 BEFORE DELETE ON p02_command_receipts
+WHEN NOT EXISTS (SELECT 1 FROM p02_purge_guard)
 BEGIN
     SELECT RAISE(ABORT, 'P02 command receipts are immutable');
 END;
@@ -227,6 +241,7 @@ BEGIN
 END;
 CREATE TRIGGER p02_document_revisions_no_delete
 BEFORE DELETE ON p02_document_revisions
+WHEN NOT EXISTS (SELECT 1 FROM p02_purge_guard)
 BEGIN
     SELECT RAISE(ABORT, 'P02 document revisions are immutable');
 END;
@@ -237,6 +252,7 @@ BEGIN
 END;
 CREATE TRIGGER p02_revision_sections_no_delete
 BEFORE DELETE ON p02_revision_sections
+WHEN NOT EXISTS (SELECT 1 FROM p02_purge_guard)
 BEGIN
     SELECT RAISE(ABORT, 'P02 revision sections are immutable');
 END;
@@ -263,6 +279,7 @@ BEGIN
 END;
 CREATE TRIGGER p02_planning_snapshots_no_delete
 BEFORE DELETE ON p02_planning_snapshots
+WHEN NOT EXISTS (SELECT 1 FROM p02_purge_guard)
 BEGIN
     SELECT RAISE(ABORT, 'P02 planning snapshots are immutable');
 END;
@@ -273,6 +290,7 @@ BEGIN
 END;
 CREATE TRIGGER p02_snapshot_revisions_no_delete
 BEFORE DELETE ON p02_snapshot_revisions
+WHEN NOT EXISTS (SELECT 1 FROM p02_purge_guard)
 BEGIN
     SELECT RAISE(ABORT, 'P02 snapshot revision selections are immutable');
 END;
@@ -298,6 +316,51 @@ CREATE TABLE p02_assignment_dependencies (
     depends_on_assignment_id TEXT NOT NULL,
     PRIMARY KEY (assignment_id, depends_on_assignment_id),
     CHECK (assignment_id <> depends_on_assignment_id)
+);
+
+CREATE TABLE p02_action_projection (
+    action_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_path TEXT NOT NULL,
+    target_path TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    role TEXT NOT NULL CHECK (role IN ('coordinator', 'worker', 'reviewer')),
+    action_kind TEXT NOT NULL CHECK (action_kind IN (
+        'author', 'implement', 'review', 'verify', 'generate', 'publish', 'complete'
+    )),
+    lifecycle_stage TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN (
+        'pending', 'checked_out', 'blocked', 'completed', 'accepted', 'returned'
+    )),
+    precedence INTEGER NOT NULL CHECK (precedence > 0),
+    assignment_id TEXT,
+    planning_snapshot_id TEXT,
+    planning_snapshot_digest TEXT,
+    invalidated_sequence INTEGER,
+    last_sequence INTEGER NOT NULL,
+    UNIQUE (workspace_id, target_path, action_kind, generation)
+);
+CREATE INDEX p02_action_selection
+    ON p02_action_projection (
+        workspace_id, project_path, state, precedence, target_path, generation
+    );
+CREATE TABLE p02_action_dependencies (
+    action_id TEXT NOT NULL,
+    dependency_path TEXT NOT NULL,
+    PRIMARY KEY (action_id, dependency_path)
+);
+CREATE TABLE p02_role_assignment_context (
+    assignment_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    target_path TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    context_digest TEXT NOT NULL,
+    policy_blob_id TEXT NOT NULL,
+    policy_digest TEXT NOT NULL,
+    snapshot_digest TEXT NOT NULL,
+    prompt_json TEXT NOT NULL,
+    repository_basis_json TEXT NOT NULL,
+    created_sequence INTEGER NOT NULL
 );
 CREATE TABLE p02_findings (
     finding_id TEXT PRIMARY KEY,
@@ -337,6 +400,7 @@ BEGIN
 END;
 CREATE TRIGGER p02_planning_dependency_invalidations_no_delete
 BEFORE DELETE ON p02_planning_dependency_invalidations
+WHEN NOT EXISTS (SELECT 1 FROM p02_purge_guard)
 BEGIN
     SELECT RAISE(ABORT, 'P02 planning dependency invalidations are immutable');
 END;
@@ -355,6 +419,7 @@ BEGIN
 END;
 CREATE TRIGGER p02_bootstrap_packets_no_delete
 BEFORE DELETE ON p02_bootstrap_packets
+WHEN NOT EXISTS (SELECT 1 FROM p02_purge_guard)
 BEGIN
     SELECT RAISE(ABORT, 'P02 bootstrap packets are immutable');
 END;
@@ -379,6 +444,18 @@ CREATE TABLE p02_verification_evidence (
     verdict TEXT NOT NULL CHECK (verdict IN ('passed', 'failed', 'timed_out')),
     output_digest TEXT NOT NULL,
     observed_sequence INTEGER NOT NULL
+);
+CREATE TABLE p02_verification_runs (
+    run_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    assignment_id TEXT NOT NULL,
+    context_digest TEXT NOT NULL,
+    policy_blob_id TEXT NOT NULL,
+    policy_digest TEXT NOT NULL,
+    bundle_digest TEXT NOT NULL,
+    bundle_json TEXT NOT NULL,
+    recorded_sequence INTEGER NOT NULL,
+    UNIQUE (assignment_id, bundle_digest)
 );
 
 CREATE TABLE p02_git_worktrees (
@@ -491,6 +568,7 @@ BEGIN
 END;
 CREATE TRIGGER p02_git_events_no_delete
 BEFORE DELETE ON p02_git_events
+WHEN NOT EXISTS (SELECT 1 FROM p02_purge_guard)
 BEGIN
     SELECT RAISE(ABORT, 'P02 Git events are append-only');
 END;
@@ -513,4 +591,42 @@ CREATE TABLE p02_version_decisions (
     evidence_digest TEXT NOT NULL,
     recorded_sequence INTEGER NOT NULL
 );
+
+CREATE TABLE p02_workspace_runtime (
+    workspace_id TEXT PRIMARY KEY,
+    workspace_key TEXT NOT NULL UNIQUE,
+    incarnation TEXT NOT NULL,
+    canonical_worktree TEXT NOT NULL UNIQUE
+);
+CREATE TABLE p02_role_projection_metadata (
+    workspace_id TEXT PRIMARY KEY,
+    last_workspace_sequence INTEGER NOT NULL CHECK (last_workspace_sequence >= 0),
+    last_event_sequence INTEGER NOT NULL CHECK (last_event_sequence >= 0)
+);
+CREATE TABLE p02_role_events (
+    sequence INTEGER PRIMARY KEY,
+    event_id TEXT NOT NULL UNIQUE,
+    workspace_sequence INTEGER NOT NULL CHECK (workspace_sequence > 0),
+    workspace_id TEXT NOT NULL,
+    command_digest TEXT NOT NULL,
+    command_kind TEXT NOT NULL,
+    subject_path TEXT NOT NULL,
+    command_json TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    UNIQUE (workspace_id, workspace_sequence),
+    UNIQUE (workspace_id, command_digest)
+);
+CREATE INDEX p02_role_events_workspace_sequence
+    ON p02_role_events (workspace_id, workspace_sequence);
+CREATE TRIGGER p02_role_events_no_update
+BEFORE UPDATE ON p02_role_events
+BEGIN
+    SELECT RAISE(ABORT, 'P02 role events are append-only');
+END;
+CREATE TRIGGER p02_role_events_no_delete
+BEFORE DELETE ON p02_role_events
+WHEN NOT EXISTS (SELECT 1 FROM p02_purge_guard)
+BEGIN
+    SELECT RAISE(ABORT, 'P02 role events are append-only');
+END;
 ";
