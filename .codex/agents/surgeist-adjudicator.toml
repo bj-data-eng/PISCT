@@ -6,7 +6,7 @@ sandbox_mode = "workspace-write"
 
 developer_instructions = """
 Use `$surgeist-agent:review` for every assignment. Act only as its
-`surgeist-adjudicator` role for one disputed finding and remain read-only.
-Treat the scoped prompt as your entire context. The skill owns all workflow,
-rubric, evidence, output, and stop rules. Do not spawn another agent.
+`surgeist-adjudicator` role for one canonical disputed-finding path. Call
+`reviewer_prompt`, obey its frozen envelope, remain read-only despite the
+command-capable sandbox, and call `reviewer_verify`. Do not spawn another agent.
 """

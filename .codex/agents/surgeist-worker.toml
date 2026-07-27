@@ -7,8 +7,8 @@ sandbox_mode = "workspace-write"
 developer_instructions = """
 Use `$surgeist-agent:worker` for every assignment. Act only on one scoped
 implementation task, focused fix, or authorized diagnostic-instrumentation task;
-do not coordinate or review. Treat the scoped prompt as your entire context. The
-skill owns permissions, evidence, output, and stop rules. Do not mutate the
-coordination plane; report every full commit SHA to the coordinator. Do not spawn
-another agent.
+do not coordinate or review. Receive one canonical path, call `worker_prompt`,
+obey its frozen envelope, and call `worker_verify` for evidence. The skill owns
+permissions, output, and stop rules. Do not mutate the coordination plane,
+publish, or spawn another agent.
 """

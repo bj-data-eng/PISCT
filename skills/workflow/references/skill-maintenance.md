@@ -34,8 +34,8 @@ For a behavioral change, write a compact acceptance matrix with:
 Keep one canonical owner for each rule. The main `workflow` skill routes the
 complete delivery workflow and states coordinator iron rules. Focused skills own
 standalone investigation, coordination-plane operations, worker execution,
-retrospective history import, read-only review, Rust modeling, repository-guide
-authoring, Git commit messages, Clippy policy maintenance, post-initiative
+read-only review, Rust modeling, repository-guide authoring, Git commit messages,
+Clippy policy maintenance, post-initiative
 whole-crate sprawl review, initiative-boundary versioning, and instruction
 consistency. References contain shared detailed procedures and criteria. Do not
 duplicate a complete procedure or result contract across them.
@@ -100,17 +100,17 @@ Run all applicable checks:
    `description` there;
 2. confirm each skill name matches its directory and that descriptions are
    mutually scoped: the main skill triggers complete delivery and integration,
-   while investigation, live coordination, history import, worker, correctness
-   review, sprawl review, Clippy policy, modeling, repository-guide, Git-commit,
-   and initiative-version tasks trigger their focused skills;
+   while investigation, live coordination, worker, correctness review, sprawl
+   review, Clippy policy, modeling, repository-guide, Git-commit, and
+   initiative-version tasks trigger their focused skills;
 3. validate every `agents/openai.yaml` and require its default prompt to invoke
    that directory's fully qualified `$surgeist-agent:<skill>` name;
 4. confirm every custom worker and reviewer profile invokes its focused skill,
    including the distinct `surgeist-sprawl-reviewer` parent and
    `surgeist-sprawl-sub-reviewer` leaf; require their checked-in review
-   configuration, one-level parent-to-leaf delegation only, a read-only leaf, and
-   the parent's report-path-only write boundary; also require the read-only,
-   non-delegating `surgeist-instruction-reviewer` route;
+   configuration, one-level parent-to-leaf delegation only, and behaviorally
+   read-only parent, leaf, and instruction-reviewer roles despite
+   command-capable reviewer sandboxes;
 5. resolve every local path referenced by every `SKILL.md` and every first-hop
    reference;
 6. validate existing bundled resources with already-installed, non-mutating tools;

@@ -16,40 +16,26 @@
 - Use stable repository identities, full Git SHAs, exact commands, and stable handoff IDs. Include an absolute repository path when sender and receiver share a filesystem; otherwise include the authoritative remote URL.
 - Root sends leaf implementation to a coordinator or worker whose assignment names that leaf as its owning repository and grants it write scope inside the immutable coordinator envelope. The execution surface may be a standalone Codex project, another task, or an authorized parent workspace; merely naming a leaf directory never transfers repository ownership.
 - A leaf returns a published candidate; it never changes root pointers or sibling code.
-- Root may coordinate independent leaf directives concurrently. Each leaf still runs its own complete task, review, landing, and publication gate; task-level concurrency is allowed only under the checkout, isolation, and dependency rules in `canonical-gate.md` and `$surgeist-agent:coordination`.
+- Root may coordinate independent leaf directives concurrently. Each leaf still
+  runs its own complete task, review, landing, and publication gate; concurrency
+  requires dependency independence, distinct registered worktrees, and
+  non-overlapping write ownership under `canonical-gate.md`.
 - Root chooses compatibility pins deliberately. A pointer need not follow every later leaf commit, but the selected SHA must remain fetchable and reviewed.
 - If cross-project messaging is unavailable, produce the complete directive/report for the receiving coordinator. Do not cross the repository boundary as a workaround.
 
 ### Coordination Plane Recording
 
-Use a coordination run only when work crosses project boundaries. Any participating
-project may own the run; ownership records responsibility for the run and grants no
-root authority over ordinary project work. The owner and every participant must be
-registered in the run's workspace. Root/intercrate coordination therefore
-registers root and all participating leaves as separate projects in one shared
-coordination workspace. Do not create a run for crate-local task scheduling.
+Represent cross-project dependencies and handoff semantics in structured Turso
+documents at their canonical paths. Publish immutable revisions before dependent
+work begins. `coordinator_next` selects the resulting action, the frozen prompt
+supplies the exact issuer, recipient, repository basis, and acceptance contract,
+and `coordinator_submit` records its bounded outcome and derives Git evidence.
 
-The exact directive, candidate, blocker, or promotion contract below remains the
-durable semantic payload. The plane indexes its stable handoff ID, issuer,
-recipient, lifecycle, blocker, report artifact reference, and immutable candidate
-SHA; it does not replace the contract text.
-
-1. Create and activate the run with explicitly ordered participants only after the
-   cross-project scope and ownership are known.
-2. Record a directive with `issue_handoff`, using its stable handoff ID and durable
-   artifact reference. The recipient independently validates the contract before
-   beginning its own project cycle.
-3. Use `set_handoff_blocked` for a genuine reversible blocker without rewriting the
-   handoff lifecycle. Clear it only after the recorded resolution is verified.
-4. After the recipient has published and remotely verified its candidate, record
-   the full commit ID and report artifact with `publish_candidate`.
-5. The receiving coordinator validates the candidate under clause `7` before using
-   `set_handoff_state` to accept, reject, integrate, or supersede it. A projection
-   state never substitutes for candidate fetchability, Git ancestry, review, or
-   command evidence.
-6. Complete the coordination run only when every required handoff has reached its
-   contractually final state. Root integration remains a separate root-owned cycle
-   unless it was already inside the immutable coordinator envelope.
+Logical projects may share a repository but remain separate planning scopes.
+Cross-project execution still uses distinct registered worktrees. A receiving
+coordinator independently verifies the candidate under clause `7` before
+acceptance or root integration. Plane state never substitutes for candidate
+fetchability, Git ancestry, review, or command evidence.
 
 ## 2. Root-To-Crate Work Directive
 
@@ -57,7 +43,7 @@ Use this exact shape:
 
 ```text
 SURGEIST_HANDOFF: WORK_DIRECTIVE
-handoff_id: <stable-id>
+handoff_path: <canonical receiving project/cycle/task path>
 status: READY_TO_START
 
 issuer_repository: <root repository identity and absolute path when shared>
@@ -71,10 +57,10 @@ publication_required: true
 coordinator_envelope: <fixed user-defined/discussed goal, repositories, deliverables, and allowed mutation classes>
 
 objective: <observable outcome>
-source_specification: <absolute path, reviewed revision, and exact clause numbers; or none only for an eligible one-task brief>
-source_sequence: <absolute path, reviewed revision, and exact cycle entry; or none only for an eligible one-task brief>
-requested_cycle_path: <complete canonical hierarchy cycle path>
-crate_cycle_plan_required: <yes, or no only for an eligible one-task brief>
+planning_snapshot: <canonical source project/snapshot digest>
+planning_revisions:
+- <canonical source PISCT revision path and stable relevant section identities>
+requested_cycle_path: <complete canonical receiving cycle path>
 expected_leaf_base: <full SHA or current remote main>
 root_compatibility_pins: <relevant crate=SHA entries>
 
@@ -93,7 +79,7 @@ acceptance_criteria:
 required_evidence:
 - <focused RED/GREEN behavior evidence>
 - <exact crate commands and feature matrix>
-- cycle-plan review CLEAN | not required for one-task brief
+- planning review CLEAN for the exact snapshot
 - task review CLEAN
 - holistic review CLEAN for exact cycle range
 - whole-crate sprawl review `CLEAN` or published valid `REPORT` when this closes
@@ -111,15 +97,18 @@ root_follow_up_expected:
 return_contract: CRATE_CANDIDATE or BLOCKER
 ```
 
-The directive must contain enough domain detail for the crate coordinator to write the current leaf cycle plan without rediscovering root's compatibility intent. Do not copy the root specification into the leaf. The crate coordinator still verifies assumptions against its source.
+The directive must contain enough domain detail for the receiving plane documents
+to preserve root's integration intent without copying the complete source
+project. The crate coordinator still verifies assumptions against its source.
 
 ## 3. Worker Result Inside One Repository
 
-Workers return the canonical result owned by
-[`skills/worker/SKILL.md`](../../worker/SKILL.md#return-contract). This handoff
-reference does not restate or reinterpret its fields.
+Workers return the exact contract in their frozen prompt. This handoff reference
+does not restate or reinterpret it.
 
-`IMPLEMENTED` means ready for task review, not complete. The coordinator verifies evidence, appends the assignment span to the task's ordered range, and sends that exact ordered range to a separate reviewer.
+`IMPLEMENTED` means ready for coordinator submission and task review, not
+complete. Submission derives the assignment span from the reserved worktree; a
+fresh reviewer receives only the canonical review path.
 
 ## 4. Crate Candidate Report
 
@@ -127,7 +116,7 @@ Return this only after automated landing, push, remote readback, and cleanup:
 
 ```text
 SURGEIST_HANDOFF: CRATE_CANDIDATE
-handoff_id: <matching work directive id>
+handoff_path: <matching canonical receiving path>
 status: READY_FOR_ROOT
 
 repository: <leaf repository identity and absolute path when shared>
@@ -144,12 +133,11 @@ commits:
 - <SHA subject>
 
 objective_result: <what now works>
-specification: <absolute path, reviewed revision, and exact clause numbers; or not applicable for a one-task brief>
-implementation_sequence: <absolute path, reviewed revision, and cycle entry; or not applicable for a one-cycle single-repository initiative or one-task brief>
-cycle_plan: <absolute path and reviewed revision, or one-task brief id and SHA-256 digest>
-one_task_brief_text: <full normalized brief when used; otherwise not applicable>
-task_ranges:
-- <task id: [<full base>..<full head>, <optional later-fix base>..<full head>]>
+planning_snapshot: <canonical project/snapshot digest>
+planning_revisions:
+- <canonical PISCT revision path and relevant stable section identities>
+derived_git_evidence:
+- <canonical task path and plane-derived exact span>
 
 behavior_evidence:
 - <RED command and expected failure>
@@ -158,9 +146,7 @@ final_checks:
 - <exact command: PASS, exit 0>
 
 reviews:
-- specification: CLEAN | not required for one-task brief
-- implementation sequence: CLEAN | not required for one-cycle single-repository initiative or one-task brief
-- cycle plan: CLEAN | not required for one-task brief
+- planning snapshot: CLEAN
 - task <id>: CLEAN
 - holistic <cycle_base..cycle_head>: CLEAN
 
@@ -174,11 +160,7 @@ initiative_sprawl_review:
   reviewed_sha: <full final-cycle candidate SHA or not applicable>
   parent_reviewer_id: <fresh parent ID or not applicable>
   leaf_reviewer_ids: <ordered fresh leaf IDs, none, or not applicable>
-  report_path: <none for CLEAN, canonical committed path for REPORT, or not applicable>
-  report_digest: <none for CLEAN, normalized SHA-256 for REPORT, or not applicable>
-  report_commit: <none for CLEAN, full published SHA for REPORT, or not applicable>
-  report_attribution: <none for CLEAN, initiative path for REPORT, or not applicable>
-  report_publication_readback: <none for CLEAN, exact authority-main evidence for REPORT, or not applicable>
+  evidence_digest: <none for CLEAN, plane result digest for REPORT, or not applicable>
   escalations: <none or not applicable>
 initiative_version:
   status: <not-final or versioned>
@@ -205,8 +187,8 @@ known_nonblocking_observations:
 
 The cycle goal is complete at this point. The initiative is complete only when
 its final candidate includes a valid whole-crate sprawl result and version
-closure. `CLEAN` carries literal `none` report fields; `REPORT` carries its
-published report evidence. A later descendant on leaf `main` does not replace
+closure. `CLEAN` carries literal `none` evidence; `REPORT` carries its retained
+plane evidence digest. A later descendant on leaf `main` does not replace
 the immutable candidate. Root integration is a new root-owned cycle unless the
 user's top-level request explicitly includes both and the root coordinator
 remains active.
@@ -217,7 +199,7 @@ Use a blocker instead of editing the wrong repo, introducing unsafe, guessing pr
 
 ```text
 SURGEIST_HANDOFF: BLOCKER
-handoff_id: <related id>
+handoff_path: <related canonical path>
 status: BLOCKED
 reporting_repository: <absolute path>
 owning_repository: <absolute path or external owner>
@@ -246,20 +228,18 @@ After root lands and publishes the integration cycle, emit:
 
 ```text
 SURGEIST_HANDOFF: ROOT_PROMOTION
-handoff_id: <root integration id>
+handoff_path: <canonical root integration path>
 status: COMPLETE
 
 root_repository: <root repository identity and absolute path when shared>
 root_cycle_base_sha: <full SHA>
 root_cycle_head_sha: <full immutable root candidate SHA>
 root_remote_main_at_readback_sha: <candidate or later descendant>
-specification: <absolute path, reviewed revision, and exact clause numbers>
-implementation_sequence: <absolute path, reviewed revision, and root cycle entry>
-cycle_plan: <absolute reviewed root cycle-plan path and reviewed revision>
-logical_commits:
-- <SHA subject>
-task_ranges:
-- <task id: [<full base>..<full head>, <optional later-fix base>..<full head>]; or mechanical-root-integration range>
+planning_snapshot: <canonical root project/snapshot digest>
+planning_revisions:
+- <canonical root PISCT revision path and stable relevant section identities>
+derived_git_evidence:
+- <canonical task/cycle path and plane-derived exact span>
 behavior_evidence:
 - <RED/GREEN command and result, or not applicable for pointer-only work>
 
@@ -285,9 +265,7 @@ root_checks:
 - <additional configured checks>
 
 reviews:
-- specification: CLEAN
-- implementation sequence: CLEAN
-- cycle plan: CLEAN
+- planning snapshot: CLEAN
 - task <id>: CLEAN | not applicable for pointer-only work
 - root integration: CLEAN | NOT CLEAN (authorized red: <finding-id>)
 - holistic <root range>: CLEAN | NOT CLEAN (authorized red: <same finding-id>)
@@ -317,15 +295,15 @@ Reject a handoff as incomplete when any applies:
 - the candidate is only on a feature branch;
 - local/remote `main` equality was asserted without readback, or candidate ancestry was omitted when remote main later advanced;
 - command names or results are summarized rather than listed;
-- a required planning artifact path, reviewed revision, exact specification clauses, or sequence cycle entry is omitted;
+- the reviewed planning snapshot, canonical revision paths, or stable relevant
+  section identities are omitted;
 - review says “approved with” an actionable issue, or actionable content appears under a `CLEAN` token;
 - holistic review lacks the exact cycle range;
 - a final-initiative candidate omits sprawl status, parent or leaf reviewer IDs,
-  reviewed SHA, no-escalation result, or the status-valid report fields;
-- a `CLEAN` candidate uses anything except literal `none` for report path,
-  digest, commit, attribution, or publication readback;
-- a `REPORT` candidate lacks the canonical path, normalized digest, published
-  report commit, direct initiative attribution, or authority-main readback;
+  reviewed SHA, no-escalation result, or status-valid evidence digest;
+- a `CLEAN` candidate uses anything except literal `none` for its evidence
+  digest;
+- a `REPORT` candidate lacks its retained plane evidence digest;
 - public API, dependencies/features, generated artifacts, or unsafe status is omitted;
 - required root follow-up or owning boundary is unclear;
 - a per-cycle temporary-resource-ledger entry remains without a blocker;

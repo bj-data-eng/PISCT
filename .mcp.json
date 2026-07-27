@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "surgeist-telemetry": {
+    "surgeist-coordination": {
       "command": "cargo",
       "args": [
         "run",
@@ -16,7 +16,7 @@
       ],
       "cwd": ".",
       "env_vars": [
-        "SURGEIST_TELEMETRY_DB",
+        "SURGEIST_P02_DB",
         "SURGEIST_DASHBOARD_ADDR"
       ],
       "tool_timeout_sec": 120

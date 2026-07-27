@@ -175,22 +175,16 @@ lint is Pending until classified; do not presume it is a source defect.
 
 ## 5 Retained Evaluation
 
-Tracked evaluation uses one report at the owning project packet root, normally
-`plans/Pnn-<project-slug>/Pnn-Inn-clippy-evaluation.md`. The report is project
-evidence, not a specification, sequence, cycle, task, or runtime database.
+Tracked evaluation is one structured coordination-plane document at its owning
+canonical project or initiative action path. The coordinator is the sole author.
+Start from the frozen accepted Git basis, finish every read-only probe before
+editing, apply one typed section batch, validate it, and publish one immutable
+revision. Do not write a planning file or dedicated report commit.
 
-The owning coordinator is the sole author. Start from the clean evaluated
-revision in isolated work, finish every read-only probe before editing, write
-only the report, validate it, commit that file alone through
-`$surgeist-agent:git-commits`, publish it, and attribute the commit directly to
-the owning project or initiative. The commit's sole parent is the evaluated
-revision.
-
-The title is `# <Pnn[/Inn]> Clippy Evaluation`. Use this exact ISO
-2145-numbered order:
+Use this exact section order:
 
 1. `## 1 Scope`: `status: COMPLETE|PENDING`, `owner_path`, `repository`,
-   `authority_remote`, `branch`, `evaluated_sha`, `author_workspace_id`.
+   `authority_remote`, `branch`, and `evaluated_sha`.
 2. `## 2 Toolchain`: exact Rust, Cargo, and Clippy versions,
    `toolchain_provenance`, normalized catalog SHA-256 `catalog_digest`.
 3. `## 3 Evaluation Matrix`: members, target/feature rows, every probe command
@@ -223,7 +217,7 @@ The title is `# <Pnn[/Inn]> Clippy Evaluation`. Use this exact ISO
     one digest of the complete configuration-resolution table and candidate
     cleanup evidence.
 
-Validation requires the exact title and heading order; one value per scalar;
+Validation requires the exact section order; one value per scalar;
 full Git SHAs; lowercase 64-character SHA-256 digests; and complete matrix
 coverage. Every current lint has one default classification, scope rows do not
 overlap, and every diagnostic maps to one applicable row. Required has no
@@ -236,7 +230,7 @@ root, incomplete chain, missing command mapping, or residual candidate
 directory invalidates the report.
 `COMPLETE` has no Pending row or stale marker and uses `None.` in section `10`.
 `PENDING` has at least one matching row and cannot support adoption. Incomplete
-catalog or matrix coverage is `BLOCKED` and produces no retained report.
+catalog or matrix coverage is `BLOCKED` and produces no published revision.
 
 Never retain raw compiler JSON, build artifacts, target directories, or copied
 Clippy documentation.
@@ -250,8 +244,7 @@ It is also exact to every recorded working directory, environment input,
 selected root, effective configuration chain and ownership class, resolution
 table digest, and candidate cleanup result. Before use, compare every descendant
 through the policy-decision base and re-read those inputs. A relevant change
-makes the report stale. Its own report-only commit and unrelated documentation
-descendants do not.
+makes the revision stale. Unrelated documentation descendants do not.
 
 Cross-crate comparison requires identical toolchain versions and
 `catalog_digest`. Unlike catalogs remain Pending until evaluated against one

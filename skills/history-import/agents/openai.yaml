@@ -1,4 +1,0 @@
-interface:
-  display_name: "Repository History Import"
-  short_description: "Atomically import retrospective Surgeist history"
-  default_prompt: "Use $surgeist-agent:history-import to preview and atomically import repository history into the local coordination plane."

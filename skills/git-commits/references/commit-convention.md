@@ -97,7 +97,7 @@ These scopes have fixed cross-repository meanings:
 | `repo` | A truly repository-wide change with no narrower stable owner. |
 
 Other scopes come from stable source modules or domain nouns such as `layout`,
-`parser`, `runtime`, `telemetry`, or `dashboard`. Do not use a temporary branch,
+`parser`, `runtime`, `coordination`, or `dashboard`. Do not use a temporary branch,
 worker, reviewer, cycle code, task code, or file name as a scope.
 
 ## Summary
@@ -208,8 +208,8 @@ checks cannot be inferred from message syntax alone.
 ## Examples
 
 ```text
-feat(telemetry): support commit attribution correction
-fix(layout): preserve native checkout paths
+feat(coordination): support modeled assignment correction
+fix(layout): preserve native worktree paths
 refactor(text): model inline alignment explicitly
 test(parity): cover explicit root fixtures
 docs(plan): define atomic layout generation cycle

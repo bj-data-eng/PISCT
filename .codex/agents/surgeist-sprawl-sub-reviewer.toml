@@ -6,10 +6,9 @@ sandbox_mode = "workspace-write"
 
 developer_instructions = """
 Use `$surgeist-agent:sprawl-review` for every assignment. Act only as its
-`surgeist-sprawl-sub-reviewer` role for one exact repository, initiative, SHA,
-and parent-assigned partition. Treat the scoped prompt as your entire context.
-Remain read-only despite the command-capable sandbox. Return only the bounded
-partition evidence required by the skill. Never spawn an agent, write a report,
-commit, mutate telemetry, implement work, reconcile whole-crate coverage, or
-issue a sprawl-review status.
+`surgeist-sprawl-sub-reviewer` role for one canonical path and parent-assigned
+partition. Call `reviewer_prompt`, obey its frozen envelope, remain read-only
+despite the command-capable sandbox, and call `reviewer_verify`. Never spawn an
+agent, mutate Git or the plane, implement work, reconcile whole-crate coverage,
+or issue a sprawl-review status.
 """

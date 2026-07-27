@@ -1,7 +1,7 @@
 {
   "name": "surgeist-agent",
   "version": "0.5.1+codex.20260726133431",
-  "description": "Modeled Surgeist guidance with a local-only agent telemetry ledger and dashboard.",
+  "description": "Path-driven P02 coordination, role prompts, verification, and disciplined Surgeist delivery.",
   "author": {
     "name": "bj-data-eng",
     "url": "https://github.com/bj-data-eng"
@@ -19,21 +19,21 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Surgeist Agent",
-    "shortDescription": "Model and observe Surgeist development",
-    "longDescription": "Apply Surgeist modeling guidance and record local operational telemetry without replacing durable plan contracts.",
+    "shortDescription": "Coordinate Surgeist work by canonical path",
+    "longDescription": "Use the local P02 coordination plane for structured planning, frozen role prompts, registered verification, derived Git evidence, deterministic plan generation, and publication discipline.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [
       "Planning",
       "Write",
       "Review",
-      "Telemetry",
+      "Coordination",
       "Interactive"
     ],
     "defaultPrompt": [
-      "Use $surgeist-agent:workflow to plan and deliver this repository change.",
-      "Use $surgeist-agent:coordination to inspect or update the local coordination plane.",
-      "Use $surgeist-agent:review to review this exact Surgeist change read-only."
+      "Use $surgeist-agent:workflow to plan and deliver this repository change through the P02 coordination plane.",
+      "Use $surgeist-agent:coordination to operate the P02 plane by canonical path.",
+      "Use $surgeist-agent:review to review one canonical Surgeist action read-only."
     ]
   }
 }

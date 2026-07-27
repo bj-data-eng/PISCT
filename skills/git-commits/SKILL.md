@@ -15,15 +15,15 @@ future automation to parse. This skill governs message structure only.
   those actions.
 - `references/commit-convention.md` owns the allowed types, required scope,
   summary grammar, body rules, trailer vocabulary, and exceptions.
-- The read-only `validate_commit_message` MCP tool is the machine authority for
+- The read-only `commit_validate` MCP tool is the machine authority for
   subject syntax, message shape, allowed trailers, breaking-change pairing, and
   revert requirements. A missing tool or `valid: false` result blocks `VALID`.
 - The agent remains responsible for semantic checks that require the staged or
   committed diff: truthful type and scope, concrete imperative wording, body
   accuracy, and real reference or human identities.
 - Git owns the staged tree, commit object, ancestry, author information, and
-  generated object ID. The coordination plane owns task state, verification,
-  review status, actors, and commit-to-hierarchy attribution.
+  generated object ID. The coordination plane derives current assignment spans
+  and attribution from the reserved worktree at coordinator submission.
 - This skill does not define commit hooks, CI jobs, workflow triggers, release
   automation, branch policy, merge strategy, or publication procedure.
 - Apply the convention to new authored commits. Never rewrite existing history
@@ -40,18 +40,18 @@ future automation to parse. This skill governs message structure only.
    Otherwise return the exact scope conflict.
 4. Write the subject, optional body, and only applicable immutable trailers.
    Do not encode tests, review verdicts, projection state, or agent identity.
-5. Call `validate_commit_message` with the exact proposed full message. Correct
+5. Call `commit_validate` with the exact proposed full message. Correct
    every returned error and repeat until `valid: true`; never override or replace
    this gate with manual syntax inspection.
 6. Create the commit through normal Git porcelain. Prefer `git commit --trailer`
    for trailers so Git performs canonical placement and duplicate handling.
    Never bypass repository hooks with `--no-verify`.
 7. Read the resulting full message and object ID back from Git. Call
-   `validate_commit_message` again with the exact Git message, then confirm the
+   `commit_validate` again with the exact Git message, then confirm the
    commit contains exactly the intended change and passes the semantic checks.
 8. Return the full SHA, subject, parsed trailers, changed-file inventory, and
-   validation result to the caller. The coordinator performs any required
-   attribution or publication.
+   validation result to the caller. This evidence does not replace the plane's
+   worktree-derived submission result or grant publication authority.
 
 ## Correct A Message
 
@@ -59,8 +59,8 @@ A message defect does not itself authorize rewriting history.
 
 - Before publication, amend only when the caller has amend authority and no
   concurrent work depends on the old object ID.
-- If the old SHA was recorded in the coordination plane, return both full SHAs
-  so the coordinator can supersede the attribution.
+- If the assignment was already submitted, do not amend. Return the conflict so
+  the coordinator can select the modeled correction path and a fresh Git basis.
 - After publication, do not rewrite or force-push. Return the exact convention
   violation to the owning workflow for a forward correction decision.
 - Temporary `fixup!` or `squash!` subjects are allowed only on unpublished

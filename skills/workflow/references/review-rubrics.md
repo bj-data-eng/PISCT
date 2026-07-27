@@ -4,9 +4,9 @@
 
 1. Universal review protocol
 2. Verdict and finding format
-3. Specification review rubric
-4. Implementation-sequence review rubric
-5. Cycle-plan review rubric
+3. Specification-document review rubric
+4. Sequence-document review rubric
+5. Cycle-document review rubric
 6. Task implementation review rubric
 7. Holistic implementation-cycle review rubric
 8. Root integration and pointer-promotion rubric
@@ -17,24 +17,36 @@
 
 Every review is read-only and rubric-driven.
 
-Dispatch correctness review for canonical planning artifacts and
+Dispatch correctness review for immutable planning snapshots and
 implementation/coding ranges governed by `canonical-gate.md`. Behavioral or
 structural instruction-system changes receive the distinct independent review in
 section `10`; editorial-only instruction changes use deterministic validation.
 
-- Give reviewers the scope envelope, repository path, exact scope, exact reviewed planning sources or brief, base/head SHAs when applicable, relevant commands, stop condition, and the applicable rubric.
+- Give reviewers only the canonical review-action path. `reviewer_prompt` supplies
+  the frozen role, action, repository basis, immutable planning revisions and
+  sections, derived Git evidence, checks, stop condition, and return contract.
 - Verify that every changed or proposed artifact belongs to the immutable coordinator envelope. A useful enforcement mechanism, mirror, script, policy edit, or cleanup is still out of scope when the user-defined/discussed goal did not authorize that artifact class.
 - Give every review assignment a fresh clean-context identity. A completed
   reviewer receives no follow-up and performs no later review; re-review and
   adjudication each use another fresh identity.
 - Give reviewers only task-local artifacts. They inspect source, diffs, commits, tests, and generated output rather than trusting worker summaries or prior verdicts.
-- For an implementation review, also give the read-only `get_review_commits` result for the exact hierarchy scope: task for a task reviewer, cycle for a holistic reviewer, and the root cycle for root-integration review. This is the current attribution projection; corrected and retired records remain only in timeline audit history. The reviewer resolves every returned full SHA in Git and requires the set and hierarchy scopes to match the assigned exact range. Missing, unresolved, extra, or differently scoped attribution is `NOT CLEAN`. Projection order never replaces Git topology.
+- For an implementation review, verify the frozen plane-derived Git span for the
+  exact task, cycle, or root-integration scope. Resolve every commit in Git and
+  require ancestry, parents, changed paths, trees, and scope to match the
+  envelope. Missing, unresolved, extra, or differently scoped evidence is not
+  clean. Projection order never replaces Git topology.
 - A specification reviewer is separate from the specification author/coordinator.
-- An implementation-sequence reviewer is separate from the sequence author/coordinator and receives the exact reviewed specification revision.
-- A cycle-plan reviewer is separate from the cycle-plan author/coordinator and receives the exact reviewed specification clauses and required sequence entry.
+- A sequence reviewer is separate from the sequence author/coordinator and
+  receives the exact specification revision selected by the frozen prompt.
+- A cycle reviewer is separate from the cycle author/coordinator and receives the
+  exact relevant specification sections and selected sequence revision.
 - A task reviewer is a separate agent from its implementation worker and coordinator.
 - A root-integration reviewer is a new identity separate from the coordinator, every task reviewer, implementation workers, and holistic reviewer, and receives the complete root range and root rubric.
-- A holistic reviewer is a clean-context agent that did not coordinate, implement, task-review, adjudicate, or perform root-integration review in that cycle. A planning-only reviewer remains eligible under a new identity when given only the current cycle plan, its exact specification/sequence sources, exact range, command evidence, and canonical verdict artifacts—not narrative worker/reviewer summaries.
+- A holistic reviewer is a clean-context agent that did not coordinate,
+  implement, task-review, adjudicate, or perform root-integration review in that
+  cycle. A planning-only reviewer remains eligible under a new identity when the
+  frozen prompt supplies only the selected cycle/specification/sequence revisions,
+  derived Git evidence, checks, and canonical verdict artifacts.
 - Reviewers inspect the exact range first, then affected direct callers/providers/public surfaces. They expand farther only from concrete evidence of a violated rubric item and name that trigger. Unrelated pre-existing defects never become findings against the cycle.
 - Any material inability to inspect required scope produces `NOT CLEAN`.
 - Any external software acquisition without explicit user permission meets the P0
@@ -53,9 +65,7 @@ Admit a finding only when it has a tight location, concrete evidence, a violated
 
 ## 2. Result And Severity Criteria
 
-The complete review result, finding order, legal values, and fail-closed rules are
-owned only by
-[`skills/review/SKILL.md`](../../review/SKILL.md#return-contract). This rubric
+The frozen prompt envelope owns the exact review return contract. This rubric
 defines acceptance criteria and severity meaning, not a second result format.
 
 - **P0 criteria:** likely corruption, security or safety violation, unusable core
@@ -72,9 +82,11 @@ mixed result follows the fail-closed rule in the owning review skill.
 
 For an explicitly user-authorized red-pointer cycle, reviewers still return `NOT CLEAN` for the named failing root integration evidence. The coordinator may map only that exact finding to `COMPLETE_WITH_INTENTIONAL_RED_PIN` after all non-waivable gates pass; the review itself never becomes `CLEAN`.
 
-## 3. Specification Review Rubric
+## 3. Specification-Document Review Rubric
 
-Inputs: repository, proposed specification path and normalized-content revision, user objective, baseline source evidence, repository invariants/modeling guidance, and relevant upstream/root constraints.
+Inputs: the frozen review path, proposed immutable specification revision,
+stable relevant sections, user objective, baseline source evidence, repository
+invariants/modeling guidance, and relevant upstream/root constraints.
 
 Return `CLEAN` only when all items pass:
 
@@ -90,9 +102,11 @@ Return `CLEAN` only when all items pass:
 
 Review the specification as the initiative's design contract. Findings identify unresolved, contradictory, excessive, or unsupported decisions; they do not demand implementation.
 
-## 4. Implementation-Sequence Review Rubric
+## 4. Sequence-Document Review Rubric
 
-Inputs: repository, proposed sequence path and normalized-content revision, exact reviewed specification path/revision, user objective, and relevant repository/root handoff constraints.
+Inputs: the frozen review path, proposed immutable sequence revision, selected
+specification revision and relevant sections, user objective, and repository/root
+handoff constraints.
 
 Return `CLEAN` only when all items pass:
 
@@ -106,28 +120,39 @@ Return `CLEAN` only when all items pass:
 
 Review the sequence as an ordering contract. Findings change decomposition or dependency facts, not implementation detail.
 
-## 5. Cycle-Plan Review Rubric
+## 5. Cycle-Document Review Rubric
 
-Inputs: repository, proposed cycle-plan path and normalized-content revision, baseline source at `cycle_base` (not implementation results), exact reviewed specification clauses/revision, exact reviewed sequence entry/revision when required, user objective, and upstream/root constraints.
+Inputs: the frozen review path, proposed immutable cycle revision, baseline Git
+basis, exact relevant specification sections/revision, selected sequence
+revision, user objective, and upstream/root constraints.
 
 Return `CLEAN` only when all items pass:
 
-1. **Source integrity:** the header identifies the exact reviewed specification clauses, required sequence entry, owning repository, current cycle ID, and cycle base; the plan neither contradicts nor silently expands them.
+1. **Source integrity:** the selected revisions identify the exact relevant
+   specification sections, sequence entry, owning repository, canonical cycle,
+   and Git basis; the cycle document neither contradicts nor expands them.
 2. **Finite outcome:** success and non-goals bound exactly the next ready implementation cycle.
 3. **Sufficient context:** evidence, assumptions, constraints, ownership, and resolved decisions are only those needed for this cycle.
 4. **Executable tasks:** at most eight ordered tasks give each worker a bounded outcome, RED evidence, acceptance, commands, dependency, and intended commit without prescribing obvious keystrokes.
 5. **Impacts:** API, dependency/feature, artifact, docs, MSRV, root, and unsafe effects are classified compactly and correctly.
 6. **Completion:** cycle acceptance, final commands, handoff, and genuine blockers are observable; canonical review/landing contracts are referenced rather than copied.
-7. **Document discipline:** the plan is at most 400 lines, contains no detailed design rationale or future-cycle tasks, and obeys the one-hop reference rule.
+7. **Document discipline:** the document is bounded, contains no detailed design
+   rationale or future-cycle tasks, and obeys the one-hop reference rule.
 8. **Stop condition:** a competent worker can begin without inventing product/architecture decisions, and no subjective-perfection task remains.
 
-Review the cycle plan as the current executable contract. Findings identify missing or excessive content; they do not rewrite the plan or demand implementation.
+Review the cycle revision as the current executable contract. Findings identify
+missing or excessive content; they do not rewrite it or demand implementation.
 
 ## 6. Task Implementation Review Rubric
 
-Inputs: task contract, exact ordered task range (one or more full-SHA spans), worker evidence, resulting source at the latest span head, current cycle plan, exact referenced specification/sequence sections and reviewed revisions, and repository invariants. For a one-task brief, verify the stable brief ID, full normalized text, and SHA-256 digest match the worker contract.
+Inputs: the frozen task-review prompt containing the exact task revision,
+acceptance, worker evidence, complete plane-derived task Git span, resulting
+source, selected cycle/specification/sequence revisions and relevant sections,
+and repository invariants.
 
-Scope the verdict to the effects of that task's complete ordered commit range. Inspect each span and the composed resulting source; intervening commits are context, not reviewed task scope. Return `CLEAN` only when all items pass:
+Scope the verdict to that complete derived span and its resulting source.
+Intervening commits outside the attributed task scope are context, not reviewed
+scope. Return `CLEAN` only when all items pass:
 
 1. **Contract completeness:** every task acceptance criterion is implemented, with no placeholder or silent scope reduction.
 2. **Correctness:** the resulting behavior handles normal, edge, invalid, and failure paths relevant to the task.
@@ -145,7 +170,10 @@ Do not approve merely because tests are green. Tests are one evidence source, no
 
 ## 7. Holistic Implementation-Cycle Review Rubric
 
-Inputs: current cycle plan plus its exact referenced specification/sequence sections and reviewed revisions, or task brief; exact `cycle_base..cycle_head`; canonical task verdict artifacts (token, scope, and evidence checked, without worker/reviewer narrative summaries); final command evidence; and applicable invariants.
+Inputs: the frozen cycle-review prompt containing selected
+cycle/specification/sequence revisions and relevant sections, the complete
+plane-derived cycle span, canonical task verdict evidence, final check evidence,
+and applicable invariants.
 
 This is the final implementation gate. It is holistic because it reviews the complete cycle as one composed result rather than revisiting individual worker steps. It is still strictly scoped to the supplied commit range and effects caused by that range—not to the entire repository backlog.
 
@@ -153,7 +181,9 @@ The reviewer may inspect any surrounding source, dependency, call path, or test 
 
 Return `CLEAN` only when all items pass:
 
-1. **Whole cycle objective:** the cycle outcome, every cycle-plan acceptance criterion, and the applicable specification/sequence contract are satisfied without claiming later-cycle work.
+1. **Whole cycle objective:** the cycle outcome, every cycle-revision acceptance
+   criterion, and the applicable specification/sequence contract are satisfied
+   without claiming later-cycle work.
 2. **Composition:** task results fit together with no gaps, contradictions, duplicated interpretation, missed call sites, or ordering/lifecycle bugs.
 3. **Architectural discipline:** the full range improves or preserves crate ownership, dependency direction, adapter placement, typed boundaries, and host independence.
 4. **Model coherence:** phases, identities, units, symbolic values, conversions, state transitions, errors, commands, and capabilities remain coherent across changed modules.
@@ -162,13 +192,18 @@ Return `CLEAN` only when all items pass:
 7. **Verification quality:** tests collectively cover behavior and integration; the chosen command/feature matrix is sufficient; generators and artifacts are current.
 8. **Dependency and maintenance cost:** no avoidable coupling, dependency sink, cycle risk, unjustified dependency, or coordination burden was introduced.
 9. **Safety and discipline:** repository-wide evidence and the complete range contain no Surgeist-owned unsafe, source `allow` used as policy, stale or unsupported review marker, test weakening, generated hand-edit, or CI/policy bypass; the adopted Required Clippy command is clean and every applicable Advisory diagnostic and affected marker has been inspected.
-10. **Range integrity:** commits and final diff contain only intentional cycle work, and the implementation matches the reviewed planning packet or brief.
+10. **Range integrity:** commits and final diff contain only intentional cycle
+    work, and the implementation matches the selected immutable planning
+    revisions.
 
 Even a one-task cycle receives both its task review and this distinct holistic review because the lenses and scopes differ.
 
 ## 8. Root Integration And Pointer-Promotion Rubric
 
-Inputs: root current cycle plan plus exact reviewed specification/sequence sources, crate candidate report, old/new pointer SHAs, root exact range, submodule log, generated API delta, facade changes, and root command evidence.
+Inputs: the frozen root-review prompt containing selected root planning
+revisions and relevant sections, crate candidate evidence, old/new pointer SHAs,
+the complete plane-derived root span, submodule log, generated API delta, facade
+changes, and root check evidence.
 
 Return `CLEAN` only when all items pass:
 
@@ -197,11 +232,11 @@ This rubric reviews root integration correctness. A different new clean-context 
 
 ## 10. Instruction Consistency Review Rubric
 
-Inputs: user-approved objective and preserved decisions; exact base/head SHAs or
-uncommitted diff; every changed instruction, profile, template, schema, and
-documentation file; applicable deterministic check output; current runtime
-tool/profile schemas when relevant; and representative route traces for affected
-task classes.
+Inputs come from the frozen reviewer prompt: user-approved objective and
+preserved decisions; exact accepted Git basis and derived span; every changed
+instruction, profile, template, schema, and documentation file; applicable
+deterministic check output; current runtime tool/profile schemas; and
+representative route traces for affected task classes.
 
 Use the mandatory `surgeist-instruction-reviewer` profile governed by
 `$surgeist-agent:instruction-review`. Return clean only when all items pass:
@@ -222,15 +257,15 @@ Use the mandatory `surgeist-instruction-reviewer` profile governed by
    its focused skill, has the required role boundary, and has no generic fallback.
 6. **Runtime neutrality:** normative Markdown states role, freshness, evidence,
    authority, completion, cancellation, and blocking properties without
-   prescribing runtime request fields, lifecycle methods, fixed waits, model
-   identifiers, or configuration values owned by profiles.
+   prescribing internal record keys, fixed waits, model identifiers,
+   or configuration values owned by profiles.
 7. **Result consistency:** worker and correctness-review consumers reach the
    result contracts owned by their focused skills; sprawl, commit, and handoff
    owners remain unique and unchanged unless explicitly in scope.
-8. **Projection authority:** planning artifacts own semantic decisions and
-   immutable revisions; the projection alone owns current execution state.
-   Administrative transitions create no planning edit, semantic revision, or
-   dedicated commit.
+8. **Plane authority:** Turso documents and immutable revisions own semantic
+   decisions; generated plans are deterministic projection; current execution
+   state belongs to rebuildable plane views; Git owns source topology.
+   Administrative transitions create no planning edit or dedicated commit.
 9. **Preserved delivery:** hierarchy and sequence rules, mandatory coordination,
    fresh task and holistic reviews, required named profiles, worker boundaries,
    sprawl review, publication/readback, Cargo-led initiative versioning, and the

@@ -1,4 +1,4 @@
 interface:
   display_name: "Sprawl Review"
-  short_description: "Find mechanical crate refactor opportunities"
-  default_prompt: "Use $surgeist-agent:sprawl-review to review this completed initiative's crate for mechanical sprawl."
+  short_description: "Review initiative-wide mechanical sprawl"
+  default_prompt: "Use $surgeist-agent:sprawl-review to review this canonical initiative action read-only for mechanical sprawl."

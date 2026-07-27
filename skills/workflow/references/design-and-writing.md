@@ -118,7 +118,7 @@ defines how to resolve them.
 ## 6. Deterministic Writing Checks
 
 Before committing or publishing authoritative guidance, requirements, workflow,
-reference, handoff, or other non-plan documentation:
+reference, handoff, or other repository-owned documentation:
 
 1. normalize UTF-8 text to LF endings, remove trailing whitespace, and retain
    exactly one final newline;
@@ -130,8 +130,9 @@ reference, handoff, or other non-plan documentation:
    coordinator envelope and the single-authority rules above;
 5. record the exact checks and observable predicates that passed.
 
-Do not dispatch an independent reviewer for these documents. Specifications,
-implementation sequences, and cycle plans are canonical planning artifacts and
-still receive their plan-specific review under `canonical-gate.md`. A document
-changed inside an implementation/coding range is reviewed only as part of that
-range. Any material edit requires rerunning the applicable deterministic checks.
+Do not dispatch an independent reviewer for these repository documents.
+Structured project, initiative, sequence, cycle, and task documents live in the
+coordination plane and receive their path-selected planning review under
+`canonical-gate.md`. A repository document changed inside an implementation
+range is reviewed as part of that range. Any material edit requires rerunning the
+applicable deterministic checks.
