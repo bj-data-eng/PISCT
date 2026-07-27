@@ -3,12 +3,13 @@ use turso::{Builder, Value};
 use super::{
     domain::{
         ActionKind, Assignment, AssignmentContext, AssignmentId, AssignmentState,
-        AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CommandId, ContextDigest,
-        DocumentId, EntityId, GitBasisId, HierarchyEntity, ModelError, NormalizedCommand,
-        PlanningSnapshotId, SectionId, Title, WorkspaceId,
+        AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CanonicalRepositoryRoot, CommandId,
+        ContextDigest, DocumentId, EntityId, GitBasisId, GitObjectId, GitReference,
+        HierarchyEntity, ModelError, NormalizedCommand, Ordinal, PlanningSnapshotId,
+        RepositoryRelativePath, SectionId, Title, WorkspaceId,
     },
     path::{EntityKind, HierarchyPath, PathError, RevisionPath},
-    schema::TABLES,
+    schema::{SCHEMA, TABLES},
     store::{P02Store, P02StoreError},
 };
 
@@ -112,6 +113,36 @@ fn authored_values_normalize_and_assignment_transitions_are_closed() {
     ));
 }
 
+#[test]
+fn normalized_values_reject_unchecked_serde_construction() {
+    assert!(serde_json::from_str::<WorkspaceId>("\"not-a-uuid\"").is_err());
+    assert!(serde_json::from_str::<ContextDigest>("\"sha256:short\"").is_err());
+    assert!(serde_json::from_str::<Title>("\"  not canonical  \"").is_err());
+    assert!(serde_json::from_str::<Body>("\"carriage\\rreturn\"").is_err());
+    assert!(serde_json::from_str::<CanonicalRepositoryRoot>("\"relative/repository\"").is_err());
+    assert!(serde_json::from_str::<RepositoryRelativePath>("\"../outside\"").is_err());
+    assert!(serde_json::from_str::<GitReference>("\"refs/heads/bad name\"").is_err());
+    assert!(serde_json::from_str::<GitObjectId>(r#"{"Sha1":"short"}"#).is_err());
+    assert!(serde_json::from_str::<Ordinal>("0").is_err());
+}
+
+#[test]
+fn repository_roots_have_one_lexical_canonical_form() {
+    let expected = CanonicalRepositoryRoot::normalize("/workspace/shared").expect("root");
+    for equivalent in [
+        "/workspace//shared",
+        "/workspace/./shared",
+        "/workspace/shared/",
+    ] {
+        assert_eq!(
+            CanonicalRepositoryRoot::normalize(equivalent).expect("equivalent root"),
+            expected
+        );
+    }
+    assert!(CanonicalRepositoryRoot::normalize("/workspace/../shared").is_err());
+    assert!(CanonicalRepositoryRoot::normalize("workspace/shared").is_err());
+}
+
 #[tokio::test]
 async fn fresh_database_is_exact_p02_and_non_p02_is_rejected_without_mutation() {
     let store = P02Store::open_memory().await.expect("fresh P02 store");
@@ -136,6 +167,38 @@ async fn fresh_database_is_exact_p02_and_non_p02_is_rejected_without_mutation() 
     assert!(matches!(error, P02StoreError::UnsupportedSchema { .. }));
     let after = non_system_table_names(&database.connect().expect("readback")).await;
     assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn existing_database_rejects_any_schema_definition_drift_without_mutation() {
+    for alteration in [
+        "DROP TRIGGER p02_events_no_delete;",
+        "DROP TRIGGER p02_events_no_delete;
+         CREATE TRIGGER p02_events_no_delete
+         BEFORE DELETE ON p02_events
+         BEGIN
+             SELECT RAISE(ABORT, 'altered');
+         END;",
+        "DROP INDEX p02_events_workspace_sequence;",
+        "DROP INDEX p02_events_workspace_sequence;
+         CREATE INDEX p02_events_workspace_sequence
+             ON p02_events (workspace_sequence, workspace_id);",
+    ] {
+        let database = database_with_schema(SCHEMA).await;
+        let connection = database.connect().expect("alter connection");
+        connection
+            .execute_batch(alteration)
+            .await
+            .expect("schema alteration");
+        assert_schema_rejected_without_mutation(database).await;
+    }
+
+    let altered_constraint_schema = SCHEMA.replace(
+        "workspace_sequence INTEGER NOT NULL CHECK (workspace_sequence > 0)",
+        "workspace_sequence INTEGER NOT NULL",
+    );
+    let database = database_with_schema(&altered_constraint_schema).await;
+    assert_schema_rejected_without_mutation(database).await;
 }
 
 #[tokio::test]
@@ -174,6 +237,47 @@ async fn two_projects_share_one_repository_without_sharing_project_identity() {
     assert_eq!(projects.len(), 2);
     assert_ne!(projects[0].path(), projects[1].path());
     assert_eq!(projects[0].repository_root(), projects[1].repository_root());
+}
+
+#[tokio::test]
+async fn equivalent_repository_root_spellings_share_store_identity() {
+    let store = P02Store::open_memory().await.expect("store");
+    let workspace_id = WorkspaceId::generate();
+    store
+        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
+        .await
+        .expect("workspace");
+
+    for (index, root) in [
+        "/workspace/shared",
+        "/workspace//shared",
+        "/workspace/./shared",
+        "/workspace/shared/",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        store
+            .execute(&register_project(
+                &workspace_id,
+                &CommandId::generate(),
+                index as u64 + 1,
+                &format!("P{:02}", index + 1),
+                "Equivalent repository",
+                root,
+            ))
+            .await
+            .expect("equivalent repository project");
+    }
+
+    let snapshot = store.snapshot().await.expect("snapshot");
+    let projects = snapshot.workspaces()[0].projects();
+    assert_eq!(projects.len(), 4);
+    assert!(
+        projects
+            .iter()
+            .all(|project| project.repository_root() == projects[0].repository_root())
+    );
 }
 
 #[tokio::test]
@@ -303,6 +407,43 @@ async fn projection_rebuild_is_byte_equivalent_without_external_state() {
 }
 
 #[tokio::test]
+async fn replay_maps_malformed_normalized_payload_values_to_corrupt_ledger() {
+    for (sequence, field, malformed) in [
+        (1, "workspace_id", serde_json::json!("not-a-uuid")),
+        (1, "title", serde_json::json!("  not canonical  ")),
+        (2, "entity_id", serde_json::json!("not-a-uuid")),
+        (2, "document_id", serde_json::json!("not-a-uuid")),
+        (2, "path", serde_json::json!("P1")),
+        (2, "repository_id", serde_json::json!("not-a-uuid")),
+        (2, "repository_root", serde_json::json!("../outside")),
+    ] {
+        let store = store_with_project().await;
+        let mut payload = serde_json::from_str::<serde_json::Value>(
+            &store.event_payload(sequence).await.expect("event payload"),
+        )
+        .expect("payload JSON");
+        payload[field] = malformed;
+        store
+            .replace_event_payload(
+                sequence,
+                serde_json::to_string(&payload).expect("corrupt payload JSON"),
+            )
+            .await
+            .expect("replace payload");
+        assert!(
+            matches!(
+                store.rebuild_projections().await,
+                Err(P02StoreError::CorruptLedger {
+                    sequence: observed,
+                    ..
+                }) if observed == sequence
+            ),
+            "field {field} was admitted during replay"
+        );
+    }
+}
+
+#[tokio::test]
 async fn ledger_and_published_records_reject_mutation() {
     let store = P02Store::open_memory().await.expect("store");
     let workspace_id = WorkspaceId::generate();
@@ -414,4 +555,74 @@ async fn non_system_table_names(connection: &turso::Connection) -> Vec<String> {
         tables.push(row.get::<String>(0).expect("table name"));
     }
     tables
+}
+
+async fn database_with_schema(schema: &str) -> turso::Database {
+    let database = Builder::new_local(":memory:")
+        .build()
+        .await
+        .expect("test database");
+    database
+        .connect()
+        .expect("schema connection")
+        .execute_batch(schema)
+        .await
+        .expect("test schema");
+    database
+}
+
+async fn assert_schema_rejected_without_mutation(database: turso::Database) {
+    let before = schema_description(&database.connect().expect("before connection")).await;
+    let error = P02Store::from_database(database.clone())
+        .await
+        .expect_err("altered P02 schema must be rejected");
+    assert!(matches!(error, P02StoreError::UnsupportedSchema { .. }));
+    let after = schema_description(&database.connect().expect("after connection")).await;
+    assert_eq!(after, before);
+}
+
+async fn schema_description(
+    connection: &turso::Connection,
+) -> Vec<(String, String, String, String)> {
+    let mut rows = connection
+        .query(
+            "SELECT type, name, tbl_name, COALESCE(sql, '')
+             FROM sqlite_schema
+             WHERE name NOT LIKE 'sqlite_%'
+             ORDER BY type, name, tbl_name, sql",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("schema query");
+    let mut description = Vec::new();
+    while let Some(row) = rows.next().await.expect("schema row") {
+        description.push((
+            row.get::<String>(0).expect("schema type"),
+            row.get::<String>(1).expect("schema name"),
+            row.get::<String>(2).expect("schema table"),
+            row.get::<String>(3).expect("schema SQL"),
+        ));
+    }
+    description
+}
+
+async fn store_with_project() -> P02Store {
+    let store = P02Store::open_memory().await.expect("store");
+    let workspace_id = WorkspaceId::generate();
+    store
+        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
+        .await
+        .expect("workspace");
+    store
+        .execute(&register_project(
+            &workspace_id,
+            &CommandId::generate(),
+            1,
+            "P02",
+            "Coordination plane",
+            "/workspace/shared",
+        ))
+        .await
+        .expect("project");
+    store
 }

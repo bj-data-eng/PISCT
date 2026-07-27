@@ -1,10 +1,10 @@
 use std::{
     collections::{HashMap, HashSet},
     fmt,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use uuid::Uuid;
 
 use super::path::{EntityKind, HierarchyPath, PathError, RevisionPath};
@@ -113,7 +113,7 @@ impl From<PathError> for ModelError {
 
 macro_rules! uuid_identity {
     ($name:ident, $kind:literal) => {
-        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
         #[serde(transparent)]
         pub struct $name(String);
 
@@ -144,10 +144,21 @@ macro_rules! uuid_identity {
                 formatter.write_str(&self.0)
             }
         }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: Deserializer<'de>,
+            {
+                let authored = String::deserialize(deserializer)?;
+                Self::parse(authored).map_err(de::Error::custom)
+            }
+        }
     };
 }
 
 uuid_identity!(WorkspaceId, "workspace identity");
+uuid_identity!(EventId, "event identity");
 uuid_identity!(EntityId, "entity identity");
 uuid_identity!(DocumentId, "document identity");
 uuid_identity!(SectionId, "section identity");
@@ -169,7 +180,7 @@ uuid_identity!(VerificationEvidenceId, "verification evidence identity");
 
 macro_rules! digest_identity {
     ($name:ident, $kind:literal) => {
-        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
         #[serde(transparent)]
         pub struct $name(String);
 
@@ -194,13 +205,23 @@ macro_rules! digest_identity {
                 &self.0
             }
         }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+            where
+                D: Deserializer<'de>,
+            {
+                let authored = String::deserialize(deserializer)?;
+                Self::parse(authored).map_err(de::Error::custom)
+            }
+        }
     };
 }
 
 digest_identity!(ContextDigest, "context digest");
 digest_identity!(ContentDigest, "content digest");
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct Title(String);
 
@@ -217,7 +238,21 @@ impl Title {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl<'de> Deserialize<'de> for Title {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let authored = String::deserialize(deserializer)?;
+        let normalized = Self::normalize(authored.clone()).map_err(de::Error::custom)?;
+        if normalized.as_str() != authored {
+            return Err(de::Error::custom("title is not in normalized form"));
+        }
+        Ok(normalized)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Body(String);
 
@@ -234,6 +269,20 @@ impl Body {
     }
 }
 
+impl<'de> Deserialize<'de> for Body {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let authored = String::deserialize(deserializer)?;
+        let normalized = Self::normalize(authored.clone()).map_err(de::Error::custom)?;
+        if normalized.as_str() != authored {
+            return Err(de::Error::custom("body is not in normalized form"));
+        }
+        Ok(normalized)
+    }
+}
+
 fn validate_text(value: &str, field: &'static str, allow_empty: bool) -> Result<(), ModelError> {
     if !allow_empty && value.is_empty() {
         return Err(ModelError::EmptyText { field });
@@ -247,7 +296,7 @@ fn validate_text(value: &str, field: &'static str, allow_empty: bool) -> Result<
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct CanonicalRepositoryRoot(String);
 
@@ -255,16 +304,27 @@ impl CanonicalRepositoryRoot {
     pub fn normalize(authored: impl Into<String>) -> Result<Self, ModelError> {
         let authored = authored.into();
         let path = Path::new(&authored);
-        if !path.is_absolute()
-            || authored != path.to_string_lossy()
-            || path
-                .components()
-                .any(|component| matches!(component, Component::CurDir | Component::ParentDir))
-            || (authored.len() > 1 && authored.ends_with(std::path::MAIN_SEPARATOR))
-        {
+        if !path.is_absolute() {
             return Err(ModelError::InvalidRepositoryRoot);
         }
-        Ok(Self(authored))
+        let mut normalized = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::ParentDir => return Err(ModelError::InvalidRepositoryRoot),
+                Component::CurDir => {}
+                Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                    normalized.push(component.as_os_str());
+                }
+            }
+        }
+        let normalized = normalized
+            .into_os_string()
+            .into_string()
+            .map_err(|_| ModelError::InvalidRepositoryRoot)?;
+        if normalized.is_empty() || !Path::new(&normalized).is_absolute() {
+            return Err(ModelError::InvalidRepositoryRoot);
+        }
+        Ok(Self(normalized))
     }
 
     #[must_use]
@@ -273,7 +333,23 @@ impl CanonicalRepositoryRoot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+impl<'de> Deserialize<'de> for CanonicalRepositoryRoot {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let authored = String::deserialize(deserializer)?;
+        let normalized = Self::normalize(authored.clone()).map_err(de::Error::custom)?;
+        if normalized.as_str() != authored {
+            return Err(de::Error::custom(
+                "repository root is not in canonical lexical form",
+            ));
+        }
+        Ok(normalized)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct RepositoryRelativePath(String);
 
@@ -302,7 +378,17 @@ impl RepositoryRelativePath {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+impl<'de> Deserialize<'de> for RepositoryRelativePath {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let authored = String::deserialize(deserializer)?;
+        Self::normalize(authored).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct GitReference(String);
 
@@ -333,7 +419,17 @@ impl GitReference {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+impl<'de> Deserialize<'de> for GitReference {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let authored = String::deserialize(deserializer)?;
+        Self::normalize(authored).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum GitObjectId {
     Sha1(String),
     Sha256(String),
@@ -367,7 +463,33 @@ impl GitObjectId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+impl<'de> Deserialize<'de> for GitObjectId {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        enum AuthoredGitObjectId {
+            Sha1(String),
+            Sha256(String),
+        }
+
+        let authored = AuthoredGitObjectId::deserialize(deserializer)?;
+        let (expected_sha1, value) = match authored {
+            AuthoredGitObjectId::Sha1(value) => (true, value),
+            AuthoredGitObjectId::Sha256(value) => (false, value),
+        };
+        let parsed = Self::parse(value).map_err(de::Error::custom)?;
+        if matches!(parsed, Self::Sha1(_)) != expected_sha1 {
+            return Err(de::Error::custom(
+                "Git object identity variant does not match its digest length",
+            ));
+        }
+        Ok(parsed)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct Ordinal(u32);
 
 impl Ordinal {
@@ -384,7 +506,16 @@ impl Ordinal {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl<'de> Deserialize<'de> for Ordinal {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::new(u32::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HierarchyEntity {
     id: EntityId,
     path: HierarchyPath,
@@ -446,7 +577,7 @@ pub enum SectionKind {
     Narrative,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DocumentSection {
     id: SectionId,
     parent_id: Option<SectionId>,
@@ -458,7 +589,7 @@ pub struct DocumentSection {
     last_sequence: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SectionPlacement {
     parent_id: Option<SectionId>,
     ordinal: Ordinal,
@@ -471,7 +602,7 @@ impl SectionPlacement {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SectionContent {
     heading: Title,
     body: Body,
@@ -511,7 +642,7 @@ impl DocumentSection {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StructuredDocument {
     id: DocumentId,
     entity_id: EntityId,
@@ -577,7 +708,7 @@ fn validate_sections(sections: &[DocumentSection]) -> Result<(), ModelError> {
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RevisionSection {
     section: DocumentSection,
 }
@@ -589,7 +720,7 @@ impl RevisionSection {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DocumentRevision {
     id: DocumentRevisionId,
     document_id: DocumentId,
@@ -627,7 +758,7 @@ impl DocumentRevision {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlanningSnapshot {
     id: PlanningSnapshotId,
     scope: HierarchyPath,
@@ -701,7 +832,7 @@ pub enum AssignmentState {
     Returned,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Assignment {
     id: AssignmentId,
     target: HierarchyPath,
@@ -714,7 +845,7 @@ pub struct Assignment {
     git_basis_id: GitBasisId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AssignmentContext {
     context_digest: ContextDigest,
     planning_snapshot_id: PlanningSnapshotId,
@@ -782,7 +913,7 @@ impl Assignment {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AssignmentDependency {
     assignment_id: AssignmentId,
     depends_on: AssignmentId,
@@ -829,7 +960,7 @@ pub enum FindingDisposition {
     Rejected,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Finding {
     id: FindingId,
     kind: FindingKind,
@@ -851,7 +982,7 @@ pub enum CheckDisposition {
     Advisory,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum VerificationProvider {
     Cargo {
         operation: CargoOperation,
@@ -913,7 +1044,7 @@ pub enum GitIntegrityOperation {
     WorktreeScope,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VerificationDefinition {
     id: VerificationDefinitionId,
     stable_name: Title,
@@ -933,7 +1064,7 @@ pub enum VerificationVerdict {
     TimedOut,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VerificationEvidence {
     id: VerificationEvidenceId,
     run_id: VerificationRunId,
@@ -951,7 +1082,7 @@ pub enum GitObjectFormat {
     Sha256,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Repository {
     id: RepositoryId,
     workspace_id: WorkspaceId,
@@ -959,7 +1090,7 @@ pub struct Repository {
     object_format: GitObjectFormat,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Worktree {
     id: WorktreeId,
     repository_id: RepositoryId,
@@ -967,7 +1098,7 @@ pub struct Worktree {
     git_directory: CanonicalRepositoryRoot,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GitBasis {
     id: GitBasisId,
     repository_id: RepositoryId,
@@ -979,7 +1110,7 @@ pub struct GitBasis {
     check_set_digest: ContentDigest,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GitCommit {
     object_id: GitObjectId,
     tree_id: GitObjectId,
@@ -987,7 +1118,7 @@ pub struct GitCommit {
     changed_paths: Vec<RepositoryRelativePath>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GitSpan {
     id: GitSpanId,
     basis_id: GitBasisId,
@@ -1011,7 +1142,7 @@ pub enum GitOperationKind {
     Publication,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GitOperation {
     id: GitOperationId,
     project_path: HierarchyPath,
@@ -1038,7 +1169,7 @@ pub enum LifecycleStage {
     Complete,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LifecycleDecision {
     id: LifecycleDecisionId,
     project_path: HierarchyPath,
@@ -1057,7 +1188,7 @@ pub enum VersionClassification {
     None,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VersionDecision {
     id: VersionDecisionId,
     initiative_path: HierarchyPath,
@@ -1083,7 +1214,7 @@ pub enum DomainEventKind {
     VersionDecided,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DomainEvent {
     sequence: u64,
     workspace_sequence: u64,
@@ -1094,7 +1225,7 @@ pub struct DomainEvent {
     payload_digest: ContentDigest,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectionMetadata {
     workspace_id: WorkspaceId,
     last_workspace_sequence: u64,
@@ -1121,7 +1252,7 @@ impl AuthoredCreateWorkspace {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NormalizedCreateWorkspace {
     command_id: CommandId,
     workspace_id: WorkspaceId,
@@ -1168,7 +1299,7 @@ impl AuthoredRegisterProject {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NormalizedRegisterProject {
     command_id: CommandId,
     workspace_id: WorkspaceId,
@@ -1200,7 +1331,7 @@ impl NormalizedRegisterProject {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum NormalizedCommand {
     CreateWorkspace(NormalizedCreateWorkspace),

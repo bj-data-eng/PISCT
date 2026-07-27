@@ -10,11 +10,11 @@ use turso::{Builder, Connection, Database, Error as TursoError, Value};
 
 use super::{
     domain::{
-        CanonicalRepositoryRoot, CommandId, DocumentId, EntityId, ModelError, NormalizedCommand,
-        RepositoryId, Title, WorkspaceId,
+        CanonicalRepositoryRoot, CommandId, DocumentId, EntityId, EventId, ModelError,
+        NormalizedCommand, RepositoryId, Title, WorkspaceId,
     },
     path::HierarchyPath,
-    schema::{SCHEMA, SCHEMA_IDENTITY, TABLES},
+    schema::{SCHEMA, SCHEMA_IDENTITY},
 };
 
 #[derive(Debug)]
@@ -191,11 +191,11 @@ impl StoredEventPayload {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StoredEvent {
     sequence: u64,
     workspace_sequence: u64,
-    event_id: String,
+    event_id: EventId,
     workspace_id: WorkspaceId,
     command_id: CommandId,
     kind: StoredEventKind,
@@ -214,7 +214,7 @@ impl StoredEvent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CommandResult {
     event: StoredEvent,
 }
@@ -226,14 +226,14 @@ impl CommandResult {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectProjection {
     path: HierarchyPath,
     title: Title,
     repository_root: CanonicalRepositoryRoot,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorkspaceProjection {
     workspace_id: WorkspaceId,
     title: Title,
@@ -260,7 +260,7 @@ impl ProjectProjection {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectionSnapshot {
     workspaces: Vec<WorkspaceProjection>,
 }
@@ -311,8 +311,8 @@ impl P02Store {
 
     async fn initialize(database: Database) -> Result<Self, P02StoreError> {
         let connection = database.connect()?;
-        let tables = table_names(&connection).await?;
-        if tables.is_empty() {
+        let found_schema = schema_description(&connection).await?;
+        if found_schema.is_empty() {
             let mut connection = database.connect()?;
             let transaction = connection
                 .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
@@ -320,9 +320,11 @@ impl P02Store {
             transaction.execute_batch(SCHEMA).await?;
             transaction.commit().await?;
         } else {
-            let expected = TABLES.iter().map(ToString::to_string).collect::<Vec<_>>();
-            if tables != expected {
-                return Err(P02StoreError::UnsupportedSchema { found: tables });
+            let expected_schema = compiled_schema_description().await?;
+            if found_schema != expected_schema {
+                return Err(P02StoreError::UnsupportedSchema {
+                    found: found_schema.iter().map(SchemaObject::diagnostic).collect(),
+                });
             }
             let identity = schema_identity(&connection).await?;
             if identity.as_deref() != Some(SCHEMA_IDENTITY) {
@@ -362,7 +364,7 @@ impl P02Store {
 
         let payload = prepare_payload(&transaction, command).await?;
         let workspace_sequence = actual_sequence + 1;
-        let event_id = uuid::Uuid::now_v7().to_string();
+        let event_id = EventId::generate();
         transaction
             .execute(
                 "INSERT INTO p02_events (
@@ -370,7 +372,7 @@ impl P02Store {
                     subject_path, command_json, payload_json
                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 vec![
-                    Value::Text(event_id.clone()),
+                    Value::Text(event_id.to_string()),
                     Value::Integer(to_i64(workspace_sequence)?),
                     Value::Text(command.workspace_id().to_string()),
                     Value::Text(command.command_id().to_string()),
@@ -473,6 +475,44 @@ impl P02Store {
     }
 
     #[cfg(test)]
+    pub(super) async fn event_payload(&self, sequence: u64) -> Result<String, P02StoreError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT payload_json FROM p02_events WHERE sequence = ?",
+                vec![Value::Integer(to_i64(sequence)?)],
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or_else(|| P02StoreError::CorruptLedger {
+                sequence,
+                reason: "test event payload is missing".to_owned(),
+            })?;
+        Ok(row.get::<String>(0)?)
+    }
+
+    #[cfg(test)]
+    pub(super) async fn replace_event_payload(
+        &self,
+        sequence: u64,
+        payload_json: String,
+    ) -> Result<(), P02StoreError> {
+        let connection = self.database.connect()?;
+        connection
+            .execute_batch("DROP TRIGGER p02_events_no_update;")
+            .await?;
+        connection
+            .execute(
+                "UPDATE p02_events SET payload_json = ? WHERE sequence = ?",
+                vec![Value::Text(payload_json), Value::Integer(to_i64(sequence)?)],
+            )
+            .await?;
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(super) async fn execute_test_sql(&self, sql: &str) -> Result<(), P02StoreError> {
         let connection = self.database.connect()?;
         connection.execute_batch(sql).await?;
@@ -500,6 +540,52 @@ async fn table_names(connection: &Connection) -> Result<Vec<String>, P02StoreErr
         names.push(row.get::<String>(0)?);
     }
     Ok(names)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SchemaObject {
+    object_type: String,
+    name: String,
+    table_name: String,
+    sql: String,
+}
+
+impl SchemaObject {
+    fn diagnostic(&self) -> String {
+        format!(
+            "{}:{}:{}:{}",
+            self.object_type, self.name, self.table_name, self.sql
+        )
+    }
+}
+
+async fn schema_description(connection: &Connection) -> Result<Vec<SchemaObject>, P02StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT type, name, tbl_name, COALESCE(sql, '')
+             FROM sqlite_schema
+             WHERE name NOT LIKE 'sqlite_%'
+             ORDER BY type, name, tbl_name, sql",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let mut description = Vec::new();
+    while let Some(row) = rows.next().await? {
+        description.push(SchemaObject {
+            object_type: row.get::<String>(0)?,
+            name: row.get::<String>(1)?,
+            table_name: row.get::<String>(2)?,
+            sql: row.get::<String>(3)?,
+        });
+    }
+    Ok(description)
+}
+
+async fn compiled_schema_description() -> Result<Vec<SchemaObject>, P02StoreError> {
+    let database = Builder::new_local(":memory:").build().await?;
+    let connection = database.connect()?;
+    connection.execute_batch(SCHEMA).await?;
+    schema_description(&connection).await
 }
 
 async fn schema_identity(connection: &Connection) -> Result<Option<String>, P02StoreError> {
@@ -873,9 +959,24 @@ async fn read_event(
     Ok(StoredEvent {
         sequence,
         workspace_sequence: observed_workspace_sequence,
-        event_id: row.get::<String>(0)?,
-        workspace_id: WorkspaceId::parse(row.get::<String>(1)?)?,
-        command_id: CommandId::parse(row.get::<String>(2)?)?,
+        event_id: EventId::parse(row.get::<String>(0)?).map_err(|error| {
+            P02StoreError::CorruptLedger {
+                sequence,
+                reason: error.to_string(),
+            }
+        })?,
+        workspace_id: WorkspaceId::parse(row.get::<String>(1)?).map_err(|error| {
+            P02StoreError::CorruptLedger {
+                sequence,
+                reason: error.to_string(),
+            }
+        })?,
+        command_id: CommandId::parse(row.get::<String>(2)?).map_err(|error| {
+            P02StoreError::CorruptLedger {
+                sequence,
+                reason: error.to_string(),
+            }
+        })?,
         kind: StoredEventKind::parse(&row.get::<String>(3)?, sequence)?,
         subject_path: subject
             .map(|path| HierarchyPath::parse(&path))
