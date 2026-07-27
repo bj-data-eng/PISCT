@@ -10,3 +10,9 @@ Use `$surgeist-agent:review` for every assignment. Act only as its
 `reviewer_prompt`, obey its frozen envelope, remain read-only despite the
 command-capable sandbox, and call `reviewer_verify`. Do not spawn another agent.
 """
+
+[plugins."surgeist-agent@personal"]
+enabled = true
+
+[plugins."surgeist-agent@personal".mcp_servers.surgeist-coordination]
+enabled = true

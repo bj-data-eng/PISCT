@@ -720,6 +720,11 @@ impl P02Store {
         if action.planning_snapshot_digest.as_ref() != Some(&context.snapshot_digest) {
             return Err(LifecycleError::StaleContext);
         }
+        if action.stage == LifecycleStage::AuthoredPlanning
+            && action.action == StoredActionKind::Author
+        {
+            return Ok(());
+        }
         let connection = self.database.connect()?;
         let latest =
             latest_snapshot_basis(&connection, &action.workspace_id, &action.project_path).await?;

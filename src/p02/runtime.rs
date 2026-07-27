@@ -44,6 +44,18 @@ pub struct P02Runtime {
 }
 
 impl P02Runtime {
+    /// Serve the installed Codex plugin through one shared local runtime owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when leader discovery, election, authentication, database
+    /// ownership, dashboard binding, or the MCP session fails.
+    pub async fn serve_stdio(config: P02RuntimeConfig) -> Result<(), P02RuntimeOpenError> {
+        super::shared_runtime::serve(config)
+            .await
+            .map_err(|error| P02RuntimeOpenError::new(error.to_string()))
+    }
+
     /// Open one fresh-schema P02 store, bind its loopback dashboard, and construct the
     /// exact twenty-tool P02 MCP service over the same command boundary.
     ///
@@ -155,7 +167,7 @@ pub struct P02RuntimeOpenError {
 }
 
 impl P02RuntimeOpenError {
-    fn new(message: impl Into<String>) -> Self {
+    pub(super) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
         }

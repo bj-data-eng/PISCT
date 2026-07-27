@@ -11,3 +11,9 @@ non-delegating instruction-consistency reviewer for one canonical path. Call
 command-capable sandbox, and call `reviewer_verify`. Do not coordinate,
 implement, publish, mutate the plane, or spawn another agent.
 """
+
+[plugins."surgeist-agent@personal"]
+enabled = true
+
+[plugins."surgeist-agent@personal".mcp_servers.surgeist-coordination]
+enabled = true

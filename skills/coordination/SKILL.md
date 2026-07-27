@@ -27,6 +27,29 @@ The coordinator is the sole plane writer. Workers and reviewers are transient
 read-only plane clients. Use MCP operations exclusively; never query or edit the
 Turso file directly.
 
+## User Runtime Boundary
+
+For user-facing operation, `surgeist-agent` exists only as the installed Codex
+plugin. Codex starts and owns its MCP process from the plugin registration. Open
+the visual interface by calling `dashboard_open` against that process.
+
+Codex may start a plugin process for each coordinator, worker, or reviewer
+session. Processes for the same database converge automatically: one leader
+owns Turso and the dashboard, and authenticated followers proxy their stdio MCP
+transport to it. A follower never opens another database or dashboard. On
+leader loss, followers exit so Codex can restart them against the surviving or
+newly elected runtime. This requires no coordinator or user action.
+
+Never ask or instruct a user to run Cargo, invoke the MCP binary or its
+subcommands, set `SURGEIST_*` environment variables, choose a port, or manage a
+server process. Direct Cargo, binary, and subcommand startup is permitted only
+inside an explicitly authorized task developing or testing `surgeist-agent`
+itself. It is development instrumentation, never a user runtime or fallback.
+
+If the installed plugin process or tools are unavailable, report the exact
+plugin startup or registration blocker. Do not start another process or
+substitute a development checkout.
+
 ## Identity And Isolation
 
 The hierarchy is:
@@ -79,7 +102,8 @@ current decision requires fields omitted from the compact view.
    obey its frozen envelope. For a child action, give a fresh required profile
    only that canonical path; the child calls its own prompt tool.
 5. Perform only the operation authorized by the envelope:
-   `coordinator_edit` for one typed document/dependency batch,
+   `coordinator_edit` for one entity creation or typed document/dependency
+   batch,
    `coordinator_publish` for an immutable revision, snapshot, lifecycle decision,
    or externally attested publication, `coordinator_verify` for persisted
    coordinator-gate evidence, or `coordinator_generate` for deterministic
@@ -115,6 +139,14 @@ required by the prompt and uses a fresh context. A role result is evidence for
 Use `document_read` for one bounded draft or immutable revision and
 `document_search` for headings and bodies under the smallest canonical scope.
 Section IDs are stable review anchors; displayed ISO 2145 numbers are derived.
+
+Create one initiative, sequence, cycle, or task with a standalone
+`coordinator_edit.create` call at its exact new path, generation zero, and a
+normalized title. Do not combine creation with section or dependency edits.
+Author the new document with a subsequent atomic section batch. An authored
+planning assignment may publish and submit against the replacement snapshot it
+created itself; every worker and reviewer remains bound to its original frozen
+snapshot and fails closed when that snapshot becomes stale.
 
 Verification runs only typed providers from the accepted Git tree. Agents never
 supply shell strings, arbitrary executables, or replacement check definitions.

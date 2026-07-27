@@ -54,27 +54,40 @@ schemas. Read operations default to compact text and accept `"format": "json"`
 for complete structured output. Role prompts and submissions retain their exact
 generation and context digest.
 
-## Local Runtime
+## Installed Runtime
 
-The runtime opens a fresh-schema database named `coordination-p02.db`.
-`SURGEIST_P02_DB` selects an explicit local path. Otherwise the file is under
-the platform user-data directory:
+Normal users run `surgeist-agent` only as the installed Codex plugin. Codex
+starts and owns the registered MCP process; users do not run Cargo, invoke the
+binary or its subcommands, select ports, set runtime environment variables, or
+manage a server process. If the installed tools are unavailable, that is a
+plugin startup or registration failure rather than a reason to launch a
+development checkout.
+
+Codex may start one plugin process for each task or agent session. Processes
+using the same database path converge automatically on one local runtime. The
+first healthy process becomes the leader and exclusively owns Turso and the
+dashboard. Later processes authenticate to that leader over a private loopback
+connection and proxy MCP bytes between their own stdio transport and the shared
+service. They do not open Turso or start another dashboard.
+
+The leader publishes an owner-only runtime record containing a random token and
+generation. If the leader disappears, connected followers terminate so Codex
+can restart them; the next process removes the stale generation, elects one new
+leader, and reopens the same database. No user process management is required.
+
+The `dashboard_open` tool returns the service-owned URL, scoped with explicit
+workspace, project, and path selectors when a project exists. The MCP widget is
+the single resource `ui://surgeist/dashboard-launcher.html` and opens that URL
+through the host link capability.
+
+The installed runtime opens a fresh-schema database named
+`coordination-p02.db` under the platform user-data directory:
 
 | Platform | Default |
 | --- | --- |
 | macOS | `~/Library/Application Support/surgeist-agent/coordination-p02.db` |
 | Linux and other Unix | `${XDG_DATA_HOME:-~/.local/share}/surgeist-agent/coordination-p02.db` |
 | Windows | `%LOCALAPPDATA%\surgeist-agent\coordination-p02.db` |
-
-Print the resolved path without opening the database:
-
-```sh
-cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
-```
-
-`serve` runs stdio MCP and the dashboard together. `dashboard` runs only the
-dashboard until interrupted. `SURGEIST_DASHBOARD_ADDR` defaults to
-`127.0.0.1:0`; non-loopback addresses are rejected.
 
 The MCP process may start from an installed plugin cache or any other
 non-repository directory. Path-based calls resolve exactly one caller worktree
@@ -83,15 +96,23 @@ Git common directory to the logical workspace. Missing, malformed, non-Git, or
 ambiguous caller metadata is rejected before mutation. Linked worktrees share
 one workspace and remain distinct assignment resources.
 
+### Development And Testing Only
+
+Direct startup is reserved for explicitly authorized development or testing of
+`surgeist-agent` itself. It is not an installation path, user runtime, or
+fallback when the installed plugin is unavailable.
+
+`SURGEIST_P02_DB` selects an explicit development database path.
+`SURGEIST_DASHBOARD_ADDR` selects a loopback development bind address and
+defaults to `127.0.0.1:0`; non-loopback addresses are rejected. `print-path`
+reports the resolved database without opening it. `serve` runs stdio MCP and the
+dashboard together, while `dashboard` runs only the dashboard until interrupted.
+
 ```sh
+cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 cargo run --offline --locked --bin surgeist-agent-mcp -- serve
 cargo run --offline --locked --bin surgeist-agent-mcp -- dashboard
 ```
-
-The `dashboard_open` tool returns the service-owned URL, scoped with explicit
-workspace, project, and path selectors when a project exists. The MCP widget is
-the single resource `ui://surgeist/dashboard-launcher.html` and opens that URL
-through the host link capability.
 
 ## Verification
 

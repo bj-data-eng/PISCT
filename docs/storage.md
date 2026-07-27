@@ -4,6 +4,18 @@ P02 uses the local `turso` Rust crate. The runtime opens
 `coordination-p02.db`; `SURGEIST_P02_DB` is the explicit path override. No cloud
 URL, token, replica, synchronization, or upload path is configured.
 
+Codex may launch multiple stdio MCP processes for the same database. Exactly one
+leader process owns Turso and the dashboard. Followers authenticate over
+loopback and proxy their stdio transports to that shared service without
+opening the database. The adjacent `.runtime.lock` lease and `.runtime.json`
+record are owner-only ephemeral discovery state. They contain a random token
+and runtime generation but no coordination authority or planning data.
+
+If a leader disappears, its followers terminate and a newly started process
+replaces the stale generation before opening Turso. Leader election therefore
+preserves one database owner while allowing independent Codex agent sessions to
+receive the same MCP tool surface.
+
 The schema identity is `surgeist-agent:p02:v3`. A non-empty database must match
 the compiled schema definition and identity exactly. Runtime startup does not
 rewrite an unrecognized schema.

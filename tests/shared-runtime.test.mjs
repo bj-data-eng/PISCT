@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import readline from "node:readline";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const binary = path.join(repository, "target", "release", "surgeist-agent-mcp");
+const packet = path.join(repository, "plans", "P02-coordination-plane");
+const deadlineMs = 30_000;
+
+function withTimeout(promise, message) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), deadlineMs);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
+
+class Client {
+  constructor(root, database) {
+    this.child = spawn(binary, ["serve"], {
+      cwd: root,
+      env: {
+        ...process.env,
+        SURGEIST_DASHBOARD_ADDR: "127.0.0.1:0",
+        SURGEIST_P02_DB: database
+      },
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+    this.id = 1;
+    this.pending = new Map();
+    this.stderr = "";
+    this.child.stderr.setEncoding("utf8");
+    this.child.stderr.on("data", (chunk) => {
+      this.stderr += chunk;
+    });
+    this.lines = readline.createInterface({ input: this.child.stdout });
+    this.lines.on("line", (line) => this.receive(line));
+    this.child.once("exit", () => {
+      for (const waiter of this.pending.values()) {
+        waiter.reject(new Error(`MCP process exited: ${this.stderr}`));
+      }
+      this.pending.clear();
+    });
+  }
+
+  get pid() {
+    return this.child.pid;
+  }
+
+  receive(line) {
+    const message = JSON.parse(line);
+    const waiter = this.pending.get(message.id);
+    if (!waiter) return;
+    this.pending.delete(message.id);
+    if (message.error) waiter.reject(new Error(message.error.message));
+    else waiter.resolve(message.result);
+  }
+
+  request(method, params) {
+    const id = this.id++;
+    const result = new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+    });
+    this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return withTimeout(result, `${method} timed out for process ${this.pid}`);
+  }
+
+  async initialize() {
+    await this.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "surgeist-shared-runtime-test", version: "1.0.0" }
+    });
+    this.child.stdin.write(`${JSON.stringify({
+      jsonrpc: "2.0",
+      method: "notifications/initialized",
+      params: {}
+    })}\n`);
+  }
+
+  async tools() {
+    return (await this.request("tools/list", {})).tools;
+  }
+
+  async tool(name, args) {
+    const result = await this.request("tools/call", {
+      name,
+      arguments: args,
+      _meta: {
+        "x-codex-turn-metadata": {
+          workspace_kind: "project",
+          workspaces: { [repository]: {} }
+        }
+      }
+    });
+    if (result.isError) {
+      throw new Error(result.content?.map((item) => item.text ?? "").join("\n") || name);
+    }
+    return result;
+  }
+
+  async close(expectedCode = 0) {
+    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+    const exited = once(this.child, "exit");
+    this.child.stdin.end();
+    const [code, signal] = await withTimeout(
+      exited,
+      `process ${this.pid} did not close after stdin ended`
+    );
+    assert.equal(signal, null, this.stderr);
+    assert.equal(code, expectedCode, this.stderr);
+    this.lines.close();
+  }
+
+  async kill(signal = "SIGKILL") {
+    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+    const exited = once(this.child, "exit");
+    assert.equal(this.child.kill(signal), true);
+    await withTimeout(exited, `process ${this.pid} did not exit after ${signal}`);
+    this.lines.close();
+  }
+
+  async waitForExit() {
+    if (this.child.exitCode !== null || this.child.signalCode !== null) {
+      return [this.child.exitCode, this.child.signalCode];
+    }
+    return withTimeout(once(this.child, "exit"), `process ${this.pid} did not exit`);
+  }
+}
+
+async function temporaryRuntime(label) {
+  const root = await mkdtemp(path.join(tmpdir(), `surgeist-${label}-`));
+  return {
+    database: path.join(root, "coordination.db"),
+    root
+  };
+}
+
+test("two stdio clients share one P02 service and recover after leader loss", async (t) => {
+  const runtime = await temporaryRuntime("shared-p02");
+  const clients = [];
+  t.after(async () => {
+    for (const client of clients.reverse()) {
+      if (client.child.exitCode === null && client.child.signalCode === null) {
+        await client.kill();
+      }
+    }
+    await rm(runtime.root, { recursive: true, force: true });
+  });
+
+  const leader = new Client(runtime.root, runtime.database);
+  clients.push(leader);
+  await leader.initialize();
+  const follower = new Client(runtime.root, runtime.database);
+  clients.push(follower);
+  await follower.initialize();
+
+  const [leaderTools, followerTools] = await Promise.all([
+    leader.tools(),
+    follower.tools()
+  ]);
+  assert.equal(leaderTools.length, 20);
+  assert.deepEqual(
+    followerTools.map(({ name }) => name),
+    leaderTools.map(({ name }) => name)
+  );
+
+  await leader.tool("admin_import", { project_folder: packet });
+  const read = await follower.tool("document_read", {
+    path: "P02",
+    format: "summary"
+  });
+  assert.match(read.content[0].text, /P02/u);
+
+  const [leaderDashboard, followerDashboard] = await Promise.all([
+    leader.tool("dashboard_open", { format: "json" }),
+    follower.tool("dashboard_open", { format: "json" })
+  ]);
+  assert.equal(
+    followerDashboard.structuredContent.dashboard.dashboard_url,
+    leaderDashboard.structuredContent.dashboard.dashboard_url
+  );
+
+  const followerExit = follower.waitForExit();
+  await leader.kill();
+  const [followerCode, followerSignal] = await followerExit;
+  assert.equal(followerSignal, null);
+  assert.equal(followerCode, 1);
+  assert.match(follower.stderr, /shared runtime leader closed the MCP connection/u);
+
+  const replacement = new Client(runtime.root, runtime.database);
+  clients.push(replacement);
+  await replacement.initialize();
+  const recovered = await replacement.tool("document_read", {
+    path: "P02",
+    format: "summary"
+  });
+  assert.match(recovered.content[0].text, /P02/u);
+  await replacement.close();
+});
+
+test("seventeen plugin processes converge on one recorded leader", async (t) => {
+  const runtime = await temporaryRuntime("shared-p02-race");
+  const clients = Array.from({ length: 17 }, () => new Client(runtime.root, runtime.database));
+  t.after(async () => {
+    for (const client of clients) {
+      if (client.child.exitCode === null && client.child.signalCode === null) {
+        await client.kill();
+      }
+    }
+    await rm(runtime.root, { recursive: true, force: true });
+  });
+
+  await Promise.all(clients.map((client) => client.initialize()));
+  const inventories = await Promise.all(clients.map((client) => client.tools()));
+  for (const inventory of inventories) {
+    assert.equal(inventory.length, 20);
+  }
+
+  const record = JSON.parse(
+    await readFile(`${runtime.database}.runtime.json`, "utf8")
+  );
+  assert.equal(clients.filter((client) => client.pid === record.process_id).length, 1);
+
+  const leader = clients.find((client) => client.pid === record.process_id);
+  const followers = clients.filter((client) => client !== leader);
+  await Promise.all(followers.map((client) => client.close()));
+  await leader.close();
+});

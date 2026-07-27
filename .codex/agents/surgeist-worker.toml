@@ -12,3 +12,9 @@ obey its frozen envelope, and call `worker_verify` for evidence. The skill owns
 permissions, output, and stop rules. Do not mutate the coordination plane,
 publish, or spawn another agent.
 """
+
+[plugins."surgeist-agent@personal"]
+enabled = true
+
+[plugins."surgeist-agent@personal".mcp_servers.surgeist-coordination]
+enabled = true

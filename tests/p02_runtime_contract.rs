@@ -27,7 +27,7 @@ const EXPECTED_TOOLS: [&str; 20] = [
     "admin_purge",
 ];
 
-const EXPECTED_PUBLIC_EXPORTS: [&str; 67] = [
+const EXPECTED_PUBLIC_EXPORTS: [&str; 68] = [
     "ActionInput",
     "AdminCorrectionOperation",
     "AdminCorrectionRequest",
@@ -50,6 +50,7 @@ const EXPECTED_PUBLIC_EXPORTS: [&str; 67] = [
     "CoordinatorPublishRequest",
     "CoordinatorStartRequest",
     "CoordinatorSubmitRequest",
+    "CreateEntityInput",
     "DEFAULT_P02_DASHBOARD_ADDRESS",
     "DashboardInfo",
     "DashboardOpenResult",

@@ -56,10 +56,17 @@ pub struct PromptRequest {
 pub struct CoordinatorEditRequest {
     pub path: String,
     pub expected_generation: u64,
+    pub create: Option<CreateEntityInput>,
     #[serde(default)]
     pub document_operations: Vec<DocumentEditInput>,
     #[serde(default)]
     pub dependency_operations: Vec<DependencyEditInput>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateEntityInput {
+    pub title: String,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

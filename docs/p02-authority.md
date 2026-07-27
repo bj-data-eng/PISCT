@@ -29,6 +29,12 @@ Assignments bind role, action, lifecycle stage, dependency state, planning
 snapshot, accepted check policy, Git basis, generation, and context digest.
 Submissions with stale or mismatched identity are rejected.
 
+Multiple Codex sessions may have distinct stdio MCP processes, but they share
+one elected local service. The leader exclusively owns Turso and the dashboard;
+authenticated followers are transport proxies only. Runtime leases, discovery
+records, process identities, tokens, and generations do not confer coordination
+authority and are not part of the PISCT model.
+
 Git remains authoritative for repository facts. Checkout captures the exact
 repository/worktree, branch, base commit and tree, status digest, accepted check
 set, and authorized paths. Submission spans derive from Git topology. Generated

@@ -1950,6 +1950,7 @@ mod tests {
     use super::super::lifecycle::LifecycleError;
     use super::*;
     use crate::p02::dashboard::P02DashboardServer;
+    use crate::p02::role::CreateEntityInput;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
@@ -2334,6 +2335,7 @@ mod tests {
                 CoordinatorEditRequest {
                     path: "P02".into(),
                     expected_generation: 0,
+                    create: None,
                     document_operations: vec![DocumentEditInput::Insert {
                         parent_section_id: None,
                         ordinal: 1,
@@ -2358,6 +2360,93 @@ mod tests {
         )
         .expect("P02 service");
         (service, caller)
+    }
+
+    #[tokio::test]
+    async fn coordinator_edit_creates_one_exact_child_before_document_authoring() {
+        let store = P02Store::open_memory().await.expect("store");
+        let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .expect("canonical worktree");
+        register_dashboard_workspace(&store, "authoring", "P02", &worktree_root).await;
+        let boundary = P02CommandBoundary::new(store.clone());
+
+        let created = boundary
+            .edit(
+                "authoring",
+                CoordinatorEditRequest {
+                    path: "P02/I02".into(),
+                    expected_generation: 0,
+                    create: Some(CreateEntityInput {
+                        title: "Shared Codex Runtime".into(),
+                    }),
+                    document_operations: Vec::new(),
+                    dependency_operations: Vec::new(),
+                },
+            )
+            .await
+            .expect("initiative creation");
+        assert_eq!(created.path, "P02/I02");
+        assert_eq!(created.detail, "entity created");
+
+        let document = boundary
+            .read_document(
+                "authoring",
+                DocumentReadRequest {
+                    path: "P02/I02".into(),
+                    offset: None,
+                    limit: None,
+                    body_limit_bytes: None,
+                    format: None,
+                },
+            )
+            .await
+            .expect("created document");
+        assert_eq!(document.path, "P02/I02");
+        assert_eq!(document.title, "Shared Codex Runtime");
+        assert_eq!(document.generation, Some(0));
+        assert!(document.sections.is_empty());
+
+        let combined = boundary
+            .edit(
+                "authoring",
+                CoordinatorEditRequest {
+                    path: "P02/I03".into(),
+                    expected_generation: 0,
+                    create: Some(CreateEntityInput {
+                        title: "Invalid Combined Edit".into(),
+                    }),
+                    document_operations: vec![DocumentEditInput::Insert {
+                        parent_section_id: None,
+                        ordinal: 1,
+                        heading: "Objective".into(),
+                        body: "Must remain absent".into(),
+                        section_kind: SectionKindInput::Objective,
+                    }],
+                    dependency_operations: Vec::new(),
+                },
+            )
+            .await
+            .expect_err("combined create and section edit");
+        assert_eq!(
+            combined.into_failure().message,
+            "entity creation must be the only coordinator edit operation"
+        );
+        assert!(
+            boundary
+                .read_document(
+                    "authoring",
+                    DocumentReadRequest {
+                        path: "P02/I03".into(),
+                        offset: None,
+                        limit: None,
+                        body_limit_bytes: None,
+                        format: None,
+                    },
+                )
+                .await
+                .is_err()
+        );
     }
 
     async fn dashboard_publication(
@@ -2545,6 +2634,112 @@ mod tests {
                 .0
                 .state,
             StoredAssignmentState::CheckedOut
+        );
+    }
+
+    #[tokio::test]
+    async fn authored_planning_accepts_the_snapshot_published_by_its_own_checkout() {
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let author = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("author action");
+        let assignment = service
+            .checkout_action(author, &caller)
+            .await
+            .expect("author checkout");
+        let boundary = P02CommandBoundary::new(service.store.clone());
+
+        boundary
+            .edit(
+                caller.workspace_key(),
+                CoordinatorEditRequest {
+                    path: "P02/I02".into(),
+                    expected_generation: 0,
+                    create: Some(CreateEntityInput {
+                        title: "Shared Codex Runtime".into(),
+                    }),
+                    document_operations: Vec::new(),
+                    dependency_operations: Vec::new(),
+                },
+            )
+            .await
+            .expect("initiative creation");
+        boundary
+            .edit(
+                caller.workspace_key(),
+                CoordinatorEditRequest {
+                    path: "P02/I02".into(),
+                    expected_generation: 0,
+                    create: None,
+                    document_operations: vec![DocumentEditInput::Insert {
+                        parent_section_id: None,
+                        ordinal: 1,
+                        heading: "Objective".into(),
+                        body: "One Codex-started runtime owns the database.".into(),
+                        section_kind: SectionKindInput::Objective,
+                    }],
+                    dependency_operations: Vec::new(),
+                },
+            )
+            .await
+            .expect("initiative authoring");
+        boundary
+            .publish_revision(
+                caller.workspace_key(),
+                PublishDocumentRevision::new("P02/I02".into(), 1),
+            )
+            .await
+            .expect("initiative revision");
+
+        let prior = service
+            .store
+            .latest_snapshot(&workspace_id, &project)
+            .await
+            .expect("prior snapshot");
+        let mut revisions = prior
+            .revisions()
+            .iter()
+            .map(|(_, revision)| revision.clone())
+            .collect::<Vec<_>>();
+        revisions.push(RevisionPath::parse("P02/I02/V01").expect("initiative revision path"));
+        let cursor = service
+            .store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("core cursor");
+        service
+            .store
+            .execute(&NormalizedCommand::PublishSnapshot(
+                NormalizedPublishSnapshot::new(
+                    CommandId::generate(),
+                    workspace_id.clone(),
+                    cursor,
+                    project.clone(),
+                    revisions,
+                )
+                .expect("snapshot command"),
+            ))
+            .await
+            .expect("new planning snapshot");
+
+        submit_outcome(&service, &assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("author completion");
+        submit_outcome(&service, &assignment, SubmissionOutcome::Accepted)
+            .await
+            .expect("author acceptance");
+        assert_eq!(
+            service
+                .store
+                .lifecycle_status(&workspace_id, &project)
+                .await
+                .expect("planning review status")
+                .lifecycle_stage,
+            LifecycleStageInput::PlanningReview
         );
     }
 

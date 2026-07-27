@@ -27,6 +27,7 @@ mod runtime;
 mod schema;
 mod search;
 mod sha256;
+mod shared_runtime;
 mod store;
 mod verification;
 
@@ -38,14 +39,15 @@ pub use role::{
     CheckResultClass, CommitMessageTrailer, CommitMessageValidationResult, CommitMessageViolation,
     CommitMessageViolationCode, CommitTrailerKind, CommitType, CoordinatorEditRequest,
     CoordinatorGenerateRequest, CoordinatorPublishOperation, CoordinatorPublishRequest,
-    CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
-    DependencyEditInput, DocumentEditInput, DocumentReadRequest, DocumentSearchInput,
-    DocumentSearchMatchView, DocumentSearchView, DocumentSectionView, DocumentView, GenerationMode,
-    GenerationResult, ImportResult, LifecycleStageInput, OpenDashboardRequest, OperationResult,
-    PathRequest, ProcessInvocation, PromptCheck, PromptEnvelope, PromptRequest, PromptSection,
-    PublicationTargetInput, PurgePreview, ReadFormat, RepositoryBasisView, RequiredGateOutcome,
-    ReturnContract, RoleInput, SectionKindInput, StatusRequest, StatusView, SubmissionOutcome,
-    ValidateCommitMessageRequest, VerificationBundle, VerifyRequest,
+    CoordinatorStartRequest, CoordinatorSubmitRequest, CreateEntityInput, DashboardInfo,
+    DashboardOpenResult, DependencyEditInput, DocumentEditInput, DocumentReadRequest,
+    DocumentSearchInput, DocumentSearchMatchView, DocumentSearchView, DocumentSectionView,
+    DocumentView, GenerationMode, GenerationResult, ImportResult, LifecycleStageInput,
+    OpenDashboardRequest, OperationResult, PathRequest, ProcessInvocation, PromptCheck,
+    PromptEnvelope, PromptRequest, PromptSection, PublicationTargetInput, PurgePreview, ReadFormat,
+    RepositoryBasisView, RequiredGateOutcome, ReturnContract, RoleInput, SectionKindInput,
+    StatusRequest, StatusView, SubmissionOutcome, ValidateCommitMessageRequest, VerificationBundle,
+    VerifyRequest,
 };
 pub use runtime::{
     DEFAULT_P02_DASHBOARD_ADDRESS, P02Runtime, P02RuntimeConfig, P02RuntimeOpenError,

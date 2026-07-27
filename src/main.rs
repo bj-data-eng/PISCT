@@ -1,6 +1,5 @@
 use std::error::Error;
 
-use rmcp::ServiceExt;
 use surgeist_agent::{P02Runtime, P02RuntimeConfig, default_p02_database_path};
 
 #[tokio::main]
@@ -31,14 +30,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
 }
 
 async fn serve_mcp() -> Result<(), Box<dyn Error>> {
-    let runtime = P02Runtime::open(P02RuntimeConfig::from_environment()?).await?;
-    runtime
-        .service()
-        .clone()
-        .serve(rmcp::transport::stdio())
-        .await?
-        .waiting()
-        .await?;
+    P02Runtime::serve_stdio(P02RuntimeConfig::from_environment()?).await?;
     Ok(())
 }
 

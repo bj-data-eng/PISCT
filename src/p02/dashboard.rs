@@ -1311,6 +1311,7 @@ mod tests {
         let edit = CoordinatorEditRequest {
             path: "P02".into(),
             expected_generation: 0,
+            create: None,
             document_operations: vec![DocumentEditInput::Insert {
                 parent_section_id: None,
                 ordinal: 1,

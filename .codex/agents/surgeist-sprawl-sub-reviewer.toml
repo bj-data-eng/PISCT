@@ -12,3 +12,9 @@ despite the command-capable sandbox, and call `reviewer_verify`. Never spawn an
 agent, mutate Git or the plane, implement work, reconcile whole-crate coverage,
 or issue a sprawl-review status.
 """
+
+[plugins."surgeist-agent@personal"]
+enabled = true
+
+[plugins."surgeist-agent@personal".mcp_servers.surgeist-coordination]
+enabled = true

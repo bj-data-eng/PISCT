@@ -753,7 +753,6 @@ pub(super) struct NormalizedCreateEntity {
 }
 
 impl NormalizedCreateEntity {
-    #[cfg(test)]
     pub(super) fn new(
         command_id: CommandId,
         workspace_id: WorkspaceId,

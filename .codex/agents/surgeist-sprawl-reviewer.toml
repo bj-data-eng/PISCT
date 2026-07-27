@@ -13,3 +13,9 @@ sandbox and call `reviewer_verify`. You may spawn only fresh zero-history
 their evidence yourself. Never mutate Git or the plane, implement an
 opportunity, delegate synthesis, or issue another workflow verdict.
 """
+
+[plugins."surgeist-agent@personal"]
+enabled = true
+
+[plugins."surgeist-agent@personal".mcp_servers.surgeist-coordination]
+enabled = true
