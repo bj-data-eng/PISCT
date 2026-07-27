@@ -10,11 +10,17 @@ use tokio::sync::Mutex;
 use turso::{Builder, Connection, Database, Error as TursoError, Value};
 
 use super::{
+    bootstrap::BootstrapError,
+    document::DocumentError,
     domain::{
         CanonicalRepositoryRoot, CommandId, DocumentId, EntityId, EventId, ModelError,
         NormalizedCommand, RepositoryId, Title, WorkspaceId,
     },
     path::HierarchyPath,
+    planning_store::{
+        PlanningEventPayload, apply_planning_event, prepare_planning_event,
+        validate_planning_replay,
+    },
     schema::{SCHEMA, SCHEMA_IDENTITY},
 };
 
@@ -48,6 +54,22 @@ pub enum P02StoreError {
         command_id: CommandId,
     },
     DuplicateEntityPath(HierarchyPath),
+    UnknownEntity(HierarchyPath),
+    UnknownRevision(super::path::RevisionPath),
+    SnapshotOutsideScope(super::path::RevisionPath),
+    DuplicateSnapshotEntity(HierarchyPath),
+    StaleRevision(super::path::RevisionPath),
+    IncompleteSnapshot {
+        required: Vec<HierarchyPath>,
+        selected: Vec<HierarchyPath>,
+    },
+    FindingTargetMismatch,
+    CorruptPlanningData(String),
+    InvalidSearchBound(&'static str),
+    UnknownFinding(super::domain::FindingId),
+    UnknownSnapshot(HierarchyPath),
+    Document(DocumentError),
+    Bootstrap(BootstrapError),
     ProjectionMismatch {
         expected_workspace_sequence: u64,
         observed_workspace_sequence: u64,
@@ -100,6 +122,47 @@ impl fmt::Display for P02StoreError {
             Self::DuplicateEntityPath(path) => {
                 write!(formatter, "hierarchy path '{path}' already exists")
             }
+            Self::UnknownEntity(path) => {
+                write!(formatter, "hierarchy entity '{path}' does not exist")
+            }
+            Self::UnknownRevision(path) => {
+                write!(formatter, "document revision '{path}' does not exist")
+            }
+            Self::SnapshotOutsideScope(path) => {
+                write!(
+                    formatter,
+                    "document revision '{path}' is outside snapshot scope"
+                )
+            }
+            Self::DuplicateSnapshotEntity(path) => {
+                write!(
+                    formatter,
+                    "snapshot selects more than one revision for '{path}'"
+                )
+            }
+            Self::StaleRevision(path) => {
+                write!(formatter, "document revision '{path}' is not current")
+            }
+            Self::IncompleteSnapshot { required, selected } => write!(
+                formatter,
+                "snapshot selection is incomplete: required {required:?}, selected {selected:?}"
+            ),
+            Self::FindingTargetMismatch => formatter
+                .write_str("planning finding target is not an exact selected revision section"),
+            Self::CorruptPlanningData(reason) => {
+                write!(formatter, "P02 planning projection is corrupt: {reason}")
+            }
+            Self::InvalidSearchBound(field) => {
+                write!(formatter, "document search {field} is outside its bound")
+            }
+            Self::UnknownFinding(finding_id) => {
+                write!(formatter, "planning finding '{finding_id}' does not exist")
+            }
+            Self::UnknownSnapshot(scope) => {
+                write!(formatter, "planning snapshot for '{scope}' does not exist")
+            }
+            Self::Document(error) => error.fmt(formatter),
+            Self::Bootstrap(error) => error.fmt(formatter),
             Self::ProjectionMismatch {
                 expected_workspace_sequence,
                 observed_workspace_sequence,
@@ -131,11 +194,29 @@ impl From<ModelError> for P02StoreError {
     }
 }
 
+impl From<DocumentError> for P02StoreError {
+    fn from(error: DocumentError) -> Self {
+        Self::Document(error)
+    }
+}
+
+impl From<BootstrapError> for P02StoreError {
+    fn from(error: BootstrapError) -> Self {
+        Self::Bootstrap(error)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StoredEventKind {
     WorkspaceCreated,
     ProjectRegistered,
+    EntityCreated,
+    DocumentEdited,
+    RevisionPublished,
+    SnapshotPublished,
+    FindingRecorded,
+    BootstrapImported,
 }
 
 impl StoredEventKind {
@@ -143,6 +224,12 @@ impl StoredEventKind {
         match self {
             Self::WorkspaceCreated => "workspace_created",
             Self::ProjectRegistered => "project_registered",
+            Self::EntityCreated => "entity_created",
+            Self::DocumentEdited => "document_edited",
+            Self::RevisionPublished => "revision_published",
+            Self::SnapshotPublished => "snapshot_published",
+            Self::FindingRecorded => "finding_recorded",
+            Self::BootstrapImported => "bootstrap_imported",
         }
     }
 
@@ -150,6 +237,12 @@ impl StoredEventKind {
         match value {
             "workspace_created" => Ok(Self::WorkspaceCreated),
             "project_registered" => Ok(Self::ProjectRegistered),
+            "entity_created" => Ok(Self::EntityCreated),
+            "document_edited" => Ok(Self::DocumentEdited),
+            "revision_published" => Ok(Self::RevisionPublished),
+            "snapshot_published" => Ok(Self::SnapshotPublished),
+            "finding_recorded" => Ok(Self::FindingRecorded),
+            "bootstrap_imported" => Ok(Self::BootstrapImported),
             _ => Err(P02StoreError::CorruptLedger {
                 sequence,
                 reason: format!("unknown event kind '{value}'"),
@@ -174,6 +267,7 @@ enum StoredEventPayload {
         repository_id: RepositoryId,
         repository_root: CanonicalRepositoryRoot,
     },
+    Planning(PlanningEventPayload),
 }
 
 impl StoredEventPayload {
@@ -181,6 +275,14 @@ impl StoredEventPayload {
         match self {
             Self::WorkspaceCreated { .. } => StoredEventKind::WorkspaceCreated,
             Self::ProjectRegistered { .. } => StoredEventKind::ProjectRegistered,
+            Self::Planning(payload) => match payload {
+                PlanningEventPayload::EntityCreated(_) => StoredEventKind::EntityCreated,
+                PlanningEventPayload::DocumentEdited(_) => StoredEventKind::DocumentEdited,
+                PlanningEventPayload::RevisionPublished(_) => StoredEventKind::RevisionPublished,
+                PlanningEventPayload::SnapshotPublished(_) => StoredEventKind::SnapshotPublished,
+                PlanningEventPayload::FindingRecorded(_) => StoredEventKind::FindingRecorded,
+                PlanningEventPayload::BootstrapImported(_) => StoredEventKind::BootstrapImported,
+            },
         }
     }
 
@@ -188,6 +290,7 @@ impl StoredEventPayload {
         match self {
             Self::WorkspaceCreated { .. } => None,
             Self::ProjectRegistered { path, .. } => Some(path),
+            Self::Planning(payload) => Some(payload.subject_path()),
         }
     }
 
@@ -195,6 +298,7 @@ impl StoredEventPayload {
         match self {
             Self::WorkspaceCreated { workspace_id, .. }
             | Self::ProjectRegistered { workspace_id, .. } => workspace_id,
+            Self::Planning(payload) => payload.workspace_id(),
         }
     }
 }
@@ -286,7 +390,7 @@ impl ProjectionSnapshot {
 
 #[derive(Clone)]
 pub(super) struct P02Store {
-    database: Database,
+    pub(super) database: Database,
     writer: Arc<Mutex<()>>,
 }
 
@@ -370,7 +474,13 @@ impl P02Store {
             });
         }
 
-        let payload = prepare_payload(&transaction, command).await?;
+        let anticipated_event_sequence = scalar_u64(
+            &transaction,
+            "SELECT COALESCE(MAX(sequence), 0) + 1 FROM p02_events",
+            Vec::new(),
+        )
+        .await?;
+        let payload = prepare_payload(&transaction, command, anticipated_event_sequence).await?;
         let workspace_sequence = actual_sequence + 1;
         let event_id = EventId::generate();
         transaction
@@ -399,6 +509,15 @@ impl P02Store {
                 reason: "negative event sequence".to_owned(),
             }
         })?;
+        if event_sequence != anticipated_event_sequence {
+            transaction.rollback().await?;
+            return Err(P02StoreError::CorruptLedger {
+                sequence: event_sequence,
+                reason: format!(
+                    "allocated event sequence differs from anticipated sequence {anticipated_event_sequence}"
+                ),
+            });
+        }
 
         if let Err(error) =
             apply_payload(&transaction, &payload, workspace_sequence, event_sequence).await
@@ -449,7 +568,9 @@ impl P02Store {
             .await?;
         transaction
             .execute_batch(
-                "DELETE FROM p02_project_repository_projection;
+                "DELETE FROM p02_findings;
+                 DELETE FROM p02_document_sections;
+                 DELETE FROM p02_project_repository_projection;
                  DELETE FROM p02_document_projection;
                  DELETE FROM p02_entity_projection;
                  DELETE FROM p02_repository_projection;
@@ -701,6 +822,7 @@ async fn idempotent_result(
 async fn prepare_payload(
     connection: &Connection,
     command: &NormalizedCommand,
+    anticipated_event_sequence: u64,
 ) -> Result<StoredEventPayload, P02StoreError> {
     match command {
         NormalizedCommand::CreateWorkspace(command) => Ok(StoredEventPayload::WorkspaceCreated {
@@ -736,6 +858,14 @@ async fn prepare_payload(
                 repository_root: command.repository_root().clone(),
             })
         }
+        NormalizedCommand::CreateEntity(_)
+        | NormalizedCommand::EditDocument(_)
+        | NormalizedCommand::PublishRevision(_)
+        | NormalizedCommand::PublishSnapshot(_)
+        | NormalizedCommand::RecordFinding(_)
+        | NormalizedCommand::BootstrapImport(_) => Ok(StoredEventPayload::Planning(
+            prepare_planning_event(connection, command, anticipated_event_sequence).await?,
+        )),
     }
 }
 
@@ -770,6 +900,9 @@ async fn apply_payload(
             };
             apply_project_registered(connection, project, event_sequence).await?;
         }
+        StoredEventPayload::Planning(payload) => {
+            apply_planning_event(connection, payload, event_sequence).await?;
+        }
     }
     connection
         .execute(
@@ -785,6 +918,7 @@ async fn apply_payload(
                     | StoredEventPayload::ProjectRegistered { workspace_id, .. } => {
                         workspace_id.to_string()
                     }
+                    StoredEventPayload::Planning(payload) => payload.workspace_id().to_string(),
                 }),
                 Value::Integer(to_i64(workspace_sequence)?),
                 Value::Integer(to_i64(event_sequence)?),
@@ -1056,6 +1190,15 @@ fn validate_replay_event(
     command: &NormalizedCommand,
     payload: &StoredEventPayload,
 ) -> Result<(), P02StoreError> {
+    validate_replay_envelope(envelope, command, payload)?;
+    validate_replay_payload(envelope.sequence, command, payload)
+}
+
+fn validate_replay_envelope(
+    envelope: &StoredEvent,
+    command: &NormalizedCommand,
+    payload: &StoredEventPayload,
+) -> Result<(), P02StoreError> {
     let sequence = envelope.sequence;
     if payload.kind() != envelope.kind {
         return Err(corrupt_ledger(
@@ -1097,7 +1240,14 @@ fn validate_replay_event(
             "command expectation does not precede event workspace sequence",
         ));
     }
+    Ok(())
+}
 
+fn validate_replay_payload(
+    sequence: u64,
+    command: &NormalizedCommand,
+    payload: &StoredEventPayload,
+) -> Result<(), P02StoreError> {
     match (command, payload) {
         (
             NormalizedCommand::CreateWorkspace(command),
@@ -1135,6 +1285,22 @@ fn validate_replay_event(
                 return Err(corrupt_ledger(
                     sequence,
                     "project payload repository does not match command repository",
+                ));
+            }
+        }
+        (
+            NormalizedCommand::CreateEntity(_)
+            | NormalizedCommand::EditDocument(_)
+            | NormalizedCommand::PublishRevision(_)
+            | NormalizedCommand::PublishSnapshot(_)
+            | NormalizedCommand::RecordFinding(_)
+            | NormalizedCommand::BootstrapImport(_),
+            StoredEventPayload::Planning(payload),
+        ) => {
+            if !validate_planning_replay(command, payload) {
+                return Err(corrupt_ledger(
+                    sequence,
+                    "planning command does not match event payload",
                 ));
             }
         }

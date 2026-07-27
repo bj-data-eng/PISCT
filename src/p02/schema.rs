@@ -3,6 +3,7 @@ pub(super) const SCHEMA_IDENTITY: &str = "surgeist-agent:p02:v1";
 pub(super) const TABLES: &[&str] = &[
     "p02_assignment_dependencies",
     "p02_assignments",
+    "p02_bootstrap_packets",
     "p02_command_receipts",
     "p02_document_projection",
     "p02_document_revisions",
@@ -16,6 +17,8 @@ pub(super) const TABLES: &[&str] = &[
     "p02_git_spans",
     "p02_git_worktrees",
     "p02_lifecycle_decisions",
+    "p02_planning_dependency_invalidations",
+    "p02_planning_review_evidence",
     "p02_planning_snapshots",
     "p02_project_repository_projection",
     "p02_projection_metadata",
@@ -43,7 +46,11 @@ CREATE TABLE p02_events (
     workspace_sequence INTEGER NOT NULL CHECK (workspace_sequence > 0),
     workspace_id TEXT NOT NULL,
     command_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('workspace_created', 'project_registered')),
+    kind TEXT NOT NULL CHECK (kind IN (
+        'workspace_created', 'project_registered', 'entity_created',
+        'document_edited', 'revision_published', 'snapshot_published',
+        'finding_recorded', 'bootstrap_imported'
+    )),
     subject_path TEXT,
     command_json TEXT NOT NULL,
     payload_json TEXT NOT NULL,
@@ -234,8 +241,9 @@ CREATE TABLE p02_planning_snapshots (
     snapshot_id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
     scope_path TEXT NOT NULL,
-    content_digest TEXT NOT NULL UNIQUE,
-    published_sequence INTEGER NOT NULL
+    content_digest TEXT NOT NULL,
+    published_sequence INTEGER NOT NULL,
+    UNIQUE (workspace_id, content_digest)
 );
 CREATE TABLE p02_snapshot_revisions (
     snapshot_id TEXT NOT NULL,
@@ -299,8 +307,53 @@ CREATE TABLE p02_findings (
     summary TEXT NOT NULL,
     detail TEXT NOT NULL,
     disposition TEXT NOT NULL CHECK (disposition IN ('open', 'resolved', 'rejected')),
-    recorded_sequence INTEGER NOT NULL
+    recorded_sequence INTEGER NOT NULL,
+    invalidated_sequence INTEGER
 );
+CREATE TABLE p02_planning_review_evidence (
+    evidence_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    snapshot_id TEXT NOT NULL,
+    disposition TEXT NOT NULL CHECK (disposition IN ('clean', 'changes_requested')),
+    recorded_sequence INTEGER NOT NULL,
+    invalidated_sequence INTEGER
+);
+CREATE TABLE p02_planning_dependency_invalidations (
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('finding', 'review_evidence')),
+    target_id TEXT NOT NULL,
+    prior_revision_id TEXT NOT NULL,
+    replacement_revision_id TEXT NOT NULL,
+    invalidated_sequence INTEGER NOT NULL,
+    PRIMARY KEY (target_kind, target_id, replacement_revision_id)
+);
+CREATE TRIGGER p02_planning_dependency_invalidations_no_update
+BEFORE UPDATE ON p02_planning_dependency_invalidations
+BEGIN
+    SELECT RAISE(ABORT, 'P02 planning dependency invalidations are immutable');
+END;
+CREATE TRIGGER p02_planning_dependency_invalidations_no_delete
+BEFORE DELETE ON p02_planning_dependency_invalidations
+BEGIN
+    SELECT RAISE(ABORT, 'P02 planning dependency invalidations are immutable');
+END;
+
+CREATE TABLE p02_bootstrap_packets (
+    packet_digest TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    project_path TEXT NOT NULL,
+    normalized_packet_json TEXT NOT NULL,
+    published_sequence INTEGER NOT NULL
+);
+CREATE TRIGGER p02_bootstrap_packets_no_update
+BEFORE UPDATE ON p02_bootstrap_packets
+BEGIN
+    SELECT RAISE(ABORT, 'P02 bootstrap packets are immutable');
+END;
+CREATE TRIGGER p02_bootstrap_packets_no_delete
+BEFORE DELETE ON p02_bootstrap_packets
+BEGIN
+    SELECT RAISE(ABORT, 'P02 bootstrap packets are immutable');
+END;
 
 CREATE TABLE p02_verification_definitions (
     definition_id TEXT PRIMARY KEY,

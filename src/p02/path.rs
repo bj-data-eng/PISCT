@@ -214,6 +214,14 @@ impl HierarchyPath {
         own.len() > parent.len() && own.starts_with(&parent)
     }
 
+    #[must_use]
+    pub fn numeric_code(&self) -> NumericCode {
+        *self
+            .codes()
+            .last()
+            .expect("every hierarchy path has at least one code")
+    }
+
     fn codes(&self) -> Vec<NumericCode> {
         match *self {
             Self::Project { project } => vec![project],

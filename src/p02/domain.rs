@@ -7,7 +7,14 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize, de};
 use uuid::Uuid;
 
-use super::path::{EntityKind, HierarchyPath, PathError, RevisionPath};
+use super::{
+    bootstrap::NormalizedBootstrapImport,
+    document::{
+        NormalizedCreateEntity, NormalizedEditDocument, NormalizedPublishRevision,
+        NormalizedPublishSnapshot, NormalizedRecordFinding,
+    },
+    path::{EntityKind, HierarchyPath, PathError, RevisionPath},
+};
 
 #[derive(Debug)]
 pub enum ModelError {
@@ -1338,6 +1345,12 @@ impl NormalizedRegisterProject {
 pub enum NormalizedCommand {
     CreateWorkspace(NormalizedCreateWorkspace),
     RegisterProject(NormalizedRegisterProject),
+    CreateEntity(NormalizedCreateEntity),
+    EditDocument(NormalizedEditDocument),
+    PublishRevision(NormalizedPublishRevision),
+    PublishSnapshot(NormalizedPublishSnapshot),
+    RecordFinding(NormalizedRecordFinding),
+    BootstrapImport(NormalizedBootstrapImport),
 }
 
 impl NormalizedCommand {
@@ -1346,6 +1359,12 @@ impl NormalizedCommand {
         match self {
             Self::CreateWorkspace(command) => &command.command_id,
             Self::RegisterProject(command) => &command.command_id,
+            Self::CreateEntity(command) => command.command_id(),
+            Self::EditDocument(command) => command.command_id(),
+            Self::PublishRevision(command) => command.command_id(),
+            Self::PublishSnapshot(command) => command.command_id(),
+            Self::RecordFinding(command) => command.command_id(),
+            Self::BootstrapImport(command) => command.command_id(),
         }
     }
 
@@ -1354,6 +1373,12 @@ impl NormalizedCommand {
         match self {
             Self::CreateWorkspace(command) => &command.workspace_id,
             Self::RegisterProject(command) => &command.workspace_id,
+            Self::CreateEntity(command) => command.workspace_id(),
+            Self::EditDocument(command) => command.workspace_id(),
+            Self::PublishRevision(command) => command.workspace_id(),
+            Self::PublishSnapshot(command) => command.workspace_id(),
+            Self::RecordFinding(command) => command.workspace_id(),
+            Self::BootstrapImport(command) => command.workspace_id(),
         }
     }
 
@@ -1362,6 +1387,12 @@ impl NormalizedCommand {
         match self {
             Self::CreateWorkspace(command) => command.expected_workspace_sequence,
             Self::RegisterProject(command) => command.expected_workspace_sequence,
+            Self::CreateEntity(command) => command.expected_workspace_sequence(),
+            Self::EditDocument(command) => command.expected_workspace_sequence(),
+            Self::PublishRevision(command) => command.expected_workspace_sequence(),
+            Self::PublishSnapshot(command) => command.expected_workspace_sequence(),
+            Self::RecordFinding(command) => command.expected_workspace_sequence(),
+            Self::BootstrapImport(command) => command.expected_workspace_sequence(),
         }
     }
 }
