@@ -14,8 +14,11 @@ use super::{
     },
     git_adapter::inspect_worktree,
     git_operation::{GeneratedOperationStop, GitOperationError},
-    git_publication::{PublicationError, PublicationTarget, RemoteName},
-    git_span::{AuthorizedWriteSet, SpanError, capture_basis, derive_submission_span},
+    git_publication::{PublicationError, PublicationStop, PublicationTarget, RemoteName},
+    git_span::{
+        AuthorizedWriteSet, SpanError, capture_basis, derive_stable_submission_span_with_probe,
+        derive_submission_span,
+    },
     git_store::{GitCheckoutRequest, GitStoreError, ReservationRelease},
     path::HierarchyPath,
     renderer::test_candidate,
@@ -113,6 +116,29 @@ async fn linear_submission_derives_commit_tree_parents_and_paths() {
             .collect::<Vec<_>>(),
         vec!["owned.txt"]
     );
+}
+
+#[test]
+fn submission_rejects_controlled_status_move_between_complete_observations() {
+    let repository = TestRepository::with_base();
+    let basis = super::git_adapter::inspect_worktree_blocking(&repository.canonical_path())
+        .and_then(|observation| {
+            super::git_span::AssignmentGitBasis::capture(
+                &observation,
+                digest('b'),
+                write_set(&["owned.txt"]),
+            )
+            .map_err(|error| super::git_adapter::GitAdapterError::Open(error.to_string()))
+        })
+        .expect("basis");
+    repository.write("owned.txt", "result\n");
+    repository.commit_all("result");
+
+    let result = derive_stable_submission_span_with_probe(&basis, || {
+        repository.write("concurrent.txt", "moved during derivation\n");
+    });
+
+    assert!(matches!(result, Err(SpanError::IdentityChanged(_))));
 }
 
 #[tokio::test]
@@ -364,8 +390,11 @@ async fn duplicate_commit_ownership_is_rejected_across_isolated_worktrees() {
 #[tokio::test]
 async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() {
     let repository = generated_repository();
+    repository.write("plans/P02-generated/removed.md", "remove me\n");
+    repository.commit_all("add obsolete generated file");
     repository.write("staged.txt", "staged\n");
     repository.git(&["add", "--", "staged.txt"]);
+    let caller_index_before = fs::read(repository.path().join(".git/index")).expect("caller index");
     repository.write("notes.txt", "preexisting\n");
     let (store, workspace_id) = registered_store(&repository).await;
     let request = checkout_request_with_paths(
@@ -379,7 +408,23 @@ async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() 
         .checkout_git_assignment(request)
         .await
         .expect("generated checkout");
-    let candidate = generated_candidate("new\n");
+    let candidate = test_candidate(
+        "plans/P02-generated",
+        vec![
+            (
+                "plans/P02-generated/P02-generated-directive.md".to_owned(),
+                b"new\n".to_vec(),
+            ),
+            (
+                "plans/P02-generated/manifest.json".to_owned(),
+                b"{\"generated\":true}\n".to_vec(),
+            ),
+            (
+                "plans/P02-generated/added.md".to_owned(),
+                b"added\n".to_vec(),
+            ),
+        ],
+    );
     let before = repository.head();
     let prepared = store
         .prepare_generated_operation(assignment.assignment_id(), &candidate)
@@ -402,9 +447,15 @@ async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() 
         .expect("generated directive"),
         "new\n"
     );
+    assert!(
+        git_output(repository.path(), &["diff", "--cached", "--name-only"])
+            .lines()
+            .any(|path| path == "staged.txt")
+    );
     assert_eq!(
-        git_output(repository.path(), &["diff", "--cached", "--name-only"]),
-        "staged.txt"
+        fs::read(repository.path().join(".git/index")).expect("caller index after"),
+        caller_index_before,
+        "the caller's real index must remain byte-identical"
     );
     assert_eq!(
         fs::read_to_string(repository.path().join("notes.txt")).expect("notes"),
@@ -418,6 +469,12 @@ async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() 
         .lines()
         .all(|path| path.starts_with("plans/P02-generated/"))
     );
+    let committed_paths = git_output(
+        repository.path(),
+        &["show", "--format=", "--name-status", "HEAD"],
+    );
+    assert!(committed_paths.contains("A\tplans/P02-generated/added.md"));
+    assert!(committed_paths.contains("D\tplans/P02-generated/removed.md"));
     assert_eq!(
         store
             .reconcile_generated_operation(prepared.id())
@@ -556,7 +613,6 @@ async fn publication_attestation_is_exact_one_use_and_fail_closed() {
     let target = PublicationTarget::push(
         RemoteName::new("publish").expect("remote"),
         "refs/heads/main",
-        "refs/heads/main",
     )
     .expect("typed push");
     let snapshot = digest('f');
@@ -611,6 +667,431 @@ async fn publication_attestation_is_exact_one_use_and_fail_closed() {
 
     assert_cancelled_and_fsck(&store, assignment.assignment_id(), &snapshot).await;
     assert_stale_and_superseded(&store, &repository, assignment.assignment_id(), snapshot).await;
+}
+
+#[tokio::test]
+async fn publication_pushes_attested_object_when_local_ref_moves_during_push() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut repository = TestRepository::with_base();
+    repository.write("owned.txt", "attested\n");
+    repository.commit_all("attested");
+    let expected = repository.head();
+    let bare = repository.add_bare_remote("publish");
+    let hook = repository.path().join(".git/hooks/pre-push");
+    fs::write(&hook, "#!/bin/sh\ngit update-ref refs/heads/main HEAD^\n")
+        .expect("write pre-push hook");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("hook permissions");
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["owned.txt"],
+            ActionKind::Publish,
+        ))
+        .await
+        .expect("checkout");
+    let prepared = store
+        .prepare_publication_operation(
+            assignment.assignment_id(),
+            &path("P02"),
+            digest('a'),
+            PublicationTarget::push(
+                RemoteName::new("publish").expect("remote"),
+                "refs/heads/main",
+            )
+            .expect("target"),
+        )
+        .await
+        .expect("prepare");
+    let attestation = prepared
+        .attest("immutable-source-proof")
+        .expect("attestation");
+    store
+        .register_publication_attestation(prepared.operation_id(), &attestation)
+        .await
+        .expect("register");
+
+    store
+        .execute_publication(prepared.operation_id(), Some(&attestation))
+        .await
+        .expect("publish immutable object");
+
+    assert_eq!(
+        git_output(&bare, &["rev-parse", "refs/heads/main"]),
+        expected,
+        "remote destination must contain exactly the attested object"
+    );
+}
+
+#[tokio::test]
+async fn publication_reconciles_every_durable_external_boundary_idempotently() {
+    for stop in [
+        PublicationStop::AfterConsuming,
+        PublicationStop::AfterExternalBeforeApplied,
+        PublicationStop::AfterExternalApplied,
+    ] {
+        let mut repository = TestRepository::with_base();
+        let expected = repository.head();
+        let bare = repository.add_bare_remote("publish");
+        let (store, workspace_id) = registered_store(&repository).await;
+        let assignment = store
+            .checkout_git_assignment(checkout_request_with_paths(
+                &workspace_id,
+                repository.canonical_path(),
+                "T05",
+                &["owned.txt"],
+                ActionKind::Publish,
+            ))
+            .await
+            .expect("checkout");
+        let prepared = store
+            .prepare_publication_operation(
+                assignment.assignment_id(),
+                &path("P02"),
+                digest('c'),
+                PublicationTarget::push(
+                    RemoteName::new("publish").expect("remote"),
+                    "refs/heads/main",
+                )
+                .expect("target"),
+            )
+            .await
+            .expect("prepare");
+        let attestation = prepared
+            .attest(format!("restart-boundary-{stop:?}"))
+            .expect("attestation");
+        store
+            .register_publication_attestation(prepared.operation_id(), &attestation)
+            .await
+            .expect("register");
+        assert!(matches!(
+            store
+                .execute_publication_until(prepared.operation_id(), &attestation, stop)
+                .await,
+            Err(PublicationError::Interrupted(_))
+        ));
+
+        store
+            .reconcile_publication_operation(prepared.operation_id())
+            .await
+            .expect("reconcile");
+        store
+            .reconcile_publication_operation(prepared.operation_id())
+            .await
+            .expect("idempotent reconcile");
+        assert_eq!(
+            git_output(&bare, &["rev-parse", "refs/heads/main"]),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejected_non_force_push_enters_explicit_retryable_state() {
+    let mut repository = TestRepository::with_base();
+    let base = repository.head();
+    let _bare = repository.add_bare_remote("publish");
+    repository.git(&["push", "publish", "main:refs/heads/main"]);
+    repository.write("owned.txt", "remote ahead\n");
+    repository.commit_all("remote ahead");
+    repository.git(&["push", "publish", "main:refs/heads/main"]);
+    repository.git(&["reset", "--hard", &base]);
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["owned.txt"],
+            ActionKind::Publish,
+        ))
+        .await
+        .expect("checkout");
+    let prepared = store
+        .prepare_publication_operation(
+            assignment.assignment_id(),
+            &path("P02"),
+            digest('d'),
+            PublicationTarget::push(
+                RemoteName::new("publish").expect("remote"),
+                "refs/heads/main",
+            )
+            .expect("target"),
+        )
+        .await
+        .expect("prepare");
+    let attestation = prepared.attest("known-failure-proof").expect("attestation");
+    store
+        .register_publication_attestation(prepared.operation_id(), &attestation)
+        .await
+        .expect("register");
+
+    assert!(matches!(
+        store
+            .execute_publication(prepared.operation_id(), Some(&attestation))
+            .await,
+        Err(PublicationError::GitFailed(_))
+    ));
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .query(
+            "SELECT operation.state, attestation.state
+             FROM p02_git_operations operation
+             JOIN p02_publication_attestations attestation
+               ON attestation.operation_id = operation.operation_id
+             WHERE operation.operation_id = ?",
+            vec![turso::Value::Text(prepared.operation_id().to_string())],
+        )
+        .await
+        .expect("state query");
+    let row = rows.next().await.expect("row read").expect("state row");
+    assert_eq!(
+        row.get::<String>(0).expect("operation state"),
+        "failed_no_mutation"
+    );
+    assert_eq!(
+        row.get::<String>(1).expect("attestation state"),
+        "retryable"
+    );
+}
+
+#[tokio::test]
+async fn complete_git_journal_rebuilds_byte_identical_without_git_or_filesystem() {
+    let mut repository = generated_repository();
+    let _bare = repository.add_bare_remote("publish");
+    let (store, workspace_id) = registered_store(&repository).await;
+    exercise_generated_journal_transitions(&store, &repository, &workspace_id).await;
+    exercise_publication_journal_transitions(&store, &repository, &workspace_id).await;
+
+    let connection = store.database.connect().expect("connection");
+    let mut kind_rows = connection
+        .query(
+            "SELECT DISTINCT event_kind FROM p02_git_events ORDER BY event_kind",
+            Vec::<turso::Value>::new(),
+        )
+        .await
+        .expect("event kinds");
+    let mut kinds = std::collections::BTreeSet::new();
+    while let Some(row) = kind_rows.next().await.expect("kind row") {
+        kinds.insert(row.get::<String>(0).expect("kind"));
+    }
+    for required in [
+        "repository_registered",
+        "worktree_registered",
+        "reservation_acquired",
+        "reservation_released",
+        "basis_checked_out",
+        "span_recorded",
+        "attribution_recorded",
+        "generated_prepared",
+        "generated_git_committed",
+        "generated_recorded",
+        "generated_cancelled",
+        "generated_reconciled",
+        "publication_prepared",
+        "attestation_registered",
+        "attestation_consuming",
+        "publication_external_applied",
+        "publication_recorded",
+        "attestation_cancelled",
+        "attestation_superseded",
+    ] {
+        assert!(kinds.contains(required), "missing Git event {required}");
+    }
+
+    let before = store
+        .git_projection_snapshot()
+        .await
+        .expect("before snapshot")
+        .canonical_bytes()
+        .expect("before bytes");
+    connection
+        .execute_batch(
+            "DELETE FROM p02_publication_attestations;
+             DELETE FROM p02_git_operation_files;
+             DELETE FROM p02_git_operations;
+             DELETE FROM p02_git_span_commits;
+             DELETE FROM p02_git_spans;
+             DELETE FROM p02_assignments;
+             DELETE FROM p02_git_bases;
+             DELETE FROM p02_git_worktrees;
+             UPDATE p02_repository_projection
+             SET object_format = 'corrupt', common_directory = '/corrupt';",
+        )
+        .await
+        .expect("corrupt projections");
+    fs::remove_dir_all(repository.path()).expect("remove Git worktree before replay");
+    store
+        .rebuild_projections()
+        .await
+        .expect("event-only rebuild");
+    let after = store
+        .git_projection_snapshot()
+        .await
+        .expect("after snapshot")
+        .canonical_bytes()
+        .expect("after bytes");
+    assert_eq!(after, before);
+}
+
+async fn exercise_generated_journal_transitions(
+    store: &P02Store,
+    repository: &TestRepository,
+    workspace_id: &WorkspaceId,
+) {
+    let cancelled = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let cancelled_operation = store
+        .prepare_generated_operation(
+            cancelled.assignment_id(),
+            &generated_candidate("cancelled\n"),
+        )
+        .await
+        .expect("cancel prepare");
+    store
+        .cancel_generated_operation(cancelled_operation.id())
+        .await
+        .expect("cancel operation");
+    store
+        .release_git_reservation(cancelled.assignment_id(), ReservationRelease::CheckIn)
+        .await
+        .expect("release reservation");
+    let generated = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            workspace_id,
+            repository.canonical_path(),
+            "T06",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    let operation = store
+        .prepare_generated_operation(generated.assignment_id(), &generated_candidate("journal\n"))
+        .await
+        .expect("generated prepare");
+    store
+        .reconcile_generated_operation(operation.id())
+        .await
+        .expect("generated reconcile");
+}
+
+async fn exercise_publication_journal_transitions(
+    store: &P02Store,
+    repository: &TestRepository,
+    workspace_id: &WorkspaceId,
+) {
+    let published = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            workspace_id,
+            repository.canonical_path(),
+            "T07",
+            &["owned.txt"],
+            ActionKind::Publish,
+        ))
+        .await
+        .expect("publication checkout");
+    let target = PublicationTarget::push(
+        RemoteName::new("publish").expect("remote"),
+        "refs/heads/main",
+    )
+    .expect("target");
+    let cancelled = store
+        .prepare_publication_operation(
+            published.assignment_id(),
+            &path("P02"),
+            digest('7'),
+            target.clone(),
+        )
+        .await
+        .expect("cancelled publication");
+    let cancelled_attestation = cancelled
+        .attest("cancelled-journal-proof")
+        .expect("cancelled attestation");
+    store
+        .register_publication_attestation(cancelled.operation_id(), &cancelled_attestation)
+        .await
+        .expect("register cancelled");
+    store
+        .cancel_publication_attestation(cancelled.operation_id())
+        .await
+        .expect("cancel attestation");
+    let superseded = store
+        .prepare_publication_operation(
+            published.assignment_id(),
+            &path("P02"),
+            digest('8'),
+            target.clone(),
+        )
+        .await
+        .expect("superseded publication");
+    let superseded_attestation = superseded
+        .attest("superseded-journal-proof")
+        .expect("superseded attestation");
+    store
+        .register_publication_attestation(superseded.operation_id(), &superseded_attestation)
+        .await
+        .expect("register superseded");
+    store
+        .supersede_publication_attestations(&path("P02"))
+        .await
+        .expect("supersede");
+    let completed = store
+        .prepare_publication_operation(published.assignment_id(), &path("P02"), digest('9'), target)
+        .await
+        .expect("completed publication");
+    let attestation = completed
+        .attest("completed-journal-proof")
+        .expect("completed attestation");
+    store
+        .register_publication_attestation(completed.operation_id(), &attestation)
+        .await
+        .expect("register completed");
+    store
+        .execute_publication(completed.operation_id(), Some(&attestation))
+        .await
+        .expect("complete publication");
+}
+
+#[tokio::test]
+async fn corrupt_git_event_is_rejected_before_projection_deletion() {
+    let repository = TestRepository::with_base();
+    let (store, _workspace_id) = registered_store(&repository).await;
+    let before = store
+        .git_projection_snapshot()
+        .await
+        .expect("before snapshot")
+        .canonical_bytes()
+        .expect("before bytes");
+    let connection = store.database.connect().expect("connection");
+    connection
+        .execute_batch(
+            "DROP TRIGGER p02_git_events_no_update;
+             UPDATE p02_git_events SET envelope_json = '{}'
+             WHERE sequence = 1;",
+        )
+        .await
+        .expect("corrupt event");
+
+    assert!(store.rebuild_projections().await.is_err());
+    let after = store
+        .git_projection_snapshot()
+        .await
+        .expect("after snapshot")
+        .canonical_bytes()
+        .expect("after bytes");
+    assert_eq!(after, before);
 }
 
 async fn assert_cancelled_and_fsck(

@@ -15,6 +15,7 @@ use super::{
         WorkspaceId,
     },
     git_adapter::{GitAdapterError, inspect_worktree},
+    git_journal::{GitJournalError, append_checkpoint},
     path::{EntityKind, HierarchyPath},
     store::P02Store,
 };
@@ -35,6 +36,9 @@ pub(super) enum PublicationError {
     AttestationUnavailable(String),
     Stale,
     GitFailed(String),
+    ExternalOutcomeUnknown(String),
+    Interrupted(&'static str),
+    Journal(GitJournalError),
 }
 
 impl fmt::Display for PublicationError {
@@ -66,6 +70,19 @@ impl fmt::Display for PublicationError {
             Self::GitFailed(output) => {
                 write!(formatter, "canonical Git publication failed: {output}")
             }
+            Self::ExternalOutcomeUnknown(output) => {
+                write!(
+                    formatter,
+                    "publication outcome requires reconciliation: {output}"
+                )
+            }
+            Self::Interrupted(boundary) => {
+                write!(
+                    formatter,
+                    "simulated publication interruption at {boundary}"
+                )
+            }
+            Self::Journal(error) => error.fmt(formatter),
         }
     }
 }
@@ -87,6 +104,12 @@ impl From<serde_json::Error> for PublicationError {
 impl From<GitAdapterError> for PublicationError {
     fn from(error: GitAdapterError) -> Self {
         Self::Adapter(error)
+    }
+}
+
+impl From<GitJournalError> for PublicationError {
+    fn from(error: GitJournalError) -> Self {
+        Self::Journal(error)
     }
 }
 
@@ -119,7 +142,6 @@ impl RemoteName {
 pub(super) enum PublicationTarget {
     Push {
         remote: RemoteName,
-        source: GitReference,
         destination: GitReference,
     },
     Fsck,
@@ -128,17 +150,14 @@ pub(super) enum PublicationTarget {
 impl PublicationTarget {
     pub(super) fn push(
         remote: RemoteName,
-        source: impl Into<String>,
         destination: impl Into<String>,
     ) -> Result<Self, PublicationError> {
-        let source = GitReference::normalize(source).map_err(PublicationError::Model)?;
         let destination = GitReference::normalize(destination).map_err(PublicationError::Model)?;
-        if !valid_publication_ref(source.as_str()) || !valid_publication_ref(destination.as_str()) {
+        if !valid_publication_ref(destination.as_str()) {
             return Err(PublicationError::InvalidTarget);
         }
         Ok(Self::Push {
             remote,
-            source,
             destination,
         })
     }
@@ -245,9 +264,26 @@ struct StoredPublication {
     expected_head: GitObjectId,
     worktree_root: PathBuf,
     git_directory: PathBuf,
+    repository_directory: PathBuf,
     head_reference: String,
     snapshot_digest: ContentDigest,
     target: PublicationTarget,
+    external_before: Option<ExternalObservation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "external", rename_all = "snake_case", deny_unknown_fields)]
+enum ExternalObservation {
+    Push { object: Option<GitObjectId> },
+    Fsck,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PublicationStop {
+    Continue,
+    AfterConsuming,
+    AfterExternalBeforeApplied,
+    AfterExternalApplied,
 }
 
 impl P02Store {
@@ -270,6 +306,14 @@ impl P02Store {
         if basis.active_assignment.as_ref() != Some(assignment_id) {
             return Err(PublicationError::AssignmentNotReserved);
         }
+        let _repository = self
+            .repository_mutation_guard(
+                basis
+                    .repository_directory
+                    .to_str()
+                    .ok_or(PublicationError::InvalidTarget)?,
+            )
+            .await;
         let observation = inspect_worktree(&basis.worktree_root).await?;
         if observation.git_directory().as_str() != basis.git_directory.to_string_lossy()
             || observation.head_reference() != basis.head_reference
@@ -309,6 +353,14 @@ impl P02Store {
                 ],
             )
             .await?;
+        append_checkpoint(
+            &transaction,
+            operation_id.as_str(),
+            &basis.workspace_id,
+            project_path,
+            "publication_prepared",
+        )
+        .await?;
         transaction.commit().await?;
         Ok(PreparedPublication {
             operation_id,
@@ -354,6 +406,14 @@ impl P02Store {
                 ],
             )
             .await?;
+        append_checkpoint(
+            &transaction,
+            operation_id.as_str(),
+            &operation.workspace_id,
+            &operation.project_path,
+            "attestation_registered",
+        )
+        .await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -365,95 +425,107 @@ impl P02Store {
     ) -> Result<(), PublicationError> {
         let attestation = attestation.ok_or(PublicationError::MissingAttestation)?;
         let digest = attestation.digest()?;
-        let operation = {
-            let _writer = self.writer.lock().await;
-            let mut connection = self.database.connect()?;
-            let transaction = connection
-                .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-                .await?;
-            let operation = read_publication(&transaction, operation_id).await?;
-            validate_attestation_scope(&operation, attestation)?;
-            let mut rows = transaction
-                .query(
-                    "SELECT state, project_path, publication_kind, target_json,
-                            snapshot_digest, expected_head, prepared_operation_digest
-                     FROM p02_publication_attestations
-                     WHERE attestation_digest = ? AND operation_id = ?
-                     LIMIT 1",
-                    vec![
-                        Value::Text(digest.as_str().to_owned()),
-                        Value::Text(operation_id.to_string()),
-                    ],
-                )
-                .await?;
-            let row = rows
-                .next()
-                .await?
-                .ok_or(PublicationError::AttestationMismatch)?;
-            let state = row.get::<String>(0)?;
-            if state != "available" {
-                return Err(PublicationError::AttestationUnavailable(state));
-            }
-            if row.get::<String>(1)? != operation.project_path.to_string()
-                || row.get::<String>(2)? != operation.target.kind()
-                || row.get::<String>(3)? != serde_json::to_string(&operation.target)?
-                || row.get::<String>(4)? != operation.snapshot_digest.as_str()
-                || row.get::<String>(5)? != operation.expected_head.as_str()
-                || row.get::<String>(6)? != operation.prepared_digest.as_str()
-            {
-                return Err(PublicationError::AttestationMismatch);
-            }
-            let observation = inspect_worktree(&operation.worktree_root).await?;
-            if observation.head_commit() != &operation.expected_head
-                || observation.git_directory().as_str() != operation.git_directory.to_string_lossy()
-                || observation.head_reference() != operation.head_reference
-            {
-                return Err(PublicationError::Stale);
-            }
-            transaction
-                .execute(
-                    "UPDATE p02_publication_attestations SET state = 'consuming'
-                     WHERE attestation_digest = ? AND state = 'available'",
-                    vec![Value::Text(digest.as_str().to_owned())],
-                )
-                .await?;
-            transaction.commit().await?;
-            operation
-        };
+        self.advance_publication(
+            operation_id,
+            &digest,
+            Some(attestation),
+            PublicationStop::Continue,
+        )
+        .await
+    }
 
-        let worktree = operation.worktree_root.clone();
-        let target = operation.target.clone();
-        let publication =
-            tokio::task::spawn_blocking(move || canonical_publication(&worktree, &target))
-                .await
-                .map_err(PublicationError::Join)?;
-        publication?;
+    #[cfg(test)]
+    pub(super) async fn execute_publication_until(
+        &self,
+        operation_id: &GitOperationId,
+        attestation: &PublicationAttestation,
+        stop: PublicationStop,
+    ) -> Result<(), PublicationError> {
+        let digest = attestation.digest()?;
+        self.advance_publication(operation_id, &digest, Some(attestation), stop)
+            .await
+    }
 
+    pub(super) async fn reconcile_publication_operation(
+        &self,
+        operation_id: &GitOperationId,
+    ) -> Result<(), PublicationError> {
+        let connection = self.database.connect()?;
+        let operation = read_publication(&connection, operation_id).await?;
+        if operation.state == "recorded" {
+            return Ok(());
+        }
+        let digest = read_operation_attestation_digest(&connection, operation_id).await?;
+        self.advance_publication(operation_id, &digest, None, PublicationStop::Continue)
+            .await
+    }
+
+    async fn advance_publication(
+        &self,
+        operation_id: &GitOperationId,
+        digest: &ContentDigest,
+        attestation: Option<&PublicationAttestation>,
+        stop: PublicationStop,
+    ) -> Result<(), PublicationError> {
         let _writer = self.writer.lock().await;
-        let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
-        transaction
-            .execute(
-                "UPDATE p02_publication_attestations SET state = 'consumed'
-                 WHERE attestation_digest = ? AND state = 'consuming'",
-                vec![Value::Text(digest.as_str().to_owned())],
+        let connection = self.database.connect()?;
+        let mut operation = read_publication(&connection, operation_id).await?;
+        let _repository = self
+            .repository_mutation_guard(
+                operation
+                    .repository_directory
+                    .to_str()
+                    .ok_or(PublicationError::InvalidTarget)?,
             )
-            .await?;
-        transaction
-            .execute(
-                "UPDATE p02_git_operations
-                 SET state = 'recorded', resulting_commit = ?
-                 WHERE operation_id = ? AND state = 'prepared'",
-                vec![
-                    Value::Text(operation.expected_head.as_str().to_owned()),
-                    Value::Text(operation_id.to_string()),
-                ],
-            )
-            .await?;
-        transaction.commit().await?;
-        Ok(())
+            .await;
+        if operation.state == "recorded" {
+            if attestation.is_some() {
+                validate_stored_attestation(&connection, &operation, digest).await?;
+            }
+            return Ok(());
+        }
+        if let Some(attestation) = attestation {
+            validate_attestation_scope(&operation, attestation)?;
+        }
+        validate_stored_attestation(&connection, &operation, digest).await?;
+        let observation = inspect_worktree(&operation.worktree_root).await?;
+        if observation.git_directory().as_str() != operation.git_directory.to_string_lossy()
+            || observation.head_reference() != operation.head_reference
+            || (attestation.is_some() && observation.head_commit() != &operation.expected_head)
+            || !object_is_commit(&operation.worktree_root, &operation.expected_head)?
+        {
+            return Err(PublicationError::Stale);
+        }
+        if operation.state == "external_applied" {
+            return record_publication(&connection, &operation, digest).await;
+        }
+
+        let current_external = observe_external(&operation.worktree_root, &operation.target)?;
+        if external_contains_expected(&current_external, &operation.expected_head) {
+            mark_external_applied(&connection, &operation, digest).await?;
+            if stop == PublicationStop::AfterExternalApplied {
+                return Err(PublicationError::Interrupted("external_applied"));
+            }
+            return record_publication(&connection, &operation, digest).await;
+        }
+        if let Some(before) = &operation.external_before
+            && before != &current_external
+        {
+            return Err(PublicationError::ExternalOutcomeUnknown(
+                "external destination differs from the durable pre-execution observation"
+                    .to_owned(),
+            ));
+        }
+
+        execute_external_attempt(
+            &connection,
+            operation_id,
+            &mut operation,
+            digest,
+            current_external,
+            stop,
+        )
+        .await
     }
 
     pub(super) async fn cancel_publication_attestation(
@@ -461,7 +533,28 @@ impl P02Store {
         operation_id: &GitOperationId,
     ) -> Result<(), PublicationError> {
         let _writer = self.writer.lock().await;
-        set_attestation_state(&self.database.connect()?, operation_id, "cancelled").await
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        let operation = read_publication(&transaction, operation_id).await?;
+        transaction
+            .execute(
+                "UPDATE p02_publication_attestations SET state = 'cancelled'
+                 WHERE operation_id = ? AND state = 'available'",
+                vec![Value::Text(operation_id.to_string())],
+            )
+            .await?;
+        append_checkpoint(
+            &transaction,
+            operation_id.as_str(),
+            &operation.workspace_id,
+            &operation.project_path,
+            "attestation_cancelled",
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(())
     }
 
     pub(super) async fn supersede_publication_attestations(
@@ -469,16 +562,142 @@ impl P02Store {
         project_path: &HierarchyPath,
     ) -> Result<(), PublicationError> {
         let _writer = self.writer.lock().await;
-        let connection = self.database.connect()?;
-        connection
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        let mut rows = transaction
+            .query(
+                "SELECT operation.operation_id, operation.workspace_id
+                 FROM p02_publication_attestations attestation
+                 JOIN p02_git_operations operation
+                   ON operation.operation_id = attestation.operation_id
+                 WHERE attestation.project_path = ? AND attestation.state = 'available'",
+                vec![Value::Text(project_path.to_string())],
+            )
+            .await?;
+        let mut affected = Vec::new();
+        while let Some(row) = rows.next().await? {
+            affected.push((
+                row.get::<String>(0)?,
+                WorkspaceId::parse(row.get::<String>(1)?).map_err(PublicationError::Model)?,
+            ));
+        }
+        drop(rows);
+        transaction
             .execute(
                 "UPDATE p02_publication_attestations SET state = 'superseded'
                  WHERE project_path = ? AND state = 'available'",
                 vec![Value::Text(project_path.to_string())],
             )
             .await?;
+        for (operation_id, workspace_id) in affected {
+            append_checkpoint(
+                &transaction,
+                &operation_id,
+                &workspace_id,
+                project_path,
+                "attestation_superseded",
+            )
+            .await?;
+        }
+        transaction.commit().await?;
         Ok(())
     }
+}
+
+async fn execute_external_attempt(
+    connection: &Connection,
+    operation_id: &GitOperationId,
+    operation: &mut StoredPublication,
+    digest: &ContentDigest,
+    current_external: ExternalObservation,
+    stop: PublicationStop,
+) -> Result<(), PublicationError> {
+    persist_consuming_attempt(
+        connection,
+        operation_id,
+        operation,
+        digest,
+        &current_external,
+    )
+    .await?;
+    operation.external_before = Some(current_external.clone());
+    "prepared".clone_into(&mut operation.state);
+    if stop == PublicationStop::AfterConsuming {
+        return Err(PublicationError::Interrupted("consuming"));
+    }
+    let worktree = operation.worktree_root.clone();
+    let target = operation.target.clone();
+    let expected = operation.expected_head.clone();
+    let command_result =
+        tokio::task::spawn_blocking(move || canonical_publication(&worktree, &target, &expected))
+            .await
+            .map_err(PublicationError::Join)?;
+    if stop == PublicationStop::AfterExternalBeforeApplied {
+        return Err(PublicationError::Interrupted(
+            "external command before durable external_applied",
+        ));
+    }
+    match command_result {
+        Ok(()) => mark_external_applied(connection, operation, digest).await?,
+        Err(failure) => {
+            let observed = observe_external(&operation.worktree_root, &operation.target)?;
+            if external_contains_expected(&observed, &operation.expected_head) {
+                mark_external_applied(connection, operation, digest).await?;
+            } else if observed == current_external {
+                mark_known_no_mutation(connection, operation, digest, &failure).await?;
+                return Err(PublicationError::GitFailed(failure));
+            } else {
+                return Err(PublicationError::ExternalOutcomeUnknown(failure));
+            }
+        }
+    }
+    if stop == PublicationStop::AfterExternalApplied {
+        return Err(PublicationError::Interrupted("external_applied"));
+    }
+    record_publication(connection, operation, digest).await
+}
+
+async fn persist_consuming_attempt(
+    connection: &Connection,
+    operation_id: &GitOperationId,
+    operation: &StoredPublication,
+    digest: &ContentDigest,
+    current_external: &ExternalObservation,
+) -> Result<(), PublicationError> {
+    let mut transaction_connection = connection.clone();
+    let transaction = transaction_connection
+        .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+        .await?;
+    transaction
+        .execute(
+            "UPDATE p02_publication_attestations SET state = 'consuming'
+             WHERE attestation_digest = ? AND state IN ('available', 'retryable', 'consuming')",
+            vec![Value::Text(digest.as_str().to_owned())],
+        )
+        .await?;
+    transaction
+        .execute(
+            "UPDATE p02_git_operations
+             SET state = 'prepared', external_before = ?, failure = NULL
+             WHERE operation_id = ? AND state IN ('prepared', 'failed_no_mutation')",
+            vec![
+                Value::Text(serde_json::to_string(current_external)?),
+                Value::Text(operation_id.to_string()),
+            ],
+        )
+        .await?;
+    append_checkpoint(
+        &transaction,
+        operation_id.as_str(),
+        &operation.workspace_id,
+        &operation.project_path,
+        "attestation_consuming",
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -488,6 +707,7 @@ struct PublicationBasis {
     expected_head: GitObjectId,
     worktree_root: PathBuf,
     git_directory: PathBuf,
+    repository_directory: PathBuf,
     head_reference: String,
 }
 
@@ -499,10 +719,12 @@ async fn publication_basis(
         .query(
             "SELECT assignment.workspace_id, worktree.active_assignment_id,
                     basis.base_commit, worktree.canonical_root, worktree.git_directory,
-                    basis.head_reference
+                    basis.head_reference, repository.common_directory
              FROM p02_assignments assignment
              JOIN p02_git_bases basis ON basis.git_basis_id = assignment.git_basis_id
              JOIN p02_git_worktrees worktree ON worktree.worktree_id = basis.worktree_id
+             JOIN p02_repository_projection repository
+               ON repository.repository_id = basis.repository_id
              WHERE assignment.assignment_id = ? LIMIT 1",
             vec![Value::Text(assignment_id.to_string())],
         )
@@ -523,6 +745,7 @@ async fn publication_basis(
         worktree_root: PathBuf::from(row.get::<String>(3)?),
         git_directory: PathBuf::from(row.get::<String>(4)?),
         head_reference: row.get::<String>(5)?,
+        repository_directory: PathBuf::from(row.get::<String>(6)?),
     })
 }
 
@@ -532,11 +755,19 @@ async fn read_publication(
 ) -> Result<StoredPublication, PublicationError> {
     let mut rows = connection
         .query(
-            "SELECT workspace_id, assignment_id, project_path, state, prepared_digest,
-                    expected_head, worktree_root, git_directory, head_reference,
-                    snapshot_digest, target_json
-             FROM p02_git_operations
-             WHERE operation_id = ? AND operation_kind = 'publication' LIMIT 1",
+            "SELECT operation.workspace_id, operation.assignment_id, operation.project_path,
+                    operation.state, operation.prepared_digest, operation.expected_head,
+                    operation.worktree_root, operation.git_directory, operation.head_reference,
+                    operation.snapshot_digest, operation.target_json,
+                    repository.common_directory, operation.external_before
+             FROM p02_git_operations operation
+             JOIN p02_assignments assignment
+               ON assignment.assignment_id = operation.assignment_id
+             JOIN p02_git_bases basis ON basis.git_basis_id = assignment.git_basis_id
+             JOIN p02_repository_projection repository
+               ON repository.repository_id = basis.repository_id
+             WHERE operation.operation_id = ?
+               AND operation.operation_kind = 'publication' LIMIT 1",
             vec![Value::Text(operation_id.to_string())],
         )
         .await?;
@@ -562,6 +793,11 @@ async fn read_publication(
         snapshot_digest: ContentDigest::parse(row.get::<String>(9)?)
             .map_err(PublicationError::Model)?,
         target: serde_json::from_str(&row.get::<String>(10)?)?,
+        repository_directory: PathBuf::from(row.get::<String>(11)?),
+        external_before: row
+            .get::<Option<String>>(12)?
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?,
     })
 }
 
@@ -580,28 +816,11 @@ fn validate_attestation_scope(
     Ok(())
 }
 
-async fn set_attestation_state(
-    connection: &Connection,
-    operation_id: &GitOperationId,
-    state: &str,
-) -> Result<(), PublicationError> {
-    connection
-        .execute(
-            "UPDATE p02_publication_attestations SET state = ?
-             WHERE operation_id = ? AND state = 'available'",
-            vec![
-                Value::Text(state.to_owned()),
-                Value::Text(operation_id.to_string()),
-            ],
-        )
-        .await?;
-    Ok(())
-}
-
 fn canonical_publication(
     worktree: &Path,
     target: &PublicationTarget,
-) -> Result<(), PublicationError> {
+    expected: &GitObjectId,
+) -> Result<(), String> {
     let mut command = Command::new("git");
     command
         .current_dir(worktree)
@@ -609,24 +828,257 @@ fn canonical_publication(
     match target {
         PublicationTarget::Push {
             remote,
-            source,
             destination,
         } => {
-            let refspec = format!("{}:{}", source.as_str(), destination.as_str());
+            let refspec = format!("{}:{}", expected.as_str(), destination.as_str());
             command.args(["push", "--porcelain", "--", remote.as_str(), &refspec]);
         }
         PublicationTarget::Fsck => {
             command.args(["fsck", "--full", "--strict"]);
         }
     }
-    let output = command
+    let output = command.output().map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    Ok(())
+}
+
+fn object_is_commit(worktree: &Path, expected: &GitObjectId) -> Result<bool, PublicationError> {
+    let object = format!("{}^{{commit}}", expected.as_str());
+    let output = Command::new("git")
+        .args(["cat-file", "-e", "--", &object])
+        .current_dir(worktree)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .map_err(|error| PublicationError::GitFailed(error.to_string()))?;
-    if !output.status.success() {
-        return Err(PublicationError::GitFailed(
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ));
+    Ok(output.status.success())
+}
+
+fn observe_external(
+    worktree: &Path,
+    target: &PublicationTarget,
+) -> Result<ExternalObservation, PublicationError> {
+    match target {
+        PublicationTarget::Push {
+            remote,
+            destination,
+        } => {
+            let output = Command::new("git")
+                .args([
+                    "ls-remote",
+                    "--refs",
+                    "--exit-code",
+                    "--",
+                    remote.as_str(),
+                    destination.as_str(),
+                ])
+                .current_dir(worktree)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .map_err(|error| PublicationError::ExternalOutcomeUnknown(error.to_string()))?;
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let object = text
+                    .split_ascii_whitespace()
+                    .next()
+                    .ok_or_else(|| {
+                        PublicationError::ExternalOutcomeUnknown(
+                            "ls-remote returned no object".to_owned(),
+                        )
+                    })
+                    .and_then(|value| {
+                        GitObjectId::parse(value.to_owned()).map_err(PublicationError::Model)
+                    })?;
+                Ok(ExternalObservation::Push {
+                    object: Some(object),
+                })
+            } else if output.status.code() == Some(2) {
+                Ok(ExternalObservation::Push { object: None })
+            } else {
+                Err(PublicationError::ExternalOutcomeUnknown(
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                ))
+            }
+        }
+        PublicationTarget::Fsck => Ok(ExternalObservation::Fsck),
     }
+}
+
+fn external_contains_expected(observation: &ExternalObservation, expected: &GitObjectId) -> bool {
+    matches!(
+        observation,
+        ExternalObservation::Push {
+            object: Some(object)
+        } if object == expected
+    )
+}
+
+async fn read_operation_attestation_digest(
+    connection: &Connection,
+    operation_id: &GitOperationId,
+) -> Result<ContentDigest, PublicationError> {
+    let mut rows = connection
+        .query(
+            "SELECT attestation_digest FROM p02_publication_attestations
+             WHERE operation_id = ? LIMIT 1",
+            vec![Value::Text(operation_id.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or(PublicationError::MissingAttestation)?;
+    ContentDigest::parse(row.get::<String>(0)?).map_err(PublicationError::Model)
+}
+
+async fn validate_stored_attestation(
+    connection: &Connection,
+    operation: &StoredPublication,
+    digest: &ContentDigest,
+) -> Result<(), PublicationError> {
+    let mut rows = connection
+        .query(
+            "SELECT state, project_path, publication_kind, target_json,
+                    snapshot_digest, expected_head, prepared_operation_digest
+             FROM p02_publication_attestations
+             WHERE attestation_digest = ? AND operation_id = ? LIMIT 1",
+            vec![
+                Value::Text(digest.as_str().to_owned()),
+                Value::Text(operation.operation_id.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or(PublicationError::AttestationMismatch)?;
+    let state = row.get::<String>(0)?;
+    if !matches!(state.as_str(), "available" | "consuming" | "retryable") {
+        return Err(PublicationError::AttestationUnavailable(state));
+    }
+    if row.get::<String>(1)? != operation.project_path.to_string()
+        || row.get::<String>(2)? != operation.target.kind()
+        || row.get::<String>(3)? != serde_json::to_string(&operation.target)?
+        || row.get::<String>(4)? != operation.snapshot_digest.as_str()
+        || row.get::<String>(5)? != operation.expected_head.as_str()
+        || row.get::<String>(6)? != operation.prepared_digest.as_str()
+    {
+        return Err(PublicationError::AttestationMismatch);
+    }
+    Ok(())
+}
+
+async fn mark_external_applied(
+    connection: &Connection,
+    operation: &StoredPublication,
+    digest: &ContentDigest,
+) -> Result<(), PublicationError> {
+    let mut transaction_connection = connection.clone();
+    let transaction = transaction_connection
+        .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+        .await?;
+    transaction
+        .execute(
+            "UPDATE p02_git_operations
+             SET state = 'external_applied', resulting_commit = ?, failure = NULL
+             WHERE operation_id = ? AND state IN ('prepared', 'failed_no_mutation', 'external_applied')",
+            vec![
+                Value::Text(operation.expected_head.as_str().to_owned()),
+                Value::Text(operation.operation_id.to_string()),
+            ],
+        )
+        .await?;
+    transaction
+        .execute(
+            "UPDATE p02_publication_attestations SET state = 'consuming'
+             WHERE attestation_digest = ? AND state IN ('available', 'retryable', 'consuming')",
+            vec![Value::Text(digest.as_str().to_owned())],
+        )
+        .await?;
+    append_checkpoint(
+        &transaction,
+        operation.operation_id.as_str(),
+        &operation.workspace_id,
+        &operation.project_path,
+        "publication_external_applied",
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+async fn mark_known_no_mutation(
+    connection: &Connection,
+    operation: &StoredPublication,
+    digest: &ContentDigest,
+    failure: &str,
+) -> Result<(), PublicationError> {
+    let mut transaction_connection = connection.clone();
+    let transaction = transaction_connection
+        .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+        .await?;
+    transaction
+        .execute(
+            "UPDATE p02_git_operations SET state = 'failed_no_mutation', failure = ?
+             WHERE operation_id = ? AND state = 'prepared'",
+            vec![
+                Value::Text(failure.to_owned()),
+                Value::Text(operation.operation_id.to_string()),
+            ],
+        )
+        .await?;
+    transaction
+        .execute(
+            "UPDATE p02_publication_attestations SET state = 'retryable'
+             WHERE attestation_digest = ? AND state = 'consuming'",
+            vec![Value::Text(digest.as_str().to_owned())],
+        )
+        .await?;
+    append_checkpoint(
+        &transaction,
+        operation.operation_id.as_str(),
+        &operation.workspace_id,
+        &operation.project_path,
+        "publication_failed_no_mutation",
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(())
+}
+
+async fn record_publication(
+    connection: &Connection,
+    operation: &StoredPublication,
+    digest: &ContentDigest,
+) -> Result<(), PublicationError> {
+    let mut transaction_connection = connection.clone();
+    let transaction = transaction_connection
+        .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+        .await?;
+    transaction
+        .execute(
+            "UPDATE p02_git_operations SET state = 'recorded'
+             WHERE operation_id = ? AND state = 'external_applied'",
+            vec![Value::Text(operation.operation_id.to_string())],
+        )
+        .await?;
+    transaction
+        .execute(
+            "UPDATE p02_publication_attestations SET state = 'consumed'
+             WHERE attestation_digest = ? AND state = 'consuming'",
+            vec![Value::Text(digest.as_str().to_owned())],
+        )
+        .await?;
+    append_checkpoint(
+        &transaction,
+        operation.operation_id.as_str(),
+        &operation.workspace_id,
+        &operation.project_path,
+        "publication_recorded",
+    )
+    .await?;
+    transaction.commit().await?;
     Ok(())
 }
 

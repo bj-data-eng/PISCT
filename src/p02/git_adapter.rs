@@ -112,7 +112,9 @@ pub(super) async fn inspect_worktree(
         .map_err(GitAdapterError::Join)?
 }
 
-fn inspect_worktree_blocking(path: &Path) -> Result<RepositoryObservation, GitAdapterError> {
+pub(super) fn inspect_worktree_blocking(
+    path: &Path,
+) -> Result<RepositoryObservation, GitAdapterError> {
     let canonical_input = canonicalize(path)?;
     if canonical_input != path {
         return Err(GitAdapterError::Open(

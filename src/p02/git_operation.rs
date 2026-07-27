@@ -20,6 +20,7 @@ use super::{
     },
     drift::DriftError,
     git_adapter::{GitAdapterError, inspect_worktree},
+    git_journal::{GitJournalError, append_checkpoint},
     git_span::{AssignmentGitBasis, SpanError, validate_observation, validate_status},
     path::HierarchyPath,
     renderer::GeneratedProjectCandidate,
@@ -47,6 +48,7 @@ pub(super) enum GitOperationError {
     Symlink(PathBuf),
     GitFailed(String),
     InterruptedAfterGitCommit,
+    Journal(GitJournalError),
 }
 
 impl fmt::Display for GitOperationError {
@@ -90,6 +92,7 @@ impl fmt::Display for GitOperationError {
             Self::InterruptedAfterGitCommit => {
                 formatter.write_str("simulated interruption after canonical Git commit")
             }
+            Self::Journal(error) => error.fmt(formatter),
         }
     }
 }
@@ -123,6 +126,12 @@ impl From<SpanError> for GitOperationError {
 impl From<DriftError> for GitOperationError {
     fn from(error: DriftError) -> Self {
         Self::Drift(error)
+    }
+}
+
+impl From<GitJournalError> for GitOperationError {
+    fn from(error: GitJournalError) -> Self {
+        Self::Journal(error)
     }
 }
 
@@ -293,6 +302,7 @@ impl P02Store {
                 )
                 .await?;
         }
+        checkpoint_generated_prepared(&transaction, &operation_id, &basis, candidate).await?;
         transaction.commit().await?;
         Ok(PreparedGeneratedOperation {
             id: operation_id,
@@ -311,6 +321,11 @@ impl P02Store {
             .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
             .await?;
         let operation = read_generated_operation(&transaction, operation_id).await?;
+        let _repository = self
+            .repository_mutation_guard(operation.git_directory.to_str().ok_or(
+                GitOperationError::InvalidCandidate("Git directory is not UTF-8"),
+            )?)
+            .await;
         match operation.state.as_str() {
             "git_committed" | "recorded" => {
                 return operation.resulting_commit.ok_or_else(|| {
@@ -338,8 +353,9 @@ impl P02Store {
             tokio::task::spawn_blocking(move || validate_candidate_tree(&operation_clone))
                 .await
                 .map_err(GitOperationError::Join)??;
-            let span = super::git_span::derive_submission_span(basis.basis.clone()).await?;
-            if span.head() != observation.head_commit() {
+            let stable =
+                super::git_span::derive_generated_submission_span(basis.basis.clone()).await?;
+            if stable.span.head() != observation.head_commit() {
                 return Err(GitOperationError::StaleHead);
             }
             observation.head_commit().clone()
@@ -358,6 +374,14 @@ impl P02Store {
                 ],
             )
             .await?;
+        append_checkpoint(
+            &transaction,
+            operation_id.as_str(),
+            &operation.workspace_id,
+            &operation.project_path,
+            "generated_git_committed",
+        )
+        .await?;
         transaction.commit().await?;
         Ok(commit)
     }
@@ -386,24 +410,92 @@ impl P02Store {
         };
         if state.state != "recorded" {
             let span = self
-                .submit_git_assignment(&state.assignment_id)
+                .submit_generated_git_assignment(&state.assignment_id)
                 .await
                 .map_err(|error| GitOperationError::GitFailed(error.to_string()))?;
             if span.head() != &commit {
                 return Err(GitOperationError::StaleHead);
             }
             let _writer = self.writer.lock().await;
-            let connection = self.database.connect()?;
-            connection
+            let mut connection = self.database.connect()?;
+            let transaction = connection
+                .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+                .await?;
+            transaction
                 .execute(
                     "UPDATE p02_git_operations SET state = 'recorded'
                      WHERE operation_id = ? AND state = 'git_committed'",
                     vec![Value::Text(operation_id.to_string())],
                 )
                 .await?;
+            append_checkpoint(
+                &transaction,
+                operation_id.as_str(),
+                &state.workspace_id,
+                &state.project_path,
+                "generated_recorded",
+            )
+            .await?;
+            transaction.commit().await?;
         }
+        let _writer = self.writer.lock().await;
+        let connection = self.database.connect()?;
+        append_checkpoint(
+            &connection,
+            operation_id.as_str(),
+            &state.workspace_id,
+            &state.project_path,
+            "generated_reconciled",
+        )
+        .await?;
         Ok(ReconciledGeneratedOperation { commit })
     }
+
+    pub(super) async fn cancel_generated_operation(
+        &self,
+        operation_id: &GitOperationId,
+    ) -> Result<(), GitOperationError> {
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        let operation = read_generated_operation(&transaction, operation_id).await?;
+        transaction
+            .execute(
+                "UPDATE p02_git_operations SET state = 'cancelled'
+                 WHERE operation_id = ? AND state = 'prepared'",
+                vec![Value::Text(operation_id.to_string())],
+            )
+            .await?;
+        append_checkpoint(
+            &transaction,
+            operation_id.as_str(),
+            &operation.workspace_id,
+            &operation.project_path,
+            "generated_cancelled",
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+}
+
+async fn checkpoint_generated_prepared(
+    connection: &Connection,
+    operation_id: &GitOperationId,
+    basis: &OperationBasis,
+    candidate: &GeneratedProjectCandidate,
+) -> Result<(), GitOperationError> {
+    append_checkpoint(
+        connection,
+        operation_id.as_str(),
+        &basis.workspace_id,
+        candidate.project_path(),
+        "generated_prepared",
+    )
+    .await?;
+    Ok(())
 }
 
 async fn operation_basis(
@@ -563,7 +655,10 @@ fn apply_and_commit(
     }
     let commit_result = canonical_generated_commit(
         &operation.worktree_root,
+        &operation.git_directory,
         &operation.project_folder,
+        &operation.expected_head,
+        &operation.id,
         &operation.metadata.commit_message,
     );
     match commit_result {
@@ -724,7 +819,10 @@ fn collect_tree(
 
 fn canonical_generated_commit(
     worktree: &Path,
+    git_directory: &Path,
     project_folder: &RepositoryRelativePath,
+    expected_head: &GitObjectId,
+    operation_id: &GitOperationId,
     message: &str,
 ) -> Result<GitObjectId, GitOperationError> {
     if !message.starts_with("chore(plans): generate P") || message.contains(['\n', '\0']) {
@@ -732,17 +830,28 @@ fn canonical_generated_commit(
             "commit message is not a fixed generated-plans message",
         ));
     }
-    let output = Command::new("git")
-        .args([
-            OsStr::new("commit"),
-            OsStr::new("--only"),
-            OsStr::new("-m"),
-            OsStr::new(message),
+    let index_path = git_directory.join(format!("surgeist-index-{}", operation_id.as_str()));
+    let temporary_index = TemporaryIndex::create(index_path)?;
+    run_indexed_git(
+        worktree,
+        temporary_index.path(),
+        [OsStr::new("read-tree"), OsStr::new(expected_head.as_str())],
+    )?;
+    run_indexed_git(
+        worktree,
+        temporary_index.path(),
+        [
+            OsStr::new("add"),
+            OsStr::new("-A"),
             OsStr::new("--"),
             OsStr::new(project_folder.as_str()),
-        ])
+        ],
+    )?;
+    let output = Command::new("git")
+        .args([OsStr::new("commit"), OsStr::new("-m"), OsStr::new(message)])
         .current_dir(worktree)
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_INDEX_FILE", temporary_index.path())
         .output()
         .map_err(|source| io_error(worktree, source))?;
     if !output.status.success() {
@@ -763,6 +872,50 @@ fn canonical_generated_commit(
     }
     GitObjectId::parse(String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .map_err(GitOperationError::Model)
+}
+
+struct TemporaryIndex {
+    path: PathBuf,
+}
+
+impl TemporaryIndex {
+    fn create(path: PathBuf) -> Result<Self, GitOperationError> {
+        ensure_absent(&path)?;
+        let lock_path = path.with_extension("lock");
+        ensure_absent(&lock_path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TemporaryIndex {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(self.path.with_extension("lock"));
+    }
+}
+
+fn run_indexed_git<'a>(
+    worktree: &Path,
+    index: &Path,
+    args: impl IntoIterator<Item = &'a OsStr>,
+) -> Result<(), GitOperationError> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(worktree)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_INDEX_FILE", index)
+        .output()
+        .map_err(|source| io_error(worktree, source))?;
+    if !output.status.success() {
+        return Err(GitOperationError::GitFailed(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn ensure_directory_chain(root: &Path, directory: &Path) -> Result<(), GitOperationError> {

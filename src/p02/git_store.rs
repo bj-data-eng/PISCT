@@ -4,7 +4,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
 use turso::{Connection, Error as TursoError, Value};
 
 use super::{
@@ -13,9 +12,10 @@ use super::{
         GitObjectId, GitSpanId, PlanningSnapshotId, RepositoryId, WorkspaceId, WorktreeId,
     },
     git_adapter::{GitAdapterError, RepositoryObservation, inspect_worktree},
+    git_journal::{GitJournalError, append_checkpoint, reduce_events},
     git_span::{
         AssignmentGitBasis, AuthorizedWriteSet, DerivedCommit, DerivedGitSpan, SpanError,
-        derive_submission_span,
+        derive_generated_submission_span, derive_stable_submission_span,
     },
     path::HierarchyPath,
     store::P02Store,
@@ -34,6 +34,7 @@ pub(super) enum GitStoreError {
     AssignmentNotReserved,
     DuplicateCommitOwnership(GitObjectId),
     Corrupt(String),
+    Journal(GitJournalError),
 }
 
 impl fmt::Display for GitStoreError {
@@ -70,6 +71,7 @@ impl fmt::Display for GitStoreError {
                 )
             }
             Self::Corrupt(reason) => write!(formatter, "P02 Git state is corrupt: {reason}"),
+            Self::Journal(error) => error.fmt(formatter),
         }
     }
 }
@@ -97,6 +99,12 @@ impl From<GitAdapterError> for GitStoreError {
 impl From<SpanError> for GitStoreError {
     fn from(error: SpanError) -> Self {
         Self::Span(error)
+    }
+}
+
+impl From<GitJournalError> for GitStoreError {
+    fn from(error: GitJournalError) -> Self {
+        Self::Journal(error)
     }
 }
 
@@ -212,17 +220,20 @@ impl P02Store {
                 ],
             )
             .await?;
-        append_git_event(
+        append_checkpoint(
             &transaction,
             worktree_id.as_str(),
             workspace_id,
             project_path,
-            GitEventContent::WorktreeRegistered {
-                worktree_id: worktree_id.clone(),
-                repository_id: repository_id.clone(),
-                canonical_root: observation.worktree_root().as_str().to_owned(),
-                git_directory: observation.git_directory().as_str().to_owned(),
-            },
+            "repository_registered",
+        )
+        .await?;
+        append_checkpoint(
+            &transaction,
+            worktree_id.as_str(),
+            workspace_id,
+            project_path,
+            "worktree_registered",
         )
         .await?;
         transaction.commit().await?;
@@ -313,6 +324,21 @@ impl P02Store {
                 ],
             )
             .await?;
+        let mut assignment_rows = transaction
+            .query(
+                "SELECT workspace_id, target_path FROM p02_assignments
+                 WHERE assignment_id = ? LIMIT 1",
+                vec![Value::Text(assignment_id.to_string())],
+            )
+            .await?;
+        let assignment_row = assignment_rows
+            .next()
+            .await?
+            .ok_or(GitStoreError::AssignmentNotReserved)?;
+        let workspace_id = WorkspaceId::parse(assignment_row.get::<String>(0)?)
+            .map_err(|error| GitStoreError::Corrupt(error.to_string()))?;
+        let target_path = HierarchyPath::parse(&assignment_row.get::<String>(1)?)
+            .map_err(|error| GitStoreError::Corrupt(error.to_string()))?;
         transaction
             .execute(
                 "UPDATE p02_git_worktrees SET active_assignment_id = NULL
@@ -320,6 +346,14 @@ impl P02Store {
                 vec![Value::Text(assignment_id.to_string())],
             )
             .await?;
+        append_checkpoint(
+            &transaction,
+            assignment_id.as_str(),
+            &workspace_id,
+            &target_path,
+            "reservation_released",
+        )
+        .await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -328,90 +362,59 @@ impl P02Store {
         &self,
         assignment_id: &AssignmentId,
     ) -> Result<DerivedGitSpan, GitStoreError> {
+        self.submit_git_assignment_with_status_policy(assignment_id, false)
+            .await
+    }
+
+    pub(super) async fn submit_generated_git_assignment(
+        &self,
+        assignment_id: &AssignmentId,
+    ) -> Result<DerivedGitSpan, GitStoreError> {
+        self.submit_git_assignment_with_status_policy(assignment_id, true)
+            .await
+    }
+
+    async fn submit_git_assignment_with_status_policy(
+        &self,
+        assignment_id: &AssignmentId,
+        generated_index: bool,
+    ) -> Result<DerivedGitSpan, GitStoreError> {
         let _writer = self.writer.lock().await;
+        let connection = self.database.connect()?;
+        if let Some(span) = read_assignment_span(&connection, assignment_id).await? {
+            return Ok(span);
+        }
+        let stored = read_assignment_basis(&connection, assignment_id).await?;
+        if stored.active_assignment.as_ref() != Some(assignment_id) {
+            return Err(GitStoreError::AssignmentNotReserved);
+        }
+        let _repository = self
+            .repository_mutation_guard(stored.basis.repository_directory().as_str())
+            .await;
+        let stable = if generated_index {
+            derive_generated_submission_span(stored.basis.clone()).await?
+        } else {
+            derive_stable_submission_span(stored.basis.clone()).await?
+        };
+        let final_observation =
+            inspect_worktree(Path::new(stored.basis.worktree_root().as_str())).await?;
+        if final_observation != stable.final_observation {
+            return Err(GitStoreError::Span(SpanError::IdentityChanged(
+                "ref, HEAD, tree, status, or worktree observation before recording",
+            )));
+        }
+        let span = stable.span;
         let mut connection = self.database.connect()?;
         let transaction = connection
             .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
             .await?;
-        if let Some(span) = read_assignment_span(&transaction, assignment_id).await? {
-            transaction.commit().await?;
-            return Ok(span);
-        }
-        let stored = read_assignment_basis(&transaction, assignment_id).await?;
-        if stored.active_assignment.as_ref() != Some(assignment_id) {
+        let revalidated = read_assignment_basis(&transaction, assignment_id).await?;
+        if revalidated.active_assignment.as_ref() != Some(assignment_id)
+            || revalidated.basis != stored.basis
+        {
             return Err(GitStoreError::AssignmentNotReserved);
         }
-        let span = derive_submission_span(stored.basis.clone()).await?;
-        let span_id = GitSpanId::generate();
-        transaction
-            .execute(
-                "INSERT INTO p02_git_spans (
-                    git_span_id, workspace_id, git_basis_id, assignment_id,
-                    target_path, head_commit
-                 ) VALUES (?, ?, ?, ?, ?, ?)",
-                vec![
-                    Value::Text(span_id.to_string()),
-                    Value::Text(stored.workspace_id.to_string()),
-                    Value::Text(stored.basis_id.to_string()),
-                    Value::Text(assignment_id.to_string()),
-                    Value::Text(stored.target_path.to_string()),
-                    Value::Text(span.head().as_str().to_owned()),
-                ],
-            )
-            .await?;
-        for (index, commit) in span.commits().iter().enumerate() {
-            let result = transaction
-                .execute(
-                    "INSERT INTO p02_git_span_commits (
-                        git_span_id, ordinal, commit_id, tree_id, parents_json,
-                        changed_paths_json
-                     ) VALUES (?, ?, ?, ?, ?, ?)",
-                    vec![
-                        Value::Text(span_id.to_string()),
-                        Value::Integer(to_i64(u64::try_from(index + 1).map_err(|_| {
-                            GitStoreError::Corrupt("span ordinal overflow".to_owned())
-                        })?)?),
-                        Value::Text(commit.object_id().as_str().to_owned()),
-                        Value::Text(commit.tree_id().as_str().to_owned()),
-                        Value::Text(serde_json::to_string(commit.parents())?),
-                        Value::Text(serde_json::to_string(commit.changed_paths())?),
-                    ],
-                )
-                .await;
-            if let Err(error) = result {
-                if is_unique_violation(&error) {
-                    return Err(GitStoreError::DuplicateCommitOwnership(
-                        commit.object_id().clone(),
-                    ));
-                }
-                return Err(GitStoreError::Backend(error));
-            }
-        }
-        transaction
-            .execute(
-                "UPDATE p02_assignments SET state = 'completed' WHERE assignment_id = ?",
-                vec![Value::Text(assignment_id.to_string())],
-            )
-            .await?;
-        transaction
-            .execute(
-                "UPDATE p02_git_worktrees SET active_assignment_id = NULL
-                 WHERE active_assignment_id = ?",
-                vec![Value::Text(assignment_id.to_string())],
-            )
-            .await?;
-        append_git_event(
-            &transaction,
-            span_id.as_str(),
-            &stored.workspace_id,
-            &stored.target_path,
-            GitEventContent::SpanRecorded {
-                assignment_id: assignment_id.clone(),
-                span_id: span_id.clone(),
-                head: span.head().clone(),
-            },
-        )
-        .await?;
+        persist_submission_span(&transaction, assignment_id, &stored, &span).await?;
         transaction.commit().await?;
         Ok(span)
     }
@@ -452,37 +455,94 @@ impl P02Store {
     }
 
     pub(super) async fn validate_git_event_replay(&self) -> Result<(), GitStoreError> {
-        let connection = self.database.connect()?;
-        let mut rows = connection
-            .query(
-                "SELECT sequence, operation_id, event_kind, envelope_json, content_json
-                 FROM p02_git_events ORDER BY sequence",
-                Vec::<Value>::new(),
-            )
-            .await?;
-        let mut expected = 1_u64;
-        while let Some(row) = rows.next().await? {
-            let sequence = from_i64(row.get::<i64>(0)?)?;
-            if sequence != expected {
-                return Err(GitStoreError::Corrupt(format!(
-                    "Git event sequence expected {expected}, found {sequence}"
-                )));
-            }
-            let operation_id = row.get::<String>(1)?;
-            let kind = row.get::<String>(2)?;
-            let envelope: GitEventEnvelope = serde_json::from_str(&row.get::<String>(3)?)?;
-            let content: GitEventContent = serde_json::from_str(&row.get::<String>(4)?)?;
-            if envelope.operation_id != operation_id || content.kind() != kind {
-                return Err(GitStoreError::Corrupt(format!(
-                    "Git event {sequence} envelope/content mismatch"
-                )));
-            }
-            expected = expected
-                .checked_add(1)
-                .ok_or_else(|| GitStoreError::Corrupt("Git event sequence overflow".to_owned()))?;
-        }
+        let _ = reduce_events(&self.database).await?;
         Ok(())
     }
+}
+
+async fn persist_submission_span(
+    connection: &Connection,
+    assignment_id: &AssignmentId,
+    stored: &StoredBasis,
+    span: &DerivedGitSpan,
+) -> Result<(), GitStoreError> {
+    let span_id = GitSpanId::generate();
+    connection
+        .execute(
+            "INSERT INTO p02_git_spans (
+                git_span_id, workspace_id, git_basis_id, assignment_id,
+                target_path, head_commit
+             ) VALUES (?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(span_id.to_string()),
+                Value::Text(stored.workspace_id.to_string()),
+                Value::Text(stored.basis_id.to_string()),
+                Value::Text(assignment_id.to_string()),
+                Value::Text(stored.target_path.to_string()),
+                Value::Text(span.head().as_str().to_owned()),
+            ],
+        )
+        .await?;
+    persist_span_commits(connection, &span_id, span).await?;
+    connection
+        .execute(
+            "UPDATE p02_assignments SET state = 'completed' WHERE assignment_id = ?",
+            vec![Value::Text(assignment_id.to_string())],
+        )
+        .await?;
+    connection
+        .execute(
+            "UPDATE p02_git_worktrees SET active_assignment_id = NULL
+             WHERE active_assignment_id = ?",
+            vec![Value::Text(assignment_id.to_string())],
+        )
+        .await?;
+    for transition in ["span_recorded", "attribution_recorded"] {
+        append_checkpoint(
+            connection,
+            span_id.as_str(),
+            &stored.workspace_id,
+            &stored.target_path,
+            transition,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn persist_span_commits(
+    connection: &Connection,
+    span_id: &GitSpanId,
+    span: &DerivedGitSpan,
+) -> Result<(), GitStoreError> {
+    for (index, commit) in span.commits().iter().enumerate() {
+        let ordinal = u64::try_from(index + 1)
+            .map_err(|_| GitStoreError::Corrupt("span ordinal overflow".to_owned()))?;
+        let result = connection
+            .execute(
+                "INSERT INTO p02_git_span_commits (
+                    git_span_id, ordinal, commit_id, tree_id, parents_json, changed_paths_json
+                 ) VALUES (?, ?, ?, ?, ?, ?)",
+                vec![
+                    Value::Text(span_id.to_string()),
+                    Value::Integer(to_i64(ordinal)?),
+                    Value::Text(commit.object_id().as_str().to_owned()),
+                    Value::Text(commit.tree_id().as_str().to_owned()),
+                    Value::Text(serde_json::to_string(commit.parents())?),
+                    Value::Text(serde_json::to_string(commit.changed_paths())?),
+                ],
+            )
+            .await;
+        if let Err(error) = result {
+            if is_unique_violation(&error) {
+                return Err(GitStoreError::DuplicateCommitOwnership(
+                    commit.object_id().clone(),
+                ));
+            }
+            return Err(GitStoreError::Backend(error));
+        }
+    }
+    Ok(())
 }
 
 async fn persist_checkout(
@@ -537,18 +597,23 @@ async fn persist_checkout(
             ],
         )
         .await?;
-    append_git_event(
+    append_checkpoint(
         connection,
         request.assignment_id.as_str(),
         &request.workspace_id,
         &request.target_path,
-        GitEventContent::AssignmentCheckedOut {
-            assignment_id: request.assignment_id.clone(),
-            worktree_id: registered.id.clone(),
-            basis_id: basis_id.clone(),
-        },
+        "reservation_acquired",
     )
-    .await
+    .await?;
+    append_checkpoint(
+        connection,
+        request.assignment_id.as_str(),
+        &request.workspace_id,
+        &request.target_path,
+        "basis_checked_out",
+    )
+    .await?;
+    Ok(())
 }
 
 struct RegisteredRow {
@@ -822,77 +887,6 @@ fn topology_order(
         ));
     }
     Ok(ordered)
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GitEventEnvelope {
-    operation_id: String,
-    workspace_id: WorkspaceId,
-    subject_path: HierarchyPath,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
-enum GitEventContent {
-    WorktreeRegistered {
-        worktree_id: WorktreeId,
-        repository_id: RepositoryId,
-        canonical_root: String,
-        git_directory: String,
-    },
-    AssignmentCheckedOut {
-        assignment_id: AssignmentId,
-        worktree_id: WorktreeId,
-        basis_id: GitBasisId,
-    },
-    AssignmentReleased {
-        assignment_id: AssignmentId,
-    },
-    SpanRecorded {
-        assignment_id: AssignmentId,
-        span_id: GitSpanId,
-        head: GitObjectId,
-    },
-}
-
-impl GitEventContent {
-    const fn kind(&self) -> &'static str {
-        match self {
-            Self::WorktreeRegistered { .. } => "worktree_registered",
-            Self::AssignmentCheckedOut { .. } => "assignment_checked_out",
-            Self::AssignmentReleased { .. } => "assignment_released",
-            Self::SpanRecorded { .. } => "span_recorded",
-        }
-    }
-}
-
-async fn append_git_event(
-    connection: &Connection,
-    operation_id: &str,
-    workspace_id: &WorkspaceId,
-    subject_path: &HierarchyPath,
-    content: GitEventContent,
-) -> Result<(), GitStoreError> {
-    let envelope = GitEventEnvelope {
-        operation_id: operation_id.to_owned(),
-        workspace_id: workspace_id.clone(),
-        subject_path: subject_path.clone(),
-    };
-    connection
-        .execute(
-            "INSERT INTO p02_git_events (
-                operation_id, event_kind, envelope_json, content_json
-             ) VALUES (?, ?, ?, ?)",
-            vec![
-                Value::Text(operation_id.to_owned()),
-                Value::Text(content.kind().to_owned()),
-                Value::Text(serde_json::to_string(&envelope)?),
-                Value::Text(serde_json::to_string(&content)?),
-            ],
-        )
-        .await?;
-    Ok(())
 }
 
 const fn role_text(role: CoordinationRole) -> &'static str {

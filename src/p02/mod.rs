@@ -3,6 +3,7 @@ mod document;
 mod domain;
 mod drift;
 mod git_adapter;
+mod git_journal;
 mod git_operation;
 mod git_publication;
 mod git_span;

@@ -431,7 +431,10 @@ CREATE TABLE p02_git_operations (
     assignment_id TEXT NOT NULL,
     project_path TEXT NOT NULL,
     operation_kind TEXT NOT NULL CHECK (operation_kind IN ('generated_plans', 'publication')),
-    state TEXT NOT NULL CHECK (state IN ('prepared', 'git_committed', 'recorded', 'cancelled')),
+    state TEXT NOT NULL CHECK (state IN (
+        'prepared', 'git_committed', 'external_applied', 'failed_no_mutation',
+        'recorded', 'cancelled'
+    )),
     prepared_digest TEXT NOT NULL,
     expected_head TEXT NOT NULL,
     resulting_commit TEXT,
@@ -441,6 +444,7 @@ CREATE TABLE p02_git_operations (
     snapshot_digest TEXT NOT NULL,
     project_folder TEXT,
     target_json TEXT,
+    external_before TEXT,
     failure TEXT
 );
 CREATE TABLE p02_git_operation_files (
@@ -462,16 +466,20 @@ CREATE TABLE p02_publication_attestations (
     expected_head TEXT NOT NULL,
     prepared_operation_digest TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN (
-        'available', 'consuming', 'consumed', 'cancelled', 'superseded'
+        'available', 'consuming', 'retryable', 'consumed', 'cancelled', 'superseded'
     ))
 );
 CREATE TABLE p02_git_events (
     sequence INTEGER PRIMARY KEY,
     operation_id TEXT NOT NULL,
     event_kind TEXT NOT NULL CHECK (event_kind IN (
-        'worktree_registered', 'assignment_checked_out', 'assignment_released',
-        'span_recorded', 'operation_prepared', 'git_committed',
-        'operation_recorded', 'attestation_registered', 'attestation_consumed'
+        'repository_registered', 'worktree_registered', 'reservation_acquired',
+        'reservation_released', 'basis_checked_out', 'span_recorded',
+        'attribution_recorded', 'generated_prepared', 'generated_git_committed',
+        'generated_recorded', 'generated_cancelled', 'generated_reconciled',
+        'publication_prepared', 'attestation_registered', 'attestation_consuming',
+        'publication_external_applied', 'publication_failed_no_mutation',
+        'publication_recorded', 'attestation_cancelled', 'attestation_superseded'
     )),
     envelope_json TEXT NOT NULL,
     content_json TEXT NOT NULL

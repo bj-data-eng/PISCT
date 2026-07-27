@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use turso::{Builder, Connection, Database, Error as TursoError, Value};
 
 use super::{
@@ -15,6 +15,9 @@ use super::{
     domain::{
         CanonicalRepositoryRoot, CommandId, DocumentId, EntityId, EventId, ModelError,
         NormalizedCommand, RepositoryId, Title, WorkspaceId,
+    },
+    git_journal::{
+        GitJournalError, apply_snapshot as apply_git_snapshot, reduce_events as reduce_git_events,
     },
     path::HierarchyPath,
     planning_store::{
@@ -85,6 +88,7 @@ pub enum P02StoreError {
         expected_workspace_sequence: u64,
         observed_workspace_sequence: u64,
     },
+    GitJournal(GitJournalError),
 }
 
 impl fmt::Display for P02StoreError {
@@ -185,6 +189,7 @@ impl fmt::Display for P02StoreError {
                 formatter,
                 "projection sequence mismatch: expected {expected_workspace_sequence}, observed {observed_workspace_sequence}"
             ),
+            Self::GitJournal(error) => error.fmt(formatter),
         }
     }
 }
@@ -228,6 +233,12 @@ impl std::error::Error for P02StoreError {}
 impl From<TursoError> for P02StoreError {
     fn from(error: TursoError) -> Self {
         Self::Backend(error)
+    }
+}
+
+impl From<GitJournalError> for P02StoreError {
+    fn from(error: GitJournalError) -> Self {
+        Self::GitJournal(error)
     }
 }
 
@@ -441,6 +452,7 @@ impl ProjectionSnapshot {
 pub(super) struct P02Store {
     pub(super) database: Database,
     pub(super) writer: Arc<Mutex<()>>,
+    repository_mutations: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
 }
 
 impl fmt::Debug for P02Store {
@@ -495,7 +507,23 @@ impl P02Store {
         Ok(Self {
             database,
             writer: Arc::new(Mutex::new(())),
+            repository_mutations: Arc::new(Mutex::new(BTreeMap::new())),
         })
+    }
+
+    pub(super) async fn repository_mutation_guard(
+        &self,
+        repository_directory: &str,
+    ) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.repository_mutations.lock().await;
+            Arc::clone(
+                locks
+                    .entry(repository_directory.to_owned())
+                    .or_insert_with(|| Arc::new(Mutex::new(()))),
+            )
+        };
+        lock.lock_owned().await
     }
 
     pub async fn execute(
@@ -611,6 +639,7 @@ impl P02Store {
     pub async fn rebuild_projections(&self) -> Result<(), P02StoreError> {
         let _writer = self.writer.lock().await;
         let events = read_all_events(&self.database).await?;
+        let git_projection = reduce_git_events(&self.database).await?;
         let mut connection = self.database.connect()?;
         let transaction = connection
             .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
@@ -618,6 +647,14 @@ impl P02Store {
         transaction
             .execute_batch(
                 "DELETE FROM p02_findings;
+                 DELETE FROM p02_publication_attestations;
+                 DELETE FROM p02_git_operation_files;
+                 DELETE FROM p02_git_operations;
+                 DELETE FROM p02_git_span_commits;
+                 DELETE FROM p02_git_spans;
+                 DELETE FROM p02_assignments;
+                 DELETE FROM p02_git_bases;
+                 DELETE FROM p02_git_worktrees;
                  DELETE FROM p02_document_sections;
                  DELETE FROM p02_project_repository_projection;
                  DELETE FROM p02_document_projection;
@@ -636,8 +673,17 @@ impl P02Store {
             )
             .await?;
         }
+        apply_git_snapshot(&transaction, git_projection).await?;
         transaction.commit().await?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) async fn git_projection_snapshot(
+        &self,
+    ) -> Result<super::git_journal::GitProjectionSnapshot, P02StoreError> {
+        let connection = self.database.connect()?;
+        Ok(super::git_journal::projection_snapshot(&connection).await?)
     }
 
     #[cfg(test)]

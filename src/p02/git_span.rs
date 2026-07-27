@@ -12,7 +12,9 @@ use super::{
         CanonicalRepositoryRoot, ContentDigest, GitObjectFormat, GitObjectId, GitReference,
         ModelError, RepositoryRelativePath,
     },
-    git_adapter::{GitAdapterError, RepositoryObservation, inspect_worktree},
+    git_adapter::{
+        GitAdapterError, RepositoryObservation, inspect_worktree, inspect_worktree_blocking,
+    },
     git_status::StatusSnapshot,
 };
 
@@ -253,13 +255,76 @@ pub(super) async fn capture_basis(
 pub(super) async fn derive_submission_span(
     basis: AssignmentGitBasis,
 ) -> Result<DerivedGitSpan, SpanError> {
+    Ok(derive_stable_submission_span(basis).await?.span)
+}
+
+pub(super) struct StableDerivedSpan {
+    pub(super) span: DerivedGitSpan,
+    pub(super) final_observation: RepositoryObservation,
+}
+
+pub(super) async fn derive_stable_submission_span(
+    basis: AssignmentGitBasis,
+) -> Result<StableDerivedSpan, SpanError> {
+    derive_stable_submission_span_with_status_policy(basis, false).await
+}
+
+pub(super) async fn derive_generated_submission_span(
+    basis: AssignmentGitBasis,
+) -> Result<StableDerivedSpan, SpanError> {
+    derive_stable_submission_span_with_status_policy(basis, true).await
+}
+
+async fn derive_stable_submission_span_with_status_policy(
+    basis: AssignmentGitBasis,
+    allow_owned_index_entries: bool,
+) -> Result<StableDerivedSpan, SpanError> {
     let path = PathBuf::from(basis.worktree_root().as_str());
-    let current = inspect_worktree(&path).await.map_err(SpanError::Adapter)?;
-    validate_observation(&basis, &current)?;
-    validate_status(&basis, current.status())?;
-    tokio::task::spawn_blocking(move || derive_span_blocking(&path, &basis, &current))
-        .await
-        .map_err(SpanError::Join)?
+    tokio::task::spawn_blocking(move || {
+        derive_stable_submission_span_blocking(&path, &basis, allow_owned_index_entries, || {})
+    })
+    .await
+    .map_err(SpanError::Join)?
+}
+
+fn derive_stable_submission_span_blocking(
+    path: &Path,
+    basis: &AssignmentGitBasis,
+    allow_owned_index_entries: bool,
+    between_observations: impl FnOnce(),
+) -> Result<StableDerivedSpan, SpanError> {
+    let initial = inspect_worktree_blocking(path).map_err(SpanError::Adapter)?;
+    validate_observation(basis, &initial)?;
+    if allow_owned_index_entries {
+        validate_unrelated_status(basis, initial.status())?;
+    } else {
+        validate_status(basis, initial.status())?;
+    }
+    let span = derive_span_blocking(path, basis, &initial)?;
+    between_observations();
+    let final_observation = inspect_worktree_blocking(path).map_err(SpanError::Adapter)?;
+    if final_observation != initial {
+        return Err(SpanError::IdentityChanged(
+            "ref, HEAD, tree, status, or worktree observation during submission",
+        ));
+    }
+    Ok(StableDerivedSpan {
+        span,
+        final_observation,
+    })
+}
+
+#[cfg(test)]
+pub(super) fn derive_stable_submission_span_with_probe(
+    basis: &AssignmentGitBasis,
+    between_observations: impl FnOnce(),
+) -> Result<StableDerivedSpan, SpanError> {
+    derive_stable_submission_span_blocking(
+        Path::new(basis.worktree_root().as_str()),
+        basis,
+        false,
+        between_observations,
+    )
 }
 
 pub(super) fn validate_observation(
@@ -297,6 +362,20 @@ pub(super) fn validate_status(
     let observed = current.entry_map();
     for path in expected.keys().chain(observed.keys()) {
         if expected.get(path) != observed.get(path) {
+            return Err(SpanError::PreexistingStatusChanged((*path).clone()));
+        }
+    }
+    Ok(())
+}
+
+fn validate_unrelated_status(
+    basis: &AssignmentGitBasis,
+    current: &StatusSnapshot,
+) -> Result<(), SpanError> {
+    let expected = basis.preexisting_status().entry_map();
+    let observed = current.entry_map();
+    for path in expected.keys().chain(observed.keys()) {
+        if !basis.authorized_write_set().owns(path) && expected.get(path) != observed.get(path) {
             return Err(SpanError::PreexistingStatusChanged((*path).clone()));
         }
     }
