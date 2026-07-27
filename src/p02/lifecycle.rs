@@ -227,7 +227,6 @@ pub(super) struct WorkspaceRuntime {
     workspace_id: WorkspaceId,
     workspace_key: String,
     incarnation: String,
-    canonical_repository: String,
 }
 
 impl WorkspaceRuntime {
@@ -242,10 +241,6 @@ impl WorkspaceRuntime {
     pub(super) fn incarnation(&self) -> &str {
         &self.incarnation
     }
-
-    pub(super) fn canonical_repository(&self) -> &str {
-        &self.canonical_repository
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,11 +254,6 @@ struct LifecycleAdvance {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum RoleEventPayload {
-    WorkspaceBound {
-        workspace_key: String,
-        incarnation: String,
-        canonical_repository: String,
-    },
     ProjectStarted {
         decision_id: String,
         project_path: HierarchyPath,
@@ -446,7 +436,7 @@ impl P02Store {
         let connection = self.database.connect()?;
         let mut rows = connection
             .query(
-                "SELECT workspace_id, workspace_key, incarnation, canonical_repository
+                "SELECT workspace_id, workspace_key, incarnation
                  FROM p02_workspace_runtime WHERE workspace_key = ? LIMIT 1",
                 vec![Value::Text(workspace_key.to_owned())],
             )
@@ -456,7 +446,6 @@ impl P02Store {
                 workspace_id: WorkspaceId::parse(row.get::<String>(0)?)?,
                 workspace_key: row.get::<String>(1)?,
                 incarnation: row.get::<String>(2)?,
-                canonical_repository: row.get::<String>(3)?,
             }))
         })
     }
@@ -468,7 +457,7 @@ impl P02Store {
         let connection = self.database.connect()?;
         let mut rows = connection
             .query(
-                "SELECT workspace_id, workspace_key, incarnation, canonical_repository
+                "SELECT workspace_id, workspace_key, incarnation
                  FROM p02_workspace_runtime
                  WHERE canonical_repository = ?
                  LIMIT 1",
@@ -480,26 +469,8 @@ impl P02Store {
                 workspace_id: WorkspaceId::parse(row.get::<String>(0)?)?,
                 workspace_key: row.get::<String>(1)?,
                 incarnation: row.get::<String>(2)?,
-                canonical_repository: row.get::<String>(3)?,
             }))
         })
-    }
-
-    pub(super) async fn bind_workspace(
-        &self,
-        workspace_id: &WorkspaceId,
-        workspace_key: &str,
-        incarnation: &str,
-        canonical_repository: &str,
-        subject: &HierarchyPath,
-    ) -> Result<u64, LifecycleError> {
-        let payload = RoleEventPayload::WorkspaceBound {
-            workspace_key: workspace_key.to_owned(),
-            incarnation: incarnation.to_owned(),
-            canonical_repository: canonical_repository.to_owned(),
-        };
-        self.append_role_event(workspace_id, "workspace_bound", subject, &payload, &payload)
-            .await
     }
 
     pub(super) async fn bind_project_repository(
@@ -1472,25 +1443,6 @@ async fn apply_role_payload(
     event_sequence: u64,
 ) -> Result<(), LifecycleError> {
     match payload {
-        RoleEventPayload::WorkspaceBound {
-            workspace_key,
-            incarnation,
-            canonical_repository,
-        } => {
-            connection
-                .execute(
-                    "INSERT INTO p02_workspace_runtime (
-                        workspace_id, workspace_key, incarnation, canonical_repository
-                     ) VALUES (?, ?, ?, ?)",
-                    vec![
-                        Value::Text(workspace_id.to_string()),
-                        Value::Text(workspace_key.clone()),
-                        Value::Text(incarnation.clone()),
-                        Value::Text(canonical_repository.clone()),
-                    ],
-                )
-                .await?;
-        }
         RoleEventPayload::ProjectStarted {
             decision_id,
             project_path,

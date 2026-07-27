@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_IDENTITY: &str = "surgeist-agent:p02:v2";
+pub(super) const SCHEMA_IDENTITY: &str = "surgeist-agent:p02:v3";
 
 #[cfg(test)]
 pub(super) const TABLES: &[&str] = &[
@@ -50,7 +50,7 @@ CREATE TABLE p02_schema_metadata (
     value TEXT NOT NULL
 );
 INSERT INTO p02_schema_metadata (key, value)
-VALUES ('schema_identity', 'surgeist-agent:p02:v2');
+VALUES ('schema_identity', 'surgeist-agent:p02:v3');
 
 CREATE TABLE p02_purge_guard (
     workspace_id TEXT PRIMARY KEY
@@ -169,7 +169,7 @@ CREATE TABLE p02_projection_metadata (
     workspace_id TEXT PRIMARY KEY,
     last_workspace_sequence INTEGER NOT NULL CHECK (last_workspace_sequence >= 0),
     last_event_sequence INTEGER NOT NULL CHECK (last_event_sequence >= 0),
-    schema_identity TEXT NOT NULL CHECK (schema_identity = 'surgeist-agent:p02:v2')
+    schema_identity TEXT NOT NULL CHECK (schema_identity = 'surgeist-agent:p02:v3')
 );
 
 CREATE TABLE p02_document_sections (

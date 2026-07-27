@@ -14,7 +14,8 @@ use super::{
     document::DocumentError,
     domain::{
         CanonicalRepositoryRoot, CommandId, DocumentId, EntityId, EventId, ModelError,
-        NormalizedCommand, RepositoryId, Title, WorkspaceId,
+        NormalizedCommand, NormalizedCreateWorkspace, RepositoryId, Title, WorkspaceId,
+        WorkspaceIncarnationId,
     },
     git_journal::GitJournalError,
     path::HierarchyPath,
@@ -320,6 +321,9 @@ enum StoredEventPayload {
     WorkspaceCreated {
         workspace_id: WorkspaceId,
         title: Title,
+        workspace_key: Title,
+        incarnation: WorkspaceIncarnationId,
+        canonical_repository: CanonicalRepositoryRoot,
     },
     ProjectRegistered {
         workspace_id: WorkspaceId,
@@ -536,107 +540,147 @@ impl P02Store {
         command: &NormalizedCommand,
     ) -> Result<CommandResult, P02StoreError> {
         let _writer = self.writer.lock().await;
-        let command_json = serde_json::to_string(command)?;
         let mut connection = self.database.connect()?;
         let transaction = connection
             .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
             .await?;
-
-        if let Some(result) = idempotent_result(&transaction, command, &command_json).await? {
-            transaction.commit().await?;
-            return Ok(result);
-        }
-
-        let actual_sequence = workspace_sequence(&transaction, command.workspace_id()).await?;
-        if actual_sequence != command.expected_workspace_sequence() {
-            return Err(P02StoreError::StaleWorkspace {
-                workspace_id: command.workspace_id().clone(),
-                expected: command.expected_workspace_sequence(),
-                actual: actual_sequence,
-            });
-        }
-
-        let anticipated_event_sequence = scalar_u64(
-            &transaction,
-            "SELECT COALESCE(MAX(sequence), 0) + 1 FROM p02_events",
-            Vec::new(),
-        )
-        .await?;
-        let payload = prepare_payload(&transaction, command, anticipated_event_sequence).await?;
-        let workspace_sequence = actual_sequence + 1;
-        let event_id = EventId::generate();
-        transaction
-            .execute(
-                "INSERT INTO p02_events (
-                    event_id, workspace_sequence, workspace_id, command_id, kind,
-                    subject_path, command_json, payload_json
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                vec![
-                    Value::Text(event_id.to_string()),
-                    Value::Integer(to_i64(workspace_sequence)?),
-                    Value::Text(command.workspace_id().to_string()),
-                    Value::Text(command.command_id().to_string()),
-                    Value::Text(payload.kind().as_str().to_owned()),
-                    payload
-                        .subject_path()
-                        .map_or(Value::Null, |path| Value::Text(path.to_string())),
-                    Value::Text(command_json.clone()),
-                    Value::Text(serde_json::to_string(&payload)?),
-                ],
-            )
-            .await?;
-        let event_sequence = u64::try_from(transaction.last_insert_rowid()).map_err(|_| {
-            P02StoreError::CorruptLedger {
-                sequence: 0,
-                reason: "negative event sequence".to_owned(),
+        let result = execute_in_transaction(&transaction, command).await;
+        match result {
+            Ok(result) => {
+                transaction.commit().await?;
+                Ok(result)
             }
-        })?;
-        if event_sequence != anticipated_event_sequence {
-            transaction.rollback().await?;
-            return Err(P02StoreError::CorruptLedger {
-                sequence: event_sequence,
-                reason: format!(
-                    "allocated event sequence differs from anticipated sequence {anticipated_event_sequence}"
-                ),
-            });
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
         }
-
-        if let Err(error) =
-            apply_payload(&transaction, &payload, workspace_sequence, event_sequence).await
-        {
-            transaction.rollback().await?;
-            return Err(error);
-        }
-
-        transaction
-            .execute(
-                "INSERT INTO p02_command_receipts (
-                    workspace_id, command_id, command_json, event_sequence, workspace_sequence
-                 ) VALUES (?, ?, ?, ?, ?)",
-                vec![
-                    Value::Text(command.workspace_id().to_string()),
-                    Value::Text(command.command_id().to_string()),
-                    Value::Text(command_json),
-                    Value::Integer(to_i64(event_sequence)?),
-                    Value::Integer(to_i64(workspace_sequence)?),
-                ],
-            )
-            .await?;
-        transaction.commit().await?;
-
-        Ok(CommandResult {
-            event: StoredEvent {
-                sequence: event_sequence,
-                workspace_sequence,
-                event_id,
-                workspace_id: command.workspace_id().clone(),
-                command_id: command.command_id().clone(),
-                kind: payload.kind(),
-                subject_path: payload.subject_path().cloned(),
-            },
-        })
     }
 
+    pub(super) async fn ensure_repository_workspace(
+        &self,
+        command: &NormalizedCreateWorkspace,
+    ) -> Result<WorkspaceId, P02StoreError> {
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        if let Some(workspace_id) =
+            workspace_id_for_repository(&transaction, command.canonical_repository()).await?
+        {
+            transaction.commit().await?;
+            return Ok(workspace_id);
+        }
+        let workspace_id = command.workspace_id().clone();
+        let normalized = NormalizedCommand::CreateWorkspace(command.clone());
+        let result = execute_in_transaction(&transaction, &normalized).await;
+        match result {
+            Ok(_) => {
+                transaction.commit().await?;
+                Ok(workspace_id)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
+    }
+}
+
+async fn execute_in_transaction(
+    transaction: &Connection,
+    command: &NormalizedCommand,
+) -> Result<CommandResult, P02StoreError> {
+    let command_json = serde_json::to_string(command)?;
+    if let Some(result) = idempotent_result(transaction, command, &command_json).await? {
+        return Ok(result);
+    }
+
+    let actual_sequence = workspace_sequence(transaction, command.workspace_id()).await?;
+    if actual_sequence != command.expected_workspace_sequence() {
+        return Err(P02StoreError::StaleWorkspace {
+            workspace_id: command.workspace_id().clone(),
+            expected: command.expected_workspace_sequence(),
+            actual: actual_sequence,
+        });
+    }
+
+    let anticipated_event_sequence = scalar_u64(
+        transaction,
+        "SELECT COALESCE(MAX(sequence), 0) + 1 FROM p02_events",
+        Vec::new(),
+    )
+    .await?;
+    let payload = prepare_payload(transaction, command, anticipated_event_sequence).await?;
+    let workspace_sequence = actual_sequence + 1;
+    let event_id = EventId::generate();
+    transaction
+        .execute(
+            "INSERT INTO p02_events (
+                event_id, workspace_sequence, workspace_id, command_id, kind,
+                subject_path, command_json, payload_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(event_id.to_string()),
+                Value::Integer(to_i64(workspace_sequence)?),
+                Value::Text(command.workspace_id().to_string()),
+                Value::Text(command.command_id().to_string()),
+                Value::Text(payload.kind().as_str().to_owned()),
+                payload
+                    .subject_path()
+                    .map_or(Value::Null, |path| Value::Text(path.to_string())),
+                Value::Text(command_json.clone()),
+                Value::Text(serde_json::to_string(&payload)?),
+            ],
+        )
+        .await?;
+    let event_sequence = u64::try_from(transaction.last_insert_rowid()).map_err(|_| {
+        P02StoreError::CorruptLedger {
+            sequence: 0,
+            reason: "negative event sequence".to_owned(),
+        }
+    })?;
+    if event_sequence != anticipated_event_sequence {
+        return Err(P02StoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: format!(
+                "allocated event sequence differs from anticipated sequence {anticipated_event_sequence}"
+            ),
+        });
+    }
+
+    apply_payload(transaction, &payload, workspace_sequence, event_sequence).await?;
+
+    transaction
+        .execute(
+            "INSERT INTO p02_command_receipts (
+                workspace_id, command_id, command_json, event_sequence, workspace_sequence
+             ) VALUES (?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(command.workspace_id().to_string()),
+                Value::Text(command.command_id().to_string()),
+                Value::Text(command_json),
+                Value::Integer(to_i64(event_sequence)?),
+                Value::Integer(to_i64(workspace_sequence)?),
+            ],
+        )
+        .await?;
+
+    Ok(CommandResult {
+        event: StoredEvent {
+            sequence: event_sequence,
+            workspace_sequence,
+            event_id,
+            workspace_id: command.workspace_id().clone(),
+            command_id: command.command_id().clone(),
+            kind: payload.kind(),
+            subject_path: payload.subject_path().cloned(),
+        },
+    })
+}
+
+impl P02Store {
     pub async fn snapshot(&self) -> Result<ProjectionSnapshot, P02StoreError> {
         projection_snapshot(&self.database).await
     }
@@ -955,6 +999,9 @@ async fn prepare_payload(
         NormalizedCommand::CreateWorkspace(command) => Ok(StoredEventPayload::WorkspaceCreated {
             workspace_id: command.workspace_id().clone(),
             title: command.title().clone(),
+            workspace_key: command.workspace_key().clone(),
+            incarnation: command.incarnation().clone(),
+            canonical_repository: command.canonical_repository().clone(),
         }),
         NormalizedCommand::RegisterProject(command) => {
             if !exists(
@@ -1006,7 +1053,20 @@ async fn apply_payload(
         StoredEventPayload::WorkspaceCreated {
             workspace_id,
             title,
-        } => apply_workspace_created(connection, workspace_id, title).await?,
+            workspace_key,
+            incarnation,
+            canonical_repository,
+        } => {
+            apply_workspace_created(
+                connection,
+                workspace_id,
+                title,
+                workspace_key,
+                incarnation,
+                canonical_repository,
+            )
+            .await?;
+        }
         StoredEventPayload::ProjectRegistered {
             workspace_id,
             entity_id,
@@ -1060,6 +1120,9 @@ async fn apply_workspace_created(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     title: &Title,
+    workspace_key: &Title,
+    incarnation: &WorkspaceIncarnationId,
+    canonical_repository: &CanonicalRepositoryRoot,
 ) -> Result<(), P02StoreError> {
     connection
         .execute(
@@ -1067,6 +1130,19 @@ async fn apply_workspace_created(
             vec![
                 Value::Text(workspace_id.to_string()),
                 Value::Text(title.as_str().to_owned()),
+            ],
+        )
+        .await?;
+    connection
+        .execute(
+            "INSERT INTO p02_workspace_runtime (
+                workspace_id, workspace_key, incarnation, canonical_repository
+             ) VALUES (?, ?, ?, ?)",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(workspace_key.as_str().to_owned()),
+                Value::Text(incarnation.to_string()),
+                Value::Text(canonical_repository.as_str().to_owned()),
             ],
         )
         .await?;
@@ -1157,6 +1233,26 @@ async fn apply_project_registered(
         )
         .await?;
     Ok(())
+}
+
+async fn workspace_id_for_repository(
+    connection: &Connection,
+    repository: &CanonicalRepositoryRoot,
+) -> Result<Option<WorkspaceId>, P02StoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT workspace_id
+             FROM p02_workspace_runtime
+             WHERE canonical_repository = ?
+             LIMIT 1",
+            vec![Value::Text(repository.as_str().to_owned())],
+        )
+        .await?;
+    rows.next().await?.map_or(Ok(None), |row| {
+        WorkspaceId::parse(row.get::<String>(0)?)
+            .map(Some)
+            .map_err(P02StoreError::Model)
+    })
 }
 
 async fn workspace_sequence(
@@ -1383,12 +1479,36 @@ fn validate_replay_payload(
     match (command, payload) {
         (
             NormalizedCommand::CreateWorkspace(command),
-            StoredEventPayload::WorkspaceCreated { title, .. },
+            StoredEventPayload::WorkspaceCreated {
+                title,
+                workspace_key,
+                incarnation,
+                canonical_repository,
+                ..
+            },
         ) => {
             if command.title() != title {
                 return Err(corrupt_ledger(
                     sequence,
                     "workspace payload title does not match command title",
+                ));
+            }
+            if command.workspace_key() != workspace_key {
+                return Err(corrupt_ledger(
+                    sequence,
+                    "workspace payload key does not match command key",
+                ));
+            }
+            if command.incarnation() != incarnation {
+                return Err(corrupt_ledger(
+                    sequence,
+                    "workspace payload incarnation does not match command incarnation",
+                ));
+            }
+            if command.canonical_repository() != canonical_repository {
+                return Err(corrupt_ledger(
+                    sequence,
+                    "workspace payload repository does not match command repository",
                 ));
             }
         }

@@ -1245,14 +1245,9 @@ async fn registered_store(repository: &TestRepository) -> (P02Store, WorkspaceId
     let workspace_id = WorkspaceId::generate();
     store
         .execute(&NormalizedCommand::CreateWorkspace(
-            AuthoredCreateWorkspace {
-                command_id: CommandId::generate().to_string(),
-                workspace_id: workspace_id.to_string(),
-                title: "Git tests".to_owned(),
-                expected_workspace_sequence: 0,
-            }
-            .normalize()
-            .expect("workspace command"),
+            AuthoredCreateWorkspace::for_test(&CommandId::generate(), &workspace_id, "Git tests")
+                .normalize()
+                .expect("workspace command"),
         ))
         .await
         .expect("workspace");

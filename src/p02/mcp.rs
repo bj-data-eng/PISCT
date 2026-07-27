@@ -30,7 +30,7 @@ use super::{
     domain::{
         AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CommandId,
         ContentDigest, ContextDigest, CoordinationRole, LifecycleStage, NormalizedCommand,
-        RepositoryRelativePath, SectionId, SectionKind, Title, WorkspaceId,
+        RepositoryRelativePath, SectionId, SectionKind, Title, WorkspaceId, WorkspaceIncarnationId,
     },
     git_operation::GeneratedOperationStop,
     git_publication::{PublicationTarget, RemoteName},
@@ -315,7 +315,7 @@ impl P02Service {
             load_accepted_policy(caller.worktree_root(), observation.head_commit().clone())
                 .await
                 .map_err(tool_error)?;
-        let workspace_id = self.ensure_workspace(&caller, &project).await?;
+        let workspace_id = self.ensure_workspace(&caller).await?;
         self.ensure_project(
             &workspace_id,
             &project,
@@ -843,7 +843,7 @@ impl P02Service {
         let document_count = u32::try_from(packet.documents().len())
             .map_err(|_| invalid("bootstrap document count is too large"))?;
         let digest = packet.digest().as_str().to_owned();
-        let workspace_id = self.ensure_workspace(&caller, &project).await?;
+        let workspace_id = self.ensure_workspace(&caller).await?;
         let cursor = self
             .store
             .core_workspace_cursor(&workspace_id)
@@ -965,42 +965,23 @@ impl P02Service {
     async fn ensure_workspace(
         &self,
         caller: &CallerWorkspace,
-        subject: &HierarchyPath,
     ) -> Result<WorkspaceId, P02ToolError> {
-        if let Some(runtime) = self
-            .store
-            .workspace_for_repository(caller.repository_directory().as_str())
-            .await
-            .map_err(tool_error)?
-        {
-            if runtime.canonical_repository() != caller.repository_directory().as_str() {
-                return Err(invalid("workspace repository identity changed"));
-            }
-            return Ok(runtime.workspace_id().clone());
-        }
         let workspace_id = WorkspaceId::generate();
-        let command = NormalizedCommand::CreateWorkspace(
-            AuthoredCreateWorkspace {
-                command_id: CommandId::generate().to_string(),
-                workspace_id: workspace_id.to_string(),
-                title: caller.workspace_title().to_owned(),
-                expected_workspace_sequence: 0,
-            }
-            .normalize()
-            .map_err(tool_error)?,
-        );
-        self.store.execute(&command).await.map_err(tool_error)?;
+        let command = AuthoredCreateWorkspace {
+            command_id: CommandId::generate().to_string(),
+            workspace_id: workspace_id.to_string(),
+            title: caller.workspace_title().to_owned(),
+            workspace_key: caller.workspace_key().to_owned(),
+            incarnation: WorkspaceIncarnationId::generate().to_string(),
+            canonical_repository: caller.repository_directory().as_str().to_owned(),
+            expected_workspace_sequence: 0,
+        }
+        .normalize()
+        .map_err(tool_error)?;
         self.store
-            .bind_workspace(
-                &workspace_id,
-                caller.workspace_key(),
-                &WorkspaceId::generate().to_string(),
-                caller.repository_directory().as_str(),
-                subject,
-            )
+            .ensure_repository_workspace(&command)
             .await
-            .map_err(tool_error)?;
-        Ok(workspace_id)
+            .map_err(tool_error)
     }
 
     async fn ensure_project(
@@ -1965,6 +1946,7 @@ mod tests {
         fs,
         net::{IpAddr, Ipv4Addr, SocketAddr},
         process::Command,
+        sync::Arc,
     };
 
     use super::super::lifecycle::LifecycleError;
@@ -1973,6 +1955,7 @@ mod tests {
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
+        sync::Barrier,
     };
 
     fn caller_metadata(worktree_root: &Path) -> CallerMetadata {
@@ -2049,12 +2032,13 @@ mod tests {
         let workspace_id = WorkspaceId::generate();
         store
             .execute(&NormalizedCommand::CreateWorkspace(
-                AuthoredCreateWorkspace {
-                    command_id: CommandId::generate().to_string(),
-                    workspace_id: workspace_id.to_string(),
-                    title: format!("Workspace {workspace_key}"),
-                    expected_workspace_sequence: 0,
-                }
+                AuthoredCreateWorkspace::for_test_repository(
+                    &CommandId::generate(),
+                    &workspace_id,
+                    format!("Workspace {workspace_key}"),
+                    workspace_key,
+                    worktree_root.to_string_lossy(),
+                )
                 .normalize()
                 .expect("workspace command"),
             ))
@@ -2075,17 +2059,62 @@ mod tests {
             ))
             .await
             .expect("project");
-        store
-            .bind_workspace(
-                &workspace_id,
-                workspace_key,
-                &WorkspaceId::generate().to_string(),
-                &worktree_root.to_string_lossy(),
-                &HierarchyPath::parse(project_path).expect("project path"),
-            )
-            .await
-            .expect("workspace binding");
         workspace_id
+    }
+
+    #[tokio::test]
+    async fn concurrent_repository_initialization_returns_one_bound_workspace() {
+        let store = P02Store::open_memory().await.expect("store");
+        let service = P02Service::from_store(
+            store.clone(),
+            P02ServiceConfig {
+                dashboard: DashboardInfo {
+                    dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                    binding: "127.0.0.1:1".into(),
+                    local_only: true,
+                },
+            },
+        )
+        .expect("P02 service");
+        let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .expect("canonical worktree");
+        let caller = caller_workspace(&worktree_root).await;
+
+        let barrier = Arc::new(Barrier::new(18));
+        let mut initializers = Vec::new();
+        for _ in 0..17 {
+            let service = service.clone();
+            let caller = caller.clone();
+            let barrier = Arc::clone(&barrier);
+            initializers.push(tokio::spawn(async move {
+                barrier.wait().await;
+                service.ensure_workspace(&caller).await
+            }));
+        }
+        barrier.wait().await;
+        let mut workspace_ids = Vec::new();
+        for initializer in initializers {
+            workspace_ids.push(
+                initializer
+                    .await
+                    .expect("initializer join")
+                    .expect("workspace initialization"),
+            );
+        }
+
+        assert!(workspace_ids.windows(2).all(|pair| pair[0] == pair[1]));
+        assert_eq!(
+            store.snapshot().await.expect("snapshot").workspaces().len(),
+            1
+        );
+        assert_eq!(store.event_count().await.expect("event count"), 1);
+        let runtime = store
+            .workspace_for_repository(caller.repository_directory().as_str())
+            .await
+            .expect("runtime read")
+            .expect("runtime binding");
+        assert_eq!(runtime.workspace_id(), &workspace_ids[0]);
     }
 
     #[tokio::test]
@@ -2268,12 +2297,13 @@ mod tests {
         let caller = caller_workspace(&worktree_root).await;
         store
             .execute(&NormalizedCommand::CreateWorkspace(
-                AuthoredCreateWorkspace {
-                    command_id: CommandId::generate().to_string(),
-                    workspace_id: workspace_id.to_string(),
-                    title: "Publication parity".into(),
-                    expected_workspace_sequence: 0,
-                }
+                AuthoredCreateWorkspace::for_test_repository(
+                    &CommandId::generate(),
+                    &workspace_id,
+                    "Publication parity",
+                    caller.workspace_key(),
+                    caller.repository_directory().as_str(),
+                )
                 .normalize()
                 .expect("workspace command"),
             ))
@@ -2295,16 +2325,6 @@ mod tests {
             .await
             .expect("project");
         let project = HierarchyPath::parse("P02").expect("project");
-        store
-            .bind_workspace(
-                &workspace_id,
-                caller.workspace_key(),
-                &WorkspaceId::generate().to_string(),
-                caller.repository_directory().as_str(),
-                &project,
-            )
-            .await
-            .expect("workspace binding");
         store
             .start_project_lifecycle(&workspace_id, &project)
             .await
@@ -3385,10 +3405,7 @@ mod tests {
         .expect("P02 service");
         let project = HierarchyPath::parse("P02").expect("project");
         let caller = caller_workspace(&repository.canonical_path()).await;
-        let workspace_id = service
-            .ensure_workspace(&caller, &project)
-            .await
-            .expect("workspace");
+        let workspace_id = service.ensure_workspace(&caller).await.expect("workspace");
         import_submit_project_with_entries(&service, &workspace_id, &project, entries, &caller)
             .await;
         service

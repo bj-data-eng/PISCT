@@ -192,12 +192,13 @@ async fn role_lifecycle_rebuild_selects_the_same_action() {
     let workspace_id = WorkspaceId::generate();
     store
         .execute(&NormalizedCommand::CreateWorkspace(
-            AuthoredCreateWorkspace {
-                command_id: CommandId::generate().to_string(),
-                workspace_id: workspace_id.to_string(),
-                title: "Role replay".into(),
-                expected_workspace_sequence: 0,
-            }
+            AuthoredCreateWorkspace::for_test_repository(
+                &CommandId::generate(),
+                &workspace_id,
+                "Role replay",
+                "role-replay",
+                "/tmp/p02-role-replay",
+            )
             .normalize()
             .expect("workspace command"),
         ))
@@ -219,16 +220,6 @@ async fn role_lifecycle_rebuild_selects_the_same_action() {
         .await
         .expect("project");
     let project = HierarchyPath::parse("P02").expect("project path");
-    store
-        .bind_workspace(
-            &workspace_id,
-            "role-replay",
-            &WorkspaceId::generate().to_string(),
-            "/tmp/p02-role-replay",
-            &project,
-        )
-        .await
-        .expect("workspace runtime");
     store
         .start_project_lifecycle(&workspace_id, &project)
         .await
@@ -674,12 +665,13 @@ async fn lifecycle_store_with_task_count(
     let workspace_id = WorkspaceId::generate();
     store
         .execute(&NormalizedCommand::CreateWorkspace(
-            AuthoredCreateWorkspace {
-                command_id: CommandId::generate().to_string(),
-                workspace_id: workspace_id.to_string(),
-                title: "Lifecycle table".into(),
-                expected_workspace_sequence: 0,
-            }
+            AuthoredCreateWorkspace::for_test_repository(
+                &CommandId::generate(),
+                &workspace_id,
+                "Lifecycle table",
+                "lifecycle-table",
+                "/tmp/p02-lifecycle-table",
+            )
             .normalize()
             .expect("workspace command"),
         ))
@@ -741,16 +733,6 @@ async fn lifecycle_store_with_task_count(
         .await
         .expect("bootstrap import");
     let project = HierarchyPath::parse("P02").expect("project");
-    store
-        .bind_workspace(
-            &workspace_id,
-            "lifecycle-table",
-            &WorkspaceId::generate().to_string(),
-            "/tmp/p02-lifecycle-table",
-            &project,
-        )
-        .await
-        .expect("workspace binding");
     store
         .start_project_lifecycle(&workspace_id, &project)
         .await

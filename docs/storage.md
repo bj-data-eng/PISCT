@@ -4,7 +4,7 @@ P02 uses the local `turso` Rust crate. The runtime opens
 `coordination-p02.db`; `SURGEIST_P02_DB` is the explicit path override. No cloud
 URL, token, replica, synchronization, or upload path is configured.
 
-The schema identity is `surgeist-agent:p02:v2`. A non-empty database must match
+The schema identity is `surgeist-agent:p02:v3`. A non-empty database must match
 the compiled schema definition and identity exactly. Runtime startup does not
 rewrite an unrecognized schema.
 
@@ -23,6 +23,8 @@ The storage model contains:
 Workspace runtime identity stores one unique canonical Git common directory,
 not a launch directory or worktree. Project-repository links and independently
 registered worktrees model the repository and execution resources separately.
+The `workspace_created` event and runtime binding commit in one transaction;
+there is no separate workspace-binding role event.
 
 Coordination events and Git events are append-only. Ordinary writes update the
 ledger and current projection inside one Turso transaction. Replay tests reduce

@@ -921,12 +921,13 @@ mod tests {
         let workspace_id = WorkspaceId::generate();
         store
             .execute(&NormalizedCommand::CreateWorkspace(
-                AuthoredCreateWorkspace {
-                    command_id: CommandId::generate().to_string(),
-                    workspace_id: workspace_id.to_string(),
-                    title: "Alpha workspace".into(),
-                    expected_workspace_sequence: 0,
-                }
+                AuthoredCreateWorkspace::for_test_repository(
+                    &CommandId::generate(),
+                    &workspace_id,
+                    "Alpha workspace",
+                    "alpha",
+                    "/workspace/shared",
+                )
                 .normalize()
                 .expect("workspace command"),
             ))
@@ -952,16 +953,6 @@ mod tests {
         }
         let project = HierarchyPath::parse(paths[0]).expect("project path");
         store
-            .bind_workspace(
-                &workspace_id,
-                "alpha",
-                &WorkspaceId::generate().to_string(),
-                "/workspace/shared",
-                &project,
-            )
-            .await
-            .expect("workspace binding");
-        store
             .start_project_lifecycle(&workspace_id, &project)
             .await
             .expect("lifecycle");
@@ -974,14 +965,16 @@ mod tests {
         title: &str,
     ) -> WorkspaceId {
         let workspace_id = WorkspaceId::generate();
+        let repository = format!("/workspace/{workspace_key}");
         store
             .execute(&NormalizedCommand::CreateWorkspace(
-                AuthoredCreateWorkspace {
-                    command_id: CommandId::generate().to_string(),
-                    workspace_id: workspace_id.to_string(),
-                    title: title.into(),
-                    expected_workspace_sequence: 0,
-                }
+                AuthoredCreateWorkspace::for_test_repository(
+                    &CommandId::generate(),
+                    &workspace_id,
+                    title,
+                    workspace_key,
+                    &repository,
+                )
                 .normalize()
                 .expect("workspace command"),
             ))
@@ -995,7 +988,7 @@ mod tests {
                     expected_workspace_sequence: 1,
                     path: "P02".into(),
                     title: format!("{title} project"),
-                    repository_root: format!("/workspace/{workspace_key}"),
+                    repository_root: repository,
                 }
                 .normalize()
                 .expect("project command"),
@@ -1003,16 +996,6 @@ mod tests {
             .await
             .expect("project");
         let project = HierarchyPath::parse("P02").expect("project path");
-        store
-            .bind_workspace(
-                &workspace_id,
-                workspace_key,
-                &WorkspaceId::generate().to_string(),
-                &format!("/workspace/{workspace_key}"),
-                &project,
-            )
-            .await
-            .expect("workspace binding");
         store
             .start_project_lifecycle(&workspace_id, &project)
             .await

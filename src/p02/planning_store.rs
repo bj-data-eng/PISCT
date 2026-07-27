@@ -1195,8 +1195,11 @@ fn validate_bootstrap_replay(
     command: &NormalizedBootstrapImport,
     event: &BootstrapImportedEvent,
 ) -> Result<(), String> {
-    if command.workspace_id() != &event.workspace_id || command.packet() != &event.packet {
-        return Err("bootstrap command does not match stored packet".to_owned());
+    if command.workspace_id() != &event.workspace_id
+        || command.packet() != &event.packet
+        || command.repository_root() != &event.repository_root
+    {
+        return Err("bootstrap command does not match stored import".to_owned());
     }
     let reparsed = event
         .packet

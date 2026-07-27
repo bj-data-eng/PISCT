@@ -117,6 +117,7 @@ macro_rules! uuid_identity {
 }
 
 uuid_identity!(WorkspaceId, "workspace identity");
+uuid_identity!(WorkspaceIncarnationId, "workspace incarnation identity");
 uuid_identity!(EventId, "event identity");
 uuid_identity!(EntityId, "entity identity");
 uuid_identity!(DocumentId, "document identity");
@@ -547,6 +548,9 @@ pub struct AuthoredCreateWorkspace {
     pub command_id: String,
     pub workspace_id: String,
     pub title: String,
+    pub workspace_key: String,
+    pub incarnation: String,
+    pub canonical_repository: String,
     pub expected_workspace_sequence: u64,
 }
 
@@ -556,8 +560,45 @@ impl AuthoredCreateWorkspace {
             command_id: CommandId::parse(self.command_id)?,
             workspace_id: WorkspaceId::parse(self.workspace_id)?,
             title: Title::normalize(self.title)?,
+            workspace_key: Title::normalize(self.workspace_key)?,
+            incarnation: WorkspaceIncarnationId::parse(self.incarnation)?,
+            canonical_repository: CanonicalRepositoryRoot::normalize(self.canonical_repository)?,
             expected_workspace_sequence: self.expected_workspace_sequence,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        command_id: &CommandId,
+        workspace_id: &WorkspaceId,
+        title: impl Into<String>,
+    ) -> Self {
+        Self::for_test_repository(
+            command_id,
+            workspace_id,
+            title,
+            format!("test-{}", workspace_id.as_str()),
+            format!("/test/repositories/{}", workspace_id.as_str()),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_repository(
+        command_id: &CommandId,
+        workspace_id: &WorkspaceId,
+        title: impl Into<String>,
+        workspace_key: impl Into<String>,
+        canonical_repository: impl Into<String>,
+    ) -> Self {
+        Self {
+            command_id: command_id.to_string(),
+            workspace_id: workspace_id.to_string(),
+            title: title.into(),
+            workspace_key: workspace_key.into(),
+            incarnation: workspace_id.to_string(),
+            canonical_repository: canonical_repository.into(),
+            expected_workspace_sequence: 0,
+        }
     }
 }
 
@@ -567,6 +608,9 @@ pub struct NormalizedCreateWorkspace {
     command_id: CommandId,
     workspace_id: WorkspaceId,
     title: Title,
+    workspace_key: Title,
+    incarnation: WorkspaceIncarnationId,
+    canonical_repository: CanonicalRepositoryRoot,
     expected_workspace_sequence: u64,
 }
 
@@ -579,6 +623,21 @@ impl NormalizedCreateWorkspace {
     #[must_use]
     pub const fn title(&self) -> &Title {
         &self.title
+    }
+
+    #[must_use]
+    pub const fn workspace_key(&self) -> &Title {
+        &self.workspace_key
+    }
+
+    #[must_use]
+    pub const fn incarnation(&self) -> &WorkspaceIncarnationId {
+        &self.incarnation
+    }
+
+    #[must_use]
+    pub const fn canonical_repository(&self) -> &CanonicalRepositoryRoot {
+        &self.canonical_repository
     }
 }
 

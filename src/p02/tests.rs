@@ -284,14 +284,9 @@ async fn command_idempotency_is_workspace_scoped_and_payload_exact() {
     assert_eq!(store.event_count().await.expect("event count"), 1);
 
     let conflict = NormalizedCommand::CreateWorkspace(
-        AuthoredCreateWorkspace {
-            command_id: command_id.to_string(),
-            workspace_id: workspace_id.to_string(),
-            title: "Changed payload".to_owned(),
-            expected_workspace_sequence: 0,
-        }
-        .normalize()
-        .expect("conflicting normalized command"),
+        AuthoredCreateWorkspace::for_test(&command_id, &workspace_id, "Changed payload")
+            .normalize()
+            .expect("conflicting normalized command"),
     );
     assert!(matches!(
         store.execute(&conflict).await,
@@ -313,6 +308,52 @@ async fn concurrent_exact_retry_appends_one_event() {
     let (left, right) = tokio::join!(store.execute(&command), store.execute(&command));
     assert_eq!(left.expect("left"), right.expect("right"));
     assert_eq!(store.event_count().await.expect("event count"), 1);
+}
+
+#[tokio::test]
+async fn duplicate_repository_workspace_creation_rolls_back_completely() {
+    let store = P02Store::open_memory().await.expect("store");
+    let first_workspace = WorkspaceId::generate();
+    let second_workspace = WorkspaceId::generate();
+    let repository = "/test/repositories/shared";
+    let first = NormalizedCommand::CreateWorkspace(
+        AuthoredCreateWorkspace::for_test_repository(
+            &CommandId::generate(),
+            &first_workspace,
+            "First workspace",
+            "first-workspace",
+            repository,
+        )
+        .normalize()
+        .expect("first workspace command"),
+    );
+    let second = NormalizedCommand::CreateWorkspace(
+        AuthoredCreateWorkspace::for_test_repository(
+            &CommandId::generate(),
+            &second_workspace,
+            "Second workspace",
+            "second-workspace",
+            repository,
+        )
+        .normalize()
+        .expect("second workspace command"),
+    );
+
+    store.execute(&first).await.expect("first workspace");
+    assert!(matches!(
+        store.execute(&second).await,
+        Err(P02StoreError::Backend(_))
+    ));
+    assert_eq!(store.event_count().await.expect("event count"), 1);
+    let snapshot = store.snapshot().await.expect("snapshot");
+    assert_eq!(snapshot.workspaces().len(), 1);
+    assert_eq!(snapshot.workspaces()[0].workspace_id(), &first_workspace);
+    let runtime = store
+        .workspace_for_repository(repository)
+        .await
+        .expect("runtime read")
+        .expect("runtime binding");
+    assert_eq!(runtime.workspace_id(), &first_workspace);
 }
 
 #[tokio::test]
@@ -647,14 +688,9 @@ async fn ledger_and_published_records_reject_mutation() {
 
 fn create_workspace(workspace_id: &WorkspaceId, command_id: &CommandId) -> NormalizedCommand {
     NormalizedCommand::CreateWorkspace(
-        AuthoredCreateWorkspace {
-            command_id: command_id.to_string(),
-            workspace_id: workspace_id.to_string(),
-            title: "Test workspace".to_owned(),
-            expected_workspace_sequence: 0,
-        }
-        .normalize()
-        .expect("workspace command"),
+        AuthoredCreateWorkspace::for_test(command_id, workspace_id, "Test workspace")
+            .normalize()
+            .expect("workspace command"),
     )
 }
 

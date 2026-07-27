@@ -186,6 +186,7 @@ async fn bootstrap_replay_rejects_derived_tampering_before_projection_mutation()
     for tamper in [
         "document_body",
         "document_path",
+        "repository_root",
         "section_tree",
         "revision_digest",
         "revision_path",
@@ -213,6 +214,9 @@ async fn bootstrap_replay_rejects_derived_tampering_before_projection_mutation()
             }
             "document_path" => {
                 payload["documents"][0]["path"] = serde_json::json!("P02/I99");
+            }
+            "repository_root" => {
+                payload["repository_root"] = serde_json::json!("/test/other-repository");
             }
             "section_tree" => {
                 payload["documents"][0]["draft"]["sections"][0]["parent_section_id"] =
@@ -468,12 +472,11 @@ async fn workspace_store() -> (P02Store, WorkspaceId) {
     let workspace_id = WorkspaceId::generate();
     store
         .execute(&NormalizedCommand::CreateWorkspace(
-            AuthoredCreateWorkspace {
-                command_id: CommandId::generate().to_string(),
-                workspace_id: workspace_id.to_string(),
-                title: "Bootstrap workspace".to_owned(),
-                expected_workspace_sequence: 0,
-            }
+            AuthoredCreateWorkspace::for_test(
+                &CommandId::generate(),
+                &workspace_id,
+                "Bootstrap workspace",
+            )
             .normalize()
             .expect("workspace command"),
         ))
