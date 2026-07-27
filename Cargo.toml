@@ -27,7 +27,7 @@ uuid = { version = "1.24", features = ["v7"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+unfulfilled_lint_expectations = "warn"
 
 [lints.clippy]
 all = "warn"
-pedantic = "warn"
