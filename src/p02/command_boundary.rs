@@ -378,19 +378,19 @@ impl P02CommandBoundary {
 
 async fn dashboard_snapshot(store: &P02Store) -> Result<DashboardSnapshot, P02StoreError> {
     let connection = store.database.connect()?;
-    let mut revisions = BTreeMap::<String, Vec<String>>::new();
+    let mut revisions = BTreeMap::<(String, String), Vec<String>>::new();
     let mut revision_rows = connection
         .query(
-            "SELECT entity_path, revision_path FROM p02_document_revisions
-             ORDER BY entity_path, revision_number DESC",
+            "SELECT workspace_id, entity_path, revision_path FROM p02_document_revisions
+             ORDER BY workspace_id, entity_path, revision_number DESC",
             Vec::<Value>::new(),
         )
         .await?;
     while let Some(row) = revision_rows.next().await? {
         revisions
-            .entry(row.get::<String>(0)?)
+            .entry((row.get::<String>(0)?, row.get::<String>(1)?))
             .or_default()
-            .push(row.get::<String>(1)?);
+            .push(row.get::<String>(2)?);
     }
 
     let mut workspace_rows = connection
@@ -461,7 +461,7 @@ async fn load_dashboard_project(
     path: String,
     title: String,
     repository_root: String,
-    revisions: &BTreeMap<String, Vec<String>>,
+    revisions: &BTreeMap<(String, String), Vec<String>>,
 ) -> Result<DashboardProject, P02StoreError> {
     let entities = load_entities(connection, workspace_id, &path, revisions).await?;
     let assignments = load_assignments(connection, workspace_id, &path).await?;
@@ -506,7 +506,7 @@ async fn load_entities(
     connection: &turso::Connection,
     workspace_id: &str,
     path: &str,
-    revisions: &BTreeMap<String, Vec<String>>,
+    revisions: &BTreeMap<(String, String), Vec<String>>,
 ) -> Result<Vec<DashboardEntity>, P02StoreError> {
     let mut entity_rows = connection
         .query(
@@ -529,7 +529,10 @@ async fn load_entities(
     while let Some(row) = entity_rows.next().await? {
         let entity_path = row.get::<String>(0)?;
         entities.push(DashboardEntity {
-            revisions: revisions.get(&entity_path).cloned().unwrap_or_default(),
+            revisions: revisions
+                .get(&(workspace_id.to_owned(), entity_path.clone()))
+                .cloned()
+                .unwrap_or_default(),
             path: entity_path,
             parent_path: row.get::<Option<String>>(1)?,
             kind: row.get::<String>(2)?,

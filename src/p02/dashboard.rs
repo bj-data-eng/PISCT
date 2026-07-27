@@ -967,6 +967,86 @@ mod tests {
         (store, workspace_id)
     }
 
+    async fn add_workspace_project(
+        store: &P02Store,
+        workspace_key: &str,
+        title: &str,
+    ) -> WorkspaceId {
+        let workspace_id = WorkspaceId::generate();
+        store
+            .execute(&NormalizedCommand::CreateWorkspace(
+                AuthoredCreateWorkspace {
+                    command_id: CommandId::generate().to_string(),
+                    workspace_id: workspace_id.to_string(),
+                    title: title.into(),
+                    expected_workspace_sequence: 0,
+                }
+                .normalize()
+                .expect("workspace command"),
+            ))
+            .await
+            .expect("workspace");
+        store
+            .execute(&NormalizedCommand::RegisterProject(
+                AuthoredRegisterProject {
+                    command_id: CommandId::generate().to_string(),
+                    workspace_id: workspace_id.to_string(),
+                    expected_workspace_sequence: 1,
+                    path: "P02".into(),
+                    title: format!("{title} project"),
+                    repository_root: format!("/workspace/{workspace_key}"),
+                }
+                .normalize()
+                .expect("project command"),
+            ))
+            .await
+            .expect("project");
+        let project = HierarchyPath::parse("P02").expect("project path");
+        store
+            .bind_workspace(
+                &workspace_id,
+                workspace_key,
+                &WorkspaceId::generate().to_string(),
+                &format!("/workspace/{workspace_key}"),
+                &project,
+            )
+            .await
+            .expect("workspace binding");
+        store
+            .start_project_lifecycle(&workspace_id, &project)
+            .await
+            .expect("lifecycle");
+        workspace_id
+    }
+
+    async fn seed_dashboard_revision(
+        connection: &turso::Connection,
+        workspace_id: &WorkspaceId,
+        revision_number: i64,
+    ) {
+        let ids = project_evidence_ids(connection, workspace_id, "P02").await;
+        let revision_path = format!("P02/V{revision_number:02}");
+        connection
+            .execute(
+                "INSERT INTO p02_document_revisions (
+                    revision_id, workspace_id, document_id, revision_number, revision_path,
+                    entity_path, title, content_digest, published_sequence
+                 ) VALUES (?, ?, ?, ?, ?, 'P02', ?, ?, ?)",
+                vec![
+                    Value::Text(format!("{workspace_id}-{revision_path}")),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(ids.document),
+                    Value::Integer(revision_number),
+                    Value::Text(revision_path.clone()),
+                    Value::Text(format!("Revision {revision_path}")),
+                    Value::Text(format!("digest-{workspace_id}-{revision_path}")),
+                    Value::Integer(revision_number),
+                ],
+            )
+            .await
+            .expect("revision");
+    }
+
     struct ProjectEvidenceIds {
         document: String,
         repository: String,
@@ -1361,6 +1441,43 @@ mod tests {
             );
         }
         assert!(!path_belongs_to_project("P010", "P01"));
+    }
+
+    #[tokio::test]
+    async fn same_project_path_in_distinct_workspaces_has_only_its_own_revision_labels() {
+        let store = P02Store::open_memory().await.expect("store");
+        let alpha = add_workspace_project(&store, "alpha-revisions", "Alpha").await;
+        let beta = add_workspace_project(&store, "beta-revisions", "Beta").await;
+        let connection = store.database.connect().expect("connection");
+        seed_dashboard_revision(&connection, &alpha, 1).await;
+        seed_dashboard_revision(&connection, &beta, 2).await;
+        seed_dashboard_revision(&connection, &alpha, 3).await;
+
+        let snapshot = P02CommandBoundary::new(store)
+            .snapshot()
+            .await
+            .expect("dashboard snapshot");
+        for (workspace_key, expected_revisions) in [
+            ("alpha-revisions", ["P02/V03", "P02/V01"].as_slice()),
+            ("beta-revisions", ["P02/V02"].as_slice()),
+        ] {
+            let workspace = snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.workspace_key == workspace_key)
+                .expect("workspace");
+            let project = workspace
+                .projects
+                .iter()
+                .find(|project| project.path == "P02")
+                .expect("project");
+            let entity = project
+                .entities
+                .iter()
+                .find(|entity| entity.path == "P02")
+                .expect("project entity");
+            assert_eq!(entity.revisions, expected_revisions);
+        }
     }
 
     #[tokio::test]
