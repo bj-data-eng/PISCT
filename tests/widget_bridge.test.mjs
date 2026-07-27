@@ -3,304 +3,165 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
-const widgetHtml = readFileSync(
-  new URL("../assets/widget.html", import.meta.url),
-  "utf8"
-);
+const widgetHtml = readFileSync(new URL("../assets/widget.html", import.meta.url), "utf8");
 const inlineScript = widgetHtml.match(/<script>([\s\S]*?)<\/script>/u)?.[1];
 
 class EventTarget {
   #listeners = new Map();
-
   addEventListener(type, listener) {
-    const listeners = this.#listeners.get(type) ?? [];
-    listeners.push(listener);
-    this.#listeners.set(type, listeners);
+    this.#listeners.set(type, [...(this.#listeners.get(type) ?? []), listener]);
   }
-
   dispatchEvent(event) {
-    for (const listener of this.#listeners.get(event.type) ?? []) {
-      listener.call(this, event);
-    }
+    for (const listener of this.#listeners.get(event.type) ?? []) listener.call(this, event);
   }
 }
 
 class Element extends EventTarget {
-  constructor({ disabled = false, textContent = "" } = {}) {
+  constructor(textContent = "") {
     super();
-    this.disabled = disabled;
     this.textContent = textContent;
+    this.href = "#";
+    this.attributes = new Map();
   }
-
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value));
+  }
+  getAttribute(name) {
+    return this.attributes.get(name);
+  }
   click() {
-    if (!this.disabled) {
-      this.dispatchEvent({ type: "click" });
-    }
+    this.dispatchEvent({ preventDefault() {}, type: "click" });
   }
 }
 
-function createWidgetHost() {
-  const button = new Element({ disabled: true });
-  const status = new Element({ textContent: "Waiting for dashboard URL" });
+function createHost() {
+  const link = new Element("Open dashboard");
+  const status = new Element("Waiting for dashboard URL");
   const outbound = [];
   const window = new EventTarget();
-  window.parent = {
-    postMessage(message) {
-      outbound.push(JSON.parse(JSON.stringify(message)));
-    }
-  };
+  window.parent = { postMessage(message) { outbound.push(JSON.parse(JSON.stringify(message))); } };
   const document = {
     getElementById(id) {
-      return id === "openDashboard" ? button : status;
+      return id === "openDashboard" ? link : status;
     }
   };
-
-  assert.ok(inlineScript, "widget must contain an inline script");
+  assert.ok(inlineScript);
   vm.runInNewContext(inlineScript, { document, URL, window });
-
   return {
-    button,
-    outbound,
-    status,
-    receive(data) {
-      window.dispatchEvent({ data, type: "message" });
-    }
+    link, outbound, status,
+    receive(data) { window.dispatchEvent({ data, type: "message" }); }
   };
 }
 
-async function flushPromises() {
+async function flush() {
   await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
 }
 
-async function initializeHost(host) {
+async function initialize(host) {
   assert.deepEqual(host.outbound[0], {
     jsonrpc: "2.0",
     id: 1,
     method: "ui/initialize",
     params: {
-      appCapabilities: {},
-      appInfo: {
-        name: "surgeist-dashboard-launcher",
-        version: "1.0.0"
-      },
+      appCapabilities: { openLinks: {} },
+      appInfo: { name: "surgeist-p02-dashboard", version: "1.0.0" },
       protocolVersion: "2026-01-26"
     }
   });
   host.receive({
     jsonrpc: "2.0",
     id: 1,
-    result: {
-      hostCapabilities: {},
-      protocolVersion: "2026-01-26"
-    }
+    result: { hostCapabilities: {}, protocolVersion: "2026-01-26" }
   });
-  await flushPromises();
+  await flush();
   assert.deepEqual(host.outbound[1], {
     jsonrpc: "2.0",
     method: "ui/notifications/initialized"
   });
 }
 
-function hydrateSummary(host, dashboardUrl) {
-  host.receive({
-    jsonrpc: "2.0",
-    method: "ui/notifications/tool-result",
-    params: {
-      content: [{
-        text: `URL\t${dashboardUrl}\n`,
-        type: "text"
-      }]
-    }
-  });
-}
-
-function hydrateJson(host, dashboardUrl) {
-  host.receive({
-    jsonrpc: "2.0",
-    method: "ui/notifications/tool-result",
-    params: {
-      structuredContent: {
-        dashboard_url: dashboardUrl
-      }
-    }
-  });
-}
-
-function launchRequests(host) {
-  return host.outbound.filter((message) => message.method === "tools/call");
-}
-
-function launchResult(id, dashboardUrl) {
-  return {
-    jsonrpc: "2.0",
-    id,
-    result: {
-      content: [{
-        text: `OPENED\t${dashboardUrl}\n`,
-        type: "text"
-      }],
-      isError: false
-    }
-  };
-}
-
-test("widget contains no client-side URL launch or redirect path", () => {
-  assert.doesNotMatch(widgetHtml, /ui\/open-link/u);
+test("launcher is a visible host-recognized link and never calls an MCP alias", () => {
+  assert.match(widgetHtml, /<a id="openDashboard" href="#"/u);
+  assert.match(widgetHtml, /event\.preventDefault\(\)/u);
+  assert.match(widgetHtml, /ui\/open-link/u);
+  assert.doesNotMatch(widgetHtml, /launch_dashboard/u);
   assert.doesNotMatch(widgetHtml, /window\.open/u);
-  assert.doesNotMatch(widgetHtml, /<a(?:\s|>)/iu);
-  assert.doesNotMatch(widgetHtml, /\.location(?:\.|\s*=)/u);
-  assert.doesNotMatch(widgetHtml, /redirect/iu);
+  assert.doesNotMatch(widgetHtml, /\.location\s*=/u);
 });
 
-test("summary hydration launches through MCP once and correlates success", async () => {
-  const host = createWidgetHost();
-  const dashboardUrl = "http://127.0.0.1:4317/dashboard?workspace=surgeist-agent";
-  await initializeHost(host);
+test("nested P02 structured output hydrates the link and opens through ui/open-link", async () => {
+  const host = createHost();
+  const url = "http://127.0.0.1:4317/dashboard?workspace=alpha&project=P02";
+  await initialize(host);
+  host.receive({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: {
+        dashboard: { dashboard_url: url, local_only: true },
+        project_path: "P02"
+      }
+    }
+  });
+  assert.equal(host.link.href, url);
+  assert.equal(host.link.getAttribute("aria-disabled"), "false");
+  host.link.click();
+  await flush();
+  assert.deepEqual(host.outbound[2], {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "ui/open-link",
+    params: { url }
+  });
+  host.receive({ jsonrpc: "2.0", id: 2, result: {} });
+  await flush();
+  assert.equal(host.status.textContent, "Dashboard opened");
+});
 
-  hydrateSummary(host, "https://127.0.0.1:4317/dashboard");
-  assert.equal(host.button.disabled, true);
+test("compact markdown/URL output remains a working preview link", async () => {
+  const host = createHost();
+  const url = "http://[::1]:4317/dashboard";
+  await initialize(host);
   host.receive({
     jsonrpc: "2.0",
     method: "ui/notifications/tool-result",
     params: {
       content: [{
-        text: `URL\t${dashboardUrl}\nEXTRA\n`,
-        type: "text"
+        type: "text",
+        text: `[Open P02 dashboard](${url})\nURL\t${url}\nlocal_only=true project=P02\n`
       }]
     }
   });
-  assert.equal(host.button.disabled, true);
-  hydrateSummary(host, dashboardUrl);
-  assert.equal(host.button.disabled, false);
-  assert.equal(host.status.textContent, "Ready on 127.0.0.1:4317");
+  assert.equal(host.link.href, url);
+  assert.match(host.status.textContent, /Ready on/u);
+});
 
-  host.button.click();
-  host.button.dispatchEvent({ type: "click" });
-  await flushPromises();
-  assert.deepEqual(launchRequests(host), [{
+test("non-loopback output is rejected and host failures are visible", async () => {
+  const host = createHost();
+  await initialize(host);
+  host.receive({
     jsonrpc: "2.0",
-    id: 2,
-    method: "tools/call",
-    params: {
-      arguments: {},
-      name: "launch_dashboard"
-    }
-  }]);
-  assert.equal(host.button.disabled, true);
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: { dashboard: { dashboard_url: "https://example.com/" } } }
+  });
+  assert.notEqual(host.link.getAttribute("aria-disabled"), "false");
 
-  host.receive(launchResult(2, dashboardUrl));
-  await flushPromises();
-  assert.equal(host.status.textContent, "Dashboard opened");
-  assert.equal(host.button.disabled, false);
-});
-
-test("JSON hydration accepts only strict HTTP loopback URLs", async () => {
-  const rejected = [
-    "https://127.0.0.1:4317/dashboard",
-    "http://example.com/dashboard",
-    "http://user:password@127.0.0.1:4317/dashboard",
-    "not a URL"
-  ];
-
-  for (const candidate of rejected) {
-    const host = createWidgetHost();
-    await initializeHost(host);
-    hydrateJson(host, candidate);
-    assert.equal(host.button.disabled, true, candidate);
-  }
-
-  const host = createWidgetHost();
-  await initializeHost(host);
-  hydrateJson(host, "http://[::1]:4317/dashboard");
-  assert.equal(host.button.disabled, false);
-});
-
-test("malformed and mismatched launcher successes remain visible failures", async () => {
-  const dashboardUrl = "http://127.0.0.1:4317/dashboard";
-  const scenarios = [
-    {
-      result: {
-        content: [{ text: "OPENED\n", type: "text" }],
-        isError: false
-      },
-      message: "Host returned an invalid dashboard launch result"
-    },
-    {
-      result: {
-        content: [{
-          text: "OPENED\thttp://127.0.0.1:9999/dashboard\n",
-          type: "text"
-        }],
-        isError: false
-      },
-      message: "Dashboard launcher opened an unexpected URL"
-    }
-  ];
-
-  for (const scenario of scenarios) {
-    const host = createWidgetHost();
-    await initializeHost(host);
-    hydrateSummary(host, dashboardUrl);
-    host.button.click();
-    await flushPromises();
-    host.receive({ jsonrpc: "2.0", id: 2, result: scenario.result });
-    await flushPromises();
-    assert.equal(
-      host.status.textContent,
-      `Could not open dashboard: ${scenario.message}`
-    );
-    assert.equal(host.button.disabled, false);
-  }
-});
-
-test("launcher errors are visible and the widget permits retry", async () => {
-  const host = createWidgetHost();
-  const dashboardUrl = "http://127.0.0.1:4317/dashboard";
-  const failureMessage =
-    "failed to open the local dashboard with the platform URL opener";
-  await initializeHost(host);
-  hydrateJson(host, dashboardUrl);
-
-  host.button.click();
-  await flushPromises();
+  const url = "http://127.0.0.1:4317/dashboard";
+  host.receive({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: { structuredContent: { dashboard: { dashboard_url: url } } }
+  });
+  host.link.click();
+  await flush();
   host.receive({
     jsonrpc: "2.0",
     id: 2,
-    result: {
-      content: [],
-      isError: true,
-      structuredContent: {
-        code: "dashboard_launch_failed",
-        details: { dashboard_url: dashboardUrl },
-        message: failureMessage,
-        retryable: true
-      }
-    }
+    error: { code: -32603, message: "host blocked link action" }
   });
-  await flushPromises();
-  assert.equal(
-    host.status.textContent,
-    `Could not open dashboard: ${failureMessage}`
-  );
-  assert.equal(host.button.disabled, false);
-
-  host.button.click();
-  await flushPromises();
-  assert.equal(launchRequests(host).length, 2);
-  host.receive({
-    jsonrpc: "2.0",
-    id: 3,
-    error: {
-      code: -32603,
-      message: "Host request failed"
-    }
-  });
-  await flushPromises();
-  assert.equal(
-    host.status.textContent,
-    "Could not open dashboard: Host request failed"
-  );
-  assert.equal(host.button.disabled, false);
+  await flush();
+  assert.equal(host.status.textContent, "Could not open dashboard: host blocked link action");
+  assert.equal(host.link.getAttribute("aria-disabled"), "false");
 });

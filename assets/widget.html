@@ -3,129 +3,44 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
-  <link rel="icon" href="data:,">
-  <title>Open Surgeist Telemetry</title>
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>Open Surgeist P02</title>
   <style>
-    :root {
-      color-scheme: light;
-      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
-        "Segoe UI", sans-serif;
-      --surface: #f7f8f5;
-      --ink: #222722;
-      --muted: #68706a;
-      --line: #d1d7d1;
-      --action: #286e56;
-      --action-hover: #205b47;
-      --disabled: #e4e8e4;
-    }
-
-    * {
-      box-sizing: border-box;
-    }
-
-    html,
-    body {
-      min-width: 240px;
-      margin: 0;
-      background: var(--surface);
-      color: var(--ink);
-    }
-
-    body {
-      padding: 14px;
-      font-size: 13px;
-      line-height: 1.35;
-    }
-
-    main {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      align-items: center;
-      gap: 8px 14px;
-    }
-
-    .copy {
-      min-width: 0;
-    }
-
-    h1 {
-      margin: 0;
-      font-size: 13px;
-      font-weight: 720;
-      letter-spacing: 0;
-      overflow-wrap: anywhere;
-    }
-
-    p {
-      margin: 2px 0 0;
-      color: var(--muted);
-      font-size: 11px;
-      overflow-wrap: anywhere;
-    }
-
-    button {
-      min-height: 34px;
-      padding: 7px 11px;
-      border: 1px solid var(--action);
-      border-radius: 5px;
-      background: var(--action);
-      color: #ffffff;
-      cursor: pointer;
-      font: inherit;
-      font-size: 12px;
-      font-weight: 700;
-      letter-spacing: 0;
+    :root { color-scheme: light dark; font: 13px/1.35 ui-sans-serif, system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { min-width: 240px; margin: 0; padding: 12px; background: Canvas; color: CanvasText; }
+    main { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+    h1 { margin: 0; font-size: 13px; }
+    p { margin: 2px 0 0; color: GrayText; font-size: 11px; overflow-wrap: anywhere; }
+    a {
+      min-height: 34px; padding: 7px 11px; display: inline-flex; align-items: center;
+      justify-content: center; border: 1px solid #286e56; border-radius: 5px;
+      background: #286e56; color: white; font-weight: 700; text-decoration: none;
       white-space: nowrap;
     }
-
-    button:hover {
-      border-color: var(--action-hover);
-      background: var(--action-hover);
-    }
-
-    button:focus-visible {
-      outline: 3px solid rgba(40, 110, 86, 0.25);
-      outline-offset: 2px;
-    }
-
-    button:disabled {
-      border-color: var(--line);
-      background: var(--disabled);
-      color: #858c86;
-      cursor: default;
-    }
-
-    @media (max-width: 330px) {
-      main {
-        grid-template-columns: 1fr;
-      }
-
-      button {
-        width: 100%;
-      }
-    }
+    a[aria-disabled="true"] { border-color: GrayText; background: ButtonFace; color: GrayText; pointer-events: none; }
+    a:focus-visible { outline: 3px solid color-mix(in srgb, #286e56 30%, transparent); outline-offset: 2px; }
+    @media (max-width: 330px) { main { grid-template-columns: 1fr; } a { width: 100%; } }
   </style>
 </head>
 <body>
   <main>
-    <div class="copy">
-      <h1>Surgeist telemetry</h1>
+    <div>
+      <h1>Surgeist P02 coordination</h1>
       <p id="status" role="status" aria-live="polite">Waiting for dashboard URL</p>
     </div>
-    <button id="openDashboard" type="button" disabled>Open dashboard</button>
+    <a id="openDashboard" href="#" aria-disabled="true">Open dashboard</a>
   </main>
-
   <script>
     (() => {
       "use strict";
 
-      const button = document.getElementById("openDashboard");
+      const link = document.getElementById("openDashboard");
       const status = document.getElementById("status");
       const protocolVersion = "2026-01-26";
-      const pendingRequests = new Map();
-      let nextRequestId = 1;
+      const pending = new Map();
+      let nextId = 1;
       let dashboardUrl = null;
       let bridgeFailed = false;
       let opening = false;
@@ -134,202 +49,136 @@
         return value !== null && typeof value === "object" && !Array.isArray(value);
       }
 
-      function isLoopbackHostname(hostname) {
-        const normalized = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-        if (normalized === "::1") {
-          return true;
-        }
-
-        const octets = normalized.split(".");
-        return octets.length === 4
-          && octets[0] === "127"
-          && octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
-      }
-
       function normalizeLoopbackUrl(value) {
-        if (typeof value !== "string" || !value.trim()) {
-          return null;
-        }
+        if (typeof value !== "string" || !value.trim()) return null;
         try {
-          const parsed = new URL(value);
-          const hasCredentials = parsed.username !== "" || parsed.password !== "";
-          const valid = parsed.protocol === "http:"
-            && !hasCredentials
-            && isLoopbackHostname(parsed.hostname);
-          return valid ? parsed.href : null;
+          const url = new URL(value);
+          const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+          const octets = host.split(".");
+          const loopback = host === "::1" || (
+            octets.length === 4
+            && octets[0] === "127"
+            && octets.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+          );
+          return url.protocol === "http:"
+            && url.username === ""
+            && url.password === ""
+            && loopback
+            ? url.href
+            : null;
         } catch (_error) {
           return null;
         }
       }
 
-      function exactTextRecord(output, tag) {
-        if (!isRecord(output) || !Array.isArray(output.content)
-            || output.content.length !== 1) {
-          return null;
+      function textUrl(output) {
+        if (!isRecord(output) || !Array.isArray(output.content)) return null;
+        for (const block of output.content) {
+          if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") {
+            continue;
+          }
+          const record = block.text.split("\n").find((line) => line.startsWith("URL\t"));
+          if (record) return record.slice(4);
+          const markdown = block.text.match(/\[Open P02 dashboard\]\((http:\/\/[^)\s]+)\)/u);
+          if (markdown) return markdown[1];
         }
-        const block = output.content[0];
-        if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") {
-          return null;
-        }
-        const prefix = tag + "\t";
-        const text = block.text;
-        const onlyNewline = text.indexOf("\n") === text.length - 1;
-        if (!text.startsWith(prefix) || !text.endsWith("\n")
-            || text.includes("\r") || !onlyNewline) {
-          return null;
-        }
-        const value = text.slice(prefix.length, -1);
-        return value ? value : null;
+        return null;
       }
 
-      function extractDashboardUrl(output) {
-        if (!isRecord(output)) {
-          return null;
-        }
+      function extractUrl(output) {
+        if (!isRecord(output)) return null;
         const structured = isRecord(output.structuredContent)
-          ? output.structuredContent.dashboard_url
-          : null;
-        const candidate = structured ?? exactTextRecord(output, "URL");
-        return normalizeLoopbackUrl(candidate);
+          ? output.structuredContent
+          : output;
+        const direct = normalizeLoopbackUrl(structured.dashboard_url);
+        if (direct) return direct;
+        if (isRecord(structured.dashboard)) {
+          const nested = normalizeLoopbackUrl(structured.dashboard.dashboard_url);
+          if (nested) return nested;
+        }
+        return normalizeLoopbackUrl(textUrl(output));
       }
 
-      function acceptToolOutput(output) {
-        const url = extractDashboardUrl(output);
-        if (!url) {
-          return;
-        }
+      function hydrate(output) {
+        const url = extractUrl(output);
+        if (!url) return;
         dashboardUrl = url;
-        button.disabled = bridgeFailed;
+        link.href = url;
+        link.setAttribute("aria-disabled", String(bridgeFailed));
         status.textContent = "Ready on " + new URL(url).host;
       }
 
-      function hostErrorMessage(error) {
+      function hostMessage(error) {
         return isRecord(error) && typeof error.message === "string" && error.message
           ? error.message
           : "Host request failed";
       }
 
-      function launchFailureMessage(result) {
-        const structured = isRecord(result.structuredContent)
-          ? result.structuredContent.message
-          : null;
-        if (typeof structured === "string" && structured) {
-          return structured;
-        }
-        return "Dashboard launch failed";
-      }
-
-      function validateLaunchResult(result, expectedUrl) {
-        if (!isRecord(result)) {
-          throw new Error("Host returned an invalid dashboard launch result");
-        }
-        if (result.isError === true) {
-          throw new Error(launchFailureMessage(result));
-        }
-        const opened = exactTextRecord(result, "OPENED");
-        const normalized = normalizeLoopbackUrl(opened);
-        if (!normalized) {
-          throw new Error("Host returned an invalid dashboard launch result");
-        }
-        if (normalized !== expectedUrl) {
-          throw new Error("Dashboard launcher opened an unexpected URL");
-        }
-      }
-
-      function sendRequest(method, params) {
-        const id = nextRequestId;
-        nextRequestId += 1;
-
+      function request(method, params) {
+        const id = nextId++;
         return new Promise((resolve, reject) => {
-          pendingRequests.set(id, { reject, resolve });
-          window.parent.postMessage({
-            jsonrpc: "2.0",
-            id,
-            method,
-            params
-          }, "*");
+          pending.set(id, { resolve, reject });
+          window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
         });
       }
 
-      function sendNotification(method) {
-        window.parent.postMessage({
-          jsonrpc: "2.0",
-          method
-        }, "*");
+      function notify(method) {
+        window.parent.postMessage({ jsonrpc: "2.0", method }, "*");
       }
 
-      async function initializeBridge() {
-        const result = await sendRequest("ui/initialize", {
-          appCapabilities: {},
-          appInfo: {
-            name: "surgeist-dashboard-launcher",
-            version: "1.0.0"
-          },
+      async function initialize() {
+        const result = await request("ui/initialize", {
+          appCapabilities: { openLinks: {} },
+          appInfo: { name: "surgeist-p02-dashboard", version: "1.0.0" },
           protocolVersion
         });
         if (!isRecord(result) || result.protocolVersion !== protocolVersion) {
           throw new Error("Host returned an incompatible protocol version");
         }
-        sendNotification("ui/notifications/initialized");
+        notify("ui/notifications/initialized");
       }
 
-      async function openDashboard() {
-        const url = dashboardUrl;
-        if (!url || opening) {
-          return;
-        }
-
+      async function openDashboard(event) {
+        event.preventDefault();
+        if (!dashboardUrl || bridgeFailed || opening) return;
         opening = true;
-        button.disabled = true;
-        status.textContent = "Requesting dashboard launch";
+        link.setAttribute("aria-disabled", "true");
+        status.textContent = "Opening dashboard";
         try {
-          await bridgeReady;
-          const result = await sendRequest("tools/call", {
-            arguments: {},
-            name: "launch_dashboard"
-          });
-          validateLaunchResult(result, url);
+          await ready;
+          await request("ui/open-link", { url: dashboardUrl });
           status.textContent = "Dashboard opened";
         } catch (error) {
-          status.textContent = "Could not open dashboard: " + hostErrorMessage(error);
+          status.textContent = "Could not open dashboard: " + hostMessage(error);
         } finally {
           opening = false;
-          button.disabled = dashboardUrl === null || bridgeFailed;
+          link.setAttribute("aria-disabled", String(dashboardUrl === null || bridgeFailed));
         }
       }
 
       window.addEventListener("message", (event) => {
         const message = event.data;
-        if (!isRecord(message)) {
+        if (!isRecord(message)) return;
+        if (pending.has(message.id)) {
+          const completion = pending.get(message.id);
+          pending.delete(message.id);
+          if (isRecord(message.error)) completion.reject(new Error(hostMessage(message.error)));
+          else if (Object.prototype.hasOwnProperty.call(message, "result")) {
+            completion.resolve(message.result);
+          } else completion.reject(new Error("Host returned an invalid response"));
           return;
         }
-
-        if (pendingRequests.has(message.id)) {
-          const pending = pendingRequests.get(message.id);
-          pendingRequests.delete(message.id);
-          if (isRecord(message.error)) {
-            pending.reject(new Error(hostErrorMessage(message.error)));
-          } else if (Object.prototype.hasOwnProperty.call(message, "result")) {
-            pending.resolve(message.result);
-          } else {
-            pending.reject(new Error("Host returned an invalid response"));
-          }
-          return;
-        }
-
         if (message.method === "ui/notifications/tool-result") {
-          const params = isRecord(message.params) ? message.params : {};
-          acceptToolOutput(params);
+          hydrate(isRecord(message.params) ? message.params : {});
         }
       });
 
-      button.addEventListener("click", openDashboard);
-
-      const bridgeReady = initializeBridge();
-      bridgeReady.catch((error) => {
+      link.addEventListener("click", openDashboard);
+      const ready = initialize();
+      ready.catch((error) => {
         bridgeFailed = true;
-        button.disabled = true;
-        status.textContent = "Dashboard launcher unavailable: " + hostErrorMessage(error);
+        link.setAttribute("aria-disabled", "true");
+        status.textContent = "Dashboard launcher unavailable: " + hostMessage(error);
       });
     })();
   </script>

@@ -70,6 +70,10 @@ pub use p02::role::{
     RepositoryBasisView, ReturnContract, RoleInput, SectionKindInput, StatusRequest, StatusView,
     SubmissionOutcome, VerificationBundle, VerifyRequest,
 };
+pub use p02::{
+    DEFAULT_P02_DASHBOARD_ADDRESS, P02Runtime, P02RuntimeConfig, P02RuntimeOpenError,
+    default_p02_database_path,
+};
 pub use read_output::{
     CompactFieldDecodeError, CompactRead, decode_compact_field, encode_compact_field,
 };

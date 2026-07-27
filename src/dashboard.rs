@@ -364,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_has_workspace_accordion_without_removed_scope_surfaces() {
+    fn dashboard_has_p02_workspace_project_tree_without_removed_scope_surfaces() {
         for removed in [
             r#"id="scopeTabs""#,
             r#"id="scopeTabWorkspace""#,
@@ -381,49 +381,40 @@ mod tests {
             );
         }
 
-        assert!(DASHBOARD_HTML.contains(r#"id="toggleWorkspaces""#));
-        assert!(DASHBOARD_HTML.contains(r#"node("button", "workspace-disclosure")"#));
-        assert!(DASHBOARD_HTML.contains(r#"disclosure.setAttribute("aria-expanded""#));
-        assert!(DASHBOARD_HTML.contains(r#"disclosure.setAttribute("aria-controls""#));
-        assert!(DASHBOARD_HTML.contains("checked_out_by_workspace_id"));
-        assert!(!DASHBOARD_HTML.contains(concat!("checked_", "in_by_workspace_id")));
+        assert!(DASHBOARD_HTML.contains(r#"id="collapseAll""#));
+        assert!(DASHBOARD_HTML.contains(r#"class="sidebar""#));
+        assert!(DASHBOARD_HTML.contains("workspace.workspace_key"));
+        assert!(DASHBOARD_HTML.contains("project.entities"));
+        assert!(DASHBOARD_HTML.contains(r#"url.searchParams.set("workspace""#));
+        assert!(DASHBOARD_HTML.contains(r#"url.searchParams.set("project""#));
     }
 
     #[test]
-    fn dashboard_uses_bare_revision_and_checked_out_presentations() {
-        assert!(DASHBOARD_HTML.contains(r"statusPresentation(value)"));
-        assert!(DASHBOARD_HTML.contains(r"latestDirectRevision(project)"));
-        assert!(DASHBOARD_HTML.contains(r"latestDirectRevision(initiative)"));
-        assert!(
-            DASHBOARD_HTML
-                .contains(r#"node("span", "revision-label", cycle.spec_revision.revision)"#)
-        );
+    fn dashboard_uses_bare_current_revision_and_canonical_status_presentations() {
+        assert!(DASHBOARD_HTML.contains("function currentRevision(entity)"));
+        assert!(DASHBOARD_HTML.contains("routing.statusPresentation(value)"));
+        assert!(DASHBOARD_HTML.contains("currentRevision(entity) ||"));
         assert!(!DASHBOARD_HTML.contains(r#""Spec " +"#));
-        assert!(!DASHBOARD_HTML.contains(r#""revision")"#));
+        assert!(!DASHBOARD_HTML.contains("checked_in"));
     }
 
     #[test]
-    fn dashboard_distinguishes_cycle_completion_review_and_closure_states() {
+    fn dashboard_exposes_complete_p02_operational_views_and_states() {
         for source in [
-            "function cycleLifecycleMarkers(cycle)",
-            r#"makeBadge("archived_closed")"#,
-            r#"makeBadge("clean", "review-clean")"#,
-            r#"makeBadge("not_clean", "review-not-clean")"#,
-            r#"makeBadge("review_invalidated", "review-invalidated")"#,
-            r#""cycle-lifecycle""#,
+            "Insert section",
+            "Publish revision",
+            "Stale generation conflict",
+            "Validation failed",
+            "Server error",
+            "Git & Generation",
+            "No verification evidence recorded",
         ] {
             assert!(
                 DASHBOARD_HTML.contains(source),
-                "dashboard omitted lifecycle source: {source}"
+                "dashboard omitted P02 source: {source}"
             );
         }
-        assert!(
-            DASHBOARD_HTML
-                .contains(r#"node("span", "revision-label", cycle.spec_revision.revision)"#),
-            "stable cycle revision pill changed"
-        );
-        assert!(!DASHBOARD_HTML.contains("reopen_task("));
-        assert!(!DASHBOARD_HTML.contains("record_cycle_review("));
-        assert!(!DASHBOARD_HTML.contains("close_cycle("));
+        assert!(DASHBOARD_HTML.contains("/api/coordinator/edit"));
+        assert!(!DASHBOARD_HTML.contains("launch_dashboard"));
     }
 }

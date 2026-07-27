@@ -1,9 +1,7 @@
-use std::{error::Error, net::SocketAddr};
+use std::error::Error;
 
 use rmcp::ServiceExt;
-use surgeist_agent::{DashboardServer, TelemetryService, TelemetryStore, default_database_path};
-
-const DEFAULT_DASHBOARD_ADDRESS: &str = "127.0.0.1:0";
+use surgeist_agent::{P02Runtime, P02RuntimeConfig, default_p02_database_path};
 
 #[tokio::main]
 async fn main() {
@@ -19,7 +17,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         "serve" => serve_mcp().await,
         "dashboard" => serve_dashboard().await,
         "print-path" => {
-            println!("{}", default_database_path()?.display());
+            println!("{}", default_p02_database_path()?.display());
             Ok(())
         }
         "help" | "--help" | "-h" => {
@@ -33,30 +31,20 @@ async fn run() -> Result<(), Box<dyn Error>> {
 }
 
 async fn serve_mcp() -> Result<(), Box<dyn Error>> {
-    let store = TelemetryStore::open(default_database_path()?).await?;
-    let dashboard = DashboardServer::bind(store.clone(), dashboard_address()?).await?;
-    let service = TelemetryService::new(store, dashboard.info());
-    service
+    let runtime = P02Runtime::open(P02RuntimeConfig::from_environment()?).await?;
+    runtime
+        .service()
+        .clone()
         .serve(rmcp::transport::stdio())
         .await?
         .waiting()
         .await?;
-    drop(dashboard);
     Ok(())
 }
 
 async fn serve_dashboard() -> Result<(), Box<dyn Error>> {
-    let store = TelemetryStore::open(default_database_path()?).await?;
-    let dashboard = DashboardServer::bind(store, dashboard_address()?).await?;
-    println!("{}", dashboard.url());
+    let runtime = P02Runtime::open(P02RuntimeConfig::from_environment()?).await?;
+    println!("{}", runtime.dashboard_url());
     tokio::signal::ctrl_c().await?;
     Ok(())
-}
-
-fn dashboard_address() -> Result<SocketAddr, Box<dyn Error>> {
-    let configured = std::env::var("SURGEIST_DASHBOARD_ADDR")
-        .unwrap_or_else(|_| DEFAULT_DASHBOARD_ADDRESS.into());
-    configured
-        .parse()
-        .map_err(|error| format!("invalid SURGEIST_DASHBOARD_ADDR '{configured}': {error}").into())
 }

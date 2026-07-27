@@ -1,5 +1,7 @@
 mod bootstrap;
 mod check_policy;
+mod command_boundary;
+mod dashboard;
 mod document;
 mod domain;
 mod drift;
@@ -18,10 +20,16 @@ mod prompt;
 mod read_output;
 mod renderer;
 pub mod role;
+mod runtime;
 mod schema;
 mod search;
 mod store;
 mod verification;
+
+pub use runtime::{
+    DEFAULT_P02_DASHBOARD_ADDRESS, P02Runtime, P02RuntimeConfig, P02RuntimeOpenError,
+    default_p02_database_path,
+};
 
 #[cfg(test)]
 mod bootstrap_tests;

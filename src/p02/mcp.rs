@@ -30,9 +30,10 @@ use crate::{
 use super::{
     bootstrap::BootstrapPacket,
     check_policy::load_accepted_policy,
+    command_boundary::P02CommandBoundary,
     document::{
-        DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument,
-        NormalizedPublishRevision, NormalizedPublishSnapshot, SectionContent, SectionPlacement,
+        DocumentEditOperation, NormalizedPublishRevision, NormalizedPublishSnapshot,
+        SectionContent, SectionPlacement,
     },
     domain::{
         AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CommandId,
@@ -54,14 +55,13 @@ use super::{
         CoordinatorGenerateRequest, CoordinatorPublishOperation, CoordinatorPublishRequest,
         CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardOpenResult,
         DependencyEditInput, DocumentEditInput, DocumentReadRequest, DocumentSearchInput,
-        DocumentSearchMatchView, DocumentSearchView, DocumentSectionView, DocumentView,
-        GenerationMode, GenerationResult, ImportResult, LifecycleStageInput, OperationResult,
-        PathRequest, PromptEnvelope, PromptRequest, PublicationTargetInput, PurgePreview,
-        RequiredGateOutcome, SectionKindInput, StatusRequest, StatusView, SubmissionOutcome,
-        ValidateCommitMessageRequest, VerificationBundle, VerifyRequest,
+        DocumentSearchView, DocumentSectionView, DocumentView, GenerationMode, GenerationResult,
+        ImportResult, LifecycleStageInput, OperationResult, PathRequest, PromptEnvelope,
+        PromptRequest, PublicationTargetInput, PurgePreview, RequiredGateOutcome, SectionKindInput,
+        StatusRequest, StatusView, SubmissionOutcome, ValidateCommitMessageRequest,
+        VerificationBundle, VerifyRequest,
     },
-    search::DocumentSearchRequest,
-    store::P02Store,
+    store::{P02Store, P02StoreError},
     verification::{validate_frozen_assignment, verify_assignment},
 };
 
@@ -114,15 +114,21 @@ impl fmt::Display for P02ServiceOpenError {
 
 impl std::error::Error for P02ServiceOpenError {}
 
-#[derive(Debug, Serialize)]
-struct ToolFailure {
-    code: &'static str,
-    message: String,
-    retryable: bool,
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct ToolFailure {
+    pub code: &'static str,
+    pub message: String,
+    pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_generation: Option<u64>,
 }
 
 #[derive(Debug)]
-enum P02ToolError {
+pub(super) enum P02ToolError {
     Domain(ToolFailure),
     Protocol(ErrorData),
 }
@@ -139,6 +145,22 @@ impl IntoCallToolResult for P02ToolError {
                     )
                 }),
             Self::Protocol(error) => Err(error),
+        }
+    }
+}
+
+impl P02ToolError {
+    pub(super) fn into_failure(self) -> ToolFailure {
+        match self {
+            Self::Domain(failure) => failure,
+            Self::Protocol(error) => ToolFailure {
+                code: "protocol_error",
+                message: error.message.into_owned(),
+                retryable: false,
+                path: None,
+                expected_generation: None,
+                observed_generation: None,
+            },
         }
     }
 }
@@ -183,7 +205,7 @@ impl P02Service {
         Self::from_store(store, config).await
     }
 
-    async fn from_store(
+    pub(super) async fn from_store(
         store: P02Store,
         config: P02ServiceConfig,
     ) -> Result<Self, P02ServiceOpenError> {
@@ -364,55 +386,10 @@ impl P02Service {
         &self,
         Parameters(request): Parameters<CoordinatorEditRequest>,
     ) -> Result<Json<OperationResult>, P02ToolError> {
-        let path = parse_path(&request.path)?;
-        let workspace_id = self.resolve_workspace(&path).await?;
-        if request.document_operations.is_empty() && request.dependency_operations.is_empty() {
-            return Err(invalid("edit batch is empty"));
-        }
-        if !request.document_operations.is_empty() {
-            let operations = request
-                .document_operations
-                .into_iter()
-                .map(normalize_document_edit)
-                .collect::<Result<Vec<_>, _>>()?;
-            let batch = DocumentEditBatch::new(request.expected_generation, operations)
-                .map_err(tool_error)?;
-            let core_cursor = self
-                .store
-                .core_workspace_cursor(&workspace_id)
-                .await
-                .map_err(tool_error)?;
-            let command = NormalizedCommand::EditDocument(NormalizedEditDocument::new(
-                CommandId::generate(),
-                workspace_id.clone(),
-                core_cursor,
-                path.clone(),
-                batch,
-            ));
-            self.store.execute(&command).await.map_err(tool_error)?;
-        }
-        if !request.dependency_operations.is_empty() {
-            self.edit_dependencies(
-                &workspace_id,
-                &path,
-                request.expected_generation,
-                &request.dependency_operations,
-            )
-            .await?;
-        }
-        let cursor = self
-            .store
-            .lifecycle_status(&workspace_id, &project_of(&path))
+        P02CommandBoundary::new(self.store.clone())
+            .edit(&self.workspace_key, request)
             .await
-            .map_err(tool_error)?
-            .workspace_cursor;
-        Ok(Json(OperationResult {
-            path: path.to_string(),
-            operation: "coordinator_edit".into(),
-            workspace_cursor: cursor,
-            context_digest: None,
-            detail: "typed edit applied".into(),
-        }))
+            .map(Json)
     }
 
     #[tool(
@@ -515,14 +492,11 @@ impl P02Service {
         &self,
         Parameters(request): Parameters<StatusRequest>,
     ) -> Result<CallToolResult, P02ToolError> {
-        let path = parse_path(&request.path)?;
-        let workspace_id = self.resolve_workspace(&path).await?;
-        let status = self
-            .store
-            .lifecycle_status(&workspace_id, &path)
-            .await
-            .map_err(tool_error)?;
-        read_response(request.format, &status).map_err(P02ToolError::Protocol)
+        let format = request.format;
+        let status = P02CommandBoundary::new(self.store.clone())
+            .status(&self.workspace_key, request)
+            .await?;
+        read_response(format, &status).map_err(P02ToolError::Protocol)
     }
 
     #[tool(
@@ -623,29 +597,11 @@ impl P02Service {
         &self,
         Parameters(request): Parameters<DocumentReadRequest>,
     ) -> Result<CallToolResult, P02ToolError> {
-        let (document_path, revision_path) = parse_document_address(&request.path)?;
-        let workspace_id = self.resolve_workspace(&document_path).await?;
-        let offset = usize::try_from(request.offset.unwrap_or(0))
-            .map_err(|_| invalid("offset is too large"))?;
-        let limit = usize::try_from(request.limit.unwrap_or(32))
-            .map_err(|_| invalid("limit is too large"))?;
-        let body_limit = usize::try_from(request.body_limit_bytes.unwrap_or(4096))
-            .map_err(|_| invalid("body limit is too large"))?;
-        let read = match revision_path {
-            Some(revision) => {
-                self.store
-                    .read_revision(&workspace_id, &revision, offset, limit, body_limit)
-                    .await
-            }
-            None => {
-                self.store
-                    .read_document(&workspace_id, &document_path, offset, limit, body_limit)
-                    .await
-            }
-        }
-        .map_err(tool_error)?;
-        let view = document_view(&read)?;
-        read_response(request.format, &view).map_err(P02ToolError::Protocol)
+        let format = request.format;
+        let view = P02CommandBoundary::new(self.store.clone())
+            .read_document(&self.workspace_key, request)
+            .await?;
+        read_response(format, &view).map_err(P02ToolError::Protocol)
     }
 
     #[tool(
@@ -662,39 +618,11 @@ impl P02Service {
         &self,
         Parameters(request): Parameters<DocumentSearchInput>,
     ) -> Result<CallToolResult, P02ToolError> {
-        let path = parse_path(&request.path)?;
-        let workspace_id = self.resolve_workspace(&path).await?;
-        let search = DocumentSearchRequest::new(
-            workspace_id,
-            path,
-            request.query,
-            usize::try_from(request.limit.unwrap_or(20))
-                .map_err(|_| invalid("limit is too large"))?,
-            usize::try_from(request.excerpt_bytes.unwrap_or(512))
-                .map_err(|_| invalid("excerpt limit is too large"))?,
-            request.include_revisions.unwrap_or(false),
-        )
-        .map_err(tool_error)?;
-        let result = self
-            .store
-            .search_documents(&search)
-            .await
-            .map_err(tool_error)?;
-        let view = DocumentSearchView {
-            matches: result
-                .matches()
-                .iter()
-                .map(|entry| DocumentSearchMatchView {
-                    path: entry.entity_path().to_string(),
-                    revision_path: entry.revision_path().map(ToString::to_string),
-                    section_id: entry.section_id().to_string(),
-                    heading: entry.heading().as_str().to_owned(),
-                    excerpt: entry.excerpt().to_owned(),
-                })
-                .collect(),
-            truncated: result.truncated(),
-        };
-        read_response(request.format, &view).map_err(P02ToolError::Protocol)
+        let format = request.format;
+        let view = P02CommandBoundary::new(self.store.clone())
+            .search(&self.workspace_key, request)
+            .await?;
+        read_response(format, &view).map_err(P02ToolError::Protocol)
     }
 
     #[tool(
@@ -1560,7 +1488,7 @@ impl ServerHandler for P02Service {
     }
 }
 
-fn parse_path(value: &str) -> Result<HierarchyPath, P02ToolError> {
+pub(super) fn parse_path(value: &str) -> Result<HierarchyPath, P02ToolError> {
     HierarchyPath::parse(value).map_err(invalid)
 }
 
@@ -1576,7 +1504,7 @@ fn parse_context(value: &str) -> Result<ContextDigest, P02ToolError> {
     ContextDigest::parse(value.to_owned()).map_err(invalid)
 }
 
-fn parse_document_address(
+pub(super) fn parse_document_address(
     value: &str,
 ) -> Result<(HierarchyPath, Option<RevisionPath>), P02ToolError> {
     if value
@@ -1591,7 +1519,7 @@ fn parse_document_address(
     }
 }
 
-fn normalize_document_edit(
+pub(super) fn normalize_document_edit(
     operation: DocumentEditInput,
 ) -> Result<DocumentEditOperation, P02ToolError> {
     match operation {
@@ -1662,7 +1590,9 @@ fn section_content(
     ))
 }
 
-fn document_view(read: &super::document::DocumentRead) -> Result<DocumentView, P02ToolError> {
+pub(super) fn document_view(
+    read: &super::document::DocumentRead,
+) -> Result<DocumentView, P02ToolError> {
     Ok(DocumentView {
         path: read.path().to_string(),
         revision_path: read.revision_path().map(ToString::to_string),
@@ -1748,30 +1678,55 @@ fn operation_result(path: &HierarchyPath, operation: &str, cursor: u64) -> Opera
     clippy::needless_pass_by_value,
     reason = "owned adapter supports direct map_err use for heterogeneous errors"
 )]
-fn tool_error(error: impl ToString) -> P02ToolError {
+pub(super) fn tool_error(error: impl ToString) -> P02ToolError {
     P02ToolError::Domain(ToolFailure {
         code: "p02_rejected",
         message: error.to_string(),
         retryable: false,
+        path: None,
+        expected_generation: None,
+        observed_generation: None,
     })
+}
+
+pub(super) fn command_error(error: P02StoreError) -> P02ToolError {
+    if let P02StoreError::Document(super::document::DocumentError::GenerationMismatch {
+        expected,
+        actual,
+    }) = &error
+    {
+        return P02ToolError::Domain(ToolFailure {
+            code: "stale_generation",
+            message: error.to_string(),
+            retryable: true,
+            path: None,
+            expected_generation: Some(*expected),
+            observed_generation: Some(*actual),
+        });
+    }
+    tool_error(error)
 }
 
 #[expect(
     clippy::needless_pass_by_value,
     reason = "owned adapter accepts both literals and constructed validation errors"
 )]
-fn invalid(error: impl ToString) -> P02ToolError {
+pub(super) fn invalid(error: impl ToString) -> P02ToolError {
     P02ToolError::Domain(ToolFailure {
         code: "invalid_input",
         message: error.to_string(),
         retryable: false,
+        path: None,
+        expected_generation: None,
+        observed_generation: None,
     })
 }
 
 impl P02CompactRead for DashboardOpenResult {
     fn compact(&self) -> String {
         format!(
-            "{} local_only={} project={}\n",
+            "[Open P02 dashboard]({})\nURL\t{}\nlocal_only={} project={}\n",
+            self.dashboard.dashboard_url,
             self.dashboard.dashboard_url,
             self.dashboard.local_only,
             self.project_path.as_deref().unwrap_or("-")

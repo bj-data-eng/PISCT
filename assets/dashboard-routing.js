@@ -183,6 +183,69 @@
     return "workspace-projects-" + scalars.join("-");
   }
 
+  function reorderSections(sections, sectionId, parentSectionId, ordinal) {
+    var copies = sections.map(function (section) {
+      return Object.assign({}, section);
+    });
+    var moved = copies.find(function (section) {
+      return section.section_id === sectionId;
+    });
+    if (!moved || ordinal < 1 || !Number.isInteger(ordinal)) {
+      throw new Error("section move is invalid");
+    }
+    if (parentSectionId !== null && !copies.some(function (section) {
+      return section.section_id === parentSectionId;
+    })) {
+      throw new Error("section parent does not exist");
+    }
+    var cursor = parentSectionId;
+    while (cursor !== null) {
+      if (cursor === sectionId) throw new Error("section move would create a cycle");
+      var ancestor = copies.find(function (section) {
+        return section.section_id === cursor;
+      });
+      cursor = ancestor ? ancestor.parent_section_id : null;
+    }
+
+    var oldParent = moved.parent_section_id;
+    moved.parent_section_id = parentSectionId;
+    [oldParent, parentSectionId].forEach(function (parent) {
+      var siblings = copies
+        .filter(function (section) {
+          return section.section_id !== sectionId && section.parent_section_id === parent;
+        })
+        .sort(function (left, right) {
+          return left.ordinal - right.ordinal;
+        });
+      if (parent === parentSectionId) {
+        siblings.splice(Math.min(ordinal - 1, siblings.length), 0, moved);
+      }
+      siblings.forEach(function (section, index) {
+        section.ordinal = index + 1;
+      });
+    });
+
+    var output = [];
+    function visit(parent, prefix) {
+      copies
+        .filter(function (section) {
+          return section.parent_section_id === parent;
+        })
+        .sort(function (left, right) {
+          return left.ordinal - right.ordinal;
+        })
+        .forEach(function (section) {
+          var component = String(section.ordinal).padStart(2, "0");
+          section.number = prefix ? prefix + "." + component : component;
+          output.push(section);
+          visit(section.section_id, section.number);
+        });
+    }
+    visit(null, "");
+    if (output.length !== copies.length) throw new Error("section tree is disconnected");
+    return output;
+  }
+
   return {
     compareText: compareText,
     readUrlState: readUrlState,
@@ -199,6 +262,7 @@
     toggleWorkspaceDisclosure: toggleWorkspaceDisclosure,
     setAllWorkspaceDisclosure: setAllWorkspaceDisclosure,
     workspaceDisclosureLabel: workspaceDisclosureLabel,
-    workspaceProjectListId: workspaceProjectListId
+    workspaceProjectListId: workspaceProjectListId,
+    reorderSections: reorderSections
   };
 }));
