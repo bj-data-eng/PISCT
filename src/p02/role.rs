@@ -171,6 +171,12 @@ pub enum SubmissionOutcome {
     Accepted,
 }
 
+impl SubmissionOutcome {
+    pub(super) const fn terminally_advances(self) -> bool {
+        matches!(self, Self::Completed | Self::Accepted)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorSubmitRequest {

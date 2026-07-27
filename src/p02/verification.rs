@@ -219,18 +219,7 @@ pub(super) async fn verify_assignment(
         verification_outcome(selected.required_check_count, &results);
     let required_check_count = u32::try_from(selected.required_check_count)
         .map_err(|_| VerificationError::Internal("required check count overflow".into()))?;
-    let digest_input = serde_json::to_vec(&(
-        path.to_string(),
-        generation,
-        context_digest.as_str(),
-        accepted.blob_id().as_str(),
-        accepted.digest().as_str(),
-        &results,
-        selected_passed,
-        required_check_count,
-        required_gate,
-    ))?;
-    Ok(VerificationBundle {
+    let mut bundle = VerificationBundle {
         path: path.to_string(),
         generation,
         context_digest: context_digest.as_str().to_owned(),
@@ -242,8 +231,27 @@ pub(super) async fn verify_assignment(
         selected_passed,
         required_check_count,
         required_gate,
-        bundle_digest: sha256::digest_hex(&digest_input),
-    })
+        bundle_digest: String::new(),
+    };
+    bundle.bundle_digest = verification_bundle_digest(&bundle)?;
+    Ok(bundle)
+}
+
+pub(super) fn verification_bundle_digest(
+    bundle: &VerificationBundle,
+) -> Result<String, serde_json::Error> {
+    let digest_input = serde_json::to_vec(&(
+        &bundle.path,
+        bundle.generation,
+        &bundle.context_digest,
+        &bundle.policy_blob,
+        &bundle.policy_digest,
+        &bundle.results,
+        bundle.selected_passed,
+        bundle.required_check_count,
+        bundle.required_gate,
+    ))?;
+    Ok(sha256::digest_hex(&digest_input))
 }
 
 pub(super) fn verification_outcome(

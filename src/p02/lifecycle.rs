@@ -1001,6 +1001,19 @@ impl P02Store {
         context: &FrozenAssignmentContext,
         bundle: &super::role::VerificationBundle,
     ) -> Result<u64, LifecycleError> {
+        if bundle.path != action.target_path.to_string()
+            || bundle.generation != action.generation
+            || bundle.context_digest != context.context_digest.as_str()
+            || bundle.policy_blob != context.policy_blob_id
+            || bundle.policy_digest != context.policy_digest.as_str()
+            || bundle.role != action.role.into()
+            || bundle.stage != action.stage.into()
+            || bundle.bundle_digest
+                != super::verification::verification_bundle_digest(bundle)
+                    .map_err(LifecycleError::Serialize)?
+        {
+            return Err(LifecycleError::IncompleteVerificationGate);
+        }
         let required_check_count = usize::try_from(bundle.required_check_count)
             .map_err(|_| LifecycleError::IncompleteVerificationGate)?;
         let (selected_passed, required_gate) =
@@ -1055,6 +1068,8 @@ impl P02Store {
     pub(super) async fn require_passing_verification_gate(
         &self,
         action: &ActionRecord,
+        context: &FrozenAssignmentContext,
+        required_check_ids: &[String],
     ) -> Result<(), LifecycleError> {
         let assignment_id = action
             .assignment_id
@@ -1063,7 +1078,8 @@ impl P02Store {
         let connection = self.database.connect()?;
         let mut rows = connection
             .query(
-                "SELECT bundle_json FROM p02_verification_runs
+                "SELECT context_digest, policy_blob_id, policy_digest, bundle_digest, bundle_json
+                 FROM p02_verification_runs
                  WHERE assignment_id = ?
                  ORDER BY recorded_sequence DESC LIMIT 1",
                 vec![Value::Text(assignment_id.to_string())],
@@ -1072,9 +1088,43 @@ impl P02Store {
         let Some(row) = rows.next().await? else {
             return Err(LifecycleError::IncompleteVerificationGate);
         };
+        let stored_context = row.get::<String>(0)?;
+        let stored_policy_blob = row.get::<String>(1)?;
+        let stored_policy_digest = row.get::<String>(2)?;
+        let stored_bundle_digest = row.get::<String>(3)?;
         let bundle =
-            serde_json::from_str::<super::role::VerificationBundle>(&row.get::<String>(0)?)?;
-        if bundle.required_gate != super::role::RequiredGateOutcome::Passed {
+            serde_json::from_str::<super::role::VerificationBundle>(&row.get::<String>(4)?)?;
+        let expected_required = required_check_ids.iter().collect::<BTreeSet<_>>();
+        let observed_required = bundle
+            .results
+            .iter()
+            .filter(|result| result.disposition == super::role::CheckDispositionInput::Required)
+            .map(|result| &result.id)
+            .collect::<BTreeSet<_>>();
+        let required_check_count = usize::try_from(bundle.required_check_count)
+            .map_err(|_| LifecycleError::IncompleteVerificationGate)?;
+        let (selected_passed, required_gate) =
+            super::verification::verification_outcome(required_check_count, &bundle.results);
+        if stored_context != context.context_digest.as_str()
+            || stored_policy_blob != context.policy_blob_id
+            || stored_policy_digest != context.policy_digest.as_str()
+            || stored_bundle_digest != bundle.bundle_digest
+            || bundle.path != action.target_path.to_string()
+            || bundle.generation != action.generation
+            || bundle.context_digest != context.context_digest.as_str()
+            || bundle.policy_blob != context.policy_blob_id
+            || bundle.policy_digest != context.policy_digest.as_str()
+            || bundle.role != action.role.into()
+            || bundle.stage != action.stage.into()
+            || required_check_count != required_check_ids.len()
+            || observed_required != expected_required
+            || bundle.selected_passed != selected_passed
+            || bundle.required_gate != required_gate
+            || required_gate != super::role::RequiredGateOutcome::Passed
+            || bundle.bundle_digest
+                != super::verification::verification_bundle_digest(&bundle)
+                    .map_err(LifecycleError::Serialize)?
+        {
             return Err(LifecycleError::IncompleteVerificationGate);
         }
         Ok(())

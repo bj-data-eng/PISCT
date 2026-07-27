@@ -1078,18 +1078,19 @@ impl P02Service {
         .await
         .map_err(tool_error)?;
         let action = validated.action;
-        if request.outcome == SubmissionOutcome::Accepted
-            && validated
-                .policy
-                .policy()
-                .applicable(action.role, action.stage)
-                .iter()
-                .any(|definition| {
-                    definition.disposition() == super::check_policy::CheckDisposition::Required
-                })
-        {
+        let required_check_ids = validated
+            .policy
+            .policy()
+            .applicable(action.role, action.stage)
+            .into_iter()
+            .filter(|definition| {
+                definition.disposition() == super::check_policy::CheckDisposition::Required
+            })
+            .map(|definition| definition.id().to_owned())
+            .collect::<Vec<_>>();
+        if request.outcome.terminally_advances() && !required_check_ids.is_empty() {
             self.store
-                .require_passing_verification_gate(&action)
+                .require_passing_verification_gate(&action, &validated.frozen, &required_check_ids)
                 .await
                 .map_err(tool_error)?;
         }
@@ -1781,6 +1782,61 @@ mod tests {
 
     use super::*;
 
+    fn required_git_policy(ids: &[&str], roles: &[&str], stages: &[&str]) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "checks": ids
+                .iter()
+                .map(|id| serde_json::json!({
+                    "id": id,
+                    "provider": {
+                        "kind": "git_integrity",
+                        "operation": "ancestry"
+                    },
+                    "roles": roles,
+                    "stages": stages,
+                    "disposition": "required",
+                    "working_directory": {
+                        "kind": "repository_root"
+                    },
+                    "timeout_ms": 1000,
+                    "output_limit_bytes": 1024
+                }))
+                .collect::<Vec<_>>()
+        }))
+        .expect("required Git policy")
+    }
+
+    fn failing_required_policy() -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "checks": [{
+                "id": "required-cargo-test",
+                "provider": {
+                    "kind": "cargo",
+                    "operation": "test",
+                    "target": {
+                        "kind": "library"
+                    },
+                    "profile": "dev",
+                    "offline": true,
+                    "locked": true,
+                    "deny_warnings": false,
+                    "forbid_unsafe": false
+                },
+                "roles": ["worker"],
+                "stages": ["implementation"],
+                "disposition": "required",
+                "working_directory": {
+                    "kind": "repository_root"
+                },
+                "timeout_ms": 1000,
+                "output_limit_bytes": 4096
+            }]
+        }))
+        .expect("failing required policy")
+    }
+
     #[tokio::test]
     async fn router_schemas_are_inlined_closed_and_truthfully_annotated() {
         let service = P02Service::open_memory(P02ServiceConfig {
@@ -1891,6 +1947,372 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn worker_completion_without_required_gate_is_rejected_before_role_or_git_mutation() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (repository, service, workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        repository.commit_source_change();
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role events before ungated submit");
+        let git_events_before = table_count(&service.store, "p02_git_events").await;
+        let spans_before = table_count(&service.store, "p02_git_spans").await;
+
+        let result = submit_outcome(&service, &assignment, SubmissionOutcome::Completed).await;
+
+        assert_required_gate_error(result);
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role events after ungated submit"),
+            role_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_events").await,
+            git_events_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_spans").await,
+            spans_before
+        );
+        assert_eq!(
+            service
+                .store
+                .current_action_for_request(
+                    &workspace_id,
+                    &HierarchyPath::parse(&assignment.path).expect("assignment path"),
+                    assignment.generation,
+                    &ContextDigest::parse(assignment.context_digest.clone()).expect("context"),
+                )
+                .await
+                .expect("assignment remains current")
+                .0
+                .state,
+            StoredAssignmentState::CheckedOut
+        );
+    }
+
+    #[tokio::test]
+    async fn complete_passed_required_bundle_advances_worker_completion_and_replays() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (repository, service, workspace_id, project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        repository.commit_source_change();
+
+        let verification = verify_outcome(&service, &assignment, None).await;
+        assert_eq!(verification["required_gate"], "passed");
+        assert_eq!(verification["required_check_count"], 1);
+        submit_outcome(&service, &assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("gated worker completion");
+
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before replay");
+        let status_before = service
+            .store
+            .lifecycle_status(&workspace_id, &project)
+            .await
+            .expect("status before replay");
+        assert_eq!(
+            table_count(&service.store, "p02_verification_runs").await,
+            1
+        );
+        assert_eq!(table_count(&service.store, "p02_git_spans").await, 1);
+
+        service
+            .store
+            .rebuild_projections()
+            .await
+            .expect("gated completion replay");
+
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after replay"),
+            role_before
+        );
+        assert_eq!(
+            service
+                .store
+                .lifecycle_status(&workspace_id, &project)
+                .await
+                .expect("status after replay"),
+            status_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_verification_runs").await,
+            1
+        );
+        assert_eq!(table_count(&service.store, "p02_git_spans").await, 1);
+    }
+
+    #[tokio::test]
+    async fn partial_required_bundle_rejects_worker_completion() {
+        let policy = required_git_policy(
+            &["required-ancestry-one", "required-ancestry-two"],
+            &["worker"],
+            &["implementation"],
+        );
+        let (repository, service, _workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        repository.commit_source_change();
+
+        let verification = verify_outcome(
+            &service,
+            &assignment,
+            Some(vec!["required-ancestry-one".into()]),
+        )
+        .await;
+        assert_eq!(verification["required_gate"], "incomplete");
+        assert_eq!(
+            table_count(&service.store, "p02_verification_runs").await,
+            0
+        );
+
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before partial submit");
+        let git_events_before = table_count(&service.store, "p02_git_events").await;
+        assert_required_gate_error(
+            submit_outcome(&service, &assignment, SubmissionOutcome::Completed).await,
+        );
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after partial submit"),
+            role_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_events").await,
+            git_events_before
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_required_bundle_rejects_worker_completion() {
+        let policy = failing_required_policy();
+        let (repository, service, _workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        repository.commit_source_change();
+
+        let verification = verify_outcome(&service, &assignment, None).await;
+        assert_eq!(verification["required_gate"], "failed");
+        assert_eq!(
+            table_count(&service.store, "p02_verification_runs").await,
+            1
+        );
+
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before failed submit");
+        let git_events_before = table_count(&service.store, "p02_git_events").await;
+        assert_required_gate_error(
+            submit_outcome(&service, &assignment, SubmissionOutcome::Completed).await,
+        );
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after failed submit"),
+            role_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_events").await,
+            git_events_before
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_persisted_bundle_rejects_worker_completion() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (repository, service, _workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        repository.commit_source_change();
+        assert_eq!(
+            verify_outcome(&service, &assignment, None).await["required_gate"],
+            "passed"
+        );
+        let connection = service.store.database.connect().expect("connection");
+        connection
+            .execute(
+                "UPDATE p02_verification_runs SET context_digest = ?",
+                vec![Value::Text("stale-context".into())],
+            )
+            .await
+            .expect("stale verification projection");
+
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before stale evidence submit");
+        let git_events_before = table_count(&service.store, "p02_git_events").await;
+        assert_required_gate_error(
+            submit_outcome(&service, &assignment, SubmissionOutcome::Completed).await,
+        );
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after stale evidence submit"),
+            role_before
+        );
+        assert_eq!(
+            table_count(&service.store, "p02_git_events").await,
+            git_events_before
+        );
+    }
+
+    #[tokio::test]
+    async fn zero_required_stage_advances_without_verification_evidence() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (_repository, service, workspace_id, project) = submit_project_fixture(&policy).await;
+        let action = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("authored planning action");
+        assert_eq!(action.role, CoordinationRole::Coordinator);
+        let assignment = service
+            .checkout_action(action)
+            .await
+            .expect("authored planning checkout");
+
+        submit_outcome(&service, &assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("zero-required completion");
+        submit_outcome(&service, &assignment, SubmissionOutcome::Accepted)
+            .await
+            .expect("zero-required acceptance");
+
+        assert_eq!(
+            table_count(&service.store, "p02_verification_runs").await,
+            0
+        );
+        assert_eq!(
+            service
+                .store
+                .lifecycle_status(&workspace_id, &project)
+                .await
+                .expect("planning-review status")
+                .lifecycle_stage,
+            LifecycleStageInput::PlanningReview
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_and_returned_outcomes_do_not_require_verification_evidence() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (_repository, service, _workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+
+        submit_outcome(&service, &assignment, SubmissionOutcome::Blocked)
+            .await
+            .expect("ungated blocked outcome");
+        submit_outcome(&service, &assignment, SubmissionOutcome::Returned)
+            .await
+            .expect("ungated returned outcome");
+
+        assert_eq!(
+            table_count(&service.store, "p02_verification_runs").await,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn reviewer_acceptance_requires_its_own_applicable_passed_bundle() {
+        let policy = required_git_policy(
+            &["required-ancestry"],
+            &["worker", "reviewer"],
+            &["implementation", "task_review"],
+        );
+        let (repository, service, workspace_id, project, worker_assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        repository.commit_source_change();
+        assert_eq!(
+            verify_outcome(&service, &worker_assignment, None).await["required_gate"],
+            "passed"
+        );
+        submit_outcome(&service, &worker_assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("worker completion");
+
+        let reviewer = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("review action");
+        assert_eq!(reviewer.role, CoordinationRole::Reviewer);
+        let reviewer_assignment = service
+            .checkout_action(reviewer.clone())
+            .await
+            .expect("review checkout");
+        let reviewer_context =
+            ContextDigest::parse(reviewer_assignment.context_digest.clone()).expect("context");
+        let checked_out_reviewer = service
+            .store
+            .current_action_for_request(
+                &workspace_id,
+                &reviewer.target_path,
+                reviewer.generation,
+                &reviewer_context,
+            )
+            .await
+            .expect("checked-out review action")
+            .0;
+        service
+            .store
+            .release_git_reservation(
+                checked_out_reviewer
+                    .assignment_id
+                    .as_ref()
+                    .expect("review assignment identity"),
+                ReservationRelease::Completion,
+            )
+            .await
+            .expect("review completion release");
+        service
+            .store
+            .transition_assignment(
+                &workspace_id,
+                &reviewer.target_path,
+                reviewer.generation,
+                &reviewer_context,
+                SubmissionOutcome::Completed,
+            )
+            .await
+            .expect("legacy ungated reviewer completion");
+
+        assert_required_gate_error(
+            submit_outcome(&service, &reviewer_assignment, SubmissionOutcome::Accepted).await,
+        );
+        assert_eq!(
+            verify_outcome(&service, &reviewer_assignment, None).await["required_gate"],
+            "passed"
+        );
+        submit_outcome(&service, &reviewer_assignment, SubmissionOutcome::Accepted)
+            .await
+            .expect("gated reviewer acceptance");
+    }
+
     async fn stale_submit_fixture() -> (
         SubmitRepository,
         P02Service,
@@ -1898,8 +2320,38 @@ mod tests {
         HierarchyPath,
         AssignmentView,
     ) {
+        stale_submit_fixture_with_policy(include_bytes!("../../.surgeist/checks.json")).await
+    }
+
+    async fn stale_submit_fixture_with_policy(
+        policy: &[u8],
+    ) -> (
+        SubmitRepository,
+        P02Service,
+        WorkspaceId,
+        HierarchyPath,
+        AssignmentView,
+    ) {
+        let (repository, service, workspace_id, project) = submit_project_fixture(policy).await;
+        accept_planning_actions(&service, &workspace_id, &project).await;
+        let worker = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("worker action");
+        assert_eq!(worker.role, CoordinationRole::Worker);
+        let assignment = service
+            .checkout_action(worker)
+            .await
+            .expect("worker checkout");
+        (repository, service, workspace_id, project, assignment)
+    }
+
+    async fn submit_project_fixture(
+        policy: &[u8],
+    ) -> (SubmitRepository, P02Service, WorkspaceId, HierarchyPath) {
         let repository = SubmitRepository::new();
-        repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        repository.write_policy(policy);
         repository.commit_all("accepted policy");
         let service = P02Service::open_memory(P02ServiceConfig {
             workspace_key: "stale-submit".into(),
@@ -1925,18 +2377,7 @@ mod tests {
             .start_project_lifecycle(&workspace_id, &project)
             .await
             .expect("lifecycle");
-        accept_planning_actions(&service, &workspace_id, &project).await;
-        let worker = service
-            .store
-            .next_action(&workspace_id, &project)
-            .await
-            .expect("worker action");
-        assert_eq!(worker.role, CoordinationRole::Worker);
-        let assignment = service
-            .checkout_action(worker)
-            .await
-            .expect("worker checkout");
-        (repository, service, workspace_id, project, assignment)
+        (repository, service, workspace_id, project)
     }
 
     async fn import_submit_project(
@@ -2063,6 +2504,36 @@ mod tests {
             .await
     }
 
+    async fn verify_outcome(
+        service: &P02Service,
+        assignment: &AssignmentView,
+        check_ids: Option<Vec<String>>,
+    ) -> serde_json::Value {
+        service
+            .coordinator_verify(Parameters(VerifyRequest {
+                path: assignment.path.clone(),
+                generation: assignment.generation,
+                context_digest: assignment.context_digest.clone(),
+                check_ids,
+                format: Some(crate::model::ReadFormat::Json),
+            }))
+            .await
+            .expect("verification")
+            .structured_content
+            .expect("structured verification")
+    }
+
+    fn assert_required_gate_error(result: Result<OperationResult, P02ToolError>) {
+        let error = result.expect_err("ungated terminal outcome was submitted");
+        match error {
+            P02ToolError::Domain(failure) => assert_eq!(
+                failure.message,
+                "assignment has no complete passing required verification gate"
+            ),
+            P02ToolError::Protocol(error) => panic!("unexpected protocol error: {error}"),
+        }
+    }
+
     async fn table_count(store: &P02Store, table: &str) -> u64 {
         assert!(matches!(
             table,
@@ -2153,6 +2624,13 @@ mod tests {
         fn commit_all(&self, message: &str) {
             git(&self.root, &["add", "--all"]);
             git(&self.root, &["commit", "-m", message]);
+        }
+
+        fn commit_source_change(&self) {
+            fs::create_dir_all(self.root.join("src")).expect("source directory");
+            fs::write(self.root.join("src/lib.rs"), "pub fn implemented() {}\n")
+                .expect("source change");
+            self.commit_all("implement assignment");
         }
     }
 
