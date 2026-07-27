@@ -17,7 +17,7 @@
       --focus: #2563eb; --sidebar: 292px; --header: 48px; --radius: 6px;
     }
     * { box-sizing: border-box; }
-    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); }
+    html, body { height: 100%; margin: 0; overflow-x: hidden; background: var(--bg); color: var(--ink); }
     button, input, select, textarea { font: inherit; }
     button, a, input, select, textarea, summary { outline: none; }
     :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -30,15 +30,15 @@
     input, select, textarea { width: 100%; min-height: 32px; padding: 6px 8px; border: 1px solid var(--strong-line); border-radius: var(--radius); background: var(--panel); color: var(--ink); }
     textarea { min-height: 112px; resize: vertical; }
     label { display: grid; gap: 5px; color: var(--muted); font-size: 11px; font-weight: 600; }
-    .shell { height: 100%; display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr); grid-template-rows: var(--header) minmax(0, 1fr); }
-    .topbar { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 14px; border-bottom: 1px solid var(--line); background: rgba(255,255,255,.94); }
-    .brand { font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
+    .shell { width: 100%; max-width: 100%; min-width: 0; height: 100%; display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr); grid-template-rows: var(--header) minmax(0, 1fr); }
+    .topbar { min-width: 0; grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 14px; border-bottom: 1px solid var(--line); background: rgba(255,255,255,.94); }
+    .brand { flex: 0 0 auto; font-weight: 700; letter-spacing: 0; white-space: nowrap; }
     .crumbs { min-width: 0; flex: 1; color: var(--muted); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .connection { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
     .connection::before { width: 7px; height: 7px; border-radius: 50%; background: var(--success); content: ""; }
     .sidebar { min-width: 0; overflow: auto; border-right: 1px solid var(--line); background: var(--panel); }
     .sidebar-head { position: sticky; top: 0; z-index: 2; min-height: 44px; padding: 7px 10px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); background: var(--panel); }
-    .eyebrow { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+    .eyebrow { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: 0; text-transform: uppercase; }
     .workspace { border-bottom: 1px solid var(--line); }
     .workspace > summary { min-height: 39px; padding: 6px 10px; display: flex; align-items: center; gap: 7px; cursor: pointer; list-style: none; font-weight: 650; }
     .workspace > summary::-webkit-details-marker { display: none; }
@@ -61,7 +61,7 @@
     .main { min-width: 0; overflow: auto; }
     .main-inner { width: min(1320px, 100%); margin: 0 auto; padding: 18px 20px 40px; }
     .page-head { min-height: 54px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-    h1 { margin: 0; font-size: 20px; line-height: 1.25; letter-spacing: -.025em; }
+    h1 { margin: 0; font-size: 20px; line-height: 1.25; letter-spacing: 0; }
     h2 { margin: 0; font-size: 13px; }
     h3 { margin: 0; font-size: 12px; }
     .subtitle { margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
@@ -134,6 +134,7 @@
       .connection { display: none; }
     }
     @media (max-width: 420px) {
+      .topbar { gap: 8px; padding-inline: 10px; }
       .main-inner { padding-inline: 8px; }
       .form-grid { grid-template-columns: 1fr; }
       .toolbar { flex-wrap: wrap; }
@@ -249,14 +250,19 @@
         return routing.statusPresentation(value);
       }
 
+      function replaceRoute() {
+        if (!state.workspace || !state.project || !state.entityPath) return;
+        const url = new URL(location.href);
+        url.searchParams.set("workspace", state.workspace.workspace_key);
+        url.searchParams.set("project", state.project.path);
+        url.searchParams.set("path", state.entityPath);
+        history.replaceState(null, "", url);
+      }
+
       function selectProject(workspace, project, entityPath) {
         state.workspace = workspace; state.project = project;
         state.entityPath = entityPath || project.path; state.document = null; state.editor = null;
-        const url = new URL(location.href);
-        url.searchParams.set("workspace", workspace.workspace_key);
-        url.searchParams.set("project", project.path);
-        url.searchParams.set("path", state.entityPath);
-        history.replaceState(null, "", url);
+        replaceRoute();
         render();
         loadDocument(state.entityPath);
       }
@@ -331,18 +337,55 @@
         }
       }
 
+      function tabToken(name) {
+        return name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-").replaceAll(/^-|-$/g, "");
+      }
+
+      function activateTab(name, focus) {
+        if (!tabs.includes(name)) return;
+        state.tab = name; state.editor = null; setNotice("", "");
+        renderTabs();
+        renderContent();
+        if (focus) {
+          const active = refs.tabs.children[tabs.indexOf(name)];
+          active.focus();
+          active.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+        if (name === "Document" && !state.document) loadDocument(state.entityPath);
+      }
+
+      function handleTabKey(event, index) {
+        let next = null;
+        if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+        else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = tabs.length - 1;
+        else if (event.key === "Enter" || event.key === " ") next = index;
+        if (next === null) return;
+        event.preventDefault();
+        activateTab(tabs[next], true);
+      }
+
       function renderTabs() {
         refs.tabs.replaceChildren();
-        tabs.forEach((name) => {
+        tabs.forEach((name, index) => {
+          const token = tabToken(name);
           const button = el("button", "tab", name);
-          button.type = "button"; button.role = "tab";
+          button.type = "button";
+          button.id = "tab-" + token;
+          button.tabIndex = state.tab === name ? 0 : -1;
+          button.setAttribute("role", "tab");
+          button.setAttribute("aria-controls", "panel-" + token);
           button.setAttribute("aria-selected", String(state.tab === name));
-          button.addEventListener("click", () => {
-            state.tab = name; state.editor = null; setNotice("", ""); renderContent();
-            if (name === "Document" && !state.document) loadDocument(state.entityPath);
-          });
+          button.addEventListener("click", () => activateTab(name, false));
+          button.addEventListener("keydown", (event) => handleTabKey(event, index));
           refs.tabs.append(button);
         });
+        const token = tabToken(state.tab);
+        refs.content.id = "panel-" + token;
+        refs.content.tabIndex = 0;
+        refs.content.setAttribute("role", "tabpanel");
+        refs.content.setAttribute("aria-labelledby", "tab-" + token);
       }
 
       function stateView(title, message, kind) {
@@ -621,6 +664,7 @@
         state.workspace = workspace; state.project = project;
         const requestedPath = url.searchParams.get("path");
         state.entityPath = project && project.entities.some((item) => item.path === requestedPath) ? requestedPath : project?.path || null;
+        replaceRoute();
       }
 
       async function loadDocument(path) {
@@ -636,10 +680,7 @@
 
       async function refresh() {
         state.snapshot = await jsonFetch(new URL("/api/snapshot", location.href));
-        const workspaceKey = state.workspace?.workspace_key;
-        const projectPath = state.project?.path;
-        state.workspace = state.snapshot.workspaces.find((item) => item.workspace_key === workspaceKey) || state.snapshot.workspaces[0] || null;
-        state.project = state.workspace?.projects.find((item) => item.path === projectPath) || state.workspace?.projects[0] || null;
+        restoreScope();
         render();
       }
 
