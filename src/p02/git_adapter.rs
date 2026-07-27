@@ -1,0 +1,196 @@
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
+
+use super::{
+    domain::{CanonicalRepositoryRoot, GitObjectFormat, GitObjectId, GitReference, ModelError},
+    git_status::{StatusError, StatusSnapshot},
+};
+
+#[derive(Debug)]
+pub(super) enum GitAdapterError {
+    Join(tokio::task::JoinError),
+    Canonicalize {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    NonUtf8Path(PathBuf),
+    Open(String),
+    BareRepository,
+    DetachedHead,
+    MissingHead,
+    Model(ModelError),
+    Status(StatusError),
+}
+
+impl fmt::Display for GitAdapterError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Join(error) => write!(formatter, "blocking Git inspection failed: {error}"),
+            Self::Canonicalize { path, source } => {
+                write!(
+                    formatter,
+                    "cannot canonicalize '{}': {source}",
+                    path.display()
+                )
+            }
+            Self::NonUtf8Path(path) => {
+                write!(formatter, "Git path '{}' is not UTF-8", path.display())
+            }
+            Self::Open(error) => write!(formatter, "strict Git repository open failed: {error}"),
+            Self::BareRepository => formatter.write_str("a Git worktree is required"),
+            Self::DetachedHead => formatter.write_str("a symbolic Git HEAD reference is required"),
+            Self::MissingHead => formatter.write_str("Git HEAD must identify a commit"),
+            Self::Model(error) => error.fmt(formatter),
+            Self::Status(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for GitAdapterError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RepositoryObservation {
+    repository_directory: CanonicalRepositoryRoot,
+    worktree_root: CanonicalRepositoryRoot,
+    git_directory: CanonicalRepositoryRoot,
+    object_format: GitObjectFormat,
+    head_reference: GitReference,
+    head_commit: GitObjectId,
+    head_tree: GitObjectId,
+    status: StatusSnapshot,
+}
+
+impl RepositoryObservation {
+    pub(super) const fn repository_directory(&self) -> &CanonicalRepositoryRoot {
+        &self.repository_directory
+    }
+
+    pub(super) const fn worktree_root(&self) -> &CanonicalRepositoryRoot {
+        &self.worktree_root
+    }
+
+    pub(super) const fn git_directory(&self) -> &CanonicalRepositoryRoot {
+        &self.git_directory
+    }
+
+    pub(super) const fn object_format(&self) -> &'static str {
+        match self.object_format {
+            GitObjectFormat::Sha1 => "sha1",
+            GitObjectFormat::Sha256 => "sha256",
+        }
+    }
+
+    pub(super) const fn object_format_value(&self) -> GitObjectFormat {
+        self.object_format
+    }
+
+    pub(super) fn head_reference(&self) -> &str {
+        self.head_reference.as_str()
+    }
+
+    pub(super) const fn head_commit(&self) -> &GitObjectId {
+        &self.head_commit
+    }
+
+    pub(super) const fn head_tree(&self) -> &GitObjectId {
+        &self.head_tree
+    }
+
+    pub(super) const fn status(&self) -> &StatusSnapshot {
+        &self.status
+    }
+}
+
+pub(super) async fn inspect_worktree(
+    path: impl AsRef<Path>,
+) -> Result<RepositoryObservation, GitAdapterError> {
+    let path = path.as_ref().to_path_buf();
+    tokio::task::spawn_blocking(move || inspect_worktree_blocking(&path))
+        .await
+        .map_err(GitAdapterError::Join)?
+}
+
+fn inspect_worktree_blocking(path: &Path) -> Result<RepositoryObservation, GitAdapterError> {
+    let canonical_input = canonicalize(path)?;
+    if canonical_input != path {
+        return Err(GitAdapterError::Open(
+            "registered worktree path is not canonical".to_owned(),
+        ));
+    }
+    let repository = gix::open_opts(
+        path,
+        gix::open::Options::isolated()
+            .strict_config(true)
+            .bail_if_untrusted(true),
+    )
+    .map_err(|error| GitAdapterError::Open(error.to_string()))?;
+    if repository.kind().is_bare() {
+        return Err(GitAdapterError::BareRepository);
+    }
+    let worktree = canonicalize(
+        repository
+            .workdir()
+            .ok_or(GitAdapterError::BareRepository)?,
+    )?;
+    if worktree != canonical_input {
+        return Err(GitAdapterError::Open(
+            "opened Git worktree does not match the registered path".to_owned(),
+        ));
+    }
+    let git_directory = canonicalize(repository.git_dir())?;
+    let repository_directory = canonicalize(repository.common_dir())?;
+    let head = repository
+        .head()
+        .map_err(|error| GitAdapterError::Open(error.to_string()))?;
+    let head_reference = head
+        .referent_name()
+        .ok_or(GitAdapterError::DetachedHead)?
+        .to_string();
+    let commit = head
+        .id()
+        .ok_or(GitAdapterError::MissingHead)?
+        .object()
+        .map_err(|error| GitAdapterError::Open(error.to_string()))?
+        .try_into_commit()
+        .map_err(|error| GitAdapterError::Open(error.to_string()))?;
+    let tree_id = commit
+        .tree_id()
+        .map_err(|error| GitAdapterError::Open(error.to_string()))?;
+    let status =
+        StatusSnapshot::from_gix(&repository, &worktree).map_err(GitAdapterError::Status)?;
+    Ok(RepositoryObservation {
+        repository_directory: canonical_path(&repository_directory)?,
+        worktree_root: canonical_path(&worktree)?,
+        git_directory: canonical_path(&git_directory)?,
+        object_format: match repository.object_hash().to_string().as_str() {
+            "sha1" => GitObjectFormat::Sha1,
+            "sha256" => GitObjectFormat::Sha256,
+            unsupported => {
+                return Err(GitAdapterError::Open(format!(
+                    "unsupported Git object format '{unsupported}'"
+                )));
+            }
+        },
+        head_reference: GitReference::normalize(head_reference).map_err(GitAdapterError::Model)?,
+        head_commit: GitObjectId::parse(commit.id().to_string()).map_err(GitAdapterError::Model)?,
+        head_tree: GitObjectId::parse(tree_id.to_string()).map_err(GitAdapterError::Model)?,
+        status,
+    })
+}
+
+fn canonicalize(path: &Path) -> Result<PathBuf, GitAdapterError> {
+    path.canonicalize()
+        .map_err(|source| GitAdapterError::Canonicalize {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
+fn canonical_path(path: &Path) -> Result<CanonicalRepositoryRoot, GitAdapterError> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| GitAdapterError::NonUtf8Path(path.to_path_buf()))?;
+    CanonicalRepositoryRoot::normalize(text.to_owned()).map_err(GitAdapterError::Model)
+}

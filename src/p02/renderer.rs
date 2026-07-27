@@ -455,3 +455,17 @@ pub(super) fn candidate_rejects_paths(
     )
     .map(|_| ())
 }
+
+#[cfg(test)]
+pub(super) fn test_candidate(
+    project_folder: &str,
+    files: Vec<(String, Vec<u8>)>,
+) -> GeneratedProjectCandidate {
+    GeneratedProjectCandidate::new(
+        HierarchyPath::parse("P02").expect("test project path"),
+        project_folder.to_owned(),
+        digest(b"test snapshot"),
+        files,
+    )
+    .expect("test generated candidate")
+}

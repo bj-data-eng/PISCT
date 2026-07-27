@@ -440,7 +440,7 @@ impl ProjectionSnapshot {
 #[derive(Clone)]
 pub(super) struct P02Store {
     pub(super) database: Database,
-    writer: Arc<Mutex<()>>,
+    pub(super) writer: Arc<Mutex<()>>,
 }
 
 impl fmt::Debug for P02Store {

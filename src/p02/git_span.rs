@@ -1,0 +1,458 @@
+use std::{
+    collections::BTreeSet,
+    fmt,
+    path::{Path, PathBuf},
+};
+
+use gix::bstr::ByteSlice;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    domain::{
+        CanonicalRepositoryRoot, ContentDigest, GitObjectFormat, GitObjectId, GitReference,
+        ModelError, RepositoryRelativePath,
+    },
+    git_adapter::{GitAdapterError, RepositoryObservation, inspect_worktree},
+    git_status::StatusSnapshot,
+};
+
+#[derive(Debug)]
+pub(super) enum SpanError {
+    Adapter(GitAdapterError),
+    Join(tokio::task::JoinError),
+    Open(String),
+    IdentityChanged(&'static str),
+    NonDescendant,
+    DirtyAuthorizedPath(RepositoryRelativePath),
+    PreexistingStatusChanged(RepositoryRelativePath),
+    OutOfScope(RepositoryRelativePath),
+    EmptySpan,
+    Model(ModelError),
+}
+
+impl fmt::Display for SpanError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Adapter(error) => error.fmt(formatter),
+            Self::Join(error) => write!(formatter, "blocking Git span derivation failed: {error}"),
+            Self::Open(error) => write!(formatter, "cannot derive Git span: {error}"),
+            Self::IdentityChanged(field) => write!(formatter, "assignment Git {field} changed"),
+            Self::NonDescendant => {
+                formatter.write_str("submission HEAD is not descended from assignment base")
+            }
+            Self::DirtyAuthorizedPath(path) => {
+                write!(
+                    formatter,
+                    "assignment-owned path '{}' is uncommitted",
+                    path.as_str()
+                )
+            }
+            Self::PreexistingStatusChanged(path) => write!(
+                formatter,
+                "pre-existing unrelated path '{}' changed during the assignment",
+                path.as_str()
+            ),
+            Self::OutOfScope(path) => {
+                write!(
+                    formatter,
+                    "derived commit changes unauthorized path '{}'",
+                    path.as_str()
+                )
+            }
+            Self::EmptySpan => formatter.write_str("submission contains no derived commits"),
+            Self::Model(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for SpanError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct AuthorizedWriteSet {
+    paths: BTreeSet<RepositoryRelativePath>,
+}
+
+impl AuthorizedWriteSet {
+    pub(super) fn new(
+        paths: impl IntoIterator<Item = RepositoryRelativePath>,
+    ) -> Result<Self, ModelError> {
+        let paths = paths.into_iter().collect::<BTreeSet<_>>();
+        if paths.is_empty() {
+            return Err(ModelError::EmptyCollection {
+                field: "authorized Git write paths",
+            });
+        }
+        Ok(Self { paths })
+    }
+
+    pub(super) fn owns(&self, path: &RepositoryRelativePath) -> bool {
+        self.paths.iter().any(|owned| {
+            path == owned
+                || path
+                    .as_str()
+                    .strip_prefix(owned.as_str())
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        })
+    }
+
+    pub(super) fn paths(&self) -> impl Iterator<Item = &RepositoryRelativePath> {
+        self.paths.iter()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct AssignmentGitBasis {
+    repository_directory: CanonicalRepositoryRoot,
+    worktree_root: CanonicalRepositoryRoot,
+    git_directory: CanonicalRepositoryRoot,
+    object_format: GitObjectFormat,
+    head_reference: GitReference,
+    base_commit: GitObjectId,
+    base_tree: GitObjectId,
+    preexisting_status: StatusSnapshot,
+    check_policy_digest: ContentDigest,
+    authorized_write_set: AuthorizedWriteSet,
+}
+
+impl AssignmentGitBasis {
+    pub(super) fn capture(
+        observation: &RepositoryObservation,
+        check_policy_digest: ContentDigest,
+        authorized_write_set: AuthorizedWriteSet,
+    ) -> Result<Self, SpanError> {
+        for entry in observation.status().entries() {
+            if authorized_write_set.owns(entry.path()) {
+                return Err(SpanError::DirtyAuthorizedPath(entry.path().clone()));
+            }
+        }
+        Ok(Self {
+            repository_directory: observation.repository_directory().clone(),
+            worktree_root: observation.worktree_root().clone(),
+            git_directory: observation.git_directory().clone(),
+            object_format: observation.object_format_value(),
+            head_reference: GitReference::normalize(observation.head_reference().to_owned())
+                .map_err(SpanError::Model)?,
+            base_commit: observation.head_commit().clone(),
+            base_tree: observation.head_tree().clone(),
+            preexisting_status: observation.status().clone(),
+            check_policy_digest,
+            authorized_write_set,
+        })
+    }
+
+    pub(super) const fn worktree_root(&self) -> &CanonicalRepositoryRoot {
+        &self.worktree_root
+    }
+
+    pub(super) const fn repository_directory(&self) -> &CanonicalRepositoryRoot {
+        &self.repository_directory
+    }
+
+    pub(super) const fn git_directory(&self) -> &CanonicalRepositoryRoot {
+        &self.git_directory
+    }
+
+    pub(super) const fn object_format(&self) -> GitObjectFormat {
+        self.object_format
+    }
+
+    pub(super) const fn head_reference(&self) -> &GitReference {
+        &self.head_reference
+    }
+
+    pub(super) const fn base_commit(&self) -> &GitObjectId {
+        &self.base_commit
+    }
+
+    pub(super) const fn base_tree(&self) -> &GitObjectId {
+        &self.base_tree
+    }
+
+    pub(super) const fn preexisting_status(&self) -> &StatusSnapshot {
+        &self.preexisting_status
+    }
+
+    pub(super) const fn check_policy_digest(&self) -> &ContentDigest {
+        &self.check_policy_digest
+    }
+
+    pub(super) const fn authorized_write_set(&self) -> &AuthorizedWriteSet {
+        &self.authorized_write_set
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct DerivedCommit {
+    object_id: GitObjectId,
+    tree_id: GitObjectId,
+    parents: Vec<GitObjectId>,
+    changed_paths: Vec<RepositoryRelativePath>,
+}
+
+impl DerivedCommit {
+    pub(super) fn from_parts(
+        object_id: GitObjectId,
+        tree_id: GitObjectId,
+        parents: Vec<GitObjectId>,
+        changed_paths: Vec<RepositoryRelativePath>,
+    ) -> Self {
+        Self {
+            object_id,
+            tree_id,
+            parents,
+            changed_paths,
+        }
+    }
+
+    pub(super) const fn object_id(&self) -> &GitObjectId {
+        &self.object_id
+    }
+
+    pub(super) fn changed_paths(&self) -> &[RepositoryRelativePath] {
+        &self.changed_paths
+    }
+
+    pub(super) fn parents(&self) -> &[GitObjectId] {
+        &self.parents
+    }
+
+    pub(super) const fn tree_id(&self) -> &GitObjectId {
+        &self.tree_id
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct DerivedGitSpan {
+    head: GitObjectId,
+    commits: Vec<DerivedCommit>,
+}
+
+impl DerivedGitSpan {
+    pub(super) const fn from_parts(head: GitObjectId, commits: Vec<DerivedCommit>) -> Self {
+        Self { head, commits }
+    }
+
+    pub(super) const fn head(&self) -> &GitObjectId {
+        &self.head
+    }
+
+    pub(super) fn commits(&self) -> &[DerivedCommit] {
+        &self.commits
+    }
+}
+
+pub(super) async fn capture_basis(
+    path: impl AsRef<Path>,
+    check_policy_digest: ContentDigest,
+    authorized_write_set: AuthorizedWriteSet,
+) -> Result<AssignmentGitBasis, SpanError> {
+    let observation = inspect_worktree(path).await.map_err(SpanError::Adapter)?;
+    AssignmentGitBasis::capture(&observation, check_policy_digest, authorized_write_set)
+}
+
+pub(super) async fn derive_submission_span(
+    basis: AssignmentGitBasis,
+) -> Result<DerivedGitSpan, SpanError> {
+    let path = PathBuf::from(basis.worktree_root().as_str());
+    let current = inspect_worktree(&path).await.map_err(SpanError::Adapter)?;
+    validate_observation(&basis, &current)?;
+    validate_status(&basis, current.status())?;
+    tokio::task::spawn_blocking(move || derive_span_blocking(&path, &basis, &current))
+        .await
+        .map_err(SpanError::Join)?
+}
+
+pub(super) fn validate_observation(
+    basis: &AssignmentGitBasis,
+    current: &RepositoryObservation,
+) -> Result<(), SpanError> {
+    if current.repository_directory() != basis.repository_directory() {
+        return Err(SpanError::IdentityChanged("repository"));
+    }
+    if current.worktree_root() != basis.worktree_root() {
+        return Err(SpanError::IdentityChanged("worktree"));
+    }
+    if current.git_directory() != basis.git_directory() {
+        return Err(SpanError::IdentityChanged("directory"));
+    }
+    if current.object_format_value() != basis.object_format() {
+        return Err(SpanError::IdentityChanged("object format"));
+    }
+    if current.head_reference() != basis.head_reference().as_str() {
+        return Err(SpanError::IdentityChanged("HEAD reference"));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_status(
+    basis: &AssignmentGitBasis,
+    current: &StatusSnapshot,
+) -> Result<(), SpanError> {
+    for entry in current.entries() {
+        if basis.authorized_write_set().owns(entry.path()) {
+            return Err(SpanError::DirtyAuthorizedPath(entry.path().clone()));
+        }
+    }
+    let expected = basis.preexisting_status().entry_map();
+    let observed = current.entry_map();
+    for path in expected.keys().chain(observed.keys()) {
+        if expected.get(path) != observed.get(path) {
+            return Err(SpanError::PreexistingStatusChanged((*path).clone()));
+        }
+    }
+    Ok(())
+}
+
+fn derive_span_blocking(
+    path: &Path,
+    basis: &AssignmentGitBasis,
+    observed: &RepositoryObservation,
+) -> Result<DerivedGitSpan, SpanError> {
+    let repository = gix::open_opts(
+        path,
+        gix::open::Options::isolated()
+            .strict_config(true)
+            .bail_if_untrusted(true),
+    )
+    .map_err(|error| SpanError::Open(error.to_string()))?;
+    let base = gix::ObjectId::from_hex(basis.base_commit().as_str().as_bytes())
+        .map_err(|error| SpanError::Open(error.to_string()))?;
+    let head = gix::ObjectId::from_hex(observed.head_commit().as_str().as_bytes())
+        .map_err(|error| SpanError::Open(error.to_string()))?;
+    repository
+        .find_commit(base)
+        .map_err(|error| SpanError::Open(error.to_string()))?;
+    let head_commit = repository
+        .find_commit(head)
+        .map_err(|error| SpanError::Open(error.to_string()))?;
+    let merge_base = repository
+        .merge_base(base, head)
+        .map_err(|_| SpanError::NonDescendant)?;
+    if merge_base.to_string() != basis.base_commit().as_str() {
+        return Err(SpanError::NonDescendant);
+    }
+
+    let mut infos = repository
+        .rev_walk([head])
+        .with_hidden([base])
+        .all()
+        .map_err(|error| SpanError::Open(error.to_string()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| SpanError::Open(error.to_string()))?;
+    if infos.is_empty() {
+        return Err(SpanError::EmptySpan);
+    }
+    infos.reverse();
+    let mut commits = Vec::with_capacity(infos.len());
+    for info in infos {
+        let commit = info
+            .object()
+            .map_err(|error| SpanError::Open(error.to_string()))?;
+        let tree = commit
+            .tree()
+            .map_err(|error| SpanError::Open(error.to_string()))?;
+        let parents = commit
+            .parent_ids()
+            .map(|id| GitObjectId::parse(id.to_string()).map_err(SpanError::Model))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut changed_paths = BTreeSet::new();
+        if parents.is_empty() {
+            collect_changed_paths(&repository.empty_tree(), &tree, &mut changed_paths)?;
+        } else {
+            for parent in commit.parent_ids() {
+                let parent_object = parent
+                    .object()
+                    .map_err(|error| SpanError::Open(error.to_string()))?;
+                let parent_commit = parent_object
+                    .try_into_commit()
+                    .map_err(|error| SpanError::Open(error.to_string()))?;
+                let parent_tree = parent_commit
+                    .tree()
+                    .map_err(|error| SpanError::Open(error.to_string()))?;
+                collect_changed_paths(&parent_tree, &tree, &mut changed_paths)?;
+            }
+        }
+        for changed_path in &changed_paths {
+            if !basis.authorized_write_set().owns(changed_path) {
+                return Err(SpanError::OutOfScope(changed_path.clone()));
+            }
+        }
+        commits.push(DerivedCommit {
+            object_id: GitObjectId::parse(commit.id().to_string()).map_err(SpanError::Model)?,
+            tree_id: GitObjectId::parse(tree.id().to_string()).map_err(SpanError::Model)?,
+            parents,
+            changed_paths: changed_paths.into_iter().collect(),
+        });
+    }
+    if head_commit.id().to_string() != observed.head_commit().as_str() {
+        return Err(SpanError::IdentityChanged("HEAD"));
+    }
+    Ok(DerivedGitSpan {
+        head: observed.head_commit().clone(),
+        commits,
+    })
+}
+
+fn collect_changed_paths(
+    old_tree: &gix::Tree<'_>,
+    new_tree: &gix::Tree<'_>,
+    output: &mut BTreeSet<RepositoryRelativePath>,
+) -> Result<(), SpanError> {
+    let mut changes = old_tree
+        .changes()
+        .map_err(|error| SpanError::Open(error.to_string()))?;
+    changes.options(|options| {
+        options.track_path().track_rewrites(None);
+    });
+    changes
+        .for_each_to_obtain_tree(new_tree, |change| {
+            match change {
+                gix::object::tree::diff::Change::Addition {
+                    location,
+                    entry_mode,
+                    ..
+                }
+                | gix::object::tree::diff::Change::Deletion {
+                    location,
+                    entry_mode,
+                    ..
+                } => {
+                    if !entry_mode.is_tree() {
+                        insert_path(location, output)?;
+                    }
+                }
+                gix::object::tree::diff::Change::Modification {
+                    location,
+                    previous_entry_mode,
+                    entry_mode,
+                    ..
+                } => {
+                    if !previous_entry_mode.is_tree() || !entry_mode.is_tree() {
+                        insert_path(location, output)?;
+                    }
+                }
+                gix::object::tree::diff::Change::Rewrite {
+                    source_location,
+                    location,
+                    ..
+                } => {
+                    insert_path(source_location, output)?;
+                    insert_path(location, output)?;
+                }
+            }
+            Ok::<_, SpanError>(std::ops::ControlFlow::Continue(()))
+        })
+        .map_err(|error| SpanError::Open(error.to_string()))?;
+    Ok(())
+}
+
+fn insert_path(
+    path: &gix::bstr::BStr,
+    output: &mut BTreeSet<RepositoryRelativePath>,
+) -> Result<(), SpanError> {
+    let path = path
+        .to_str()
+        .map_err(|error| SpanError::Open(error.to_string()))?;
+    output.insert(RepositoryRelativePath::normalize(path.to_owned()).map_err(SpanError::Model)?);
+    Ok(())
+}

@@ -1,0 +1,929 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use turso::{Connection, Error as TursoError, Value};
+
+use super::{
+    domain::{
+        ActionKind, AssignmentId, ContentDigest, ContextDigest, CoordinationRole, GitBasisId,
+        GitObjectId, GitSpanId, PlanningSnapshotId, RepositoryId, WorkspaceId, WorktreeId,
+    },
+    git_adapter::{GitAdapterError, RepositoryObservation, inspect_worktree},
+    git_span::{
+        AssignmentGitBasis, AuthorizedWriteSet, DerivedCommit, DerivedGitSpan, SpanError,
+        derive_submission_span,
+    },
+    path::HierarchyPath,
+    store::P02Store,
+};
+
+#[derive(Debug)]
+pub(super) enum GitStoreError {
+    Backend(TursoError),
+    Serialize(serde_json::Error),
+    Adapter(GitAdapterError),
+    Span(SpanError),
+    UnknownProject(HierarchyPath),
+    UnknownWorktree(PathBuf),
+    WorktreeReserved,
+    WorktreeIdentityMismatch(&'static str),
+    AssignmentNotReserved,
+    DuplicateCommitOwnership(GitObjectId),
+    Corrupt(String),
+}
+
+impl fmt::Display for GitStoreError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Backend(error) => write!(formatter, "P02 Git store failed: {error}"),
+            Self::Serialize(error) => write!(formatter, "P02 Git data is invalid: {error}"),
+            Self::Adapter(error) => error.fmt(formatter),
+            Self::Span(error) => error.fmt(formatter),
+            Self::UnknownProject(path) => {
+                write!(formatter, "Git project '{path}' is not registered")
+            }
+            Self::UnknownWorktree(path) => {
+                write!(
+                    formatter,
+                    "Git worktree '{}' is not registered",
+                    path.display()
+                )
+            }
+            Self::WorktreeReserved => {
+                formatter.write_str("canonical Git worktree already has an active assignment")
+            }
+            Self::WorktreeIdentityMismatch(field) => {
+                write!(formatter, "registered Git worktree {field} changed")
+            }
+            Self::AssignmentNotReserved => {
+                formatter.write_str("assignment does not own the active worktree reservation")
+            }
+            Self::DuplicateCommitOwnership(commit) => {
+                write!(
+                    formatter,
+                    "Git commit '{}' is already attributed",
+                    commit.as_str()
+                )
+            }
+            Self::Corrupt(reason) => write!(formatter, "P02 Git state is corrupt: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for GitStoreError {}
+
+impl From<TursoError> for GitStoreError {
+    fn from(error: TursoError) -> Self {
+        Self::Backend(error)
+    }
+}
+
+impl From<serde_json::Error> for GitStoreError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Serialize(error)
+    }
+}
+
+impl From<GitAdapterError> for GitStoreError {
+    fn from(error: GitAdapterError) -> Self {
+        Self::Adapter(error)
+    }
+}
+
+impl From<SpanError> for GitStoreError {
+    fn from(error: SpanError) -> Self {
+        Self::Span(error)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RegisteredWorktree {
+    id: WorktreeId,
+    repository_id: RepositoryId,
+    observation: RepositoryObservation,
+}
+
+impl RegisteredWorktree {
+    pub(super) const fn id(&self) -> &WorktreeId {
+        &self.id
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct GitCheckoutRequest {
+    pub(super) assignment_id: AssignmentId,
+    pub(super) workspace_id: WorkspaceId,
+    pub(super) project_path: HierarchyPath,
+    pub(super) target_path: HierarchyPath,
+    pub(super) generation: u64,
+    pub(super) role: CoordinationRole,
+    pub(super) action: ActionKind,
+    pub(super) context_digest: ContextDigest,
+    pub(super) planning_snapshot_id: PlanningSnapshotId,
+    pub(super) worktree_root: PathBuf,
+    pub(super) check_policy_digest: ContentDigest,
+    pub(super) authorized_write_set: AuthorizedWriteSet,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CheckedOutGitAssignment {
+    assignment_id: AssignmentId,
+    basis_id: GitBasisId,
+    basis: AssignmentGitBasis,
+}
+
+impl CheckedOutGitAssignment {
+    pub(super) const fn assignment_id(&self) -> &AssignmentId {
+        &self.assignment_id
+    }
+
+    pub(super) const fn basis(&self) -> &AssignmentGitBasis {
+        &self.basis
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReservationRelease {
+    Completion,
+    CheckIn,
+    CoordinatorRecovery,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReviewGitEvidence {
+    commits: Vec<DerivedCommit>,
+}
+
+impl ReviewGitEvidence {
+    pub(super) fn commits(&self) -> &[DerivedCommit] {
+        &self.commits
+    }
+}
+
+impl P02Store {
+    pub(super) async fn register_git_worktree(
+        &self,
+        workspace_id: &WorkspaceId,
+        project_path: &HierarchyPath,
+        worktree_root: impl AsRef<Path>,
+    ) -> Result<RegisteredWorktree, GitStoreError> {
+        // Registration ordering: workspace writer -> blocking inspection -> immediate Turso write.
+        let _writer = self.writer.lock().await;
+        let observation = inspect_worktree(worktree_root).await?;
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        let repository_id = project_repository_id(&transaction, workspace_id, project_path).await?;
+        validate_or_record_repository(&transaction, &repository_id, &observation).await?;
+
+        if let Some(existing) = read_registered_worktree(
+            &transaction,
+            workspace_id,
+            observation.worktree_root().as_str(),
+        )
+        .await?
+        {
+            validate_registered_observation(&existing, &observation)?;
+            transaction.commit().await?;
+            return Ok(RegisteredWorktree {
+                id: existing.id,
+                repository_id,
+                observation,
+            });
+        }
+        let worktree_id = WorktreeId::generate();
+        transaction
+            .execute(
+                "INSERT INTO p02_git_worktrees (
+                    worktree_id, workspace_id, repository_id, canonical_root,
+                    git_directory, active_assignment_id
+                 ) VALUES (?, ?, ?, ?, ?, NULL)",
+                vec![
+                    Value::Text(worktree_id.to_string()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(repository_id.to_string()),
+                    Value::Text(observation.worktree_root().as_str().to_owned()),
+                    Value::Text(observation.git_directory().as_str().to_owned()),
+                ],
+            )
+            .await?;
+        append_git_event(
+            &transaction,
+            worktree_id.as_str(),
+            workspace_id,
+            project_path,
+            GitEventContent::WorktreeRegistered {
+                worktree_id: worktree_id.clone(),
+                repository_id: repository_id.clone(),
+                canonical_root: observation.worktree_root().as_str().to_owned(),
+                git_directory: observation.git_directory().as_str().to_owned(),
+            },
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(RegisteredWorktree {
+            id: worktree_id,
+            repository_id,
+            observation,
+        })
+    }
+
+    pub(super) async fn checkout_git_assignment(
+        &self,
+        request: GitCheckoutRequest,
+    ) -> Result<CheckedOutGitAssignment, GitStoreError> {
+        // Required lock order: workspace writer + immediate transaction, reservation, Git inspection.
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        let canonical_root = request
+            .worktree_root
+            .to_str()
+            .ok_or_else(|| GitStoreError::UnknownWorktree(request.worktree_root.clone()))?;
+        let registered =
+            read_registered_worktree(&transaction, &request.workspace_id, canonical_root)
+                .await?
+                .ok_or_else(|| GitStoreError::UnknownWorktree(request.worktree_root.clone()))?;
+        let project_repository =
+            project_repository_id(&transaction, &request.workspace_id, &request.project_path)
+                .await?;
+        if registered.repository_id != project_repository {
+            return Err(GitStoreError::WorktreeIdentityMismatch("repository"));
+        }
+        let changed = transaction
+            .execute(
+                "UPDATE p02_git_worktrees
+                 SET active_assignment_id = ?
+                 WHERE worktree_id = ? AND active_assignment_id IS NULL",
+                vec![
+                    Value::Text(request.assignment_id.to_string()),
+                    Value::Text(registered.id.to_string()),
+                ],
+            )
+            .await?;
+        if changed != 1 {
+            return Err(GitStoreError::WorktreeReserved);
+        }
+
+        let observation = inspect_worktree(&request.worktree_root).await?;
+        validate_registered_observation(&registered, &observation)?;
+        let basis = AssignmentGitBasis::capture(
+            &observation,
+            request.check_policy_digest.clone(),
+            request.authorized_write_set.clone(),
+        )?;
+        let basis_id = GitBasisId::generate();
+        persist_checkout(&transaction, &request, &registered, &basis_id, &basis).await?;
+        transaction.commit().await?;
+        Ok(CheckedOutGitAssignment {
+            assignment_id: request.assignment_id,
+            basis_id,
+            basis,
+        })
+    }
+
+    pub(super) async fn release_git_reservation(
+        &self,
+        assignment_id: &AssignmentId,
+        release: ReservationRelease,
+    ) -> Result<(), GitStoreError> {
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        let state = match release {
+            ReservationRelease::Completion => "completed",
+            ReservationRelease::CheckIn | ReservationRelease::CoordinatorRecovery => "returned",
+        };
+        transaction
+            .execute(
+                "UPDATE p02_assignments SET state = ?
+                 WHERE assignment_id = ? AND state IN ('checked_out', 'blocked', 'completed', 'returned')",
+                vec![
+                    Value::Text(state.to_owned()),
+                    Value::Text(assignment_id.to_string()),
+                ],
+            )
+            .await?;
+        transaction
+            .execute(
+                "UPDATE p02_git_worktrees SET active_assignment_id = NULL
+                 WHERE active_assignment_id = ?",
+                vec![Value::Text(assignment_id.to_string())],
+            )
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn submit_git_assignment(
+        &self,
+        assignment_id: &AssignmentId,
+    ) -> Result<DerivedGitSpan, GitStoreError> {
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        if let Some(span) = read_assignment_span(&transaction, assignment_id).await? {
+            transaction.commit().await?;
+            return Ok(span);
+        }
+        let stored = read_assignment_basis(&transaction, assignment_id).await?;
+        if stored.active_assignment.as_ref() != Some(assignment_id) {
+            return Err(GitStoreError::AssignmentNotReserved);
+        }
+        let span = derive_submission_span(stored.basis.clone()).await?;
+        let span_id = GitSpanId::generate();
+        transaction
+            .execute(
+                "INSERT INTO p02_git_spans (
+                    git_span_id, workspace_id, git_basis_id, assignment_id,
+                    target_path, head_commit
+                 ) VALUES (?, ?, ?, ?, ?, ?)",
+                vec![
+                    Value::Text(span_id.to_string()),
+                    Value::Text(stored.workspace_id.to_string()),
+                    Value::Text(stored.basis_id.to_string()),
+                    Value::Text(assignment_id.to_string()),
+                    Value::Text(stored.target_path.to_string()),
+                    Value::Text(span.head().as_str().to_owned()),
+                ],
+            )
+            .await?;
+        for (index, commit) in span.commits().iter().enumerate() {
+            let result = transaction
+                .execute(
+                    "INSERT INTO p02_git_span_commits (
+                        git_span_id, ordinal, commit_id, tree_id, parents_json,
+                        changed_paths_json
+                     ) VALUES (?, ?, ?, ?, ?, ?)",
+                    vec![
+                        Value::Text(span_id.to_string()),
+                        Value::Integer(to_i64(u64::try_from(index + 1).map_err(|_| {
+                            GitStoreError::Corrupt("span ordinal overflow".to_owned())
+                        })?)?),
+                        Value::Text(commit.object_id().as_str().to_owned()),
+                        Value::Text(commit.tree_id().as_str().to_owned()),
+                        Value::Text(serde_json::to_string(commit.parents())?),
+                        Value::Text(serde_json::to_string(commit.changed_paths())?),
+                    ],
+                )
+                .await;
+            if let Err(error) = result {
+                if is_unique_violation(&error) {
+                    return Err(GitStoreError::DuplicateCommitOwnership(
+                        commit.object_id().clone(),
+                    ));
+                }
+                return Err(GitStoreError::Backend(error));
+            }
+        }
+        transaction
+            .execute(
+                "UPDATE p02_assignments SET state = 'completed' WHERE assignment_id = ?",
+                vec![Value::Text(assignment_id.to_string())],
+            )
+            .await?;
+        transaction
+            .execute(
+                "UPDATE p02_git_worktrees SET active_assignment_id = NULL
+                 WHERE active_assignment_id = ?",
+                vec![Value::Text(assignment_id.to_string())],
+            )
+            .await?;
+        append_git_event(
+            &transaction,
+            span_id.as_str(),
+            &stored.workspace_id,
+            &stored.target_path,
+            GitEventContent::SpanRecorded {
+                assignment_id: assignment_id.clone(),
+                span_id: span_id.clone(),
+                head: span.head().clone(),
+            },
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(span)
+    }
+
+    pub(super) async fn review_git_evidence(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+        recursive: bool,
+    ) -> Result<ReviewGitEvidence, GitStoreError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT git_span_id, target_path
+                 FROM p02_git_spans
+                 WHERE workspace_id = ?
+                 ORDER BY target_path, git_span_id",
+                vec![Value::Text(workspace_id.to_string())],
+            )
+            .await?;
+        let mut spans = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let target = HierarchyPath::parse(&row.get::<String>(1)?)
+                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?;
+            if &target == scope || (recursive && target.is_descendant_of(scope)) {
+                spans.push(row.get::<String>(0)?);
+            }
+        }
+        let mut commits = BTreeMap::new();
+        for span in spans {
+            for commit in read_span_commits(&connection, &span).await? {
+                commits.entry(commit.object_id().clone()).or_insert(commit);
+            }
+        }
+        Ok(ReviewGitEvidence {
+            commits: topology_order(commits)?,
+        })
+    }
+
+    pub(super) async fn validate_git_event_replay(&self) -> Result<(), GitStoreError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT sequence, operation_id, event_kind, envelope_json, content_json
+                 FROM p02_git_events ORDER BY sequence",
+                Vec::<Value>::new(),
+            )
+            .await?;
+        let mut expected = 1_u64;
+        while let Some(row) = rows.next().await? {
+            let sequence = from_i64(row.get::<i64>(0)?)?;
+            if sequence != expected {
+                return Err(GitStoreError::Corrupt(format!(
+                    "Git event sequence expected {expected}, found {sequence}"
+                )));
+            }
+            let operation_id = row.get::<String>(1)?;
+            let kind = row.get::<String>(2)?;
+            let envelope: GitEventEnvelope = serde_json::from_str(&row.get::<String>(3)?)?;
+            let content: GitEventContent = serde_json::from_str(&row.get::<String>(4)?)?;
+            if envelope.operation_id != operation_id || content.kind() != kind {
+                return Err(GitStoreError::Corrupt(format!(
+                    "Git event {sequence} envelope/content mismatch"
+                )));
+            }
+            expected = expected
+                .checked_add(1)
+                .ok_or_else(|| GitStoreError::Corrupt("Git event sequence overflow".to_owned()))?;
+        }
+        Ok(())
+    }
+}
+
+async fn persist_checkout(
+    connection: &Connection,
+    request: &GitCheckoutRequest,
+    registered: &RegisteredRow,
+    basis_id: &GitBasisId,
+    basis: &AssignmentGitBasis,
+) -> Result<(), GitStoreError> {
+    connection
+        .execute(
+            "INSERT INTO p02_git_bases (
+                git_basis_id, workspace_id, assignment_id, repository_id, worktree_id,
+                head_reference, base_commit, base_tree, status_digest, status_json,
+                check_set_digest, authorized_paths_json, basis_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                Value::Text(basis_id.to_string()),
+                Value::Text(request.workspace_id.to_string()),
+                Value::Text(request.assignment_id.to_string()),
+                Value::Text(registered.repository_id.to_string()),
+                Value::Text(registered.id.to_string()),
+                Value::Text(basis.head_reference().as_str().to_owned()),
+                Value::Text(basis.base_commit().as_str().to_owned()),
+                Value::Text(basis.base_tree().as_str().to_owned()),
+                Value::Text(basis.preexisting_status().digest().as_str().to_owned()),
+                Value::Text(serde_json::to_string(basis.preexisting_status())?),
+                Value::Text(basis.check_policy_digest().as_str().to_owned()),
+                Value::Text(serde_json::to_string(
+                    &basis.authorized_write_set().paths().collect::<Vec<_>>(),
+                )?),
+                Value::Text(serde_json::to_string(basis)?),
+            ],
+        )
+        .await?;
+    connection
+        .execute(
+            "INSERT INTO p02_assignments (
+                assignment_id, workspace_id, target_path, generation, role, action_kind,
+                state, context_digest, planning_snapshot_id, git_basis_id, last_sequence
+             ) VALUES (?, ?, ?, ?, ?, ?, 'checked_out', ?, ?, ?, 0)",
+            vec![
+                Value::Text(request.assignment_id.to_string()),
+                Value::Text(request.workspace_id.to_string()),
+                Value::Text(request.target_path.to_string()),
+                Value::Integer(to_i64(request.generation)?),
+                Value::Text(role_text(request.role).to_owned()),
+                Value::Text(action_text(request.action).to_owned()),
+                Value::Text(request.context_digest.as_str().to_owned()),
+                Value::Text(request.planning_snapshot_id.to_string()),
+                Value::Text(basis_id.to_string()),
+            ],
+        )
+        .await?;
+    append_git_event(
+        connection,
+        request.assignment_id.as_str(),
+        &request.workspace_id,
+        &request.target_path,
+        GitEventContent::AssignmentCheckedOut {
+            assignment_id: request.assignment_id.clone(),
+            worktree_id: registered.id.clone(),
+            basis_id: basis_id.clone(),
+        },
+    )
+    .await
+}
+
+struct RegisteredRow {
+    id: WorktreeId,
+    repository_id: RepositoryId,
+    canonical_root: String,
+    git_directory: String,
+    active_assignment: Option<AssignmentId>,
+}
+
+async fn read_registered_worktree(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    canonical_root: &str,
+) -> Result<Option<RegisteredRow>, GitStoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT worktree_id, repository_id, canonical_root, git_directory,
+                    active_assignment_id
+             FROM p02_git_worktrees
+             WHERE workspace_id = ? AND canonical_root = ?
+             LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(canonical_root.to_owned()),
+            ],
+        )
+        .await?;
+    rows.next().await?.map_or(Ok(None), |row| {
+        Ok(Some(RegisteredRow {
+            id: WorktreeId::parse(row.get::<String>(0)?)
+                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+            repository_id: RepositoryId::parse(row.get::<String>(1)?)
+                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+            canonical_root: row.get::<String>(2)?,
+            git_directory: row.get::<String>(3)?,
+            active_assignment: row
+                .get::<Option<String>>(4)?
+                .map(AssignmentId::parse)
+                .transpose()
+                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+        }))
+    })
+}
+
+fn validate_registered_observation(
+    registered: &RegisteredRow,
+    observation: &RepositoryObservation,
+) -> Result<(), GitStoreError> {
+    if registered.canonical_root != observation.worktree_root().as_str() {
+        return Err(GitStoreError::WorktreeIdentityMismatch("root"));
+    }
+    if registered.git_directory != observation.git_directory().as_str() {
+        return Err(GitStoreError::WorktreeIdentityMismatch("Git directory"));
+    }
+    Ok(())
+}
+
+async fn project_repository_id(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<RepositoryId, GitStoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT project_repository.repository_id
+             FROM p02_entity_projection entity
+             JOIN p02_project_repository_projection project_repository
+               ON project_repository.project_entity_id = entity.entity_id
+             WHERE entity.workspace_id = ? AND entity.canonical_path = ?
+             LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| GitStoreError::UnknownProject(project_path.clone()))?;
+    RepositoryId::parse(row.get::<String>(0)?)
+        .map_err(|error| GitStoreError::Corrupt(error.to_string()))
+}
+
+async fn validate_or_record_repository(
+    connection: &Connection,
+    repository_id: &RepositoryId,
+    observation: &RepositoryObservation,
+) -> Result<(), GitStoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT object_format, common_directory
+             FROM p02_repository_projection WHERE repository_id = ? LIMIT 1",
+            vec![Value::Text(repository_id.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| GitStoreError::Corrupt("project repository is missing".to_owned()))?;
+    let format = row.get::<Option<String>>(0)?;
+    let common = row.get::<Option<String>>(1)?;
+    if format
+        .as_deref()
+        .is_some_and(|value| value != observation.object_format())
+    {
+        return Err(GitStoreError::WorktreeIdentityMismatch("object format"));
+    }
+    if common
+        .as_deref()
+        .is_some_and(|value| value != observation.repository_directory().as_str())
+    {
+        return Err(GitStoreError::WorktreeIdentityMismatch("common directory"));
+    }
+    connection
+        .execute(
+            "UPDATE p02_repository_projection
+             SET object_format = ?, common_directory = ?
+             WHERE repository_id = ?",
+            vec![
+                Value::Text(observation.object_format().to_owned()),
+                Value::Text(observation.repository_directory().as_str().to_owned()),
+                Value::Text(repository_id.to_string()),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+struct StoredBasis {
+    workspace_id: WorkspaceId,
+    basis_id: GitBasisId,
+    target_path: HierarchyPath,
+    active_assignment: Option<AssignmentId>,
+    basis: AssignmentGitBasis,
+}
+
+async fn read_assignment_basis(
+    connection: &Connection,
+    assignment_id: &AssignmentId,
+) -> Result<StoredBasis, GitStoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT assignment.workspace_id, assignment.git_basis_id,
+                    assignment.target_path, worktree.active_assignment_id, basis.basis_json
+             FROM p02_assignments assignment
+             JOIN p02_git_bases basis ON basis.git_basis_id = assignment.git_basis_id
+             JOIN p02_git_worktrees worktree ON worktree.worktree_id = basis.worktree_id
+             WHERE assignment.assignment_id = ?
+             LIMIT 1",
+            vec![Value::Text(assignment_id.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or(GitStoreError::AssignmentNotReserved)?;
+    Ok(StoredBasis {
+        workspace_id: WorkspaceId::parse(row.get::<String>(0)?)
+            .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+        basis_id: GitBasisId::parse(row.get::<String>(1)?)
+            .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+        target_path: HierarchyPath::parse(&row.get::<String>(2)?)
+            .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+        active_assignment: row
+            .get::<Option<String>>(3)?
+            .map(AssignmentId::parse)
+            .transpose()
+            .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+        basis: serde_json::from_str(&row.get::<String>(4)?)?,
+    })
+}
+
+async fn read_assignment_span(
+    connection: &Connection,
+    assignment_id: &AssignmentId,
+) -> Result<Option<DerivedGitSpan>, GitStoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT git_span_id, head_commit
+             FROM p02_git_spans WHERE assignment_id = ? LIMIT 1",
+            vec![Value::Text(assignment_id.to_string())],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    Ok(Some(DerivedGitSpan::from_parts(
+        GitObjectId::parse(row.get::<String>(1)?)
+            .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+        read_span_commits(connection, &row.get::<String>(0)?).await?,
+    )))
+}
+
+async fn read_span_commits(
+    connection: &Connection,
+    span_id: &str,
+) -> Result<Vec<DerivedCommit>, GitStoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT commit_id, tree_id, parents_json, changed_paths_json
+             FROM p02_git_span_commits WHERE git_span_id = ? ORDER BY ordinal",
+            vec![Value::Text(span_id.to_owned())],
+        )
+        .await?;
+    let mut commits = Vec::new();
+    while let Some(row) = rows.next().await? {
+        commits.push(DerivedCommit::from_parts(
+            GitObjectId::parse(row.get::<String>(0)?)
+                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+            GitObjectId::parse(row.get::<String>(1)?)
+                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+            serde_json::from_str(&row.get::<String>(2)?)?,
+            serde_json::from_str(&row.get::<String>(3)?)?,
+        ));
+    }
+    Ok(commits)
+}
+
+fn topology_order(
+    mut commits: BTreeMap<GitObjectId, DerivedCommit>,
+) -> Result<Vec<DerivedCommit>, GitStoreError> {
+    let mut indegree = commits
+        .keys()
+        .cloned()
+        .map(|id| (id, 0_usize))
+        .collect::<BTreeMap<_, _>>();
+    let mut children = BTreeMap::<GitObjectId, BTreeSet<GitObjectId>>::new();
+    for (id, commit) in &commits {
+        for parent in commit.parents() {
+            if commits.contains_key(parent) {
+                *indegree
+                    .get_mut(id)
+                    .ok_or_else(|| GitStoreError::Corrupt("missing topology node".to_owned()))? +=
+                    1;
+                children
+                    .entry(parent.clone())
+                    .or_default()
+                    .insert(id.clone());
+            }
+        }
+    }
+    let mut ready = indegree
+        .iter()
+        .filter_map(|(id, degree)| (*degree == 0).then_some(id.clone()))
+        .collect::<BTreeSet<_>>();
+    let mut ordered = Vec::with_capacity(commits.len());
+    while let Some(id) = ready.pop_first() {
+        let commit = commits
+            .remove(&id)
+            .ok_or_else(|| GitStoreError::Corrupt("topology node disappeared".to_owned()))?;
+        ordered.push(commit);
+        if let Some(next) = children.get(&id) {
+            for child in next {
+                let degree = indegree.get_mut(child).ok_or_else(|| {
+                    GitStoreError::Corrupt("missing child topology node".to_owned())
+                })?;
+                *degree = degree
+                    .checked_sub(1)
+                    .ok_or_else(|| GitStoreError::Corrupt("negative topology degree".to_owned()))?;
+                if *degree == 0 {
+                    ready.insert(child.clone());
+                }
+            }
+        }
+    }
+    if !commits.is_empty() {
+        return Err(GitStoreError::Corrupt(
+            "stored Git commit topology contains a cycle".to_owned(),
+        ));
+    }
+    Ok(ordered)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitEventEnvelope {
+    operation_id: String,
+    workspace_id: WorkspaceId,
+    subject_path: HierarchyPath,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
+enum GitEventContent {
+    WorktreeRegistered {
+        worktree_id: WorktreeId,
+        repository_id: RepositoryId,
+        canonical_root: String,
+        git_directory: String,
+    },
+    AssignmentCheckedOut {
+        assignment_id: AssignmentId,
+        worktree_id: WorktreeId,
+        basis_id: GitBasisId,
+    },
+    AssignmentReleased {
+        assignment_id: AssignmentId,
+    },
+    SpanRecorded {
+        assignment_id: AssignmentId,
+        span_id: GitSpanId,
+        head: GitObjectId,
+    },
+}
+
+impl GitEventContent {
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::WorktreeRegistered { .. } => "worktree_registered",
+            Self::AssignmentCheckedOut { .. } => "assignment_checked_out",
+            Self::AssignmentReleased { .. } => "assignment_released",
+            Self::SpanRecorded { .. } => "span_recorded",
+        }
+    }
+}
+
+async fn append_git_event(
+    connection: &Connection,
+    operation_id: &str,
+    workspace_id: &WorkspaceId,
+    subject_path: &HierarchyPath,
+    content: GitEventContent,
+) -> Result<(), GitStoreError> {
+    let envelope = GitEventEnvelope {
+        operation_id: operation_id.to_owned(),
+        workspace_id: workspace_id.clone(),
+        subject_path: subject_path.clone(),
+    };
+    connection
+        .execute(
+            "INSERT INTO p02_git_events (
+                operation_id, event_kind, envelope_json, content_json
+             ) VALUES (?, ?, ?, ?)",
+            vec![
+                Value::Text(operation_id.to_owned()),
+                Value::Text(content.kind().to_owned()),
+                Value::Text(serde_json::to_string(&envelope)?),
+                Value::Text(serde_json::to_string(&content)?),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+const fn role_text(role: CoordinationRole) -> &'static str {
+    match role {
+        CoordinationRole::Coordinator => "coordinator",
+        CoordinationRole::Worker => "worker",
+        CoordinationRole::Reviewer => "reviewer",
+    }
+}
+
+const fn action_text(action: ActionKind) -> &'static str {
+    match action {
+        ActionKind::Author => "author",
+        ActionKind::Implement => "implement",
+        ActionKind::Review => "review",
+        ActionKind::Verify => "verify",
+        ActionKind::Generate => "generate",
+        ActionKind::Publish => "publish",
+    }
+}
+
+fn is_unique_violation(error: &TursoError) -> bool {
+    let rendered = error.to_string().to_ascii_lowercase();
+    rendered.contains("unique") || rendered.contains("constraint")
+}
+
+fn to_i64(value: u64) -> Result<i64, GitStoreError> {
+    i64::try_from(value)
+        .map_err(|_| GitStoreError::Corrupt("value exceeds SQLite integer range".to_owned()))
+}
+
+fn from_i64(value: i64) -> Result<u64, GitStoreError> {
+    u64::try_from(value).map_err(|_| GitStoreError::Corrupt("negative sequence".to_owned()))
+}

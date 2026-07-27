@@ -16,6 +16,7 @@ name = "surgeist-agent-mcp"
 path = "src/main.rs"
 
 [dependencies]
+gix = { version = "=0.78.0", default-features = false, features = ["revision", "status"] }
 rmcp = { version = "2.2.0", features = ["transport-io"] }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }

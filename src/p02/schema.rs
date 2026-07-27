@@ -12,6 +12,8 @@ pub(super) const TABLES: &[&str] = &[
     "p02_events",
     "p02_findings",
     "p02_git_bases",
+    "p02_git_events",
+    "p02_git_operation_files",
     "p02_git_operations",
     "p02_git_span_commits",
     "p02_git_spans",
@@ -22,6 +24,7 @@ pub(super) const TABLES: &[&str] = &[
     "p02_planning_snapshots",
     "p02_project_repository_projection",
     "p02_projection_metadata",
+    "p02_publication_attestations",
     "p02_repository_projection",
     "p02_revision_sections",
     "p02_schema_metadata",
@@ -98,6 +101,7 @@ CREATE TABLE p02_repository_projection (
     workspace_id TEXT NOT NULL,
     canonical_root TEXT NOT NULL,
     object_format TEXT,
+    common_directory TEXT,
     UNIQUE (workspace_id, canonical_root)
 );
 CREATE TABLE p02_entity_projection (
@@ -383,23 +387,31 @@ CREATE TABLE p02_git_worktrees (
     repository_id TEXT NOT NULL,
     canonical_root TEXT NOT NULL,
     git_directory TEXT NOT NULL,
-    UNIQUE (workspace_id, canonical_root)
+    active_assignment_id TEXT UNIQUE,
+    UNIQUE (canonical_root),
+    UNIQUE (git_directory)
 );
 CREATE TABLE p02_git_bases (
     git_basis_id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
+    assignment_id TEXT NOT NULL UNIQUE,
     repository_id TEXT NOT NULL,
     worktree_id TEXT NOT NULL,
     head_reference TEXT NOT NULL,
     base_commit TEXT NOT NULL,
     base_tree TEXT NOT NULL,
     status_digest TEXT NOT NULL,
-    check_set_digest TEXT NOT NULL
+    status_json TEXT NOT NULL,
+    check_set_digest TEXT NOT NULL,
+    authorized_paths_json TEXT NOT NULL,
+    basis_json TEXT NOT NULL
 );
 CREATE TABLE p02_git_spans (
     git_span_id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
     git_basis_id TEXT NOT NULL,
+    assignment_id TEXT NOT NULL UNIQUE,
+    target_path TEXT NOT NULL,
     head_commit TEXT NOT NULL
 );
 CREATE TABLE p02_git_span_commits (
@@ -410,18 +422,70 @@ CREATE TABLE p02_git_span_commits (
     parents_json TEXT NOT NULL,
     changed_paths_json TEXT NOT NULL,
     PRIMARY KEY (git_span_id, ordinal),
-    UNIQUE (git_span_id, commit_id)
+    UNIQUE (git_span_id, commit_id),
+    UNIQUE (commit_id)
 );
 CREATE TABLE p02_git_operations (
     operation_id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
+    assignment_id TEXT NOT NULL,
     project_path TEXT NOT NULL,
     operation_kind TEXT NOT NULL CHECK (operation_kind IN ('generated_plans', 'publication')),
     state TEXT NOT NULL CHECK (state IN ('prepared', 'git_committed', 'recorded', 'cancelled')),
     prepared_digest TEXT NOT NULL,
     expected_head TEXT NOT NULL,
-    resulting_commit TEXT
+    resulting_commit TEXT,
+    worktree_root TEXT NOT NULL,
+    git_directory TEXT NOT NULL,
+    head_reference TEXT NOT NULL,
+    snapshot_digest TEXT NOT NULL,
+    project_folder TEXT,
+    target_json TEXT,
+    failure TEXT
 );
+CREATE TABLE p02_git_operation_files (
+    operation_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+    relative_path TEXT NOT NULL,
+    content BLOB NOT NULL,
+    content_digest TEXT NOT NULL,
+    PRIMARY KEY (operation_id, ordinal),
+    UNIQUE (operation_id, relative_path)
+);
+CREATE TABLE p02_publication_attestations (
+    attestation_digest TEXT PRIMARY KEY,
+    operation_id TEXT NOT NULL UNIQUE,
+    project_path TEXT NOT NULL,
+    publication_kind TEXT NOT NULL,
+    target_json TEXT NOT NULL,
+    snapshot_digest TEXT NOT NULL,
+    expected_head TEXT NOT NULL,
+    prepared_operation_digest TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN (
+        'available', 'consuming', 'consumed', 'cancelled', 'superseded'
+    ))
+);
+CREATE TABLE p02_git_events (
+    sequence INTEGER PRIMARY KEY,
+    operation_id TEXT NOT NULL,
+    event_kind TEXT NOT NULL CHECK (event_kind IN (
+        'worktree_registered', 'assignment_checked_out', 'assignment_released',
+        'span_recorded', 'operation_prepared', 'git_committed',
+        'operation_recorded', 'attestation_registered', 'attestation_consumed'
+    )),
+    envelope_json TEXT NOT NULL,
+    content_json TEXT NOT NULL
+);
+CREATE TRIGGER p02_git_events_no_update
+BEFORE UPDATE ON p02_git_events
+BEGIN
+    SELECT RAISE(ABORT, 'P02 Git events are append-only');
+END;
+CREATE TRIGGER p02_git_events_no_delete
+BEFORE DELETE ON p02_git_events
+BEGIN
+    SELECT RAISE(ABORT, 'P02 Git events are append-only');
+END;
 
 CREATE TABLE p02_lifecycle_decisions (
     decision_id TEXT PRIMARY KEY,
