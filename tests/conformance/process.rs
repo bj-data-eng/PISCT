@@ -168,6 +168,10 @@ impl Drop for McpProcess {
         if reaped {
             self.child.take();
             self.mark_stopped();
+        } else if let Some(child) = self.child.take() {
+            let metrics = self.metrics.clone();
+            self.active = false;
+            drop(spawn_background_reaper(child, metrics));
         }
         self.join_readers();
     }
@@ -178,7 +182,36 @@ fn force_reap(child: &mut Child) -> bool {
         return true;
     }
     let _ = child.kill();
-    child.wait().is_ok()
+    poll_until_reaped(FORCED_EXIT_TIMEOUT, || {
+        child.try_wait().ok().flatten().is_some()
+    })
+}
+
+fn poll_until_reaped(timeout: Duration, mut reaped: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if reaped() {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        thread::park_timeout(
+            deadline
+                .saturating_duration_since(now)
+                .min(Duration::from_millis(5)),
+        );
+    }
+}
+
+fn spawn_background_reaper(mut child: Child, metrics: ScenarioMetrics) -> JoinHandle<()> {
+    thread::spawn(move || {
+        let _ = child.kill();
+        if child.wait().is_ok() {
+            metrics.process_stopped();
+        }
+    })
 }
 
 fn join_reader_until(thread: JoinHandle<()>, deadline: Instant) {
@@ -248,10 +281,14 @@ fn wait_for_exit(child: &mut Child) -> Result<ExitStatus, HarnessError> {
 
 #[cfg(test)]
 mod tests {
-    use std::process::{Command, Stdio};
+    use std::{
+        process::{Command, Stdio},
+        time::Duration,
+    };
 
-    use super::force_reap;
+    use super::{force_reap, poll_until_reaped, spawn_background_reaper};
     use crate::conformance::ScenarioFixture;
+    use crate::conformance::metrics::ScenarioMetrics;
 
     #[test]
     fn forced_reap_confirms_child_exit_before_cleanup_completes() {
@@ -274,5 +311,46 @@ mod tests {
         );
         let root = fixture.cleanup().expect("fixture cleanup");
         assert!(!root.exists(), "fixture remained after child reap");
+    }
+
+    #[test]
+    fn fallback_reap_poll_returns_at_its_deadline() {
+        let mut polls = 0_u8;
+        assert!(!poll_until_reaped(Duration::ZERO, || {
+            polls = polls.saturating_add(1);
+            false
+        }));
+        assert_eq!(polls, 1);
+
+        assert!(poll_until_reaped(Duration::from_millis(20), || {
+            polls = polls.saturating_add(1);
+            polls == 3
+        }));
+        assert_eq!(polls, 3);
+    }
+
+    #[test]
+    fn background_reaper_owns_child_until_exit_is_confirmed() {
+        let fixture =
+            ScenarioFixture::new_with_retention("background-reap", false).expect("fixture");
+        let child = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+            .arg("serve")
+            .current_dir(fixture.root())
+            .env("SURGEIST_COORDINATION_DB", fixture.database())
+            .env("SURGEIST_DASHBOARD_ADDR", "127.0.0.1:0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("MCP child");
+        let metrics = ScenarioMetrics::new();
+        metrics.process_started();
+
+        spawn_background_reaper(child, metrics.clone())
+            .join()
+            .expect("background reaper");
+        assert_eq!(metrics.snapshot().process_live, 0);
+        let root = fixture.cleanup().expect("fixture cleanup");
+        assert!(!root.exists(), "fixture remained after background reap");
     }
 }
