@@ -56,6 +56,7 @@ pub struct PromptRequest {
 pub struct CoordinatorEditRequest {
     pub path: String,
     pub expected_generation: u64,
+    /// Create exactly one missing initiative, sequence, cycle, or task; this must be the request's only operation.
     pub create: Option<CreateEntityInput>,
     #[serde(default)]
     pub document_operations: Vec<DocumentEditInput>,

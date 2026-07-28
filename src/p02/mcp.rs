@@ -411,7 +411,7 @@ impl P02Service {
     }
 
     #[tool(
-        description = "Apply one generation-checked batch of typed document section edits and recorded dependency operations.",
+        description = "Create one canonical planning entity or apply one generation-checked batch of typed document section edits and recorded dependency operations.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1980,7 +1980,7 @@ mod tests {
 
     use super::*;
     use crate::p02::dashboard::P02DashboardServer;
-    use crate::p02::role::CreateEntityInput;
+    use crate::p02::role::{CreateEntityInput, DependencyEditInput};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
@@ -2106,6 +2106,22 @@ mod tests {
             .await
             .expect("project");
         workspace_id
+    }
+
+    fn create_entity_request(
+        path: &str,
+        expected_generation: u64,
+        title: &str,
+    ) -> CoordinatorEditRequest {
+        CoordinatorEditRequest {
+            path: path.into(),
+            expected_generation,
+            create: Some(CreateEntityInput {
+                title: title.into(),
+            }),
+            document_operations: Vec::new(),
+            dependency_operations: Vec::new(),
+        }
     }
 
     #[tokio::test]
@@ -2409,7 +2425,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn coordinator_edit_creates_one_exact_child_before_document_authoring() {
+    async fn coordinator_edit_creates_each_planning_level_with_an_empty_draft() {
         let store = P02Store::open_memory().await.expect("store");
         let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .canonicalize()
@@ -2417,41 +2433,89 @@ mod tests {
         register_dashboard_workspace(&store, "authoring", "P02", &worktree_root).await;
         let boundary = P02CommandBoundary::new(store.clone());
 
-        let created = boundary
+        for (path, title) in [
+            ("P02/I02", "Shared Codex Runtime"),
+            ("P02/I02/S01", "Leader And Followers"),
+            ("P02/I02/S01/C01", "Single Runtime"),
+            ("P02/I02/S01/C01/T01", "Planning Creation"),
+        ] {
+            let created = boundary
+                .edit("authoring", create_entity_request(path, 0, title))
+                .await
+                .expect("entity creation");
+            assert_eq!(created.path, path);
+            assert_eq!(created.detail, "entity created");
+
+            let document = boundary
+                .read_document(
+                    "authoring",
+                    DocumentReadRequest {
+                        path: path.into(),
+                        offset: None,
+                        limit: None,
+                        body_limit_bytes: None,
+                        format: None,
+                    },
+                )
+                .await
+                .expect("created document");
+            assert_eq!(document.path, path);
+            assert_eq!(document.title, title);
+            assert_eq!(document.generation, Some(0));
+            assert!(document.sections.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn coordinator_edit_creation_failures_leave_the_workspace_unchanged() {
+        let store = P02Store::open_memory().await.expect("store");
+        let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .expect("canonical worktree");
+        let workspace_id =
+            register_dashboard_workspace(&store, "authoring", "P02", &worktree_root).await;
+        let boundary = P02CommandBoundary::new(store.clone());
+        boundary
             .edit(
                 "authoring",
-                CoordinatorEditRequest {
-                    path: "P02/I02".into(),
-                    expected_generation: 0,
-                    create: Some(CreateEntityInput {
-                        title: "Shared Codex Runtime".into(),
-                    }),
-                    document_operations: Vec::new(),
-                    dependency_operations: Vec::new(),
-                },
+                create_entity_request("P02/I02", 0, "Existing Initiative"),
             )
             .await
-            .expect("initiative creation");
-        assert_eq!(created.path, "P02/I02");
-        assert_eq!(created.detail, "entity created");
+            .expect("fixture initiative");
 
-        let document = boundary
-            .read_document(
-                "authoring",
-                DocumentReadRequest {
-                    path: "P02/I02".into(),
-                    offset: None,
-                    limit: None,
-                    body_limit_bytes: None,
-                    format: None,
-                },
-            )
-            .await
-            .expect("created document");
-        assert_eq!(document.path, "P02/I02");
-        assert_eq!(document.title, "Shared Codex Runtime");
-        assert_eq!(document.generation, Some(0));
-        assert!(document.sections.is_empty());
+        for (case, request) in [
+            (
+                "wrong parent",
+                create_entity_request("P02/I03/S01", 0, "Missing Parent"),
+            ),
+            (
+                "project path",
+                create_entity_request("P02", 0, "Duplicate Project"),
+            ),
+            (
+                "duplicate path",
+                create_entity_request("P02/I02", 0, "Duplicate Initiative"),
+            ),
+            ("invalid title", create_entity_request("P02/I03", 0, " \t ")),
+            (
+                "nonzero generation",
+                create_entity_request("P02/I03", 1, "Stale Creation"),
+            ),
+        ] {
+            let cursor_before = store
+                .core_workspace_cursor(&workspace_id)
+                .await
+                .expect("cursor before rejected creation");
+            boundary.edit("authoring", request).await.expect_err(case);
+            assert_eq!(
+                store
+                    .core_workspace_cursor(&workspace_id)
+                    .await
+                    .expect("cursor after rejected creation"),
+                cursor_before,
+                "{case}"
+            );
+        }
 
         let combined = boundary
             .edit(
@@ -2492,6 +2556,35 @@ mod tests {
                 )
                 .await
                 .is_err()
+        );
+
+        let cursor_before = store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("cursor before combined dependency");
+        boundary
+            .edit(
+                "authoring",
+                CoordinatorEditRequest {
+                    path: "P02/I04".into(),
+                    expected_generation: 0,
+                    create: Some(CreateEntityInput {
+                        title: "Invalid Combined Dependency".into(),
+                    }),
+                    document_operations: Vec::new(),
+                    dependency_operations: vec![DependencyEditInput::Add {
+                        depends_on: "P02/I02/S01/C01/T01".into(),
+                    }],
+                },
+            )
+            .await
+            .expect_err("combined create and dependency edit");
+        assert_eq!(
+            store
+                .core_workspace_cursor(&workspace_id)
+                .await
+                .expect("cursor after combined dependency"),
+            cursor_before
         );
     }
 
@@ -2634,6 +2727,43 @@ mod tests {
                 "{name_text}"
             );
         }
+
+        let route = service
+            .tool_router
+            .map
+            .get("coordinator_edit")
+            .expect("coordinator_edit route");
+        let schema = serde_json::Value::Object(route.attr.input_schema.as_ref().clone());
+        let create = schema
+            .pointer("/properties/create")
+            .expect("standalone create property");
+        assert_eq!(
+            create
+                .get("description")
+                .and_then(serde_json::Value::as_str),
+            Some(
+                "Create exactly one missing initiative, sequence, cycle, or task; \
+                 this must be the request's only operation."
+            )
+        );
+        let create_object =
+            object_schema_with_property(create, "title").expect("typed create object");
+        assert_eq!(
+            create_object
+                .pointer("/properties/title/type")
+                .and_then(serde_json::Value::as_str),
+            Some("string")
+        );
+        assert_eq!(
+            create_object.get("additionalProperties"),
+            Some(&serde_json::Value::Bool(false))
+        );
+        assert!(
+            create_object
+                .get("required")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|required| required.iter().any(|field| field == "title"))
+        );
     }
 
     #[tokio::test]
@@ -5096,6 +5226,29 @@ mod tests {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn object_schema_with_property<'a>(
+        value: &'a serde_json::Value,
+        property: &str,
+    ) -> Option<&'a serde_json::Value> {
+        if value.get("type").and_then(serde_json::Value::as_str) == Some("object")
+            && value
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|properties| properties.contains_key(property))
+        {
+            return Some(value);
+        }
+        match value {
+            serde_json::Value::Object(object) => object
+                .values()
+                .find_map(|nested| object_schema_with_property(nested, property)),
+            serde_json::Value::Array(values) => values
+                .iter()
+                .find_map(|nested| object_schema_with_property(nested, property)),
+            _ => None,
         }
     }
 }
