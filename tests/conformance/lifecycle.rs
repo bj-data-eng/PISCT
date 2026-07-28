@@ -88,6 +88,7 @@ impl LifecycleScenario {
                 ));
             }
         };
+        fixture.track_cleanup_processes(metrics.clone());
         trace.push(step_trace(
             "fixture/setup",
             label,
@@ -1001,7 +1002,6 @@ fn setup_failure(
     label: &str,
 ) -> String {
     fixture.retain_on_failure();
-    fixture.track_cleanup_processes(metrics.clone());
     decorate_trace(detail, trace, rerun_filter, &metrics.report(label))
 }
 
@@ -1155,5 +1155,31 @@ mod tests {
         assert!(diagnostic.contains("process spawn failed"));
         assert!(root.exists(), "failed setup fixture was removed");
         fs::remove_dir_all(root).expect("remove retained setup fixture");
+    }
+
+    #[test]
+    fn lifecycle_fixture_retains_while_process_reaping_is_pending() {
+        let scenario = LifecycleScenario::new(
+            "lifecycle-pending-reaper",
+            "cargo test --test mcp_conformance \
+lifecycle_fixture_retains_while_process_reaping_is_pending -- --nocapture",
+        )
+        .expect("scenario");
+        let root = scenario.fixture.root().to_owned();
+        let metrics = scenario.metrics.clone();
+        metrics.process_started();
+        drop(scenario);
+
+        assert_eq!(
+            metrics.snapshot().process_live,
+            1,
+            "scenario process should stop before fixture cleanup"
+        );
+        assert!(
+            root.exists(),
+            "lifecycle fixture was removed while a process was live"
+        );
+        metrics.process_stopped();
+        fs::remove_dir_all(root).expect("remove retained lifecycle fixture");
     }
 }
