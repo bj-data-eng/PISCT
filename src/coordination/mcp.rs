@@ -3660,6 +3660,50 @@ mod tests {
                 .expect("preserved worker reservation"),
             Some(worker_reservation.clone())
         );
+        let review_before_rebuild = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("candidate review before rebuild");
+        assert_eq!(review_before_rebuild.stage, LifecycleStage::PlanningReview);
+        let role_before_rebuild = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("active candidate projection before rebuild");
+        service
+            .store
+            .rebuild_projections()
+            .await
+            .expect("active candidate replay");
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("active candidate projection after rebuild"),
+            role_before_rebuild
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            proposed
+        );
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("worker reservation after active candidate replay"),
+            Some(worker_reservation.clone())
+        );
+        assert_eq!(
+            service
+                .store
+                .next_action(&workspace_id, &project)
+                .await
+                .expect("candidate review after rebuild"),
+            review_before_rebuild
+        );
 
         let nested_revisions = prepare_revised_document_snapshot(
             &service,
