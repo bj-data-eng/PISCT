@@ -855,7 +855,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use tokio::io::duplex;
+    use tokio::io::{AsyncBufReadExt, BufReader, duplex};
 
     fn test_config(root: &Path) -> CoordinationRuntimeConfig {
         CoordinationRuntimeConfig {
@@ -1101,7 +1101,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unauthenticated_connections_are_admission_bounded() {
+    async fn admitted_session_survives_an_overflow_connection() {
         let root = temporary_root("shared-runtime-admission");
         fs::create_dir(&root).expect("runtime root");
         let config = test_config(&root);
@@ -1113,17 +1113,22 @@ mod tests {
         let record = read_record(&paths.record)
             .expect("runtime record read")
             .expect("runtime record");
-        let endpoint = record
+        let validated = record
             .validate(
                 &RuntimeIdentity::for_database(&database),
                 lease_generation(&paths.lease).expect("active generation"),
             )
-            .expect("validated runtime record")
-            .endpoint
-            .address();
+            .expect("validated runtime record");
+        let endpoint = validated.endpoint.address();
+        let admitted = TcpStream::connect(endpoint)
+            .await
+            .expect("admitted connection");
+        let admitted = authenticate_follower(admitted, &validated)
+            .await
+            .expect("admitted authentication");
 
-        let mut held = Vec::with_capacity(MAX_RUNTIME_CONNECTIONS);
-        for _ in 0..MAX_RUNTIME_CONNECTIONS {
+        let mut held = Vec::with_capacity(MAX_RUNTIME_CONNECTIONS - 1);
+        for _ in 1..MAX_RUNTIME_CONNECTIONS {
             held.push(
                 TcpStream::connect(endpoint)
                     .await
@@ -1153,6 +1158,29 @@ mod tests {
                         )
                 ),
             "overflow connection was not rejected: {closed:?}"
+        );
+
+        let (read, mut write) = admitted.into_split();
+        write
+            .write_all(
+                br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"admission-test","version":"1.0.0"}}}
+"#,
+            )
+            .await
+            .expect("initialize admitted session");
+        let mut response = String::new();
+        let mut reader = BufReader::new(read);
+        timeout(Duration::from_secs(1), reader.read_line(&mut response))
+            .await
+            .expect("admitted session response deadline")
+            .expect("admitted session response");
+        let response: serde_json::Value =
+            serde_json::from_str(&response).expect("admitted JSON-RPC response");
+        assert_eq!(
+            response
+                .pointer("/result/protocolVersion")
+                .and_then(serde_json::Value::as_str),
+            Some("2025-06-18")
         );
 
         drop(held);
