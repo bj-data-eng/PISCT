@@ -542,15 +542,7 @@ fn normalize_database_path(path: &Path) -> Result<PathBuf, SharedRuntimeError> {
                     "database path must identify a regular file".into(),
                 ));
             }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if metadata.nlink() != 1 {
-                    return Err(SharedRuntimeError::InvalidConfiguration(
-                        "database file must not have hard-link aliases".into(),
-                    ));
-                }
-            }
+            require_single_database_link(&absolute, &metadata)?;
             return absolute.canonicalize().map_err(Into::into);
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -565,6 +557,46 @@ fn normalize_database_path(path: &Path) -> Result<PathBuf, SharedRuntimeError> {
         SharedRuntimeError::InvalidConfiguration("database path has no file name".into())
     })?;
     Ok(canonical_parent.join(file_name))
+}
+
+#[cfg(unix)]
+fn require_single_database_link(
+    _path: &Path,
+    metadata: &fs::Metadata,
+) -> Result<(), SharedRuntimeError> {
+    use std::os::unix::fs::MetadataExt;
+
+    if metadata.nlink() != 1 {
+        return Err(SharedRuntimeError::InvalidConfiguration(
+            "database file must not have hard-link aliases".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn require_single_database_link(
+    path: &Path,
+    _metadata: &fs::Metadata,
+) -> Result<(), SharedRuntimeError> {
+    let file = fs::File::open(path)?;
+    let information = winapi_util::file::information(&file)?;
+    if information.number_of_links() != 1 {
+        return Err(SharedRuntimeError::InvalidConfiguration(
+            "database file must not have hard-link aliases".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn require_single_database_link(
+    _path: &Path,
+    _metadata: &fs::Metadata,
+) -> Result<(), SharedRuntimeError> {
+    Err(SharedRuntimeError::InvalidConfiguration(
+        "database file alias validation is unsupported on this platform".into(),
+    ))
 }
 
 fn runtime_identity(database: &Path) -> String {
@@ -959,23 +991,12 @@ mod tests {
         assert_eq!(received, b"1234\n5678\n");
     }
 
-    #[cfg(unix)]
     #[test]
-    fn database_aliases_are_rejected_before_election() {
-        use std::os::unix::fs::symlink;
-
+    fn hard_link_database_aliases_are_rejected_before_election() {
         let root = temporary_root("shared-runtime-alias");
         fs::create_dir(&root).expect("runtime root");
         let database = root.join("coordination.db");
         fs::write(&database, []).expect("database file");
-        let symbolic_alias = root.join("symbolic.db");
-        symlink(&database, &symbolic_alias).expect("symbolic alias");
-        assert!(matches!(
-            normalize_database_path(&symbolic_alias),
-            Err(SharedRuntimeError::InvalidConfiguration(message))
-                if message.contains("symbolic link")
-        ));
-
         let hard_alias = root.join("hard.db");
         fs::hard_link(&database, &hard_alias).expect("hard alias");
         assert!(matches!(
@@ -987,6 +1008,27 @@ mod tests {
             normalize_database_path(&hard_alias),
             Err(SharedRuntimeError::InvalidConfiguration(message))
                 if message.contains("hard-link aliases")
+        ));
+
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symbolic_database_alias_is_rejected_before_election() {
+        use std::os::unix::fs::symlink;
+
+        let root = temporary_root("shared-runtime-symbolic-alias");
+        fs::create_dir(&root).expect("runtime root");
+        let database = root.join("coordination.db");
+        fs::write(&database, []).expect("database file");
+        let alias = root.join("symbolic.db");
+        symlink(&database, &alias).expect("symbolic alias");
+
+        assert!(matches!(
+            normalize_database_path(&alias),
+            Err(SharedRuntimeError::InvalidConfiguration(message))
+                if message.contains("symbolic link")
         ));
 
         fs::remove_dir_all(root).expect("runtime cleanup");

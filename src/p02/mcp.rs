@@ -220,21 +220,6 @@ pub struct P02Service {
 
 #[tool_router(router = tool_router)]
 impl P02Service {
-    /// Opens the P02 role service on an exact P02 database.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the database schema or dashboard configuration is invalid.
-    pub async fn open(
-        database_path: impl AsRef<Path>,
-        config: P02ServiceConfig,
-    ) -> Result<Self, P02ServiceOpenError> {
-        let store = P02Store::open(database_path)
-            .await
-            .map_err(|error| P02ServiceOpenError(error.to_string()))?;
-        Self::from_store(store, config)
-    }
-
     /// Opens the P02 role service with an in-memory exact P02 database.
     ///
     /// # Errors

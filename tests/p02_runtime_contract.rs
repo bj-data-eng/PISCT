@@ -102,6 +102,7 @@ const EXPECTED_PUBLIC_EXPORTS: [&str; 68] = [
 fn production_runtime_selects_only_p02_and_a_fresh_database() {
     let main = include_str!("../src/main.rs");
     let runtime = include_str!("../src/p02/runtime.rs");
+    let service = include_str!("../src/p02/mcp.rs");
 
     assert!(main.contains("P02Runtime"));
     assert!(main.contains("default_p02_database_path"));
@@ -112,6 +113,7 @@ fn production_runtime_selects_only_p02_and_a_fresh_database() {
     assert!(!runtime.contains("current_dir"));
     assert!(!runtime.contains("SURGEIST_WORKSPACE"));
     assert!(!runtime.contains("worktree_root"));
+    assert!(!service.contains("pub async fn open(\n        database_path"));
 }
 
 #[test]

@@ -3024,6 +3024,7 @@ dependencies = [
  "tokio",
  "turso",
  "uuid",
+ "winapi-util",
 ]
 
 [[package]]
