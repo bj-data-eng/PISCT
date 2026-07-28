@@ -380,13 +380,20 @@ impl CoordinationCommandBoundary {
 
     pub(super) async fn git_evidence(
         &self,
-        workspace_key: &str,
+        canonical_repository: &str,
         request: GitEvidenceRequest,
     ) -> Result<GitEvidenceView, ToolError> {
         let path = parse_path(&request.path)?;
-        let workspace_id = self.resolve_workspace(workspace_key, &path).await?;
+        let runtime = self
+            .store
+            .workspace_for_repository(canonical_repository)
+            .await
+            .map_err(tool_error)?
+            .ok_or_else(|| invalid("workspace is not registered"))?;
+        let workspace_id = runtime.workspace_id();
+        self.require_project_registered(workspace_id, &path).await?;
         self.store
-            .git_evidence(&workspace_id, &path)
+            .git_evidence(workspace_id, &path)
             .await
             .map_err(tool_error)
     }

@@ -767,7 +767,7 @@ impl CoordinationService {
             .map_err(tool_error)?;
         let format = request.format;
         let view = CoordinationCommandBoundary::new(self.store.clone())
-            .git_evidence(caller.workspace_key(), request)
+            .git_evidence(caller.repository_directory().as_str(), request)
             .await?;
         read_response(format, &view).map_err(ToolError::Protocol)
     }
@@ -1625,6 +1625,11 @@ impl CoordinationService {
                     .ok_or_else(|| invalid("publication assignment is not checked out"))?;
                 let target = publication_target(target)?;
                 let snapshot_digest = ContentDigest::parse(snapshot_digest).map_err(tool_error)?;
+                if snapshot_digest.as_str() != frozen.snapshot_digest.as_str() {
+                    return Err(invalid(
+                        "publication snapshot digest does not match the frozen assignment",
+                    ));
+                }
                 let prepared = self
                     .store
                     .prepare_publication_operation(assignment_id, &project, snapshot_digest, target)
@@ -5885,6 +5890,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn git_evidence_rejects_a_workspace_key_collision_from_an_unregistered_repository() {
+        let (_repository, service, workspace_id, _, assignment) = stale_submit_fixture().await;
+        let unregistered = SubmitRepository::new();
+        unregistered.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        unregistered.commit_all("unregistered caller");
+        let unregistered_caller = caller_workspace(&unregistered.canonical_path()).await;
+        let connection = service.store.database.connect().expect("connection");
+        connection
+            .execute(
+                "UPDATE coordination_workspace_runtime
+                 SET workspace_key = ? WHERE workspace_id = ?",
+                vec![
+                    Value::Text(unregistered_caller.workspace_key().to_owned()),
+                    Value::Text(workspace_id.to_string()),
+                ],
+            )
+            .await
+            .expect("seed shortened-key collision");
+
+        let error = service
+            .git_evidence(
+                Parameters(GitEvidenceRequest {
+                    path: assignment.path,
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&unregistered.canonical_path()),
+            )
+            .await
+            .expect_err("unregistered repository must not inherit colliding workspace evidence");
+        assert_eq!(error.into_failure().message, "workspace is not registered");
+        assert_eq!(
+            table_count(&service.store, "coordination_git_spans").await,
+            0
+        );
+    }
+
+    #[tokio::test]
     async fn scoped_status_exposes_recovery_state_without_full_hierarchy_reads() {
         let fixture = accepted_recovery_fixture().await;
         let read_status = || async {
@@ -5961,6 +6003,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn status_and_planning_reject_action_overflow_before_building_views() {
+        let fixture = accepted_recovery_fixture().await;
+        let connection = fixture
+            .service
+            .store
+            .database
+            .connect()
+            .expect("connection");
+        seed_action_overflow(&connection, &fixture.workspace_id, &fixture.assignment.path).await;
+
+        assert_observability_bound(&fixture, "scope exceeds the 256-action observability bound")
+            .await;
+    }
+
+    #[tokio::test]
+    async fn status_and_planning_reject_dependency_overflow_before_building_views() {
+        let fixture = accepted_recovery_fixture().await;
+        let connection = fixture
+            .service
+            .store
+            .database
+            .connect()
+            .expect("connection");
+        connection
+            .execute(
+                "INSERT INTO coordination_action_projection (
+                     action_id, workspace_id, project_path, target_path, generation,
+                     role, action_kind, lifecycle_stage, state, precedence, assignment_id,
+                     planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                     last_sequence
+                 ) VALUES (
+                     'observability-dependency-action', ?, 'P02', ?, 10000,
+                     'reviewer', 'review', 'task_review', 'pending', 4, NULL,
+                     NULL, NULL, NULL, 1
+                 )",
+                vec![
+                    Value::Text(fixture.workspace_id.to_string()),
+                    Value::Text(fixture.assignment.path.clone()),
+                ],
+            )
+            .await
+            .expect("seed dependency action");
+        seed_dependency_overflow(&connection).await;
+
+        assert_observability_bound(
+            &fixture,
+            "scope exceeds the 1024-dependency observability bound",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn scoped_status_maps_generation_and_publication_recovery_states() {
         let fixture = accepted_recovery_fixture().await;
         let generated_operation = insert_status_operation(
@@ -6015,6 +6109,80 @@ mod tests {
         assert_eq!(
             status["scope"]["publication"]["attestation_state"],
             "consumed"
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_publication_attestation_rejects_a_non_frozen_snapshot_without_writing() {
+        let policy = include_bytes!("../../.surgeist/checks.json");
+        let (repository, service, workspace_id, project) = submit_project_fixture(policy).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+        let connection = service.store.database.connect().expect("connection");
+        connection
+            .execute(
+                "UPDATE coordination_action_projection
+                 SET state = CASE WHEN action_kind = 'publish' THEN 'pending' ELSE 'accepted' END,
+                     assignment_id = NULL
+                 WHERE workspace_id = ? AND invalidated_sequence IS NULL",
+                vec![Value::Text(workspace_id.to_string())],
+            )
+            .await
+            .expect("seed publication prerequisites");
+        connection
+            .execute(
+                "INSERT INTO coordination_lifecycle_decisions (
+                     decision_id, workspace_id, project_path, from_stage, to_stage,
+                     basis_digest, recorded_sequence
+                 ) VALUES (
+                     'publication-attestation-stage', ?, ?, 'generated_planning_snapshot',
+                     'authorized_publication', ?, 10000
+                 )",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(project.to_string()),
+                    Value::Text(format!("sha256:{}", "a".repeat(64))),
+                ],
+            )
+            .await
+            .expect("seed publication lifecycle stage");
+        let publication = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("publication action");
+        assert_eq!(publication.action, StoredActionKind::Publish);
+        let assignment = service
+            .checkout_action(publication, &caller)
+            .await
+            .expect("publication checkout");
+        let wrong_snapshot = format!("sha256:{}", "b".repeat(64));
+        assert_ne!(wrong_snapshot, assignment.planning_snapshot_digest);
+        let before = table_count(&service.store, "coordination_git_operations").await;
+
+        let error = service
+            .publish(
+                CoordinatorPublishRequest {
+                    command: CoordinatorPublishOperation::PublicationAttestation {
+                        path: project.to_string(),
+                        target: PublicationTargetInput::Fsck,
+                        snapshot_digest: wrong_snapshot,
+                        expected_head: repository.head(),
+                        prepared_operation_digest: format!("sha256:{}", "c".repeat(64)),
+                        one_use_proof: "proof-must-not-be-consumed".into(),
+                    },
+                },
+                &caller,
+            )
+            .await
+            .expect_err("non-frozen publication snapshot must fail");
+        assert_eq!(
+            error.into_failure().message,
+            "publication snapshot digest does not match the frozen assignment"
+        );
+        assert_eq!(
+            table_count(&service.store, "coordination_git_operations").await,
+            before
         );
     }
 
@@ -6163,6 +6331,94 @@ mod tests {
             .expect("scoped operation status")
             .structured_content
             .expect("structured operation status")
+    }
+
+    async fn assert_observability_bound(fixture: &AcceptedRecoveryFixture, expected: &str) {
+        let path = HierarchyPath::parse(&fixture.assignment.path).expect("assignment path");
+        let expected = format!("coordination lifecycle projection is corrupt: {expected}");
+        let status_error = fixture
+            .service
+            .store
+            .lifecycle_status(&fixture.workspace_id, &path)
+            .await
+            .expect_err("status must fail closed at its observability bound");
+        assert_eq!(status_error.to_string(), expected);
+
+        let planning_error = fixture
+            .service
+            .store
+            .planning_readback(&fixture.workspace_id, &path)
+            .await
+            .expect_err("planning readback must fail closed at its observability bound");
+        assert_eq!(planning_error.to_string(), expected);
+    }
+
+    async fn seed_action_overflow(
+        connection: &turso::Connection,
+        workspace_id: &WorkspaceId,
+        path: &str,
+    ) {
+        let rows = (1..=257)
+            .map(|value| {
+                format!(
+                    "('observability-overflow-action-{value}', ?, 'P02', ?, {}, \
+                     'reviewer', 'review', 'task_review', 'pending', 4, NULL, NULL, \
+                     NULL, NULL, 1)",
+                    10_000 + value
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let values = (1..=257)
+            .flat_map(|_| {
+                [
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(path.to_owned()),
+                ]
+            })
+            .collect::<Vec<_>>();
+        connection
+            .execute(
+                &format!(
+                    "INSERT INTO coordination_action_projection (
+                         action_id, workspace_id, project_path, target_path, generation,
+                         role, action_kind, lifecycle_stage, state, precedence, assignment_id,
+                         planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                         last_sequence
+                     ) VALUES {rows}"
+                ),
+                values,
+            )
+            .await
+            .expect("seed action overflow");
+    }
+
+    async fn seed_dependency_overflow(connection: &turso::Connection) {
+        for start in (1..=1_025).step_by(400) {
+            let end = (start + 399).min(1_025);
+            let rows = (start..=end)
+                .map(|value| {
+                    let initiative = ((value - 1) / 99) + 1;
+                    let sequence = ((value - 1) % 99) + 1;
+                    format!(
+                        "('observability-dependency-action', \
+                         'P02/I{initiative:02}/S{sequence:02}')"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            connection
+                .execute(
+                    &format!(
+                        "INSERT INTO coordination_action_dependencies (
+                             action_id, dependency_path
+                         ) VALUES {rows}"
+                    ),
+                    Vec::<Value>::new(),
+                )
+                .await
+                .expect("seed dependency overflow");
+        }
     }
 
     async fn insert_status_operation(
@@ -8286,6 +8542,7 @@ mod tests {
             table,
             "coordination_git_events"
                 | "coordination_git_spans"
+                | "coordination_git_operations"
                 | "coordination_verification_runs"
                 | "coordination_workspace_runtime"
         ));

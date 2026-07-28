@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, fmt, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 use turso::{Connection, Error as TursoError, Value};
@@ -34,6 +38,11 @@ use super::{
         published_snapshot_for_result,
     },
 };
+
+const OBSERVABILITY_ACTION_LIMIT: usize = 256;
+const OBSERVABILITY_ACTION_PROBE_LIMIT: i64 = 257;
+const OBSERVABILITY_DEPENDENCY_LIMIT: usize = 1_024;
+const OBSERVABILITY_DEPENDENCY_PROBE_LIMIT: i64 = 1_025;
 
 #[derive(Debug)]
 pub(super) enum LifecycleError {
@@ -1598,12 +1607,7 @@ impl CoordinationStore {
         let stage = project_stage(&connection, workspace_id, &project)
             .await?
             .ok_or_else(|| LifecycleError::NotStarted(project.clone()))?;
-        let actions = read_actions(&connection, workspace_id, scope).await?;
-        if actions.len() > 256 {
-            return Err(LifecycleError::Corrupt(
-                "status scope exceeds the 256-action read bound".into(),
-            ));
-        }
+        let actions = read_actions_bounded(&connection, workspace_id, scope).await?;
         let mut action_views = Vec::with_capacity(actions.len());
         for action in &actions {
             action_views.push(action_status_view(&connection, action).await?);
@@ -1684,7 +1688,7 @@ impl CoordinationStore {
                 interrupted_stage: None,
             }
         };
-        let actions = read_actions(&connection, workspace_id, scope).await?;
+        let actions = read_actions_bounded(&connection, workspace_id, scope).await?;
         let selected_action = actions
             .iter()
             .filter(|action| action.target_path == *scope)
@@ -4673,6 +4677,82 @@ async fn read_actions(
     Ok(actions)
 }
 
+async fn read_actions_bounded(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+) -> Result<Vec<ActionRecord>, LifecycleError> {
+    let workspace = Value::Text(workspace_id.to_string());
+    let exact_scope = Value::Text(scope.to_string());
+    let descendant_scope = Value::Text(format!("{scope}/%"));
+    let mut rows = connection
+        .query(
+            "SELECT action_id FROM coordination_action_projection
+             WHERE workspace_id = ? AND invalidated_sequence IS NULL
+               AND (target_path = ? OR target_path LIKE ?)
+             ORDER BY precedence, target_path COLLATE BINARY, generation,
+                      action_kind, action_id
+             LIMIT ?",
+            vec![
+                workspace.clone(),
+                exact_scope.clone(),
+                descendant_scope.clone(),
+                Value::Integer(OBSERVABILITY_ACTION_PROBE_LIMIT),
+            ],
+        )
+        .await?;
+    let mut action_ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        action_ids.push(row.get::<String>(0)?);
+    }
+    if action_ids.len() > OBSERVABILITY_ACTION_LIMIT {
+        return Err(LifecycleError::Corrupt(format!(
+            "scope exceeds the {OBSERVABILITY_ACTION_LIMIT}-action observability bound"
+        )));
+    }
+
+    let mut dependency_rows = connection
+        .query(
+            "SELECT dependency.action_id, dependency.dependency_path
+             FROM coordination_action_dependencies dependency
+             JOIN coordination_action_projection action
+               ON action.action_id = dependency.action_id
+             WHERE action.workspace_id = ? AND action.invalidated_sequence IS NULL
+               AND (action.target_path = ? OR action.target_path LIKE ?)
+             ORDER BY dependency.action_id, dependency.dependency_path
+             LIMIT ?",
+            vec![
+                workspace,
+                exact_scope,
+                descendant_scope,
+                Value::Integer(OBSERVABILITY_DEPENDENCY_PROBE_LIMIT),
+            ],
+        )
+        .await?;
+    let mut dependencies = BTreeMap::<String, Vec<HierarchyPath>>::new();
+    let mut dependency_count = 0_usize;
+    while let Some(row) = dependency_rows.next().await? {
+        dependency_count = dependency_count.saturating_add(1);
+        dependencies
+            .entry(row.get::<String>(0)?)
+            .or_default()
+            .push(HierarchyPath::parse(&row.get::<String>(1)?)?);
+    }
+    if dependency_count > OBSERVABILITY_DEPENDENCY_LIMIT {
+        return Err(LifecycleError::Corrupt(format!(
+            "scope exceeds the {OBSERVABILITY_DEPENDENCY_LIMIT}-dependency observability bound"
+        )));
+    }
+
+    let mut actions = Vec::with_capacity(action_ids.len());
+    for action_id in action_ids {
+        let mut action = read_action_projection(connection, &action_id).await?;
+        action.dependencies = dependencies.remove(&action_id).unwrap_or_default();
+        actions.push(action);
+    }
+    Ok(actions)
+}
+
 async fn current_action(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -4965,6 +5045,26 @@ async fn read_action(
     connection: &Connection,
     action_id: &str,
 ) -> Result<ActionRecord, LifecycleError> {
+    let mut action = read_action_projection(connection, action_id).await?;
+    let mut dependency_rows = connection
+        .query(
+            "SELECT dependency_path FROM coordination_action_dependencies
+             WHERE action_id = ? ORDER BY dependency_path",
+            vec![Value::Text(action_id.to_owned())],
+        )
+        .await?;
+    while let Some(dependency) = dependency_rows.next().await? {
+        action
+            .dependencies
+            .push(HierarchyPath::parse(&dependency.get::<String>(0)?)?);
+    }
+    Ok(action)
+}
+
+async fn read_action_projection(
+    connection: &Connection,
+    action_id: &str,
+) -> Result<ActionRecord, LifecycleError> {
     let mut rows = connection
         .query(
             "SELECT workspace_id, project_path, target_path, generation, role, action_kind,
@@ -4978,17 +5078,6 @@ async fn read_action(
         .next()
         .await?
         .ok_or_else(|| LifecycleError::Corrupt("action disappeared".into()))?;
-    let mut dependency_rows = connection
-        .query(
-            "SELECT dependency_path FROM coordination_action_dependencies
-             WHERE action_id = ? ORDER BY dependency_path",
-            vec![Value::Text(action_id.to_owned())],
-        )
-        .await?;
-    let mut dependencies = Vec::new();
-    while let Some(dependency) = dependency_rows.next().await? {
-        dependencies.push(HierarchyPath::parse(&dependency.get::<String>(0)?)?);
-    }
     Ok(ActionRecord {
         action_id: action_id.to_owned(),
         workspace_id: WorkspaceId::parse(row.get::<String>(0)?)?,
@@ -5013,7 +5102,7 @@ async fn read_action(
             .get::<Option<String>>(11)?
             .map(ContentDigest::parse)
             .transpose()?,
-        dependencies,
+        dependencies: Vec::new(),
     })
 }
 
