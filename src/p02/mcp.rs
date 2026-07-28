@@ -2998,6 +2998,28 @@ mod tests {
             section.kind == SectionKindInput::Narrative && section.body == "PLANNING_NARRATIVE"
         }));
 
+        submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
+            .await
+            .expect("planning review return");
+        let retry_assignment = service
+            .coordinator_next(
+                Parameters(PathRequest {
+                    path: project.to_string(),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("planning review retry")
+            .0;
+        assert_eq!(
+            retry_assignment.generation,
+            review_assignment.generation + 1
+        );
+        assert_ne!(
+            retry_assignment.context_digest,
+            review_assignment.context_digest
+        );
+
         let snapshot = service
             .store
             .latest_snapshot(&workspace_id, &project)
@@ -3019,7 +3041,7 @@ mod tests {
         let stale = service
             .reviewer_prompt(
                 Parameters(PromptRequest {
-                    path: review_assignment.path,
+                    path: retry_assignment.path,
                     format: Some(crate::ReadFormat::Json),
                 }),
                 caller_metadata(&repository.canonical_path()),

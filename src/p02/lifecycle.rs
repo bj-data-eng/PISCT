@@ -1692,7 +1692,8 @@ async fn apply_role_payload(
             returned_action_id,
             new_action,
         } => {
-            let returned = latest_action(connection, workspace_id, &new_action.target_path).await?;
+            let returned =
+                active_action_by_id(connection, workspace_id, returned_action_id).await?;
             validate_returned_retry(&returned, returned_action_id, new_action)?;
             connection
                 .execute(
@@ -2412,6 +2413,30 @@ async fn latest_action(
         .await?
         .ok_or_else(|| LifecycleError::UnknownScope(path.clone()))?;
     read_action(connection, &row.get::<String>(0)?).await
+}
+
+async fn active_action_by_id(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action_id: &str,
+) -> Result<ActionRecord, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT 1 FROM p02_action_projection
+             WHERE workspace_id = ? AND action_id = ?
+               AND invalidated_sequence IS NULL LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(action_id.to_owned()),
+            ],
+        )
+        .await?;
+    if rows.next().await?.is_none() {
+        return Err(LifecycleError::Corrupt(
+            "returned retry does not target an active assignment".into(),
+        ));
+    }
+    read_action(connection, action_id).await
 }
 
 async fn dependent_action_ids(
