@@ -191,6 +191,9 @@ check-set freshness, and conflicting assignment ownership. Hook execution,
 signing, explicit integrity checks, and push remain fixed canonical Git
 operations. Publication requires an exact, caller-supplied, unused attestation;
 implementation or coordinator authority never implies publication authority.
+The prompt's `repository_basis.authorized_write_paths` is the exact enforced Git
+write scope. Treat an absent field as a contract failure; never infer write scope
+from the task path, repository layout, prior work, or source implementation.
 
 ## Administrative Boundary
 

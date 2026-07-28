@@ -1,7 +1,7 @@
 use std::{
     ffi::OsStr,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 
@@ -101,6 +101,37 @@ impl ScenarioFixture {
         String::from_utf8(output)
             .map(|head| head.trim().to_owned())
             .map_err(|error| format!("fixture HEAD is not UTF-8: {error}"))
+    }
+
+    pub(crate) fn commit_file(
+        &self,
+        relative_path: &Path,
+        body: &str,
+        message: &str,
+    ) -> Result<String, String> {
+        if relative_path.is_absolute()
+            || relative_path
+                .components()
+                .any(|component| !matches!(component, Component::Normal(_)))
+        {
+            return Err(format!(
+                "fixture commit path is not confined: {}",
+                relative_path.display()
+            ));
+        }
+        let target = self.repository.join(relative_path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("failed to create fixture file parent: {error}"))?;
+        }
+        fs::write(&target, body)
+            .map_err(|error| format!("failed to write fixture implementation: {error}"))?;
+        let relative_text = relative_path
+            .to_str()
+            .ok_or_else(|| "fixture commit path is not UTF-8".to_owned())?;
+        self.git(["add", "--", relative_text])?;
+        self.git(["commit", "-m", message])?;
+        self.head()
     }
 
     pub(crate) fn add_linked_worktree(&self, label: &str) -> Result<PathBuf, String> {

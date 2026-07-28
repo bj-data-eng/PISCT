@@ -394,6 +394,11 @@ fn repository_basis(basis: &AssignmentGitBasis) -> RepositoryBasisView {
         base_commit: basis.base_commit().as_str().to_owned(),
         base_tree: basis.base_tree().as_str().to_owned(),
         status_digest: basis.preexisting_status().digest().as_str().to_owned(),
+        authorized_write_paths: basis
+            .authorized_write_set()
+            .paths()
+            .map(|path| path.as_str().to_owned())
+            .collect(),
     }
 }
 

@@ -81,6 +81,10 @@ basename, project path, or reported metadata commit as repository authority.
 
 The Git common directory selects the logical workspace. Assignment-bound calls
 also require the exact caller worktree recorded in the frozen assignment basis.
+Every assignment prompt exposes the enforced repository-relative write roots as
+`repository_basis.authorized_write_paths`; compact prompts render the same list.
+Workers must choose changed paths from that field, and submission rejects every
+derived commit path outside it.
 `commit_validate`, `tool_help`, tool discovery, and widget resource discovery are
 context-free.
 

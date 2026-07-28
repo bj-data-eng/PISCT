@@ -992,6 +992,7 @@ fn repository_basis(repository: &PolicyRepository) -> RepositoryBasisView {
         base_commit: git(repository.path(), &["rev-parse", "HEAD"]),
         base_tree: git(repository.path(), &["rev-parse", "HEAD^{tree}"]),
         status_digest: super::sha256::digest_hex(b"status"),
+        authorized_write_paths: vec!["src".into()],
     }
 }
 

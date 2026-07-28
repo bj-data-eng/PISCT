@@ -390,6 +390,7 @@ pub struct RepositoryBasisView {
     pub base_commit: String,
     pub base_tree: String,
     pub status_digest: String,
+    pub authorized_write_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -23,8 +23,10 @@ Implement exactly one canonical action path in its owning repository.
    `$surgeist-agent:rust-modeling` when the envelope requires Rust model or API
    work.
 4. Confirm the worktree, base, status, and write scope match the envelope before
-   editing. Return its blocker result if preserved work cannot be isolated or any
-   frozen input is stale.
+   editing. The exact enforced roots are
+   `repository_basis.authorized_write_paths`; never infer or widen them from the
+   repository layout. Return its blocker result if preserved work cannot be
+   isolated, that field is absent, or any frozen input is stale.
 
 ## Boundaries
 

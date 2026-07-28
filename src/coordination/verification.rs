@@ -1092,6 +1092,7 @@ mod tests {
                 base_commit: "1111111111111111111111111111111111111111".into(),
                 base_tree: "2222222222222222222222222222222222222222".into(),
                 status_digest: super::sha256::digest_hex(b"status"),
+                authorized_write_paths: vec!["src".into()],
             },
         };
         let bundle = VerificationBundle {

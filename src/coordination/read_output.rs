@@ -74,6 +74,11 @@ impl CompactRead for PromptEnvelope {
             self.repository_basis.base_tree,
             self.repository_basis.status_digest
         );
+        append_list(
+            &mut output,
+            "Authorized write paths",
+            &self.repository_basis.authorized_write_paths,
+        );
         if let Some(evidence) = &self.git_evidence {
             output.push_str("\nReview Git evidence\n");
             append_git_evidence_set(&mut output, evidence);
@@ -472,6 +477,7 @@ mod tests {
                     base_commit: "base".into(),
                     base_tree: "tree".into(),
                     status_digest: "status".into(),
+                    authorized_write_paths: vec!["src".into()],
                 },
                 role: RoleInput::Worker,
                 stage: super::super::role::LifecycleStageInput::Implementation,
