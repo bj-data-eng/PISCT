@@ -691,19 +691,12 @@ impl CoordinationStore {
                 ),
                 None => None,
             };
-            if interrupted_stage == Some(LifecycleStage::PlanningReview)
-                && planning_state
-                    .as_ref()
-                    .is_some_and(|state| state.candidate.is_some())
-            {
-                return Err(LifecycleError::PlanningCandidateActive(
-                    project_path.clone(),
-                ));
-            }
             if let Some(stage) = interrupted_stage
                 && !matches!(
                     stage,
-                    LifecycleStage::AuthoredPlanning | LifecycleStage::Implementation
+                    LifecycleStage::AuthoredPlanning
+                        | LifecycleStage::PlanningReview
+                        | LifecycleStage::Implementation
                 )
             {
                 return Err(LifecycleError::ReplanningUnavailable(stage));
@@ -721,9 +714,15 @@ impl CoordinationStore {
             let planning_state = planning_state.ok_or_else(|| {
                 LifecycleError::Corrupt("started project has no planning projection".into())
             })?;
-            if planning_state.candidate.as_ref() == Some(&candidate_snapshot)
-                || planning_state.accepted.as_ref() == Some(&candidate_snapshot)
-            {
+            if let Some(active_candidate) = planning_state.candidate.as_ref() {
+                if active_candidate == &candidate_snapshot {
+                    return Ok(result);
+                }
+                return Err(LifecycleError::PlanningCandidateActive(
+                    project_path.clone(),
+                ));
+            }
+            if planning_state.accepted.as_ref() == Some(&candidate_snapshot) {
                 return Ok(result);
             }
             let (planning_review, lifecycle_advance) = match interrupted_stage {
@@ -1249,6 +1248,17 @@ impl CoordinationStore {
 
             match outcome {
                 SubmissionOutcome::Returned => {
+                    let assignment_id = action.assignment_id.as_ref().ok_or_else(|| {
+                        LifecycleError::Corrupt(
+                            "planning review return has no checked-out assignment".into(),
+                        )
+                    })?;
+                    release_git_reservation_in_transaction(
+                        &transaction,
+                        assignment_id,
+                        ReservationRelease::CheckIn,
+                    )
+                    .await?;
                     let discarded_action_ids = if planning_state.accepted.is_none() {
                         read_actions(&transaction, workspace_id, &project_path)
                             .await?

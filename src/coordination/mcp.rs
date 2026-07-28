@@ -1253,7 +1253,9 @@ impl CoordinationService {
                     .await
                     .map_err(tool_error)?;
             }
-        } else if request.outcome == SubmissionOutcome::Returned {
+        } else if request.outcome == SubmissionOutcome::Returned
+            && action.stage != LifecycleStage::PlanningReview
+        {
             let assignment_id = action
                 .assignment_id
                 .as_ref()
@@ -3453,6 +3455,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn authored_planning_rejects_a_distinct_nested_candidate() {
+        let policy = required_git_policy(
+            &["later-holistic-check"],
+            &["reviewer"],
+            &["holistic_cycle_review"],
+        );
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let initial_basis = planning_basis(&service.store, &workspace_id, &project).await;
+        let initial_snapshot = service
+            .store
+            .latest_snapshot(&workspace_id, &project)
+            .await
+            .expect("initial snapshot");
+        let initial_revisions = initial_snapshot
+            .revisions()
+            .iter()
+            .map(|(_, revision)| revision.to_string())
+            .collect::<Vec<_>>();
+
+        service
+            .publish(
+                CoordinatorPublishRequest {
+                    command: CoordinatorPublishOperation::PlanningSnapshot {
+                        path: project.to_string(),
+                        revisions: initial_revisions,
+                    },
+                },
+                &caller,
+            )
+            .await
+            .expect("exact active candidate retry");
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            initial_basis
+        );
+
+        let replacement_revisions = prepare_revised_document_snapshot(
+            &service,
+            &caller,
+            &workspace_id,
+            &project,
+            "P02/I01/S01/C01/T01",
+            "A distinct candidate cannot replace authored planning.",
+        )
+        .await;
+        let core_before = service
+            .store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("core cursor before nested candidate");
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before nested candidate");
+        let nested = service
+            .publish(
+                CoordinatorPublishRequest {
+                    command: CoordinatorPublishOperation::PlanningSnapshot {
+                        path: project.to_string(),
+                        revisions: replacement_revisions,
+                    },
+                },
+                &caller,
+            )
+            .await
+            .expect_err("distinct authored candidate must be rejected");
+        assert!(
+            nested
+                .into_failure()
+                .message
+                .contains("already has a planning candidate")
+        );
+        assert_eq!(
+            service
+                .store
+                .core_workspace_cursor(&workspace_id)
+                .await
+                .expect("core cursor after nested candidate"),
+            core_before
+        );
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after nested candidate"),
+            role_before
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            initial_basis
+        );
+    }
+
+    #[tokio::test]
     async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publication() {
         let policy = required_git_policy(
             &["later-holistic-check"],
@@ -3540,7 +3640,7 @@ mod tests {
                 CoordinatorPublishRequest {
                     command: CoordinatorPublishOperation::PlanningSnapshot {
                         path: project.to_string(),
-                        revisions: revisions.clone(),
+                        revisions,
                     },
                 },
                 &caller,
@@ -3561,6 +3661,15 @@ mod tests {
             Some(worker_reservation.clone())
         );
 
+        let nested_revisions = prepare_revised_document_snapshot(
+            &service,
+            &caller,
+            &workspace_id,
+            &project,
+            "P02/I01/S01/C01/T02",
+            "A second candidate must not replace the active candidate.",
+        )
+        .await;
         let core_before_nested = service
             .store
             .core_workspace_cursor(&workspace_id)
@@ -3576,18 +3685,18 @@ mod tests {
                 CoordinatorPublishRequest {
                     command: CoordinatorPublishOperation::PlanningSnapshot {
                         path: project.to_string(),
-                        revisions,
+                        revisions: nested_revisions,
                     },
                 },
                 &caller,
             )
             .await
             .expect_err("nested planning candidate must be rejected");
+        let nested = nested.into_failure();
         assert!(
-            nested
-                .into_failure()
-                .message
-                .contains("already has a planning candidate")
+            nested.message.contains("already has a planning candidate"),
+            "unexpected nested-candidate failure: {}",
+            nested.message
         );
         assert_eq!(
             service
@@ -3622,9 +3731,87 @@ mod tests {
             .checkout_action(review, &review_caller)
             .await
             .expect("candidate review checkout");
+        let review_reservation = service
+            .store
+            .active_git_reservation(&workspace_id, &review_worktree)
+            .await
+            .expect("review reservation")
+            .expect("active review reservation");
+        let role_before_return_failure = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before return failure");
+        let basis_before_return_failure =
+            planning_basis(&service.store, &workspace_id, &project).await;
+        let connection = service.store.database.connect().expect("connection");
+        connection
+            .execute_batch(
+                "CREATE TRIGGER fail_planning_return
+                 BEFORE INSERT ON coordination_role_events
+                 WHEN NEW.command_kind = 'planning_snapshot_returned'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'forced planning return failure');
+                 END;",
+            )
+            .await
+            .expect("return failure trigger");
+        submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
+            .await
+            .expect_err("forced planning return must fail");
+        connection
+            .execute_batch("DROP TRIGGER fail_planning_return;")
+            .await
+            .expect("drop return failure trigger");
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after return failure"),
+            role_before_return_failure
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            basis_before_return_failure
+        );
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &review_worktree)
+                .await
+                .expect("review reservation after return failure"),
+            Some(review_reservation)
+        );
+        let review_path = HierarchyPath::parse(&review_assignment.path).expect("review path");
+        let review_context =
+            ContextDigest::parse(review_assignment.context_digest.clone()).expect("review context");
+        assert_eq!(
+            service
+                .store
+                .current_action_for_request(
+                    &workspace_id,
+                    &review_path,
+                    review_assignment.generation,
+                    &review_context,
+                )
+                .await
+                .expect("review remains current after return failure")
+                .0
+                .state,
+            StoredAssignmentState::CheckedOut
+        );
         submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
             .await
             .expect("candidate review return");
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &review_worktree)
+                .await
+                .expect("review reservation after return"),
+            None
+        );
 
         assert_eq!(
             service
@@ -6015,6 +6202,31 @@ mod tests {
             )
             .await
             .expect("publish replacement revision");
+        let connection = service.store.database.connect().expect("connection");
+        let mut revision_rows = connection
+            .query(
+                "SELECT revision_path
+                 FROM coordination_document_revisions
+                 WHERE workspace_id = ? AND entity_path = ?
+                 ORDER BY revision_number DESC
+                 LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(path.to_owned()),
+                ],
+            )
+            .await
+            .expect("latest revision query");
+        let replacement_revision = RevisionPath::parse(
+            &revision_rows
+                .next()
+                .await
+                .expect("latest revision row")
+                .expect("published replacement revision")
+                .get::<String>(0)
+                .expect("replacement revision path"),
+        )
+        .expect("replacement revision");
         let prior = service
             .store
             .latest_snapshot(workspace_id, project)
@@ -6025,7 +6237,7 @@ mod tests {
             .iter()
             .map(|(entity, revision)| {
                 if entity.to_string() == path {
-                    RevisionPath::parse(&format!("{path}/V02")).expect("replacement revision")
+                    replacement_revision.clone()
                 } else {
                     revision.clone()
                 }
