@@ -407,6 +407,7 @@ impl CoordinationStore {
         if stop == GeneratedOperationStop::AfterGitCommitBeforeJournal {
             return Err(GitOperationError::InterruptedAfterGitCommit);
         }
+        align_generated_path_in_index(&operation, &commit)?;
         transaction
             .execute(
                 "UPDATE coordination_git_operations
@@ -943,6 +944,30 @@ fn canonical_generated_commit(
     }
     GitObjectId::parse(String::from_utf8_lossy(&output.stdout).trim().to_owned())
         .map_err(GitOperationError::Model)
+}
+
+fn align_generated_path_in_index(
+    operation: &StoredGeneratedOperation,
+    commit: &GitObjectId,
+) -> Result<(), GitOperationError> {
+    let output = Command::new("git")
+        .args([
+            "reset",
+            "--quiet",
+            commit.as_str(),
+            "--",
+            operation.project_folder.as_str(),
+        ])
+        .current_dir(&operation.worktree_root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .map_err(|source| io_error(&operation.worktree_root, source))?;
+    if !output.status.success() {
+        return Err(GitOperationError::GitFailed(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    Ok(())
 }
 
 struct TemporaryIndex {

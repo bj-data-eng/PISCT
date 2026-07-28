@@ -435,7 +435,6 @@ async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() 
     repository.commit_all("add obsolete generated file");
     repository.write("staged.txt", "staged\n");
     repository.git(&["add", "--", "staged.txt"]);
-    let caller_index_before = fs::read(repository.path().join(".git/index")).expect("caller index");
     repository.write("notes.txt", "preexisting\n");
     let (store, workspace_id) = registered_store(&repository).await;
     let request = checkout_request_with_paths(
@@ -493,10 +492,13 @@ async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() 
             .lines()
             .any(|path| path == "staged.txt")
     );
-    assert_eq!(
-        fs::read(repository.path().join(".git/index")).expect("caller index after"),
-        caller_index_before,
-        "the caller's real index must remain byte-identical"
+    assert!(
+        git_output(
+            repository.path(),
+            &["status", "--short", "--", "plans/P02-generated"]
+        )
+        .is_empty(),
+        "the committed generated folder must be clean in the caller's real index"
     );
     assert_eq!(
         fs::read_to_string(repository.path().join("notes.txt")).expect("notes"),
@@ -569,6 +571,14 @@ async fn generated_plan_operation_recovers_commit_before_journal_without_duplica
         .await
         .expect("restart reconciliation");
     assert_eq!(reconciled.commit().as_str(), committed);
+    assert!(
+        git_output(
+            repository.path(),
+            &["status", "--short", "--", "plans/P02-generated"]
+        )
+        .is_empty(),
+        "restart reconciliation must align the generated path in the caller index"
+    );
     assert_eq!(
         store
             .review_git_evidence(&workspace_id, &path("P02/I01/S01/C01/T05"), false)
