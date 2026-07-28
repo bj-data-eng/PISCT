@@ -167,7 +167,7 @@ fn health_route(request: &HttpRequest) -> HttpResponse {
         HttpResponse::json(
             200,
             "OK",
-            &serde_json::json!({"status": "ok", "local_only": true, "plane": "p02"}),
+            &serde_json::json!({"status": "ok", "local_only": true, "plane": "coordination"}),
         )
     }
 }
@@ -908,6 +908,16 @@ mod tests {
             snapshot.ends_with(
                 r#"{"schema":"surgeist-agent:coordination:dashboard:v1","workspaces":[]}"#
             )
+        );
+
+        let health = request(
+            &server,
+            b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert_eq!(
+            health.rsplit_once("\r\n\r\n").map(|(_, body)| body),
+            Some(r#"{"local_only":true,"plane":"coordination","status":"ok"}"#)
         );
 
         let oversized = request(
