@@ -147,6 +147,16 @@ fn production_runtime_selects_only_coordination_and_a_fresh_database() {
 
 #[test]
 fn binary_has_one_runtime_owner_command() {
+    let implicit = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+        .output()
+        .expect("missing-command result");
+    assert!(!implicit.status.success());
+    assert!(
+        String::from_utf8(implicit.stderr)
+            .expect("UTF-8 missing-command error")
+            .contains("missing command; use --help")
+    );
+
     let help = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
         .arg("--help")
         .output()
@@ -154,6 +164,7 @@ fn binary_has_one_runtime_owner_command() {
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).expect("UTF-8 help");
     assert!(help.contains("[serve|print-path]"));
+    assert!(!help.contains("(default)"));
     assert!(!help.contains("dashboard   "));
 
     let dashboard = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
@@ -182,8 +193,22 @@ fn every_mcp_operation_has_pure_cli_help() {
         );
         let help = String::from_utf8(output.stdout).expect("UTF-8 operation help");
         assert!(help.starts_with(tool), "{tool}");
-        assert!(help.contains("\nInput\n"), "{tool}");
+        assert!(help.contains("\nParameters\n"), "{tool}");
+        assert!(help.contains("\nAccepted path kinds\n"), "{tool}");
+        assert!(help.contains("\nPreconditions\n"), "{tool}");
+        assert!(help.contains("\nEffects\n"), "{tool}");
+        assert!(help.contains("\nNext action\n"), "{tool}");
+        assert!(help.contains("\nRecovery\n"), "{tool}");
+        assert!(help.contains("\nExample\n"), "{tool}");
         assert!(help.contains("\nBehavior hints\n"), "{tool}");
+
+        let example = help
+            .split_once("\nExample\n")
+            .and_then(|(_, suffix)| suffix.split_once("\nBehavior hints\n"))
+            .map(|(example, _)| example.trim())
+            .expect("help contains one bounded example section");
+        serde_json::from_str::<serde_json::Value>(example)
+            .unwrap_or_else(|error| panic!("{tool} example is not JSON: {error}"));
     }
 }
 
@@ -204,6 +229,45 @@ fn mcp_operation_names_cannot_start_a_cli_runtime() {
 #[test]
 fn production_tool_inventory_is_exactly_the_coordination_contract() {
     assert_eq!(CoordinationService::declared_tool_names(), EXPECTED_TOOLS);
+}
+
+#[test]
+fn mcp_reference_owns_the_exact_human_tool_inventory() {
+    let documented = include_str!("../docs/mcp-reference.md")
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("| `")
+                .and_then(|line| line.split_once("` |"))
+                .map(|(tool, _)| tool)
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(documented, EXPECTED_TOOLS);
+}
+
+#[test]
+fn storage_reference_matches_the_transport_bounds() {
+    let runtime = include_str!("../src/coordination/shared_runtime.rs");
+    for declaration in [
+        "const MAX_HANDSHAKE_BYTES: usize = 512;",
+        "const MAX_MCP_MESSAGE_BYTES: usize = 2 * 1024 * 1024;",
+        "const MAX_RUNTIME_CONNECTIONS: usize = 32;",
+        "const MAX_RECORD_BYTES: u64 = 4096;",
+        "const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);",
+    ] {
+        assert!(runtime.contains(declaration), "{declaration}");
+    }
+
+    let storage = include_str!("../docs/storage.md");
+    for statement in [
+        "at most 32 accepted loopback sessions",
+        "handshake is at most 512 bytes and must complete within 5 seconds",
+        "newline-delimited MCP message is at most 2 MiB",
+        "runtime record is at most 4096 bytes",
+        "shared runtime leader closed the MCP connection",
+    ] {
+        assert!(storage.contains(statement), "{statement}");
+    }
 }
 
 #[test]

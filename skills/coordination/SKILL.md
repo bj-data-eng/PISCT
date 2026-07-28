@@ -84,26 +84,19 @@ Multiple projects may target one Git repository. One canonical worktree may have
 only one active assignment; concurrent assignments in one repository require
 distinct registered worktrees.
 
-## Exact Tool Surface
+## Tool Discovery
 
-The final surface contains exactly these twenty-one tools:
-
-| Purpose | Tools |
-| --- | --- |
-| Coordinator lifecycle | `coordinator_start`, `coordinator_next`, `coordinator_prompt`, `coordinator_edit`, `coordinator_publish`, `coordinator_verify`, `coordinator_submit`, `coordinator_status`, `coordinator_generate` |
-| Worker role | `worker_prompt`, `worker_verify` |
-| Reviewer role | `reviewer_prompt`, `reviewer_verify` |
-| Shared reads | `document_read`, `document_search`, `commit_validate`, `dashboard_open`, `tool_help` |
-| Explicit administration | `admin_correct`, `admin_import`, `admin_purge` |
-
-Treat any additional, missing, renamed, or aliased tool as a registration
+The finalized router and `tools/list` own the exact no-alias operation inventory.
+Treat any mismatch between discovery and an expected operation as a registration
 failure. Compact text is the default for reads; request typed JSON only when the
 current decision requires fields omitted from the compact view.
 
 When an operation or parameter is unclear, call `tool_help` with its exact tool
-name. Its compact response is the normal usage reference; `format: "json"`
-returns the exact finalized descriptor exposed by `tools/list`. Never inspect
-the plugin cache, repository source, or database to discover an MCP contract.
+name before acting. Its compact response states parameters, accepted path kinds,
+preconditions, effects, next action, recovery, and a minimal example;
+`format: "json"` returns the exact finalized descriptor exposed by `tools/list`.
+Never inspect the plugin cache, repository source, or database to discover an
+MCP contract.
 
 ## Normal Coordinator Flow
 
@@ -124,8 +117,8 @@ the plugin cache, repository source, or database to discover an MCP contract.
 5. Perform only the operation authorized by the envelope:
    `coordinator_edit` for one entity creation or typed document/dependency
    batch,
-   `coordinator_publish` for an immutable revision, snapshot, lifecycle decision,
-   or externally attested publication, `coordinator_verify` for persisted
+   `coordinator_publish` for an immutable revision, snapshot, or externally
+   attested publication, `coordinator_verify` for persisted
    coordinator-gate evidence, or `coordinator_generate` for deterministic
    generated-plan preview/application.
 6. Consume the role result and call `coordinator_submit` with the envelope's
@@ -168,6 +161,9 @@ reviewer role resolve the assignment or return an ambiguity blocker.
 The coordinator dispatches every child with the exact checked-in custom profile
 required by the prompt and uses a fresh context. A role result is evidence for
 `coordinator_submit`; it is not a plane mutation by the child.
+
+Workers and reviewers return any required plugin install, update, or Codex
+restart as a blocker. Only the coordinator performs or requests that action.
 
 ## Documents, Verification, And Git
 

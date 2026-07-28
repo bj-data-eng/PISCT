@@ -36,6 +36,8 @@ Implement exactly one canonical action path in its owning repository.
 - Do not coordinate, review, adjudicate, publish, push, merge, update root
   pointers, spawn agents, choose another action, or mutate the coordination
   plane.
+- Do not install or update the plugin or ask the user to restart Codex. Return
+  that need as a blocker for the coordinator.
 - Do not edit generated planning files. Mutable planning belongs to the plane.
 
 ## Execute

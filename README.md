@@ -1,10 +1,9 @@
 # Surgeist Agent Coordination Plane
 
 `surgeist-agent` is the local coordination plane for Surgeist work. It
-serves exactly twenty-one typed MCP tools over stdio, stores structured PISCT
-documents and current coordination state in local Turso, binds decisions to
-authoritative Git observations, and serves one loopback dashboard and MCP
-widget.
+serves typed MCP operations over stdio, stores structured PISCT documents and
+current coordination state in local Turso, binds decisions to authoritative Git
+observations, and serves one loopback dashboard and MCP widget.
 
 The public Rust front door is [`src/lib.rs`](src/lib.rs). `CoordinationService`
 and `CoordinationRuntime` are the only public server and runtime types. Backend types,
@@ -27,27 +26,18 @@ The coordination plane records typed Git bases, spans, operations, and
 attestations without replacing Git as source of truth.
 
 Generated plans are derived from the accepted structured documents and an exact
-planning snapshot. The canonical bootstrap packet is
-[`plans/P02-coordination-plane`](plans/P02-coordination-plane); runtime state is
-created through `admin_import`, not by editing Turso or maintaining a separate
-manual workflow.
+planning snapshot. A canonical `plans/Pxx-*` project folder is a strict
+bootstrap packet; runtime state is created through `admin_import`, not by
+editing Turso or maintaining a separate manual workflow.
 
 See [coordination authority](docs/coordination-authority.md), the
 [MCP reference](docs/mcp-reference.md), [storage](docs/storage.md), and the
 [dashboard](docs/dashboard.md).
 
-## Exact Tool Inventory
+## Tool Contract
 
-The server exposes these twenty-one tools and no aliases:
-
-| Role | Tools |
-| --- | --- |
-| Coordinator | `coordinator_start`, `coordinator_next`, `coordinator_prompt`, `coordinator_edit`, `coordinator_publish`, `coordinator_verify`, `coordinator_submit`, `coordinator_status`, `coordinator_generate` |
-| Worker | `worker_prompt`, `worker_verify` |
-| Reviewer | `reviewer_prompt`, `reviewer_verify` |
-| Documents | `document_read`, `document_search` |
-| Shared | `commit_validate`, `dashboard_open`, `tool_help` |
-| Administration | `admin_correct`, `admin_import`, `admin_purge` |
+The exact no-alias inventory is stated once in the
+[MCP reference](docs/mcp-reference.md) and checked against the compiled router.
 
 Requests and results are typed Rust models with generated, fully inlined MCP
 schemas. Read operations default to compact text and accept `"format": "json"`
@@ -64,6 +54,10 @@ binary or its subcommands, select ports, set runtime environment variables, or
 manage a server process. If the installed tools are unavailable, that is a
 plugin startup or registration failure rather than a reason to launch a
 development checkout.
+
+Only the coordinator may install or update the plugin or ask the user to
+restart Codex. A required restart is the final action after reviewed
+publication; workers and reviewers report that need as a blocker.
 
 Codex may start one plugin process for each task or agent session. Processes
 using the same database path converge automatically on one local runtime. The
@@ -107,9 +101,9 @@ fallback when the installed plugin is unavailable.
 `SURGEIST_COORDINATION_DB` selects an explicit development database path.
 `SURGEIST_DASHBOARD_ADDR` selects a loopback development bind address and
 defaults to `127.0.0.1:0`; non-loopback addresses are rejected. `print-path`
-reports the resolved database without opening it. `serve` runs stdio MCP and the
-dashboard together through the same elected shared-runtime owner. There is no
-standalone dashboard owner.
+reports the resolved database without opening it. The sole startup command,
+`serve`, runs stdio MCP and the dashboard together through the same elected
+shared-runtime owner. There is no implicit or standalone dashboard owner.
 
 ```sh
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path

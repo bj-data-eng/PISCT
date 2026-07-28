@@ -174,7 +174,7 @@ test("two stdio clients share one coordination service and recover after leader 
     leader.resources(),
     follower.resources()
   ]);
-  assert.equal(leaderTools.length, 21);
+  assert.equal(leaderTools.length, 22);
   assert.deepEqual(followerTools, leaderTools);
   assert.equal(leaderResources.length, 1);
   assert.deepEqual(followerResources, leaderResources);
@@ -194,8 +194,8 @@ test("two stdio clients share one coordination service and recover after leader 
     format: "json"
   });
   assert.equal(started.structuredContent.path, "P99");
-  assert.equal(read.structuredContent.scope, "P99");
-  assert.equal(read.structuredContent.lifecycle_stage, "authored_planning");
+  assert.equal(read.structuredContent.scope.scope, "P99");
+  assert.equal(read.structuredContent.scope.lifecycle_stage, "authored_planning");
 
   const [leaderDashboard, followerDashboard] = await Promise.all([
     leader.tool("dashboard_open", { format: "json" }),
@@ -237,8 +237,8 @@ test("two stdio clients share one coordination service and recover after leader 
     path: "P99",
     format: "json"
   });
-  assert.equal(recovered.structuredContent.scope, "P99");
-  assert.equal(recovered.structuredContent.lifecycle_stage, "authored_planning");
+  assert.equal(recovered.structuredContent.scope.scope, "P99");
+  assert.equal(recovered.structuredContent.scope.lifecycle_stage, "authored_planning");
   await replacement.close();
 });
 
@@ -258,7 +258,7 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
   await Promise.all(clients.map((client) => client.initialize()));
   const inventories = await Promise.all(clients.map((client) => client.tools()));
   for (const inventory of inventories) {
-    assert.equal(inventory.length, 21);
+    assert.equal(inventory.length, 22);
   }
 
   const starts = await Promise.allSettled(
@@ -286,8 +286,8 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
     { path: "P98", format: "json" }
   )));
   for (const status of statuses) {
-    assert.equal(status.structuredContent.scope, "P98");
-    assert.equal(status.structuredContent.lifecycle_stage, "authored_planning");
+    assert.equal(status.structuredContent.scope.scope, "P98");
+    assert.equal(status.structuredContent.scope.lifecycle_stage, "authored_planning");
   }
 
   const dashboards = await Promise.all(
@@ -328,8 +328,8 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
     path: "P98",
     format: "json"
   });
-  assert.equal(recovered.structuredContent.scope, "P98");
-  assert.equal(recovered.structuredContent.lifecycle_stage, "authored_planning");
+  assert.equal(recovered.structuredContent.scope.scope, "P98");
+  assert.equal(recovered.structuredContent.scope.lifecycle_stage, "authored_planning");
 
   const retried = await replacement.tool("coordinator_start", {
     path: "P98",

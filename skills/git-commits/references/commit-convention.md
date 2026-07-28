@@ -7,7 +7,7 @@ with a closed Surgeist type set, a required scope, and Git-native trailers. Git'
 [`git interpret-trailers`](https://git-scm.com/docs/git-interpret-trailers), and
 [`pretty-formats`](https://git-scm.com/docs/pretty-formats) define the underlying
 creation, trailer, and readback mechanisms. The stricter
-`validate_commit_message` MCP contract owns Surgeist acceptance.
+`commit_validate` MCP contract owns Surgeist acceptance.
 
 ## Contents
 
@@ -165,7 +165,7 @@ immutable commit to refresh mutable status would invalidate its object ID.
 
 ## Validation
 
-Before creating a commit, call the read-only MCP tool `validate_commit_message`
+Before creating a commit, call the read-only MCP tool `commit_validate`
 with the exact full proposed message:
 
 ```json
@@ -199,7 +199,7 @@ git show -s --format=%B "$sha"
 git show --stat --oneline "$sha"
 ```
 
-Call `validate_commit_message` again with that exact full readback. Independently
+Call `commit_validate` again with that exact full readback. Independently
 inspect the committed diff to confirm the selected type and scope are truthful,
 the summary and body accurately describe the change, every committed path belongs
 to that one change, and every reference or human identity is real. These semantic

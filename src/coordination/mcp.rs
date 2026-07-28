@@ -55,11 +55,10 @@ use super::{
         CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
         DocumentEditInput, DocumentReadRequest, DocumentSearchInput, DocumentSearchView,
         DocumentSectionView, DocumentView, GenerationMode, GenerationResult, GitEvidenceRequest,
-        GitEvidenceView, ImportResult, LifecycleStageInput, OpenDashboardRequest, OperationResult,
-        PathRequest, PromptEnvelope, PromptRequest, PublicationPreparationView,
-        PublicationTargetInput, PurgePreview, RequiredGateOutcome, SectionKindInput, StatusRequest,
-        StatusView, SubmissionOutcome, ValidateCommitMessageRequest, VerificationBundle,
-        VerifyRequest,
+        GitEvidenceView, ImportResult, OpenDashboardRequest, OperationResult, PathRequest,
+        PromptEnvelope, PromptRequest, PublicationPreparationView, PublicationTargetInput,
+        PurgePreview, RequiredGateOutcome, SectionKindInput, StatusRequest, StatusView,
+        SubmissionOutcome, ValidateCommitMessageRequest, VerificationBundle, VerifyRequest,
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
@@ -71,7 +70,7 @@ const SERVER_INSTRUCTIONS: &str = concat!(
     "The coordinator is the sole state writer; worker and reviewer tools only compile ",
     "frozen prompts or return verification evidence. Prompts and submissions must retain ",
     "the exact generation and context digest. Checks come from the accepted Git tree, ",
-    "never the mutable worktree. No tool accepts shell commands or authored commit SHAs."
+    "never the mutable worktree. No tool accepts shell commands."
 );
 
 #[derive(Debug, Clone)]
@@ -281,7 +280,7 @@ impl CoordinationService {
                 tool.as_str()
             ))
         })?;
-        Ok(ToolHelpView::new(route.attr.clone()))
+        Ok(ToolHelpView::new(tool, route.attr.clone()))
     }
 
     #[must_use]
@@ -459,7 +458,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Publish an immutable document revision, planning snapshot, lifecycle decision, or exact one-use publication attestation operation.",
+        description = "Publish an immutable document revision or planning snapshot, or prepare and attest an exact one-use publication operation.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -541,7 +540,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Record one exact blocked, returned, completed, or accepted result; derive and persist the T05 Git span automatically where the action owns source changes.",
+        description = "Record one exact blocked, returned, completed, or accepted result; derive and persist the owned Git span automatically where the action changes source.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -590,7 +589,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Preview deterministic generated-plan drift or apply the exact T05 journaled candidate for the current generation action.",
+        description = "Preview deterministic generated-plan drift or apply the exact journaled candidate for the current generation action.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -914,7 +913,7 @@ impl CoordinationService {
             .map
             .get(request.tool.as_str())
             .ok_or_else(|| invalid("requested MCP operation is not registered"))?;
-        let view = ToolHelpView::new(route.attr.clone());
+        let view = ToolHelpView::new(request.tool, route.attr.clone());
         read_response(request.format, &view).map_err(ToolError::Protocol)
     }
 
@@ -1511,35 +1510,6 @@ impl CoordinationService {
                     result.event().workspace_sequence(),
                 ))
             }
-            CoordinatorPublishOperation::Lifecycle {
-                path,
-                expected_stage,
-                next_stage,
-                context_digest,
-            } => {
-                let project = parse_project(&path)?;
-                let workspace_id = self.resolve_workspace(caller, &project).await?;
-                let context = parse_context(&context_digest)?;
-                let cursor = self
-                    .store
-                    .transition_lifecycle(
-                        &workspace_id,
-                        &project,
-                        lifecycle_stage(expected_stage),
-                        lifecycle_stage(next_stage),
-                        &context,
-                    )
-                    .await
-                    .map_err(tool_error)?;
-                Ok(OperationResult {
-                    path: project.to_string(),
-                    operation: "lifecycle_transition".into(),
-                    workspace_cursor: cursor,
-                    context_digest: Some(context.as_str().to_owned()),
-                    detail: format!("{expected_stage:?} -> {next_stage:?}"),
-                    publication_preparation: None,
-                })
-            }
             CoordinatorPublishOperation::PublicationPrepare {
                 path,
                 target,
@@ -2096,22 +2066,6 @@ fn publication_target(input: PublicationTargetInput) -> Result<PublicationTarget
     }
 }
 
-const fn lifecycle_stage(input: LifecycleStageInput) -> LifecycleStage {
-    match input {
-        LifecycleStageInput::Directive => LifecycleStage::Directive,
-        LifecycleStageInput::AuthoredPlanning => LifecycleStage::AuthoredPlanning,
-        LifecycleStageInput::PlanningReview => LifecycleStage::PlanningReview,
-        LifecycleStageInput::Implementation => LifecycleStage::Implementation,
-        LifecycleStageInput::TaskReview => LifecycleStage::TaskReview,
-        LifecycleStageInput::HolisticCycleReview => LifecycleStage::HolisticCycleReview,
-        LifecycleStageInput::InitiativeSprawlReview => LifecycleStage::InitiativeSprawlReview,
-        LifecycleStageInput::SemverClassification => LifecycleStage::SemverClassification,
-        LifecycleStageInput::GeneratedPlanningSnapshot => LifecycleStage::GeneratedPlanningSnapshot,
-        LifecycleStageInput::AuthorizedPublication => LifecycleStage::AuthorizedPublication,
-        LifecycleStageInput::Complete => LifecycleStage::Complete,
-    }
-}
-
 fn default_write_set() -> Result<AuthorizedWriteSet, ToolError> {
     [
         "src",
@@ -2219,7 +2173,7 @@ mod tests {
     use crate::coordination::domain::FindingSeverity;
     use crate::coordination::lifecycle::StoredActionKind;
     use crate::coordination::role::{
-        CreateEntityInput, DependencyEditInput, ReadFormat, RoleInput,
+        CreateEntityInput, DependencyEditInput, LifecycleStageInput, ReadFormat, RoleInput,
     };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -3255,6 +3209,22 @@ mod tests {
                 .get("required")
                 .and_then(serde_json::Value::as_array)
                 .is_some_and(|required| required.iter().any(|field| field == "title"))
+        );
+
+        let publish = service
+            .tool_router
+            .map
+            .get("coordinator_publish")
+            .expect("coordinator_publish route");
+        let publish_schema = serde_json::Value::Object(publish.attr.input_schema.as_ref().clone());
+        assert_eq!(
+            discriminator_values(&publish_schema, "operation"),
+            BTreeSet::from([
+                "document_revision",
+                "planning_snapshot",
+                "publication_attestation",
+                "publication_prepare",
+            ])
         );
     }
 
@@ -8994,6 +8964,43 @@ mod tests {
                 .iter()
                 .find_map(|nested| object_schema_with_property(nested, property)),
             _ => None,
+        }
+    }
+
+    fn discriminator_values<'a>(
+        value: &'a serde_json::Value,
+        discriminator: &str,
+    ) -> BTreeSet<&'a str> {
+        let mut values = BTreeSet::new();
+        collect_discriminator_values(value, discriminator, &mut values);
+        values
+    }
+
+    fn collect_discriminator_values<'a>(
+        value: &'a serde_json::Value,
+        discriminator: &str,
+        values: &mut BTreeSet<&'a str>,
+    ) {
+        match value {
+            serde_json::Value::Object(object) => {
+                if let Some(value) = object
+                    .get("properties")
+                    .and_then(|properties| properties.get(discriminator))
+                    .and_then(|property| property.get("const"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    values.insert(value);
+                }
+                for nested in object.values() {
+                    collect_discriminator_values(nested, discriminator, values);
+                }
+            }
+            serde_json::Value::Array(nested) => {
+                for value in nested {
+                    collect_discriminator_values(value, discriminator, values);
+                }
+            }
+            _ => {}
         }
     }
 }

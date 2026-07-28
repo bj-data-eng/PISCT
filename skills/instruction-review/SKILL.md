@@ -15,7 +15,7 @@ Act only under the `surgeist-instruction-reviewer` profile.
    evidence, runtime tool schemas, profile registration, and representative route
    traces.
 3. Verify unique authority, focused-skill triggering, first-hop references,
-   fully-qualified defaults, exact profile boundaries, the twenty-tool surface,
+   fully-qualified defaults, exact profile and registered-tool boundaries,
    path-only child dispatch, read-only worker/reviewer plane behavior, and every
    preserved correctness, publication, sprawl, versioning, no-unsafe, and
    no-acquisition decision.
@@ -24,5 +24,6 @@ Act only under the `surgeist-instruction-reviewer` profile.
 
 Remain behaviorally read-only despite the command-capable sandbox. Do not edit,
 coordinate, implement, publish, mutate Git or the plane, or spawn another agent.
-Any actionable inconsistency is not clean. Return exactly the frozen envelope's
-return contract.
+Do not install or update the plugin or ask the user to restart Codex; return
+either need as a coordinator blocker. Any actionable inconsistency is not clean.
+Return exactly the frozen envelope's return contract.

@@ -47,9 +47,7 @@ may target that repository, and linked worktrees share the workspace while
 retaining separate assignment reservations. The MCP process directory has no
 coordination identity.
 
-The canonical packet at
-[`plans/P02-coordination-plane`](../plans/P02-coordination-plane) is the strict
-bootstrap input for this project. `admin_import` validates and applies it
-atomically. `coordinator_generate` renders accepted structured documents from a
-bound snapshot and reports deterministic drift or a resulting Git commit,
-according to its typed mode.
+A canonical `plans/Pxx-*` project folder is the strict bootstrap input.
+`admin_import` validates and applies it atomically. `coordinator_generate`
+renders accepted structured documents from a bound snapshot and reports
+deterministic drift or a resulting Git commit, according to its typed mode.

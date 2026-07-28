@@ -19,7 +19,8 @@ review or permission to implement.
 
 Both roles remain behaviorally read-only despite command-capable sandboxes. They
 do not edit source or reports, create commits, mutate Git or the plane, publish,
-or implement an opportunity.
+install or update the plugin, ask the user to restart Codex, or implement an
+opportunity. They return any plugin or restart need as a coordinator blocker.
 
 ## Start
 

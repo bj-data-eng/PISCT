@@ -96,7 +96,7 @@ impl CompactRead for PromptEnvelope {
         output.push_str("\nReturn exactly\n");
         let _ = write!(
             output,
-            "- generation: {}\n- context_digest: {}\n- fields: {}\n- authored commit SHA: forbidden\n",
+            "- generation: {}\n- context_digest: {}\n- fields: {}\n",
             self.return_contract.exact_generation,
             self.return_contract.exact_context_digest,
             self.return_contract.required_fields.join(", ")

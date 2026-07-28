@@ -16,7 +16,7 @@ async fn main() {
 async fn run() -> Result<(), Box<dyn Error>> {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     match arguments.as_slice() {
-        [] => serve_mcp().await,
+        [] => Err("missing command; use --help".into()),
         [command] if command == "serve" => serve_mcp().await,
         [command] if command == "print-path" => {
             println!("{}", default_database_path()?.display());
@@ -45,7 +45,7 @@ fn print_root_help() {
     println!(
         "surgeist-agent-mcp [serve|print-path]\n\n\
          Development commands:\n\
-         serve       Run the shared stdio MCP server and local dashboard (default)\n\
+         serve       Run the shared stdio MCP server and local dashboard\n\
          print-path  Print the local Turso database path\n\n\
          MCP operation help:\n\
          surgeist-agent-mcp <operation> --help"

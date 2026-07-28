@@ -141,12 +141,6 @@ pub enum CoordinatorPublishOperation {
         path: String,
         revisions: Vec<String>,
     },
-    Lifecycle {
-        path: String,
-        expected_stage: LifecycleStageInput,
-        next_stage: LifecycleStageInput,
-        context_digest: String,
-    },
     PublicationPrepare {
         path: String,
         target: PublicationTargetInput,

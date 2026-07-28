@@ -553,7 +553,7 @@ const LIFECYCLE_STEPS: [LifecycleStep; 9] = [
 ];
 
 #[tokio::test]
-async fn lifecycle_stage_table_blocks_skips_advances_once_and_replays_identically() {
+async fn lifecycle_stage_table_advances_once_and_replays_identically() {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     for (index, step) in LIFECYCLE_STEPS.into_iter().enumerate() {
         let status = store
@@ -574,28 +574,6 @@ async fn lifecycle_stage_table_blocks_skips_advances_once_and_replays_identicall
         assert_eq!(action.action, step.action, "step {index}");
         assert_eq!(action.target_path.to_string(), step.target, "step {index}");
         let context = checkout_lifecycle_action(&store, &repository, action.clone(), index).await;
-        assert!(matches!(
-            store
-                .transition_lifecycle(
-                    &workspace_id,
-                    &project,
-                    step.project_stage,
-                    step.next,
-                    &context
-                )
-                .await,
-            Err(LifecycleError::InvalidLifecycleTransition { .. })
-        ));
-        assert_eq!(
-            status_stage(
-                &store
-                    .lifecycle_status(&workspace_id, &project)
-                    .await
-                    .expect("status after rejected skip"),
-            ),
-            step.project_stage.into(),
-            "rejected skip changed stage at step {index}"
-        );
         store
             .transition_assignment(
                 &workspace_id,

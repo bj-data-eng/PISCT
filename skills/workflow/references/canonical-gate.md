@@ -117,7 +117,9 @@ fresh `surgeist-worker` governed by `$surgeist-agent:worker`.
    task span, not only the correction.
 
 Task acceptance is a coordinator transition after clean review and required
-evidence. It does not close the cycle.
+evidence. It does not close the cycle. Any task that depends directly or
+transitively on that implementation remains ineligible until this task-review
+transition is accepted.
 
 ## 5. Holistic Review And Correction
 

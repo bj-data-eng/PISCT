@@ -13,7 +13,7 @@ inlined before discovery.
 | `coordinator_next` | Return or reserve the next dependency-eligible action. |
 | `coordinator_prompt` | Compile the frozen coordinator prompt for one path. |
 | `coordinator_edit` | Create one hierarchy entity or atomically edit structured sections and action dependencies. |
-| `coordinator_publish` | Publish a revision, snapshot, lifecycle decision, or publication attestation. |
+| `coordinator_publish` | Publish a revision or snapshot, or prepare and attest a publication operation. |
 | `coordinator_verify` | Run and persist coordinator-owned verification evidence. |
 | `coordinator_submit` | Apply a generation- and context-bound assignment outcome. |
 | `coordinator_status` | Read current scoped lifecycle and assignment state. |
@@ -24,14 +24,28 @@ inlined before discovery.
 | `reviewer_verify` | Run bounded reviewer verification without writing coordination state. |
 | `document_read` | Read one draft or immutable revision with bounded sections. |
 | `document_search` | Search bounded headings and bodies under a canonical scope. |
+| `git_evidence` | Read bounded direct and recursive Git evidence for one canonical scope. |
 | `commit_validate` | Validate a Surgeist commit message without reading Git or Turso. |
 | `dashboard_open` | Return the service-owned loopback dashboard URL. |
 | `tool_help` | Describe one operation from the exact finalized MCP router. |
 | `admin_correct` | Apply one modeled recovery transition. |
 | `admin_import` | Validate and atomically import the canonical bootstrap packet. |
-| `admin_purge` | Preview or execute one confirmation-bound project purge. |
+| `admin_purge` | Preview or execute one confirmation-bound whole-workspace purge selected by project path. |
 
-The inventory is fixed at twenty-one.
+The inventory is fixed at twenty-two. This table is the sole human-maintained
+inventory and is checked against the compiled `ToolName::ALL` registry.
+
+## Operation Help
+
+Call `tool_help` with one exact operation name before inspecting implementation
+or storage for usage. Compact output states parameters, accepted path kinds,
+preconditions, effects, next action, recovery, one minimal JSON example, and
+router behavior annotations. `"format": "json"` returns the exact finalized
+descriptor exposed by `tools/list`.
+
+For development of this crate, `surgeist-agent-mcp <operation> --help` renders
+the same compact contract without opening Turso or starting the runtime. An
+operation name without `--help` is rejected.
 
 ## Structured Authoring
 
@@ -73,10 +87,9 @@ context-free.
 ## Read Modes And Errors
 
 `coordinator_prompt`, `coordinator_status`, worker/reviewer prompts and
-verification, document reads/searches, commit validation, dashboard opening,
-and tool help
-accept `ReadFormat`. Summary is the default. JSON returns the complete typed
-result without duplicating it into text.
+verification, document reads/searches, Git evidence, commit validation,
+dashboard opening, and tool help accept `ReadFormat`. Summary is the default.
+JSON returns the complete typed result without duplicating it into text.
 
 Expected domain failures are structured tool errors with a stable code, message,
 retryability, path, and generation details where applicable. Protocol errors

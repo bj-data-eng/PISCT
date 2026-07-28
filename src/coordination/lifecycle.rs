@@ -1461,24 +1461,6 @@ impl CoordinationStore {
         .await
     }
 
-    pub(super) async fn transition_lifecycle(
-        &self,
-        workspace_id: &WorkspaceId,
-        project_path: &HierarchyPath,
-        _expected: LifecycleStage,
-        next: LifecycleStage,
-        _context_digest: &ContextDigest,
-    ) -> Result<u64, LifecycleError> {
-        let connection = self.database.connect()?;
-        let observed = project_stage(&connection, workspace_id, project_path)
-            .await?
-            .ok_or_else(|| LifecycleError::NotStarted(project_path.clone()))?;
-        Err(LifecycleError::InvalidLifecycleTransition {
-            from: observed,
-            to: next,
-        })
-    }
-
     pub(super) async fn reopen_accepted(
         &self,
         workspace_id: &WorkspaceId,

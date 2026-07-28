@@ -38,6 +38,8 @@ the coordinator.
 - Remain behaviorally read-only despite a command-capable sandbox. Do not edit,
   format, generate, install, commit, mutate Git, mutate the plane, publish, or
   spawn another agent.
+- Do not update the plugin or ask the user to restart Codex. Return either need
+  as a blocker for the coordinator.
 - Use Git as authority for objects, ancestry, parents, ranges, and diffs. Verify
   the envelope's derived evidence against the repository; do not accept narrative
   summaries.

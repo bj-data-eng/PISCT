@@ -129,33 +129,49 @@ pub struct ToolHelpRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(transparent)]
-pub struct ToolHelpView(Tool);
+pub struct ToolHelpView {
+    tool: Tool,
+    #[serde(skip)]
+    #[schemars(skip)]
+    name: ToolName,
+}
 
 impl ToolHelpView {
     #[must_use]
-    pub const fn new(tool: Tool) -> Self {
-        Self(tool)
+    pub const fn new(name: ToolName, tool: Tool) -> Self {
+        Self { tool, name }
     }
 
     #[must_use]
     pub const fn tool(&self) -> &Tool {
-        &self.0
+        &self.tool
     }
 
     #[must_use]
     pub fn compact(&self) -> String {
         let tool = self.tool();
+        let usage = self.name.usage();
         let mut output = format!("{}\n", tool.name);
         if let Some(description) = &tool.description {
             output.push_str(description);
             output.push('\n');
         }
-        output.push_str("\nInput\n");
+        output.push_str("\nParameters\n");
         render_object_fields(
             &JsonValue::Object(tool.input_schema.as_ref().clone()),
             0,
             &mut output,
         );
+        append_section(
+            &mut output,
+            "Accepted path kinds",
+            usage.accepted_path_kinds,
+        );
+        append_section(&mut output, "Preconditions", usage.preconditions);
+        append_section(&mut output, "Effects", usage.effects);
+        append_section(&mut output, "Next action", usage.next_action);
+        append_section(&mut output, "Recovery", usage.recovery);
+        append_section(&mut output, "Example", usage.example);
         output.push_str("\nBehavior hints\n");
         if let Some(annotations) = &tool.annotations {
             append_hint(&mut output, "read-only", annotations.read_only_hint);
@@ -171,6 +187,248 @@ impl ToolHelpView {
         );
         output
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ToolUsage {
+    accepted_path_kinds: &'static str,
+    preconditions: &'static str,
+    effects: &'static str,
+    next_action: &'static str,
+    recovery: &'static str,
+    example: &'static str,
+}
+
+impl ToolUsage {
+    const fn new(
+        accepted_path_kinds: &'static str,
+        preconditions: &'static str,
+        effects: &'static str,
+        next_action: &'static str,
+        recovery: &'static str,
+        example: &'static str,
+    ) -> Self {
+        Self {
+            accepted_path_kinds,
+            preconditions,
+            effects,
+            next_action,
+            recovery,
+            example,
+        }
+    }
+}
+
+const COORDINATOR_START_USAGE: ToolUsage = ToolUsage::new(
+    "Project action path only: Pxx.",
+    "Trusted caller-workspace metadata identifies one canonical Git worktree; the accepted tree contains a valid check policy.",
+    "Registers or reuses the repository workspace, project, and worktree, then idempotently starts the project lifecycle.",
+    "Call coordinator_next at the project or smallest intended scope.",
+    "Read coordinator_status and retry the same project after correcting the reported registration or policy blocker.",
+    r#"{"path":"P01"}"#,
+);
+const COORDINATOR_NEXT_USAGE: ToolUsage = ToolUsage::new(
+    "Any canonical P/I/S/C/T action scope; never a Vxx revision path.",
+    "The project is started, planning is accepted, dependencies are accepted, and the caller worktree can own the selected assignment.",
+    "Returns the existing checkout or atomically reserves one deterministic eligible action.",
+    "Call the prompt operation matching the returned role with the exact returned path.",
+    "Read coordinator_status at the same scope, resolve its blocker, and retry; do not reconstruct or force an assignment.",
+    r#"{"path":"P01/I01"}"#,
+);
+const COORDINATOR_PROMPT_USAGE: ToolUsage = ToolUsage::new(
+    "Exact checked-out coordinator P/I/S/C/T action path; never a Vxx revision path.",
+    "One current coordinator assignment exists at the path and its frozen planning and Git basis remain current.",
+    "Returns the immutable coordinator envelope without mutating coordination state.",
+    "Perform only the envelope action, then use coordinator_verify and coordinator_submit as required.",
+    "Return to coordinator_status or coordinator_next for a fresh generation when the envelope is stale or missing.",
+    r#"{"path":"P01/I01/S01/C01"}"#,
+);
+const COORDINATOR_EDIT_USAGE: ToolUsage = ToolUsage::new(
+    "Existing P/I/S/C/T document path, or one missing I/S/C/T path for standalone creation.",
+    "The caller workspace is registered; expected_generation matches; creation has an existing parent and is the only operation.",
+    "Creates one hierarchy entity or atomically applies typed section and dependency edits.",
+    "Continue authoring or publish the resulting immutable document revision.",
+    "Read the current document or status, rebuild the complete atomic batch with the fresh generation, and retry.",
+    r#"{"path":"P01/I01","expected_generation":0,"create":{"title":"Initiative"},"document_operations":[],"dependency_operations":[]}"#,
+);
+const COORDINATOR_PUBLISH_USAGE: ToolUsage = ToolUsage::new(
+    "Document revision: P/I/S/C/T. Planning snapshot and publication: project Pxx. Snapshot members: immutable P/I/S/C/T/Vxx paths.",
+    "The command variant has exact generations or revisions; publication variants own the checked-out authorized-publication action and frozen snapshot.",
+    "Publishes an immutable revision or snapshot, or prepares/attests one journaled publication operation.",
+    "Submit the owning coordinator action, or continue with the exact preparation values returned for attestation.",
+    "Read coordinator_status before retrying; reconcile any recorded publication state with its exact digest and expected HEAD.",
+    r#"{"command":{"operation":"document_revision","path":"P01/I01","expected_generation":1}}"#,
+);
+const COORDINATOR_VERIFY_USAGE: ToolUsage = ToolUsage::new(
+    "Exact checked-out coordinator P/I/S/C/T action path; never a Vxx revision path.",
+    "Path, generation, context digest, accepted check policy, frozen planning basis, and caller worktree all match.",
+    "Runs selected accepted-tree typed checks and persists a complete required-gate result when one is reached.",
+    "Call coordinator_submit only after the required gate and worktree state satisfy the envelope.",
+    "Read coordinator_status for persisted gate evidence; correct the work or obtain a fresh assignment before rerunning stale guards.",
+    r#"{"path":"P01/I01/S01/C01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
+);
+const COORDINATOR_SUBMIT_USAGE: ToolUsage = ToolUsage::new(
+    "Exact checked-out P/I/S/C/T assignment path; never a Vxx revision path.",
+    "Generation and context match; terminal outcomes have a complete passing required gate where applicable; owned Git scope is stable.",
+    "Records one outcome, derives and persists any owned Git span, releases the reservation, and advances only legal lifecycle state.",
+    "Read fresh status or call coordinator_next; completed implementation is followed immediately by its task review.",
+    "Because submission is stateful, read coordinator_status before any retry and use the current generation only.",
+    r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","outcome":"completed"}"#,
+);
+const COORDINATOR_STATUS_USAGE: ToolUsage = ToolUsage::new(
+    "Optional P/I/S/C/T action scope; omit path for non-creating caller-workspace discovery.",
+    "Trusted caller-workspace metadata is present; a supplied path belongs to that registered workspace.",
+    "Returns bounded current lifecycle, planning, assignment, gate, finding, Git, and recovery state without creating data.",
+    "Choose the next exact coordinator action from the returned state, usually coordinator_next.",
+    "Omit path to diagnose registration, or correct the scope and retry; status itself is safe to repeat.",
+    r#"{"path":"P01/I01","format":"summary"}"#,
+);
+const COORDINATOR_GENERATE_USAGE: ToolUsage = ToolUsage::new(
+    "Project action path only: Pxx.",
+    "The current coordinator generation action owns the caller worktree and an exact accepted planning snapshot.",
+    "Preview reports deterministic drift; apply journals and commits the exact generated planning candidate.",
+    "Verify and submit the generation action, then proceed to authorized publication.",
+    "Read coordinator_status to reconcile an interrupted prepared or committed generation operation before retrying.",
+    r#"{"path":"P01","mode":"preview"}"#,
+);
+const WORKER_PROMPT_USAGE: ToolUsage = ToolUsage::new(
+    "Exact checked-out worker P/I/S/C/T action path; never a Vxx revision path.",
+    "Exactly one active worker assignment matches the path, or caller metadata identifies its exact registered worktree.",
+    "Returns the immutable worker envelope without persisting identity or state.",
+    "Implement only the envelope scope, commit it, then call worker_verify.",
+    "Return the prompt failure to the coordinator; never inspect storage, start a server, or choose another assignment.",
+    r#"{"path":"P01/I01/S01/C01/T01"}"#,
+);
+const WORKER_VERIFY_USAGE: ToolUsage = ToolUsage::new(
+    "Exact checked-out worker P/I/S/C/T action path; never a Vxx revision path.",
+    "The worker assignment, generation, context digest, planning basis, check policy, and Git basis remain exact.",
+    "Runs bounded accepted-tree checks and returns evidence without writing coordination state.",
+    "Return the evidence and implementation result to the coordinator for submission and immediate review.",
+    "Return stale or unavailable verification as a blocker; the coordinator obtains any fresh assignment or plugin action.",
+    r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
+);
+const REVIEWER_PROMPT_USAGE: ToolUsage = ToolUsage::new(
+    "Exact checked-out reviewer P/I/S/C/T action path; never a Vxx revision path.",
+    "Exactly one active reviewer assignment matches the path, or caller metadata identifies its exact registered worktree.",
+    "Returns the immutable review envelope with bounded direct or recursive Git evidence and no state mutation.",
+    "Review only the frozen scope, then call reviewer_verify and return its contract.",
+    "Return the prompt failure to the coordinator; never inspect storage, start a server, or infer another scope.",
+    r#"{"path":"P01/I01/S01/C01/T01"}"#,
+);
+const REVIEWER_VERIFY_USAGE: ToolUsage = ToolUsage::new(
+    "Exact checked-out reviewer P/I/S/C/T action path; never a Vxx revision path.",
+    "The reviewer assignment, generation, context digest, planning basis, check policy, and Git basis remain exact.",
+    "Runs bounded accepted-tree checks and returns evidence without persisting reviewer identity, evidence, or state.",
+    "Return one frozen-contract verdict to the coordinator for submission.",
+    "Return stale or unavailable verification as a blocker; the coordinator obtains any fresh assignment or plugin action.",
+    r#"{"path":"P01/I01/S01/C01/T01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
+);
+const DOCUMENT_READ_USAGE: ToolUsage = ToolUsage::new(
+    "Draft document P/I/S/C/T path or immutable P/I/S/C/T/Vxx revision path.",
+    "The caller repository resolves to the owning registered workspace and the document or revision exists.",
+    "Returns one bounded document page; summary is default and JSON is the complete typed page.",
+    "Use the stable section identities for the current authoring or review decision.",
+    "Correct the path or page bounds and retry; use document_search when the section location is unknown.",
+    r#"{"path":"P01/I01"}"#,
+);
+const DOCUMENT_SEARCH_USAGE: ToolUsage = ToolUsage::new(
+    "Canonical P/I/S/C/T search scope.",
+    "The caller repository resolves to the owning registered workspace and the scope exists.",
+    "Searches bounded headings and bodies, optionally including immutable revisions.",
+    "Call document_read on the exact returned document or revision path.",
+    "Narrow the scope, query, result limit, or excerpt bound and retry.",
+    r#"{"path":"P01","query":"dependency"}"#,
+);
+const GIT_EVIDENCE_USAGE: ToolUsage = ToolUsage::new(
+    "Canonical P/I/S/C/T evidence scope.",
+    "The caller repository resolves to the owning registered workspace and the scope belongs to one registered project.",
+    "Returns bounded current direct and recursive commit sets with their repository bases and producer spans.",
+    "Use direct evidence for exact-task review and recursive evidence for aggregate review.",
+    "Narrow the scope when a bounded-evidence limit is reached; correct workspace or path mismatches before retrying.",
+    r#"{"path":"P01/I01/S01/C01"}"#,
+);
+const COMMIT_VALIDATE_USAGE: ToolUsage = ToolUsage::new(
+    "No hierarchy path.",
+    "A complete proposed commit message is available; no workspace, Git, or Turso context is required.",
+    "Validates the message statelessly against the Surgeist commit convention.",
+    "Create the commit only after a valid result, then validate the committed readback.",
+    "Correct the reported stable violations and retry with the complete message.",
+    r#"{"message":"fix(coordination): correct lifecycle"}"#,
+);
+const DASHBOARD_OPEN_USAGE: ToolUsage = ToolUsage::new(
+    "Optional P/I/S/C/T focus; required when the caller workspace has multiple projects.",
+    "Trusted caller-workspace metadata is present and any supplied focus is registered and unambiguous.",
+    "Returns the canonical loopback dashboard URL and widget result without changing coordination state.",
+    "Open the returned URL through the host-provided link capability.",
+    "Supply an exact focus for ambiguity; report plugin startup or registration failure instead of starting a development server.",
+    r#"{"path":"P01"}"#,
+);
+const TOOL_HELP_USAGE: ToolUsage = ToolUsage::new(
+    "No hierarchy path; tool is one exact registered MCP operation name.",
+    "The operation is present in the finalized router; no workspace metadata or Turso state is required.",
+    "Returns this compact usage contract or, with format json, the exact tools/list descriptor.",
+    "Call the described operation with parameters that satisfy its path and precondition contract.",
+    "Use tools/list to obtain the exact registered name, then retry; never inspect source or storage for the contract.",
+    r#"{"tool":"coordinator_next"}"#,
+);
+const ADMIN_CORRECT_USAGE: ToolUsage = ToolUsage::new(
+    "Exact affected P/I/S/C/T action path; never a Vxx revision path.",
+    "The coordinator has explicit recovery authority and supplies the exact current generation, context where required, and reason.",
+    "Applies only the selected modeled return, reopen, finding-resolution, or reservation-release transition.",
+    "Read coordinator_status, then resume with coordinator_next at the smallest affected scope.",
+    "Read fresh status and retry only with current guards; never edit Turso or invent an unmodeled transition.",
+    r#"{"correction":{"operation":"release_reservation","path":"P01/I01/S01/C01/T01","generation":1,"reason":"agent exited"}}"#,
+);
+const ADMIN_IMPORT_USAGE: ToolUsage = ToolUsage::new(
+    "No hierarchy argument; project_folder is one canonical plans/Pxx-* folder inside the caller worktree.",
+    "The caller workspace is trusted and the complete canonical bootstrap packet is valid and internally consistent.",
+    "Validates the full packet, then imports its hierarchy, V01 revisions, snapshot, and repository binding atomically.",
+    "Call coordinator_start or coordinator_status for the imported project.",
+    "Correct the packet and retry; any failed import writes nothing.",
+    r#"{"project_folder":"plans/P01-example"}"#,
+);
+const ADMIN_PURGE_USAGE: ToolUsage = ToolUsage::new(
+    "Project action path only: Pxx.",
+    "The user explicitly authorized the exact workspace purge; execution includes the current preview confirmation.",
+    "Without confirmation returns a bound preview; with the exact confirmation hard-deletes that whole workspace.",
+    "Read non-creating coordinator_status without a path to confirm absence.",
+    "Request a fresh preview after any cursor or incarnation change; never reuse a stale confirmation.",
+    r#"{"path":"P01"}"#,
+);
+
+impl ToolName {
+    const fn usage(self) -> &'static ToolUsage {
+        match self {
+            Self::CoordinatorStart => &COORDINATOR_START_USAGE,
+            Self::CoordinatorNext => &COORDINATOR_NEXT_USAGE,
+            Self::CoordinatorPrompt => &COORDINATOR_PROMPT_USAGE,
+            Self::CoordinatorEdit => &COORDINATOR_EDIT_USAGE,
+            Self::CoordinatorPublish => &COORDINATOR_PUBLISH_USAGE,
+            Self::CoordinatorVerify => &COORDINATOR_VERIFY_USAGE,
+            Self::CoordinatorSubmit => &COORDINATOR_SUBMIT_USAGE,
+            Self::CoordinatorStatus => &COORDINATOR_STATUS_USAGE,
+            Self::CoordinatorGenerate => &COORDINATOR_GENERATE_USAGE,
+            Self::WorkerPrompt => &WORKER_PROMPT_USAGE,
+            Self::WorkerVerify => &WORKER_VERIFY_USAGE,
+            Self::ReviewerPrompt => &REVIEWER_PROMPT_USAGE,
+            Self::ReviewerVerify => &REVIEWER_VERIFY_USAGE,
+            Self::DocumentRead => &DOCUMENT_READ_USAGE,
+            Self::DocumentSearch => &DOCUMENT_SEARCH_USAGE,
+            Self::GitEvidence => &GIT_EVIDENCE_USAGE,
+            Self::CommitValidate => &COMMIT_VALIDATE_USAGE,
+            Self::DashboardOpen => &DASHBOARD_OPEN_USAGE,
+            Self::ToolHelp => &TOOL_HELP_USAGE,
+            Self::AdminCorrect => &ADMIN_CORRECT_USAGE,
+            Self::AdminImport => &ADMIN_IMPORT_USAGE,
+            Self::AdminPurge => &ADMIN_PURGE_USAGE,
+        }
+    }
+}
+
+fn append_section(output: &mut String, heading: &str, body: &str) {
+    use std::fmt::Write as _;
+
+    let _ = writeln!(output, "\n{heading}\n{body}");
 }
 
 fn append_hint(output: &mut String, name: &str, value: Option<bool>) {
