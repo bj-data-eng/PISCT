@@ -62,11 +62,19 @@ impl P02Runtime {
     /// # Errors
     ///
     /// Returns an error when the P02 database, worktree, service, or dashboard is invalid.
-    pub(super) async fn open(config: P02RuntimeConfig) -> Result<Self, P02RuntimeOpenError> {
+    pub(super) async fn open(
+        config: P02RuntimeConfig,
+        owner: &super::shared_runtime::RuntimeLease,
+    ) -> Result<Self, P02RuntimeOpenError> {
         let store = P02Store::open(&config.database_path)
             .await
             .map_err(|error| P02RuntimeOpenError::new(error.to_string()))?;
-        Self::from_store(store, config).await
+        Self::validate_dashboard_address(config.dashboard_address)?;
+        let dashboard =
+            P02DashboardServer::bind_owned(store.clone(), config.dashboard_address, owner)
+                .await
+                .map_err(|error| P02RuntimeOpenError::new(error.to_string()))?;
+        Self::from_store_and_dashboard(store, dashboard)
     }
 
     #[cfg(test)]
@@ -77,21 +85,26 @@ impl P02Runtime {
         let store = P02Store::open_memory()
             .await
             .map_err(|error| P02RuntimeOpenError::new(error.to_string()))?;
-        Self::from_store(store, config).await
-    }
-
-    async fn from_store(
-        store: P02Store,
-        config: P02RuntimeConfig,
-    ) -> Result<Self, P02RuntimeOpenError> {
-        if !config.dashboard_address.ip().is_loopback() {
-            return Err(P02RuntimeOpenError::new(
-                P02DashboardServerError::NonLoopback(config.dashboard_address).to_string(),
-            ));
-        }
+        Self::validate_dashboard_address(config.dashboard_address)?;
         let dashboard = P02DashboardServer::bind(store.clone(), config.dashboard_address)
             .await
             .map_err(|error| P02RuntimeOpenError::new(error.to_string()))?;
+        Self::from_store_and_dashboard(store, dashboard)
+    }
+
+    fn validate_dashboard_address(address: SocketAddr) -> Result<(), P02RuntimeOpenError> {
+        if !address.ip().is_loopback() {
+            return Err(P02RuntimeOpenError::new(
+                P02DashboardServerError::NonLoopback(address).to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn from_store_and_dashboard(
+        store: P02Store,
+        dashboard: P02DashboardServer,
+    ) -> Result<Self, P02RuntimeOpenError> {
         let service = P02Service::from_store(
             store,
             P02ServiceConfig {

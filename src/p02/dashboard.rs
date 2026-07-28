@@ -32,7 +32,23 @@ pub struct P02DashboardServer {
 }
 
 impl P02DashboardServer {
+    pub(super) async fn bind_owned(
+        store: P02Store,
+        address: SocketAddr,
+        _owner: &super::shared_runtime::RuntimeLease,
+    ) -> Result<Self, P02DashboardServerError> {
+        Self::bind_inner(store, address).await
+    }
+
+    #[cfg(test)]
     pub(super) async fn bind(
+        store: P02Store,
+        address: SocketAddr,
+    ) -> Result<Self, P02DashboardServerError> {
+        Self::bind_inner(store, address).await
+    }
+
+    async fn bind_inner(
         store: P02Store,
         address: SocketAddr,
     ) -> Result<Self, P02DashboardServerError> {

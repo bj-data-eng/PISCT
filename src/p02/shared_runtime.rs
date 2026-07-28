@@ -39,20 +39,20 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) async fn serve(config: P02RuntimeConfig) -> Result<(), SharedRuntimeError> {
-    PluginRuntime::open(config).await?.serve_stdio().await
+    RuntimeRole::elect(config).await?.serve_stdio().await
 }
 
 #[derive(Debug)]
-enum PluginRuntime {
+enum RuntimeRole {
     Leader(Box<LeaderRuntime>),
     Follower(FollowerRuntime),
 }
 
-impl PluginRuntime {
-    async fn open(mut config: P02RuntimeConfig) -> Result<Self, SharedRuntimeError> {
+impl RuntimeRole {
+    async fn elect(mut config: P02RuntimeConfig) -> Result<Self, SharedRuntimeError> {
         config.database_path = normalize_database_path(&config.database_path)?;
         let paths = RuntimePaths::for_database(&config.database_path);
-        let identity = runtime_identity(&config.database_path);
+        let identity = RuntimeIdentity::for_database(&config.database_path);
 
         for attempt in 0..DISCOVERY_ATTEMPTS {
             match connect_to_published_leader(&paths, &identity).await {
@@ -93,6 +93,138 @@ impl PluginRuntime {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RuntimeIdentity(String);
+
+impl RuntimeIdentity {
+    fn for_database(database: &Path) -> Self {
+        Self(sha256::digest_hex(database.as_os_str().as_encoded_bytes()))
+    }
+
+    fn parse(value: String) -> Result<Self, SharedRuntimeError> {
+        let Some(digest) = value.strip_prefix("sha256:") else {
+            return Err(SharedRuntimeError::InvalidRecord(
+                "runtime identity is not canonical".into(),
+            ));
+        };
+        if digest.len() != 64 || !digest.bytes().all(is_lower_hex) {
+            return Err(SharedRuntimeError::InvalidRecord(
+                "runtime identity is not canonical".into(),
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RuntimeGeneration(Uuid);
+
+impl RuntimeGeneration {
+    fn new() -> Self {
+        Self(Uuid::now_v7())
+    }
+
+    fn parse(value: &str) -> Result<Self, SharedRuntimeError> {
+        let generation = Uuid::parse_str(value).map_err(|_| {
+            SharedRuntimeError::InvalidRecord("runtime generation is not a UUID".into())
+        })?;
+        if generation.hyphenated().to_string() != value {
+            return Err(SharedRuntimeError::InvalidRecord(
+                "runtime generation is not canonical".into(),
+            ));
+        }
+        if generation.get_version_num() != 7 {
+            return Err(SharedRuntimeError::InvalidRecord(
+                "runtime generation UUID version is unsupported".into(),
+            ));
+        }
+        Ok(Self(generation))
+    }
+
+    fn to_text(self) -> String {
+        self.0.hyphenated().to_string()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct RuntimeSecret(String);
+
+impl RuntimeSecret {
+    fn generate() -> Self {
+        Self(format!(
+            "{}{}",
+            Uuid::now_v7().simple(),
+            Uuid::now_v7().simple()
+        ))
+    }
+
+    fn parse(value: String) -> Result<Self, SharedRuntimeError> {
+        if value.len() != 64 || !value.bytes().all(is_lower_hex) {
+            return Err(SharedRuntimeError::InvalidRecord(
+                "runtime token is not canonical".into(),
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn into_text(self) -> String {
+        self.0
+    }
+}
+
+impl fmt::Debug for RuntimeSecret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("RuntimeSecret(REDACTED)")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LoopbackEndpoint(SocketAddr);
+
+impl LoopbackEndpoint {
+    fn from_bound(address: SocketAddr) -> Result<Self, SharedRuntimeError> {
+        if !address.ip().is_loopback() || address.port() == 0 {
+            return Err(SharedRuntimeError::InvalidRecord(
+                "runtime endpoint is not a bound loopback address".into(),
+            ));
+        }
+        Ok(Self(address))
+    }
+
+    fn parse(value: &str) -> Result<Self, SharedRuntimeError> {
+        let endpoint = value
+            .parse::<SocketAddr>()
+            .map_err(|_| SharedRuntimeError::InvalidRecord("runtime endpoint is invalid".into()))?;
+        let endpoint = Self::from_bound(endpoint)?;
+        if endpoint.to_text() != value {
+            return Err(SharedRuntimeError::InvalidRecord(
+                "runtime endpoint is not canonical".into(),
+            ));
+        }
+        Ok(endpoint)
+    }
+
+    fn address(self) -> SocketAddr {
+        self.0
+    }
+
+    fn to_text(self) -> String {
+        self.0.to_string()
+    }
+}
+
+const fn is_lower_hex(byte: u8) -> bool {
+    byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
+}
+
 #[derive(Debug)]
 struct LeaderRuntime {
     runtime: P02Runtime,
@@ -103,7 +235,7 @@ struct LeaderRuntime {
 impl LeaderRuntime {
     async fn open(
         config: P02RuntimeConfig,
-        identity: String,
+        identity: RuntimeIdentity,
         lease: RuntimeLease,
     ) -> Result<Self, SharedRuntimeError> {
         if !config.dashboard_address.ip().is_loopback() {
@@ -116,11 +248,11 @@ impl LeaderRuntime {
         remove_if_exists(&lease.paths.record)?;
         let listener =
             TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).await?;
-        let endpoint = listener.local_addr()?;
-        let record = RuntimeRecord::new(identity, lease.generation.clone(), endpoint);
+        let endpoint = LoopbackEndpoint::from_bound(listener.local_addr()?)?;
+        let record = RuntimeRecord::new(&identity, lease.generation, endpoint);
         record.publish(&lease.paths)?;
 
-        let runtime = P02Runtime::open(config)
+        let runtime = P02Runtime::open(config, &lease)
             .await
             .map_err(|error| SharedRuntimeError::Unavailable(error.to_string()))?;
         let service = runtime.service().clone();
@@ -202,9 +334,9 @@ fn sidecar(database: &Path, suffix: &str) -> PathBuf {
 }
 
 #[derive(Debug)]
-struct RuntimeLease {
+pub(super) struct RuntimeLease {
     paths: RuntimePaths,
-    generation: String,
+    generation: RuntimeGeneration,
     _file: fs::File,
 }
 
@@ -225,9 +357,9 @@ impl RuntimeLease {
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
 
-        let generation = Uuid::now_v7().to_string();
+        let generation = RuntimeGeneration::new();
         file.set_len(0)?;
-        file.write_all(generation.as_bytes())?;
+        file.write_all(generation.to_text().as_bytes())?;
         file.sync_all()?;
         Ok(Some(Self {
             paths: paths.clone(),
@@ -239,7 +371,13 @@ impl RuntimeLease {
 
 impl Drop for RuntimeLease {
     fn drop(&mut self) {
-        if lease_generation(&self.paths.lease).as_deref() == Some(self.generation.as_str()) {
+        let owns_lease = lease_generation(&self.paths.lease) == Some(self.generation);
+        let owns_record = read_record(&self.paths.record)
+            .ok()
+            .flatten()
+            .and_then(|record| RuntimeGeneration::parse(&record.generation).ok())
+            == Some(self.generation);
+        if owns_lease && owns_record {
             let _ = fs::remove_file(&self.paths.record);
         }
     }
@@ -257,60 +395,54 @@ struct RuntimeRecord {
 }
 
 impl RuntimeRecord {
-    fn new(identity: String, generation: String, endpoint: SocketAddr) -> Self {
+    fn new(
+        identity: &RuntimeIdentity,
+        generation: RuntimeGeneration,
+        endpoint: LoopbackEndpoint,
+    ) -> Self {
         Self {
             schema: RUNTIME_SCHEMA,
-            identity,
-            generation,
-            endpoint: endpoint.to_string(),
-            token: format!("{}{}", Uuid::now_v7().simple(), Uuid::now_v7().simple()),
+            identity: identity.as_str().to_owned(),
+            generation: generation.to_text(),
+            endpoint: endpoint.to_text(),
+            token: RuntimeSecret::generate().into_text(),
             process_id: std::process::id(),
         }
     }
 
     fn validate(
         &self,
-        expected_identity: &str,
+        expected_identity: &RuntimeIdentity,
+        active_generation: RuntimeGeneration,
     ) -> Result<ValidatedRuntimeRecord, SharedRuntimeError> {
         if self.schema != RUNTIME_SCHEMA {
             return Err(SharedRuntimeError::InvalidRecord(
                 "runtime schema is unsupported".into(),
             ));
         }
-        if self.identity != expected_identity {
+        let identity = RuntimeIdentity::parse(self.identity.clone())?;
+        if identity != *expected_identity {
             return Err(SharedRuntimeError::InvalidRecord(
                 "runtime identity does not match the selected database".into(),
             ));
         }
-        Uuid::parse_str(&self.generation).map_err(|_| {
-            SharedRuntimeError::InvalidRecord("runtime generation is not a UUID".into())
-        })?;
-        if self.token.len() != 64 || !self.token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        let generation = RuntimeGeneration::parse(&self.generation)?;
+        if generation != active_generation {
             return Err(SharedRuntimeError::InvalidRecord(
-                "runtime token is not canonical".into(),
+                "runtime generation is stale".into(),
             ));
         }
+        let token = RuntimeSecret::parse(self.token.clone())?;
         if self.process_id == 0 {
             return Err(SharedRuntimeError::InvalidRecord(
                 "runtime process id is invalid".into(),
             ));
         }
-        let endpoint = self
-            .endpoint
-            .parse::<SocketAddr>()
-            .map_err(|_| SharedRuntimeError::InvalidRecord("runtime endpoint is invalid".into()))?;
-        if !endpoint.ip().is_loopback()
-            || endpoint.port() == 0
-            || endpoint.to_string() != self.endpoint
-        {
-            return Err(SharedRuntimeError::InvalidRecord(
-                "runtime endpoint is not a canonical bound loopback address".into(),
-            ));
-        }
+        let endpoint = LoopbackEndpoint::parse(&self.endpoint)?;
         Ok(ValidatedRuntimeRecord {
-            generation: self.generation.clone(),
+            generation,
             endpoint,
-            token: self.token.clone(),
+            token,
         })
     }
 
@@ -333,29 +465,34 @@ impl RuntimeRecord {
 
 #[derive(Debug)]
 struct ValidatedRuntimeRecord {
-    generation: String,
-    endpoint: SocketAddr,
-    token: String,
+    generation: RuntimeGeneration,
+    endpoint: LoopbackEndpoint,
+    token: RuntimeSecret,
 }
 
 async fn connect_to_published_leader(
     paths: &RuntimePaths,
-    identity: &str,
+    identity: &RuntimeIdentity,
 ) -> Result<Option<FollowerRuntime>, SharedRuntimeError> {
+    let Some(active_generation) = lease_generation(&paths.lease) else {
+        return Ok(None);
+    };
     let record = match read_record(&paths.record) {
         Ok(Some(record)) => record,
         Ok(None) => return Ok(None),
         Err(SharedRuntimeError::InvalidRecord(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let validated = match record.validate(identity) {
+    let validated = match record.validate(identity, active_generation) {
         Ok(validated) => validated,
         Err(_) => return Ok(None),
     };
-    if lease_generation(&paths.lease).as_deref() != Some(validated.generation.as_str()) {
-        return Ok(None);
-    }
-    let stream = match timeout(CONNECT_TIMEOUT, TcpStream::connect(validated.endpoint)).await {
+    let stream = match timeout(
+        CONNECT_TIMEOUT,
+        TcpStream::connect(validated.endpoint.address()),
+    )
+    .await
+    {
         Ok(Ok(stream)) => stream,
         Ok(Err(_)) | Err(_) => return Ok(None),
     };
@@ -377,7 +514,9 @@ async fn authenticate_follower(
 ) -> Result<TcpStream, SharedRuntimeError> {
     let request = format!(
         "{RUNTIME_PROTOCOL} {} {} {}\n",
-        RUNTIME_SCHEMA, record.generation, record.token
+        RUNTIME_SCHEMA,
+        record.generation.to_text(),
+        record.token.as_str()
     );
     timeout(HANDSHAKE_TIMEOUT, stream.write_all(request.as_bytes()))
         .await
@@ -387,7 +526,7 @@ async fn authenticate_follower(
         .map_err(|_| {
             SharedRuntimeError::Handshake("leader handshake response timed out".into())
         })??;
-    let expected = format!("{RUNTIME_PROTOCOL} OK {}\n", record.generation);
+    let expected = format!("{RUNTIME_PROTOCOL} OK {}\n", record.generation.to_text());
     if response != expected.as_bytes() {
         return Err(SharedRuntimeError::Handshake(
             "leader rejected the runtime handshake".into(),
@@ -599,12 +738,8 @@ fn require_single_database_link(
     ))
 }
 
-fn runtime_identity(database: &Path) -> String {
-    sha256::digest_hex(database.as_os_str().as_encoded_bytes())
-}
-
 fn read_record(path: &Path) -> Result<Option<RuntimeRecord>, SharedRuntimeError> {
-    let metadata = match fs::metadata(path) {
+    let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -642,10 +777,9 @@ fn validate_owner_only_file(
     Ok(())
 }
 
-fn lease_generation(path: &Path) -> Option<String> {
+fn lease_generation(path: &Path) -> Option<RuntimeGeneration> {
     let value = fs::read_to_string(path).ok()?;
-    Uuid::parse_str(&value).ok()?;
-    Some(value)
+    RuntimeGeneration::parse(&value).ok()
 }
 
 fn remove_if_exists(path: &Path) -> Result<(), io::Error> {
@@ -737,7 +871,7 @@ mod tests {
         let config = test_config(&root);
         let mut starts = Vec::new();
         for _ in 0..17 {
-            starts.push(tokio::spawn(PluginRuntime::open(config.clone())));
+            starts.push(tokio::spawn(RuntimeRole::elect(config.clone())));
         }
         let mut runtimes = Vec::new();
         for start in starts {
@@ -766,16 +900,18 @@ mod tests {
         let config = test_config(&root);
         let database = normalize_database_path(&config.database_path).expect("database path");
         let paths = RuntimePaths::for_database(&database);
-        let generation = Uuid::now_v7().to_string();
+        let generation = RuntimeGeneration::new();
         let mut lease = secure_create_new(&paths.lease).expect("stale lease");
         lease
-            .write_all(generation.as_bytes())
+            .write_all(generation.to_text().as_bytes())
             .expect("stale lease generation");
         drop(lease);
+        let identity = RuntimeIdentity::for_database(&database);
         let stale = RuntimeRecord::new(
-            runtime_identity(&database),
+            &identity,
             generation,
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9),
+            LoopbackEndpoint::from_bound(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9))
+                .expect("stale endpoint"),
         );
         fs::write(
             &paths.record,
@@ -783,11 +919,71 @@ mod tests {
         )
         .expect("stale record write");
 
-        let runtime = PluginRuntime::open(config)
+        let runtime = RuntimeRole::elect(config)
             .await
             .expect("replacement runtime");
         assert!(runtime.is_leader());
         drop(runtime);
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+
+    #[test]
+    fn lease_cleanup_preserves_a_record_owned_by_another_generation() {
+        let root = temporary_root("shared-runtime-owned-cleanup");
+        fs::create_dir(&root).expect("runtime root");
+        let config = test_config(&root);
+        let database = normalize_database_path(&config.database_path).expect("database path");
+        let paths = RuntimePaths::for_database(&database);
+        let lease = RuntimeLease::acquire(&paths)
+            .expect("runtime lease")
+            .expect("uncontended runtime lease");
+        let identity = RuntimeIdentity::for_database(&database);
+        let replacement = RuntimeRecord::new(
+            &identity,
+            RuntimeGeneration::new(),
+            LoopbackEndpoint::from_bound(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4321))
+                .expect("replacement endpoint"),
+        );
+        replacement.publish(&paths).expect("replacement record");
+
+        drop(lease);
+
+        let preserved = read_record(&paths.record)
+            .expect("runtime record read")
+            .expect("preserved replacement record");
+        assert_eq!(preserved.generation, replacement.generation);
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+
+    #[tokio::test]
+    async fn failed_leader_initialization_releases_its_owned_record_and_lease() {
+        let root = temporary_root("shared-runtime-rollback");
+        fs::create_dir(&root).expect("runtime root");
+        let database = root.join("database-is-a-directory");
+        fs::create_dir(&database).expect("invalid database directory");
+        let paths = RuntimePaths::for_database(&database);
+        let lease = RuntimeLease::acquire(&paths)
+            .expect("runtime lease")
+            .expect("uncontended runtime lease");
+        let identity = RuntimeIdentity::for_database(&database);
+        let config = P02RuntimeConfig {
+            database_path: database,
+            dashboard_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        };
+
+        LeaderRuntime::open(config, identity, lease)
+            .await
+            .expect_err("invalid database must roll back leader initialization");
+
+        assert!(
+            read_record(&paths.record)
+                .expect("runtime record read")
+                .is_none()
+        );
+        let replacement = RuntimeLease::acquire(&paths)
+            .expect("replacement runtime lease")
+            .expect("released runtime lease");
+        drop(replacement);
         fs::remove_dir_all(root).expect("runtime cleanup");
     }
 
@@ -798,7 +994,7 @@ mod tests {
         let config = test_config(&root);
         let database = normalize_database_path(&config.database_path).expect("database path");
         let paths = RuntimePaths::for_database(&database);
-        let runtime = PluginRuntime::open(config)
+        let runtime = RuntimeRole::elect(config)
             .await
             .expect("shared runtime leader");
         assert!(runtime.is_leader());
@@ -815,7 +1011,7 @@ mod tests {
         .expect("invalid runtime record write");
 
         assert!(
-            connect_to_published_leader(&paths, &runtime_identity(&database))
+            connect_to_published_leader(&paths, &RuntimeIdentity::for_database(&database))
                 .await
                 .expect("failed authentication")
                 .is_none()
@@ -826,8 +1022,8 @@ mod tests {
                 .is_none()
         );
         assert_eq!(
-            lease_generation(&paths.lease).as_deref(),
-            Some(&*generation)
+            lease_generation(&paths.lease),
+            RuntimeGeneration::parse(&generation).ok()
         );
 
         drop(runtime);
@@ -841,7 +1037,7 @@ mod tests {
         let config = test_config(&root);
         let database = normalize_database_path(&config.database_path).expect("database path");
         let paths = RuntimePaths::for_database(&database);
-        let runtime = PluginRuntime::open(config)
+        let runtime = RuntimeRole::elect(config)
             .await
             .expect("shared runtime leader");
         assert!(runtime.is_leader());
@@ -849,7 +1045,10 @@ mod tests {
             .expect("runtime record read")
             .expect("runtime record");
         let validated = record
-            .validate(&runtime_identity(&database))
+            .validate(
+                &RuntimeIdentity::for_database(&database),
+                lease_generation(&paths.lease).expect("active generation"),
+            )
             .expect("validated runtime record");
 
         let wrong_generation = Uuid::now_v7();
@@ -869,7 +1068,7 @@ mod tests {
             vec![b'x'; MAX_HANDSHAKE_BYTES + 1],
         ];
         for request in requests {
-            let mut stream = TcpStream::connect(validated.endpoint)
+            let mut stream = TcpStream::connect(validated.endpoint.address())
                 .await
                 .expect("rejected connection");
             stream
@@ -903,16 +1102,20 @@ mod tests {
         let config = test_config(&root);
         let database = normalize_database_path(&config.database_path).expect("database path");
         let paths = RuntimePaths::for_database(&database);
-        let runtime = PluginRuntime::open(config)
+        let runtime = RuntimeRole::elect(config)
             .await
             .expect("shared runtime leader");
         let record = read_record(&paths.record)
             .expect("runtime record read")
             .expect("runtime record");
         let endpoint = record
-            .validate(&runtime_identity(&database))
+            .validate(
+                &RuntimeIdentity::for_database(&database),
+                lease_generation(&paths.lease).expect("active generation"),
+            )
             .expect("validated runtime record")
-            .endpoint;
+            .endpoint
+            .address();
 
         let mut held = Vec::with_capacity(MAX_RUNTIME_CONNECTIONS);
         for _ in 0..MAX_RUNTIME_CONNECTIONS {
@@ -1035,18 +1238,45 @@ mod tests {
     }
 
     #[test]
-    fn runtime_record_rejects_non_loopback_and_noncanonical_token() {
-        let identity = "sha256:runtime";
+    fn runtime_record_rejects_untrusted_fields_and_stale_generations() {
+        let identity = RuntimeIdentity::for_database(Path::new("/canonical/database"));
+        let generation = RuntimeGeneration::new();
         let mut record = RuntimeRecord::new(
-            identity.into(),
-            Uuid::now_v7().to_string(),
-            "127.0.0.1:4321".parse().expect("endpoint"),
+            &identity,
+            generation,
+            LoopbackEndpoint::from_bound("127.0.0.1:4321".parse().expect("endpoint"))
+                .expect("loopback endpoint"),
+        );
+        assert!(record.validate(&identity, generation).is_ok());
+
+        record.schema += 1;
+        assert!(record.validate(&identity, generation).is_err());
+        record.schema = RUNTIME_SCHEMA;
+        record.identity = "0".repeat(64);
+        assert!(record.validate(&identity, generation).is_err());
+        record.identity = identity.as_str().to_owned();
+        record.generation = "not-a-generation".into();
+        assert!(record.validate(&identity, generation).is_err());
+        let unsupported_generation = RuntimeGeneration(Uuid::nil());
+        record.generation = unsupported_generation.to_text();
+        assert!(record.validate(&identity, unsupported_generation).is_err());
+        record.generation = generation.to_text();
+        assert!(
+            record
+                .validate(&identity, RuntimeGeneration::new())
+                .is_err()
         );
         record.endpoint = "0.0.0.0:4321".into();
-        assert!(record.validate(identity).is_err());
+        assert!(record.validate(&identity, generation).is_err());
         record.endpoint = "127.0.0.1:4321".into();
         record.token = "short".into();
-        assert!(record.validate(identity).is_err());
+        assert!(record.validate(&identity, generation).is_err());
+        record.token = "A".repeat(64);
+        assert!(record.validate(&identity, generation).is_err());
+        record.token = "0".repeat(64);
+        record.process_id = 0;
+        assert!(record.validate(&identity, generation).is_err());
+        record.process_id = 1;
         let mut value = serde_json::to_value(record).expect("runtime record JSON");
         value
             .as_object_mut()
