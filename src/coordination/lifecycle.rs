@@ -1067,9 +1067,13 @@ impl CoordinationStore {
                 return Err(LifecycleError::StaleContext);
             }
             Some(latest) if action.action == StoredActionKind::Implement => {
-                let tasks =
-                    project_task_paths(&connection, &action.workspace_id, &action.project_path)
-                        .await?;
+                let tasks = project_task_paths(
+                    &connection,
+                    &action.workspace_id,
+                    &action.project_path,
+                    &latest.id,
+                )
+                .await?;
                 let expected =
                     recorded_dependencies(&connection, &action.workspace_id, &latest.id, &tasks)
                         .await?
@@ -1564,51 +1568,11 @@ impl CoordinationStore {
         finding_id: String,
         reason: String,
     ) -> Result<u64, LifecycleError> {
+        let _planning_transition = self.planning_transition_guard().await;
         let connection = self.database.connect()?;
-        let count = scalar_u64(
-            &connection,
-            "SELECT COUNT(*) FROM coordination_findings
-             WHERE workspace_id = ? AND finding_id = ? AND disposition = 'open'
-               AND invalidated_sequence IS NULL
-               AND (
-                   (
-                       finding_kind = 'planning'
-                       AND EXISTS (
-                           SELECT 1 FROM coordination_document_revisions revision
-                           WHERE revision.workspace_id = coordination_findings.workspace_id
-                             AND revision.revision_id = coordination_findings.revision_id
-                             AND (
-                                 revision.entity_path = ?
-                                 OR revision.entity_path LIKE ?
-                             )
-                       )
-                   )
-                   OR (
-                       finding_kind = 'implementation'
-                       AND EXISTS (
-                           SELECT 1 FROM coordination_assignments assignment
-                           WHERE assignment.workspace_id = coordination_findings.workspace_id
-                             AND assignment.assignment_id = coordination_findings.assignment_id
-                             AND (
-                                 assignment.target_path = ?
-                                 OR assignment.target_path LIKE ?
-                             )
-                       )
-                   )
-               )",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(finding_id.clone()),
-                Value::Text(path.to_string()),
-                Value::Text(format!("{path}/%")),
-                Value::Text(path.to_string()),
-                Value::Text(format!("{path}/%")),
-            ],
-        )
-        .await?;
-        if count != 1 {
-            return Err(LifecycleError::UnknownFinding(finding_id));
-        }
+        let action = latest_action(&connection, workspace_id, path).await?;
+        require_action_mutation_allowed(&connection, &action).await?;
+        require_resolvable_finding(&connection, workspace_id, path, &finding_id).await?;
         let payload = RoleEventPayload::FindingResolved {
             finding_id,
             path: path.clone(),
@@ -2176,6 +2140,15 @@ async fn apply_role_payload(
             candidate_snapshot,
             actions,
         } => {
+            validate_project_start(
+                connection,
+                workspace_id,
+                project_path,
+                *stage,
+                candidate_snapshot.as_ref(),
+                actions,
+            )
+            .await?;
             connection
                 .execute(
                     "INSERT INTO coordination_lifecycle_decisions (
@@ -2647,10 +2620,13 @@ async fn apply_role_payload(
         }
         RoleEventPayload::FindingResolved {
             finding_id,
-            path: _,
+            path,
             reason: _,
         } => {
-            connection
+            let action = latest_action(connection, workspace_id, path).await?;
+            require_action_mutation_allowed(connection, &action).await?;
+            require_resolvable_finding(connection, workspace_id, path, finding_id).await?;
+            let changed = connection
                 .execute(
                     "UPDATE coordination_findings SET disposition = 'resolved'
                      WHERE workspace_id = ? AND finding_id = ? AND disposition = 'open'",
@@ -2660,6 +2636,11 @@ async fn apply_role_payload(
                     ],
                 )
                 .await?;
+            if changed != 1 {
+                return Err(LifecycleError::Corrupt(
+                    "finding resolution changed an unexpected row count".into(),
+                ));
+            }
         }
         RoleEventPayload::ProjectRepositoryBound {
             entity_id,
@@ -2807,6 +2788,112 @@ async fn validate_planning_proposal(
         }
     }
     Ok(())
+}
+
+async fn validate_project_start(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    stage: LifecycleStage,
+    candidate_snapshot: Option<&SnapshotBasis>,
+    actions: &[ActionRecord],
+) -> Result<(), LifecycleError> {
+    let project_count = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_entity_projection
+         WHERE workspace_id = ? AND canonical_path = ? AND kind = 'project' AND archived = 0",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(project_path.to_string()),
+        ],
+    )
+    .await?;
+    if project_path.kind() != EntityKind::Project
+        || stage != LifecycleStage::AuthoredPlanning
+        || project_count != 1
+        || project_stage(connection, workspace_id, project_path)
+            .await?
+            .is_some()
+        || actions.len() != 1
+    {
+        return Err(LifecycleError::Corrupt(
+            "project start does not match an unstarted project".into(),
+        ));
+    }
+    if let Some(snapshot) = candidate_snapshot {
+        require_snapshot_basis(connection, workspace_id, project_path, snapshot).await?;
+    }
+    let expected = authored_planning_action(workspace_id, project_path, candidate_snapshot);
+    let action = &actions[0];
+    let matches = if candidate_snapshot.is_some() {
+        same_replacement_action(action, &expected)
+    } else {
+        same_optional_candidate_return_author(Some(action), Some(&expected))
+    };
+    if !matches {
+        return Err(LifecycleError::Corrupt(
+            "project start has an invalid planning author".into(),
+        ));
+    }
+    require_fresh_action_id(connection, workspace_id, action).await?;
+    if candidate_snapshot.is_none() {
+        require_fresh_unpublished_snapshot_id(connection, workspace_id, action).await?;
+    }
+    Ok(())
+}
+
+async fn require_resolvable_finding(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+    finding_id: &str,
+) -> Result<(), LifecycleError> {
+    let count = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_findings
+         WHERE workspace_id = ? AND finding_id = ? AND disposition = 'open'
+           AND invalidated_sequence IS NULL
+           AND (
+               (
+                   finding_kind = 'planning'
+                   AND EXISTS (
+                       SELECT 1 FROM coordination_document_revisions revision
+                       WHERE revision.workspace_id = coordination_findings.workspace_id
+                         AND revision.revision_id = coordination_findings.revision_id
+                         AND (
+                             revision.entity_path = ?
+                             OR revision.entity_path LIKE ?
+                         )
+                   )
+               )
+               OR (
+                   finding_kind = 'implementation'
+                   AND EXISTS (
+                       SELECT 1 FROM coordination_assignments assignment
+                       WHERE assignment.workspace_id = coordination_findings.workspace_id
+                         AND assignment.assignment_id = coordination_findings.assignment_id
+                         AND (
+                             assignment.target_path = ?
+                             OR assignment.target_path LIKE ?
+                         )
+                   )
+               )
+           )",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(finding_id.to_owned()),
+            Value::Text(path.to_string()),
+            Value::Text(format!("{path}/%")),
+            Value::Text(path.to_string()),
+            Value::Text(format!("{path}/%")),
+        ],
+    )
+    .await?;
+    if count == 1 {
+        Ok(())
+    } else {
+        Err(LifecycleError::UnknownFinding(finding_id.to_owned()))
+    }
 }
 
 async fn planning_candidate_review_contract(
@@ -3268,7 +3355,7 @@ async fn seed_planned_actions(
         Some(snapshot.digest.clone()),
         Vec::new(),
     )];
-    let tasks = project_task_paths(connection, workspace_id, project_path).await?;
+    let tasks = project_task_paths(connection, workspace_id, project_path, &snapshot.id).await?;
     let dependency_edges =
         recorded_dependencies(connection, workspace_id, &snapshot.id, &tasks).await?;
     for task in &tasks {
@@ -3407,23 +3494,38 @@ async fn project_task_paths(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     project_path: &HierarchyPath,
+    snapshot_id: &PlanningSnapshotId,
 ) -> Result<Vec<HierarchyPath>, LifecycleError> {
     let mut rows = connection
         .query(
-            "SELECT canonical_path FROM coordination_entity_projection
-             WHERE workspace_id = ? AND kind = 'task' AND archived = 0
-               AND canonical_path LIKE ?
-             ORDER BY numeric_code, canonical_path",
+            "SELECT selection.entity_path
+             FROM coordination_snapshot_revisions selection
+             JOIN coordination_planning_snapshots snapshot
+               ON snapshot.snapshot_id = selection.snapshot_id
+             WHERE snapshot.workspace_id = ? AND snapshot.scope_path = ?
+               AND snapshot.snapshot_id = ?
+             ORDER BY selection.entity_path",
             vec![
                 Value::Text(workspace_id.to_string()),
-                Value::Text(format!("{project_path}/%")),
+                Value::Text(project_path.to_string()),
+                Value::Text(snapshot_id.to_string()),
             ],
         )
         .await?;
     let mut tasks = Vec::new();
     while let Some(row) = rows.next().await? {
-        tasks.push(HierarchyPath::parse(&row.get::<String>(0)?)?);
+        let path = HierarchyPath::parse(&row.get::<String>(0)?)?;
+        if project_of(&path) != *project_path {
+            return Err(LifecycleError::Corrupt(
+                "planning snapshot contains a path outside its project".into(),
+            ));
+        }
+        if path.kind() == EntityKind::Task {
+            tasks.push(path);
+        }
     }
+    tasks.sort();
+    tasks.dedup();
     Ok(tasks)
 }
 

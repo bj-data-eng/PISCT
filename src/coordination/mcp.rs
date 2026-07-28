@@ -3269,6 +3269,13 @@ mod tests {
                 .expect("candidate does not replace accepted render"),
             accepted_render
         );
+        create_task_revision(
+            &service,
+            &caller,
+            "P02/I01/S01/C01/T03",
+            "Post Candidate Task",
+        )
+        .await;
 
         let review = service
             .store
@@ -3296,6 +3303,16 @@ mod tests {
         assert_eq!(added.0, 1);
         assert_eq!(added.1, "pending");
         assert_eq!(added.2.as_deref(), Some(snapshot.as_str()));
+        assert!(
+            !active_action_exists(
+                &service.store,
+                &workspace_id,
+                "P02/I01/S01/C01/T03",
+                "implement",
+            )
+            .await,
+            "task authored after publication was not part of the reviewed snapshot"
+        );
         assert_ne!(
             service
                 .store
@@ -3310,6 +3327,33 @@ mod tests {
             .await
             .expect("first existing task remains next");
         assert_eq!(resumed.target_path.to_string(), "P02/I01/S01/C01/T01");
+        let role_before_rebuild = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before post-candidate replay");
+        service
+            .store
+            .rebuild_projections()
+            .await
+            .expect("post-candidate authoring replay");
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after post-candidate replay"),
+            role_before_rebuild
+        );
+        assert!(
+            !active_action_exists(
+                &service.store,
+                &workspace_id,
+                "P02/I01/S01/C01/T03",
+                "implement",
+            )
+            .await
+        );
     }
 
     #[tokio::test]
@@ -3456,6 +3500,72 @@ mod tests {
             )
             .await
             .expect("retry after rollback");
+    }
+
+    #[tokio::test]
+    async fn project_start_replay_rejects_a_foreign_candidate_basis() {
+        let policy = required_git_policy(
+            &["later-holistic-check"],
+            &["reviewer"],
+            &["holistic_cycle_review"],
+        );
+        let (_repository, service, workspace_id, project) =
+            submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
+        let foreign_snapshot_id = super::super::domain::PlanningSnapshotId::generate();
+        let foreign_digest = super::super::sha256::digest_hex(b"foreign project snapshot");
+        let connection = service.store.database.connect().expect("connection");
+        connection
+            .execute(
+                "INSERT INTO coordination_planning_snapshots (
+                    snapshot_id, workspace_id, scope_path, content_digest, published_sequence
+                 ) VALUES (?, ?, 'P99', ?, 99999)",
+                vec![
+                    Value::Text(foreign_snapshot_id.to_string()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(foreign_digest.clone()),
+                ],
+            )
+            .await
+            .expect("foreign project snapshot");
+        let assignments_before = service
+            .store
+            .assignment_projection_bytes()
+            .await
+            .expect("assignments before foreign start replay");
+        let basis_before = planning_basis(&service.store, &workspace_id, &project).await;
+        tamper_role_event_payload(&service.store, "project_started", |payload| {
+            payload["candidate_snapshot"] = serde_json::json!({
+                "id": foreign_snapshot_id.to_string(),
+                "digest": foreign_digest,
+            });
+            payload["actions"][0]["planning_snapshot_id"] =
+                serde_json::json!(foreign_snapshot_id.to_string());
+            payload["actions"][0]["planning_snapshot_digest"] =
+                payload["candidate_snapshot"]["digest"].clone();
+        })
+        .await;
+
+        let replay_error = service
+            .store
+            .rebuild_projections()
+            .await
+            .expect_err("foreign project candidate must fail start replay");
+        assert!(
+            replay_error.to_string().contains("unknown snapshot basis"),
+            "unexpected foreign candidate error: {replay_error}"
+        );
+        assert_eq!(
+            service
+                .store
+                .assignment_projection_bytes()
+                .await
+                .expect("assignments after foreign start replay"),
+            assignments_before
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            basis_before
+        );
     }
 
     #[tokio::test]
@@ -3697,7 +3807,7 @@ mod tests {
             .expect("worker reservation")
             .expect("active worker reservation");
         let accepted_before = planning_basis(&service.store, &workspace_id, &project).await;
-        record_planning_finding(
+        let finding_id = record_planning_finding(
             &service.store,
             &workspace_id,
             &project,
@@ -3891,6 +4001,28 @@ mod tests {
             reopen_error.message.contains("planning candidate"),
             "unexpected candidate correction failure: {}",
             reopen_error.message
+        );
+        let finding_error = service
+            .admin_correct(
+                Parameters(AdminCorrectionRequest {
+                    correction: AdminCorrectionOperation::ResolveFinding {
+                        path: worker_assignment.path.clone(),
+                        generation: worker_assignment.generation,
+                        context_digest: worker_assignment.context_digest.clone(),
+                        finding_id: finding_id.clone(),
+                        reason: "candidate review must freeze accepted finding resolution".into(),
+                    },
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .err()
+            .expect("candidate review must freeze accepted finding resolution")
+            .into_failure();
+        assert!(
+            finding_error.message.contains("planning candidate"),
+            "unexpected candidate finding failure: {}",
+            finding_error.message
         );
         assert_eq!(
             service
@@ -4098,6 +4230,7 @@ mod tests {
             protected_evidence_bytes(&service.store, &workspace_id).await,
             protected_evidence_before
         );
+        assert!(finding_is_current(&service.store, &finding_id).await);
         assert_eq!(
             accepted_action_ids(&service.store, &workspace_id, "P02/I01/S01/C01/T01",).await,
             accepted_before_guards
@@ -6585,6 +6718,46 @@ mod tests {
         path: &str,
         title: &str,
     ) -> String {
+        create_task_revision(service, caller, path, title).await;
+        let prior = service
+            .store
+            .latest_snapshot(workspace_id, project)
+            .await
+            .expect("prior planning snapshot");
+        let mut revisions = prior
+            .revisions()
+            .iter()
+            .map(|(_, revision)| revision.clone())
+            .collect::<Vec<_>>();
+        revisions.push(RevisionPath::parse(&format!("{path}/V01")).expect("new task revision"));
+        revisions.sort();
+        service
+            .publish(
+                CoordinatorPublishRequest {
+                    command: CoordinatorPublishOperation::PlanningSnapshot {
+                        path: project.to_string(),
+                        revisions: revisions.iter().map(ToString::to_string).collect(),
+                    },
+                },
+                caller,
+            )
+            .await
+            .expect("publish snapshot with new task");
+        service
+            .store
+            .latest_snapshot(workspace_id, project)
+            .await
+            .expect("snapshot with new task")
+            .snapshot_id()
+            .to_string()
+    }
+
+    async fn create_task_revision(
+        service: &CoordinationService,
+        caller: &CallerWorkspace,
+        path: &str,
+        title: &str,
+    ) {
         let boundary = CoordinationCommandBoundary::new(service.store.clone());
         boundary
             .edit(
@@ -6627,37 +6800,6 @@ mod tests {
             )
             .await
             .expect("publish task revision");
-        let prior = service
-            .store
-            .latest_snapshot(workspace_id, project)
-            .await
-            .expect("prior planning snapshot");
-        let mut revisions = prior
-            .revisions()
-            .iter()
-            .map(|(_, revision)| revision.clone())
-            .collect::<Vec<_>>();
-        revisions.push(RevisionPath::parse(&format!("{path}/V01")).expect("new task revision"));
-        revisions.sort();
-        service
-            .publish(
-                CoordinatorPublishRequest {
-                    command: CoordinatorPublishOperation::PlanningSnapshot {
-                        path: project.to_string(),
-                        revisions: revisions.iter().map(ToString::to_string).collect(),
-                    },
-                },
-                caller,
-            )
-            .await
-            .expect("publish snapshot with new task");
-        service
-            .store
-            .latest_snapshot(workspace_id, project)
-            .await
-            .expect("snapshot with new task")
-            .snapshot_id()
-            .to_string()
     }
 
     async fn active_action_identifier(
