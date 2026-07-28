@@ -3521,7 +3521,7 @@ mod tests {
                 CoordinatorPublishRequest {
                     command: CoordinatorPublishOperation::PlanningSnapshot {
                         path: project.to_string(),
-                        revisions: replacement_revisions,
+                        revisions: replacement_revisions.clone(),
                     },
                 },
                 &caller,
@@ -3554,6 +3554,82 @@ mod tests {
             planning_basis(&service.store, &workspace_id, &project).await,
             initial_basis
         );
+
+        let cursor = service
+            .store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("nested replay snapshot cursor");
+        service
+            .store
+            .execute(&NormalizedCommand::PublishSnapshot(
+                NormalizedPublishSnapshot::new(
+                    CommandId::generate(),
+                    workspace_id.clone(),
+                    cursor,
+                    project.clone(),
+                    replacement_revisions
+                        .iter()
+                        .map(|revision| RevisionPath::parse(revision).expect("revision path"))
+                        .collect(),
+                )
+                .expect("nested replay snapshot command"),
+            ))
+            .await
+            .expect("stored nested replay snapshot");
+        let nested_snapshot = service
+            .store
+            .latest_snapshot(&workspace_id, &project)
+            .await
+            .expect("stored nested replay snapshot");
+        append_role_event_payload(
+            &service.store,
+            &workspace_id,
+            "planning_snapshot_proposed",
+            &project,
+            serde_json::json!({
+                "event": "planning_snapshot_proposed",
+                "project_path": project.to_string(),
+                "accepted_snapshot": null,
+                "candidate_snapshot": {
+                    "id": nested_snapshot.snapshot_id().to_string(),
+                    "digest": nested_snapshot.digest().as_str(),
+                },
+                "interrupted_stage": "authored_planning",
+                "planning_review": null,
+                "lifecycle_advance": null,
+            }),
+        )
+        .await;
+        let assignments_before_replay = service
+            .store
+            .assignment_projection_bytes()
+            .await
+            .expect("assignments before nested replay");
+        let basis_before_replay = planning_basis(&service.store, &workspace_id, &project).await;
+        let replay_error = service
+            .store
+            .rebuild_projections()
+            .await
+            .expect_err("nested authored candidate must fail replay");
+        assert!(
+            replay_error
+                .to_string()
+                .contains("planning candidate proposal is nested"),
+            "unexpected nested replay error: {replay_error}"
+        );
+        assert_eq!(
+            service
+                .store
+                .assignment_projection_bytes()
+                .await
+                .expect("assignments after nested replay"),
+            assignments_before_replay
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            basis_before_replay
+        );
     }
 
     #[tokio::test]
@@ -3564,7 +3640,7 @@ mod tests {
             &["holistic_cycle_review"],
         );
         let (repository, service, workspace_id, project) =
-            submit_project_fixture_with_entries(&policy, independent_task_entries()).await;
+            submit_project_fixture_with_entries(&policy, three_independent_task_entries()).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
         accept_planning_actions(&service, &workspace_id, &project, &caller).await;
         let first_worker = service
@@ -3771,6 +3847,67 @@ mod tests {
             protected_evidence_bytes(&service.store, &workspace_id).await,
             protected_evidence_before
         );
+        let accepted_before_guards =
+            accepted_action_ids(&service.store, &workspace_id, "P02/I01/S01/C01/T01").await;
+        let third_dependencies_before =
+            action_dependencies(&service.store, &workspace_id, "P02/I01/S01/C01/T03").await;
+        let role_before_guards = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before candidate mutation guards");
+        let dependency_error = service
+            .store
+            .edit_action_dependencies(
+                &workspace_id,
+                &HierarchyPath::parse("P02/I01/S01/C01/T03").expect("third task path"),
+                1,
+                vec![HierarchyPath::parse("P02/I01/S01/C01/T01").expect("dependency task path")],
+                Vec::new(),
+            )
+            .await
+            .expect_err("candidate review must freeze dependency edits");
+        assert!(matches!(
+            dependency_error,
+            LifecycleError::PlanningCandidateActive(_)
+        ));
+        let reopen_error = service
+            .admin_correct(
+                Parameters(AdminCorrectionRequest {
+                    correction: AdminCorrectionOperation::ReopenAccepted {
+                        path: first_review_assignment.path.clone(),
+                        generation: first_review_assignment.generation,
+                        context_digest: first_review_assignment.context_digest.clone(),
+                        reason: "candidate review must freeze accepted correction".into(),
+                    },
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .err()
+            .expect("candidate review must freeze accepted reopening")
+            .into_failure();
+        assert!(
+            reopen_error.message.contains("planning candidate"),
+            "unexpected candidate correction failure: {}",
+            reopen_error.message
+        );
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after candidate mutation guards"),
+            role_before_guards
+        );
+        assert_eq!(
+            accepted_action_ids(&service.store, &workspace_id, "P02/I01/S01/C01/T01",).await,
+            accepted_before_guards
+        );
+        assert_eq!(
+            action_dependencies(&service.store, &workspace_id, "P02/I01/S01/C01/T03",).await,
+            third_dependencies_before
+        );
 
         let nested_revisions = prepare_revised_document_snapshot(
             &service,
@@ -3960,6 +4097,14 @@ mod tests {
         assert_eq!(
             protected_evidence_bytes(&service.store, &workspace_id).await,
             protected_evidence_before
+        );
+        assert_eq!(
+            accepted_action_ids(&service.store, &workspace_id, "P02/I01/S01/C01/T01",).await,
+            accepted_before_guards
+        );
+        assert_eq!(
+            action_dependencies(&service.store, &workspace_id, "P02/I01/S01/C01/T03",).await,
+            third_dependencies_before
         );
         service
             .worker_prompt(
@@ -6751,6 +6896,87 @@ mod tests {
             .expect("tamper role event");
     }
 
+    async fn append_role_event_payload(
+        store: &CoordinationStore,
+        workspace_id: &WorkspaceId,
+        command_kind: &str,
+        subject: &HierarchyPath,
+        payload: serde_json::Value,
+    ) {
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT
+                    (SELECT COALESCE(MAX(sequence), 0) + 1
+                     FROM coordination_role_events),
+                    (SELECT COALESCE(MAX(workspace_sequence), 0) + 1
+                     FROM coordination_role_events WHERE workspace_id = ?)",
+                vec![Value::Text(workspace_id.to_string())],
+            )
+            .await
+            .expect("next role event sequence query");
+        let row = rows
+            .next()
+            .await
+            .expect("next role event sequence row")
+            .expect("next role event sequences");
+        let sequence = row.get::<i64>(0).expect("next role event sequence");
+        let workspace_sequence = row.get::<i64>(1).expect("next workspace role sequence");
+        let payload_json = serde_json::to_string(&payload).expect("role payload JSON");
+        let command_digest = super::super::sha256::digest_hex(payload_json.as_bytes());
+        connection
+            .execute(
+                "INSERT INTO coordination_role_events (
+                    sequence, event_id, workspace_sequence, workspace_id, command_digest,
+                    command_kind, subject_path, command_json, payload_json
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                vec![
+                    Value::Integer(sequence),
+                    Value::Text(uuid::Uuid::now_v7().to_string()),
+                    Value::Integer(workspace_sequence),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(command_digest),
+                    Value::Text(command_kind.to_owned()),
+                    Value::Text(subject.to_string()),
+                    Value::Text(payload_json.clone()),
+                    Value::Text(payload_json),
+                ],
+            )
+            .await
+            .expect("append role event payload");
+    }
+
+    async fn action_dependencies(
+        store: &CoordinationStore,
+        workspace_id: &WorkspaceId,
+        path: &str,
+    ) -> Vec<String> {
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT dependency_path
+                 FROM coordination_action_dependencies
+                 WHERE action_id = (
+                    SELECT action_id FROM coordination_action_projection
+                    WHERE workspace_id = ? AND target_path = ?
+                      AND invalidated_sequence IS NULL
+                    ORDER BY generation DESC LIMIT 1
+                 )
+                 ORDER BY dependency_path",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(path.to_owned()),
+                ],
+            )
+            .await
+            .expect("action dependency query");
+        let mut dependencies = Vec::new();
+        while let Some(row) = rows.next().await.expect("action dependency row") {
+            dependencies.push(row.get::<String>(0).expect("dependency path"));
+        }
+        dependencies
+    }
+
     async fn record_planning_finding(
         store: &CoordinationStore,
         workspace_id: &WorkspaceId,
@@ -7211,6 +7437,16 @@ mod tests {
         entries.push((
             "tasks/P02-I01-S01-C01-T02-second.md".into(),
             b"# P02/I01/S01/C01/T02 Second\n\n## 01. Objective\n\nComplete the second task.\n"
+                .to_vec(),
+        ));
+        entries
+    }
+
+    fn three_independent_task_entries() -> Vec<(String, Vec<u8>)> {
+        let mut entries = independent_task_entries();
+        entries.push((
+            "tasks/P02-I01-S01-C01-T03-third.md".into(),
+            b"# P02/I01/S01/C01/T03 Third\n\n## 01. Objective\n\nComplete the third task.\n"
                 .to_vec(),
         ));
         entries

@@ -740,32 +740,14 @@ impl CoordinationStore {
                             "implementation project has no accepted planning snapshot".into(),
                         )
                     })?;
-                    let generation = next_action_generation(
+                    let (review, advance) = planning_candidate_review_contract(
                         &transaction,
                         &workspace_id,
                         &project_path,
-                        StoredActionKind::Review,
+                        accepted,
+                        &candidate_snapshot,
                     )
                     .await?;
-                    let review = new_action(
-                        &workspace_id,
-                        &project_path,
-                        &project_path,
-                        generation,
-                        CoordinationRole::Reviewer,
-                        StoredActionKind::Review,
-                        LifecycleStage::PlanningReview,
-                        3,
-                        Some(candidate_snapshot.id.clone()),
-                        Some(candidate_snapshot.digest.clone()),
-                        Vec::new(),
-                    );
-                    let advance = LifecycleAdvance {
-                        decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
-                        from: LifecycleStage::Implementation,
-                        to: LifecycleStage::PlanningReview,
-                        basis_digest: reconciliation_basis_digest(accepted, &candidate_snapshot),
-                    };
                     (Some(review), Some(advance))
                 }
                 _ => {
@@ -1413,6 +1395,7 @@ impl CoordinationStore {
         additions: Vec<HierarchyPath>,
         removals: Vec<HierarchyPath>,
     ) -> Result<u64, LifecycleError> {
+        let _planning_transition = self.planning_transition_guard().await;
         let connection = self.database.connect()?;
         let mut action = latest_action(&connection, workspace_id, path).await?;
         if action.generation != generation {
@@ -1431,6 +1414,7 @@ impl CoordinationStore {
                 "dependencies may change only on pending or returned implementation work".into(),
             ));
         }
+        require_action_mutation_allowed(&connection, &action).await?;
         let mut dependencies = action.dependencies.into_iter().collect::<BTreeSet<_>>();
         for dependency in removals {
             dependencies.remove(&dependency);
@@ -1482,6 +1466,7 @@ impl CoordinationStore {
         generation: u64,
         reason: String,
     ) -> Result<u64, LifecycleError> {
+        let _planning_transition = self.planning_transition_guard().await;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = connection
@@ -1503,6 +1488,7 @@ impl CoordinationStore {
                     "only an accepted task review can reopen implementation".into(),
                 ));
             }
+            require_action_mutation_allowed(&transaction, &accepted).await?;
             let affected = recursively_dependent_actions(&transaction, workspace_id, path).await?;
             let invalidated_action_ids = affected
                 .iter()
@@ -2569,6 +2555,8 @@ async fn apply_role_payload(
             upsert_action(connection, new_action, event_sequence).await?;
         }
         RoleEventPayload::DependenciesEdited { action } => {
+            let current = active_action_by_id(connection, workspace_id, &action.action_id).await?;
+            require_action_mutation_allowed(connection, &current).await?;
             upsert_action(connection, action, event_sequence).await?;
         }
         RoleEventPayload::AcceptedReopened {
@@ -2579,6 +2567,9 @@ async fn apply_role_payload(
             lifecycle_rewind,
             reason: _,
         } => {
+            let accepted =
+                active_action_by_id(connection, workspace_id, accepted_action_id).await?;
+            require_action_mutation_allowed(connection, &accepted).await?;
             if !invalidated_action_ids.contains(accepted_action_id)
                 || replacement_actions.is_empty()
             {
@@ -2753,6 +2744,11 @@ async fn validate_planning_proposal(
     lifecycle_advance: Option<&LifecycleAdvance>,
 ) -> Result<(), LifecycleError> {
     let current = planning_projection_state(connection, workspace_id, project_path).await?;
+    if current.candidate.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "planning candidate proposal is nested".into(),
+        ));
+    }
     if current.accepted.as_ref() != accepted_snapshot
         || accepted_snapshot == Some(candidate_snapshot)
         || project_stage(connection, workspace_id, project_path).await? != Some(interrupted_stage)
@@ -2768,38 +2764,37 @@ async fn validate_planning_proposal(
                 && planning_review.is_none()
                 && lifecycle_advance.is_none() => {}
         LifecycleStage::Implementation => {
-            if current.candidate.is_some() {
-                return Err(LifecycleError::Corrupt(
-                    "planning candidate proposal is nested".into(),
-                ));
-            }
+            let accepted_snapshot = accepted_snapshot.ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "implementation planning proposal has no accepted basis".into(),
+                )
+            })?;
             let planning_review = planning_review.ok_or_else(|| {
                 LifecycleError::Corrupt("active planning proposal has no review action".into())
             })?;
-            if planning_review.workspace_id != *workspace_id
-                || planning_review.project_path != *project_path
-                || planning_review.target_path != *project_path
-                || planning_review.role != CoordinationRole::Reviewer
-                || planning_review.action != StoredActionKind::Review
-                || planning_review.stage != LifecycleStage::PlanningReview
-                || planning_review.state != StoredAssignmentState::Pending
-                || planning_review.assignment_id.is_some()
-                || planning_review.planning_snapshot_id.as_ref() != Some(&candidate_snapshot.id)
-                || planning_review.planning_snapshot_digest.as_ref()
-                    != Some(&candidate_snapshot.digest)
-            {
+            let (expected_review, expected_advance) = planning_candidate_review_contract(
+                connection,
+                workspace_id,
+                project_path,
+                accepted_snapshot,
+                candidate_snapshot,
+            )
+            .await?;
+            if !same_replacement_action(planning_review, &expected_review) {
                 return Err(LifecycleError::Corrupt(
                     "planning candidate review contract is invalid".into(),
                 ));
             }
-            if !matches!(
-                lifecycle_advance,
-                Some(LifecycleAdvance {
-                    from: LifecycleStage::Implementation,
-                    to: LifecycleStage::PlanningReview,
-                    ..
-                })
-            ) {
+            require_fresh_action_id(connection, workspace_id, planning_review).await?;
+            let lifecycle_advance = lifecycle_advance.ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "active planning proposal has no lifecycle transition".into(),
+                )
+            })?;
+            if lifecycle_advance.from != expected_advance.from
+                || lifecycle_advance.to != expected_advance.to
+                || lifecycle_advance.basis_digest != expected_advance.basis_digest
+            {
                 return Err(LifecycleError::Corrupt(
                     "active planning proposal has an invalid lifecycle transition".into(),
                 ));
@@ -2812,6 +2807,43 @@ async fn validate_planning_proposal(
         }
     }
     Ok(())
+}
+
+async fn planning_candidate_review_contract(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    accepted_snapshot: &SnapshotBasis,
+    candidate_snapshot: &SnapshotBasis,
+) -> Result<(ActionRecord, LifecycleAdvance), LifecycleError> {
+    let generation = next_action_generation(
+        connection,
+        workspace_id,
+        project_path,
+        StoredActionKind::Review,
+    )
+    .await?;
+    Ok((
+        new_action(
+            workspace_id,
+            project_path,
+            project_path,
+            generation,
+            CoordinationRole::Reviewer,
+            StoredActionKind::Review,
+            LifecycleStage::PlanningReview,
+            3,
+            Some(candidate_snapshot.id.clone()),
+            Some(candidate_snapshot.digest.clone()),
+            Vec::new(),
+        ),
+        LifecycleAdvance {
+            decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+            from: LifecycleStage::Implementation,
+            to: LifecycleStage::PlanningReview,
+            basis_digest: reconciliation_basis_digest(accepted_snapshot, candidate_snapshot),
+        },
+    ))
 }
 
 async fn validate_planning_review_action(
