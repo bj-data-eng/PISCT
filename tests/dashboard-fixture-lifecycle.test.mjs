@@ -100,7 +100,7 @@ async function waitForProcessGroupExit(pid, milliseconds = SHUTDOWN_DEADLINE_MS)
 }
 
 test(
-  "SIGTERM during P02 setup removes its process group and resources exactly once",
+  "SIGTERM during dashboard setup removes its process group and resources exactly once",
   { skip: process.platform === "win32" },
   async (t) => {
     const temporaryRoot = await mkdtemp(
