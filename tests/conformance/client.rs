@@ -4,17 +4,18 @@ use std::{
     process::{ChildStderr, ChildStdin, ChildStdout},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 
 use super::{
     error::{Diagnostics, FailureClass, HarnessError},
+    metrics::ScenarioMetrics,
     protocol::{append_bounded, bounded_json, read_protocol_message},
 };
 
@@ -31,6 +32,9 @@ struct ClientState {
     diagnostics: Arc<Mutex<Diagnostics>>,
     terminal_error: Mutex<Option<HarnessError>>,
     request_timeout: Duration,
+    metrics: ScenarioMetrics,
+    spawned_at: Instant,
+    startup_recorded: AtomicBool,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +104,7 @@ impl McpClient {
                 .remove(&id);
             return Err(error);
         }
+        self.state.metrics.record_request();
         Ok(PendingRequest {
             id,
             method: method.to_owned(),
@@ -153,7 +158,15 @@ impl McpClient {
             "jsonrpc": "2.0",
             "method": method,
             "params": params
-        }))
+        }))?;
+        if method == "notifications/initialized"
+            && !self.state.startup_recorded.swap(true, Ordering::Relaxed)
+        {
+            self.state
+                .metrics
+                .record_startup(self.state.spawned_at.elapsed());
+        }
+        Ok(())
     }
 
     pub(crate) fn call_tool(
@@ -182,9 +195,11 @@ impl McpClient {
                 .expect("tool params object")
                 .insert("_meta".into(), metadata);
         }
+        let request = self.begin_request("tools/call", params)?;
+        self.state.metrics.record_tool_call();
         Ok(PendingToolCall {
             name: name.to_owned(),
-            request: self.begin_request("tools/call", params)?,
+            request,
         })
     }
 
@@ -208,6 +223,7 @@ impl McpClient {
 
     pub(crate) fn send_raw_for_response(&self, line: &str) -> Result<Value, HarnessError> {
         self.write_line(line)?;
+        self.state.metrics.record_request();
         let receiver = self
             .state
             .unsolicited
@@ -242,7 +258,11 @@ impl McpClient {
                     FailureClass::Process,
                     format!("failed to write MCP request: {error}"),
                 )
-            })
+            })?;
+        self.state
+            .metrics
+            .record_sent_bytes(line.len().saturating_add(1));
+        Ok(())
     }
 
     pub(super) fn close_stdin(&self) {
@@ -250,13 +270,16 @@ impl McpClient {
     }
 
     pub(super) fn error(&self, class: FailureClass, detail: impl Into<String>) -> HarnessError {
-        let diagnostics = self
-            .state
+        let diagnostics = self.diagnostics_snapshot();
+        HarnessError::new(class, detail).with_diagnostics(&diagnostics)
+    }
+
+    pub(super) fn diagnostics_snapshot(&self) -> Diagnostics {
+        self.state
             .diagnostics
             .lock()
             .expect("diagnostics lock")
-            .clone();
-        HarnessError::new(class, detail).with_diagnostics(&diagnostics)
+            .clone()
     }
 
     fn require_open_transport(&self) -> Result<(), HarnessError> {
@@ -303,6 +326,8 @@ pub(super) fn start_client_transport(
     stdin: ChildStdin,
     stdout: ChildStdout,
     stderr: ChildStderr,
+    metrics: ScenarioMetrics,
+    spawned_at: Instant,
 ) -> ClientTransport {
     let (unsolicited_sender, unsolicited) = mpsc::sync_channel(16);
     let diagnostics = Arc::new(Mutex::new(Diagnostics::default()));
@@ -314,6 +339,9 @@ pub(super) fn start_client_transport(
         diagnostics: Arc::clone(&diagnostics),
         terminal_error: Mutex::new(None),
         request_timeout: REQUEST_TIMEOUT,
+        metrics,
+        spawned_at,
+        startup_recorded: AtomicBool::new(false),
     });
     let stdout_thread = spawn_stdout_reader(
         stdout,
@@ -340,7 +368,8 @@ fn spawn_stdout_reader(
         loop {
             match read_protocol_message(&mut reader) {
                 Ok(None) => break,
-                Ok(Some(response)) => {
+                Ok(Some((response, wire_bytes))) => {
+                    state.metrics.record_received_bytes(wire_bytes);
                     diagnostics.lock().expect("diagnostics lock").last_message =
                         Some(bounded_json(&response));
                     if let Err(error) = route_response(&state.pending, &unsolicited, response) {
@@ -525,6 +554,9 @@ mod tests {
                 diagnostics,
                 terminal_error: Mutex::new(None),
                 request_timeout: Duration::from_millis(5),
+                metrics: ScenarioMetrics::new(),
+                spawned_at: Instant::now(),
+                startup_recorded: AtomicBool::new(false),
             }),
         };
         let (held_sender, receiver) = mpsc::sync_channel(1);

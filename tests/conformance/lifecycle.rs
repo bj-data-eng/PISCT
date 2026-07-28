@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{Value, json};
 
@@ -6,6 +9,7 @@ use super::{
     client::{McpClient, PendingToolCall},
     error::{FailureClass, HarnessError},
     fixture::ScenarioFixture,
+    metrics::ScenarioMetrics,
     process::McpProcess,
 };
 
@@ -39,16 +43,20 @@ impl Action {
 
 #[derive(Debug)]
 pub(crate) struct LifecycleScenario {
-    fixture: ScenarioFixture,
     process: Option<McpProcess>,
+    fixture: ScenarioFixture,
     client: McpClient,
     metadata: Value,
+    label: String,
+    captures: BTreeMap<String, Value>,
+    metrics: ScenarioMetrics,
     trace: Vec<String>,
     rerun_filter: &'static str,
 }
 
 impl LifecycleScenario {
     pub(crate) fn new(label: &str, rerun_filter: &'static str) -> Result<Self, String> {
+        let metrics = ScenarioMetrics::new();
         let mut trace = Vec::new();
         let fixture_request = json!({
             "label": label,
@@ -72,7 +80,12 @@ impl LifecycleScenario {
                     None,
                     "failure",
                 ));
-                return Err(decorate_trace("fixture setup failed", &trace, rerun_filter));
+                return Err(decorate_trace(
+                    "fixture setup failed",
+                    &trace,
+                    rerun_filter,
+                    &metrics.report(label),
+                ));
             }
         };
         trace.push(step_trace(
@@ -97,17 +110,26 @@ impl LifecycleScenario {
             None,
             "success",
         ));
-        let process = spawn_process(&fixture, &mut trace, "process/spawn")
-            .map_err(|error| decorate_trace(error, &trace, rerun_filter))?;
+        let process = spawn_process(&fixture, &metrics, &mut trace, "process/spawn")
+            .map_err(|error| decorate_trace(error, &trace, rerun_filter, &metrics.report(label)))?;
         let client = process.client();
-        initialize_client(&client, &mut trace)
-            .map_err(|error| decorate_trace(error.to_string(), &trace, rerun_filter))?;
+        initialize_client(&client, &mut trace).map_err(|error| {
+            decorate_trace(
+                error.to_string(),
+                &trace,
+                rerun_filter,
+                &metrics.report(label),
+            )
+        })?;
         let metadata = fixture.caller_metadata();
         Ok(Self {
-            fixture,
             process: Some(process),
+            fixture,
             client,
             metadata,
+            label: label.to_owned(),
+            captures: BTreeMap::new(),
+            metrics,
             trace,
             rerun_filter,
         })
@@ -224,8 +246,13 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn spawn_peer(&mut self) -> Result<McpProcess, String> {
-        let process = spawn_process(&self.fixture, &mut self.trace, "process/peer-spawn")
-            .map_err(|error| self.decorate(error))?;
+        let process = spawn_process(
+            &self.fixture,
+            &self.metrics,
+            &mut self.trace,
+            "process/peer-spawn",
+        )
+        .map_err(|error| self.decorate(error))?;
         initialize_client(&process.client(), &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
         Ok(process)
@@ -304,7 +331,36 @@ impl LifecycleScenario {
         self.call_rejected_with_client_and_metadata(&client, &metadata, tool, arguments)
     }
 
+    pub(crate) fn call_error(
+        &mut self,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<HarnessError, String> {
+        let client = self.client.clone();
+        let metadata = self.metadata.clone();
+        self.call_error_with_client_and_metadata(&client, &metadata, tool, arguments)
+    }
+
     fn call_rejected_with_client_and_metadata(
+        &mut self,
+        client: &McpClient,
+        metadata: &Value,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<HarnessError, String> {
+        let error = self.call_error_with_client_and_metadata(client, metadata, tool, arguments)?;
+        if error.class != FailureClass::McpTool {
+            return Err(self.decorate(format!(
+                "{tool} failed outside the MCP tool contract: {error}"
+            )));
+        }
+        error
+            .structured_tool_failure()
+            .map_err(|detail| self.decorate(detail))?;
+        Ok(error)
+    }
+
+    fn call_error_with_client_and_metadata(
         &mut self,
         client: &McpClient,
         metadata: &Value,
@@ -328,13 +384,7 @@ impl LifecycleScenario {
                 self.trace.push(tool_trace_entry(
                     tool, &arguments, metadata, &response, None, "rejected",
                 ));
-                if error.class == FailureClass::McpTool {
-                    Ok(error)
-                } else {
-                    Err(self.decorate(format!(
-                        "{tool} failed outside the MCP tool contract: {error}"
-                    )))
-                }
+                Ok(error)
             }
         }
     }
@@ -511,6 +561,10 @@ impl LifecycleScenario {
         Ok(commit)
     }
 
+    pub(crate) fn capture(&mut self, name: &str, value: impl Into<Value>) {
+        self.captures.insert(name.to_owned(), value.into());
+    }
+
     pub(crate) fn restart(&mut self) -> Result<(), String> {
         let process = self
             .process
@@ -538,8 +592,13 @@ impl LifecycleScenario {
                 return Err(self.decorate(error.to_string()));
             }
         }
-        let process = spawn_process(&self.fixture, &mut self.trace, "process/restart-spawn")
-            .map_err(|error| self.decorate(error))?;
+        let process = spawn_process(
+            &self.fixture,
+            &self.metrics,
+            &mut self.trace,
+            "process/restart-spawn",
+        )
+        .map_err(|error| self.decorate(error))?;
         let client = process.client();
         initialize_client(&client, &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
@@ -584,8 +643,13 @@ impl LifecycleScenario {
         if self.process.is_some() {
             return Err(self.decorate("scenario process is still present"));
         }
-        let process = spawn_process(&self.fixture, &mut self.trace, "process/recovery-spawn")
-            .map_err(|error| self.decorate(error))?;
+        let process = spawn_process(
+            &self.fixture,
+            &self.metrics,
+            &mut self.trace,
+            "process/recovery-spawn",
+        )
+        .map_err(|error| self.decorate(error))?;
         let client = process.client();
         initialize_client(&client, &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
@@ -595,10 +659,13 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn finish(mut self) -> Result<(), String> {
-        let process = self
-            .process
-            .take()
-            .ok_or_else(|| self.decorate("scenario process is absent"))?;
+        let process = match self.process.take() {
+            Some(process) => process,
+            None => {
+                self.fixture.retain_on_failure();
+                return Err(self.decorate("scenario process is absent"));
+            }
+        };
         match process.close() {
             Ok(status) => self.trace.push(step_trace(
                 "process/finish-close",
@@ -618,13 +685,16 @@ impl LifecycleScenario {
                     None,
                     "failure",
                 ));
+                self.fixture.retain_on_failure();
                 return Err(self.decorate(error.to_string()));
             }
         }
         let cleanup_context = format!(
-            "trace:\n{}\nrerun: {}",
-            self.trace.join("\n"),
-            self.rerun_filter
+            "trace:\n{}\ncaptured_values={}\n{}\nrerun: {}",
+            render_trace(&self.trace),
+            render_captures(&self.captures),
+            self.metrics.report(&self.label),
+            self.rerun_filter,
         );
         let root = self
             .fixture
@@ -636,6 +706,7 @@ impl LifecycleScenario {
                 root.display()
             ));
         }
+        eprintln!("{}", self.metrics.report(&self.label));
         Ok(())
     }
 
@@ -682,10 +753,21 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn decorate(&self, detail: impl AsRef<str>) -> String {
+        let diagnostics = self.client.diagnostics_snapshot();
+        let last_message = diagnostics.last_message.as_deref().unwrap_or("-");
+        let stderr = if diagnostics.stderr.is_empty() {
+            "-"
+        } else {
+            diagnostics.stderr.as_str()
+        };
         format!(
-            "{}\ntrace:\n{}\nrerun: {}",
+            "{}\ntrace:\n{}\ncaptured_values={}\nlast_protocol_message={}\nserver_stderr={}\n{}\nrerun: {}",
             detail.as_ref(),
-            self.trace.join("\n"),
+            render_trace(&self.trace),
+            render_captures(&self.captures),
+            last_message,
+            stderr,
+            self.metrics.report(&self.label),
             self.rerun_filter
         )
     }
@@ -719,6 +801,7 @@ const TRACE_RESPONSE_BYTES: usize = 1024;
 
 fn spawn_process(
     fixture: &ScenarioFixture,
+    metrics: &ScenarioMetrics,
     trace: &mut Vec<String>,
     label: &str,
 ) -> Result<McpProcess, String> {
@@ -727,7 +810,7 @@ fn spawn_process(
         "database": fixture.database().to_string_lossy(),
         "dashboard": "127.0.0.1:0"
     });
-    match McpProcess::spawn(fixture.root(), fixture.database()) {
+    match McpProcess::spawn_with_metrics(fixture.root(), fixture.database(), metrics.clone()) {
         Ok(process) => {
             trace.push(step_trace(
                 label,
@@ -883,12 +966,31 @@ fn bounded_trace_json(value: &Value, limit: usize) -> String {
     bounded
 }
 
-fn decorate_trace(detail: impl AsRef<str>, trace: &[String], rerun_filter: &str) -> String {
+fn decorate_trace(
+    detail: impl AsRef<str>,
+    trace: &[String],
+    rerun_filter: &str,
+    metrics: &str,
+) -> String {
     format!(
-        "{}\ntrace:\n{}\nrerun: {rerun_filter}",
+        "{}\ntrace:\n{}\ncaptured_values={{}}\n{metrics}\nrerun: {rerun_filter}",
         detail.as_ref(),
-        trace.join("\n")
+        render_trace(trace),
     )
+}
+
+fn render_trace(trace: &[String]) -> String {
+    trace
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| format!("{:02}. {entry}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn render_captures(captures: &BTreeMap<String, Value>) -> String {
+    serde_json::to_string(captures)
+        .unwrap_or_else(|error| format!(r#"{{"harness_capture_serialization_error":"{error}"}}"#))
 }
 
 fn required_str<'a>(value: &'a Value, pointer: &str) -> Result<&'a str, String> {
@@ -947,6 +1049,7 @@ mod tests {
         )
         .expect("scenario starts");
         scenario.restart().expect("scenario restarts");
+        scenario.capture("captured_commit", "abc123");
         let trace = scenario.trace.join("\n");
 
         for required in [
@@ -962,6 +1065,21 @@ mod tests {
         }
         assert_eq!(trace.matches("initialize -").count(), 2);
         assert_eq!(trace.matches("notifications/initialized -").count(), 2);
+        let decorated = scenario.decorate("deliberate diagnostic snapshot");
+        for required in [
+            "01. fixture/setup",
+            r#"captured_values={"captured_commit":"abc123"}"#,
+            "last_protocol_message=",
+            "server_stderr=",
+            "SURGEIST_CONFORMANCE_METRICS",
+            "seed=none",
+            "rerun: cargo test --test mcp_conformance",
+        ] {
+            assert!(
+                decorated.contains(required),
+                "missing {required}:\n{decorated}"
+            );
+        }
         scenario.finish().expect("scenario finishes");
     }
 

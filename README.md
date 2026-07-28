@@ -31,8 +31,9 @@ bootstrap packet; runtime state is created through `admin_import`, not by
 editing Turso or maintaining a separate manual workflow.
 
 See [coordination authority](docs/coordination-authority.md), the
-[MCP reference](docs/mcp-reference.md), [storage](docs/storage.md), and the
-[dashboard](docs/dashboard.md).
+[MCP reference](docs/mcp-reference.md), [storage](docs/storage.md), the
+[dashboard](docs/dashboard.md), and the
+[MCP conformance harness](docs/conformance.md).
 
 ## Tool Contract
 
@@ -126,3 +127,8 @@ cargo doc --offline --locked --no-deps
 ```
 
 Surgeist-owned Rust forbids `unsafe` code.
+
+The ordinary Rust gate includes fast MCP conformance. Comprehensive and stress
+tiers, exact reproduction filters, measured costs, failure-only fixture
+retention, parity boundaries, and platform-specific repository-task behavior
+are documented in the [conformance guide](docs/conformance.md).

@@ -97,11 +97,11 @@ pub(crate) fn parse_protocol_line(line: &str) -> Result<Value, HarnessError> {
 
 pub(super) fn read_protocol_message(
     reader: &mut impl BufRead,
-) -> Result<Option<Value>, HarnessError> {
-    let Some(line) = read_bounded_line(reader)? else {
+) -> Result<Option<(Value, usize)>, HarnessError> {
+    let Some((line, wire_bytes)) = read_bounded_line(reader)? else {
         return Ok(None);
     };
-    parse_protocol_line(&line).map(Some)
+    parse_protocol_line(&line).map(|value| Some((value, wire_bytes)))
 }
 
 pub(super) fn bounded_json(value: &Value) -> String {
@@ -128,7 +128,7 @@ pub(super) fn append_bounded(output: &mut String, input: &str) {
     }
 }
 
-fn read_bounded_line(reader: &mut impl BufRead) -> Result<Option<String>, HarnessError> {
+fn read_bounded_line(reader: &mut impl BufRead) -> Result<Option<(String, usize)>, HarnessError> {
     let mut line = Vec::new();
     loop {
         let (consumed, complete) = {
@@ -164,12 +164,15 @@ fn read_bounded_line(reader: &mut impl BufRead) -> Result<Option<String>, Harnes
         };
         reader.consume(consumed);
         if complete {
-            return String::from_utf8(line).map(Some).map_err(|error| {
-                HarnessError::new(
-                    FailureClass::Protocol,
-                    format!("MCP stdout line is not UTF-8: {error}"),
-                )
-            });
+            let wire_bytes = line.len() + 1;
+            return String::from_utf8(line)
+                .map(|line| Some((line, wire_bytes)))
+                .map_err(|error| {
+                    HarnessError::new(
+                        FailureClass::Protocol,
+                        format!("MCP stdout line is not UTF-8: {error}"),
+                    )
+                });
         }
     }
 }

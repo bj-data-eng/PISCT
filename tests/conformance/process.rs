@@ -8,6 +8,7 @@ use std::{
 use super::{
     client::{McpClient, start_client_transport},
     error::{FailureClass, HarnessError},
+    metrics::ScenarioMetrics,
 };
 
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -19,10 +20,21 @@ pub(crate) struct McpProcess {
     client: McpClient,
     stdout_thread: Option<JoinHandle<()>>,
     stderr_thread: Option<JoinHandle<()>>,
+    metrics: ScenarioMetrics,
+    active: bool,
 }
 
 impl McpProcess {
     pub(crate) fn spawn(working_directory: &Path, database: &Path) -> Result<Self, HarnessError> {
+        Self::spawn_with_metrics(working_directory, database, ScenarioMetrics::new())
+    }
+
+    pub(super) fn spawn_with_metrics(
+        working_directory: &Path,
+        database: &Path,
+        metrics: ScenarioMetrics,
+    ) -> Result<Self, HarnessError> {
+        let spawned_at = Instant::now();
         let mut command = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"));
         command
             .arg("serve")
@@ -54,18 +66,25 @@ impl McpProcess {
         let stderr = child.stderr.take().ok_or_else(|| {
             HarnessError::new(FailureClass::Harness, "spawned MCP process has no stderr")
         })?;
-        let transport = start_client_transport(stdin, stdout, stderr);
+        let transport = start_client_transport(stdin, stdout, stderr, metrics.clone(), spawned_at);
+        metrics.process_started();
 
         Ok(Self {
             child: Some(child),
             client: transport.client,
             stdout_thread: Some(transport.stdout_thread),
             stderr_thread: Some(transport.stderr_thread),
+            metrics,
+            active: true,
         })
     }
 
     pub(crate) fn client(&self) -> McpClient {
         self.client.clone()
+    }
+
+    pub(super) fn metrics(&self) -> ScenarioMetrics {
+        self.metrics.clone()
     }
 
     pub(crate) fn close(mut self) -> Result<ExitStatus, HarnessError> {
@@ -79,11 +98,13 @@ impl McpProcess {
             Err(error) => {
                 self.child.take();
                 self.join_readers();
+                self.mark_stopped();
                 return Err(self.client.error(error.class, error.detail));
             }
         };
         self.child.take();
         self.join_readers();
+        self.mark_stopped();
         if !status.success() {
             return Err(self.client.error(
                 FailureClass::Process,
@@ -110,11 +131,13 @@ impl McpProcess {
             Err(error) => {
                 self.child.take();
                 self.join_readers();
+                self.mark_stopped();
                 return Err(self.client.error(error.class, error.detail));
             }
         };
         self.child.take();
         self.join_readers();
+        self.mark_stopped();
         if let Some(error) = kill_error {
             return Err(self.client.error(
                 FailureClass::Process,
@@ -135,6 +158,13 @@ impl McpProcess {
             join_reader_until(thread, deadline);
         }
     }
+
+    fn mark_stopped(&mut self) {
+        if self.active {
+            self.metrics.process_stopped();
+            self.active = false;
+        }
+    }
 }
 
 impl Drop for McpProcess {
@@ -148,6 +178,7 @@ impl Drop for McpProcess {
         }
         self.child.take();
         self.join_readers();
+        self.mark_stopped();
     }
 }
 

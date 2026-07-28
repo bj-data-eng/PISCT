@@ -42,6 +42,53 @@ impl HarnessError {
         self.last_message.clone_from(&diagnostics.last_message);
         self
     }
+
+    pub(super) fn structured_tool_failure(&self) -> Result<&Value, String> {
+        if self.class != FailureClass::McpTool {
+            return Err(format!(
+                "expected MCP tool failure, observed {:?}",
+                self.class
+            ));
+        }
+        let failure = self
+            .response
+            .as_ref()
+            .and_then(|response| response.get("structuredContent"))
+            .ok_or_else(|| "MCP tool failure omitted structuredContent".to_owned())?;
+        for field in ["code", "message"] {
+            if failure
+                .get(field)
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+            {
+                return Err(format!(
+                    "MCP tool failure omitted non-empty string {field}: {failure}"
+                ));
+            }
+        }
+        if failure.get("retryable").and_then(Value::as_bool).is_none() {
+            return Err(format!(
+                "MCP tool failure omitted boolean retryable: {failure}"
+            ));
+        }
+        if failure
+            .get("path")
+            .is_some_and(|path| path.as_str().is_none_or(str::is_empty))
+        {
+            return Err(format!("MCP tool failure has invalid path: {failure}"));
+        }
+        let expected = failure.get("expected_generation");
+        let observed = failure.get("observed_generation");
+        if expected.is_some() != observed.is_some()
+            || expected.is_some_and(|value| value.as_u64().is_none())
+            || observed.is_some_and(|value| value.as_u64().is_none())
+        {
+            return Err(format!(
+                "MCP tool failure has incomplete generation details: {failure}"
+            ));
+        }
+        Ok(failure)
+    }
 }
 
 impl fmt::Display for HarnessError {

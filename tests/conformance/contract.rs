@@ -4,29 +4,54 @@ use serde_json::Value;
 
 pub(crate) const EXPECTED_RESOURCE_URI: &str = "ui://surgeist/dashboard-launcher.html";
 
-const EXPECTED_TOOLS: [&str; 22] = [
-    "admin_correct",
-    "admin_import",
-    "admin_purge",
-    "commit_validate",
-    "coordinator_edit",
-    "coordinator_generate",
-    "coordinator_next",
-    "coordinator_prompt",
-    "coordinator_publish",
-    "coordinator_start",
-    "coordinator_status",
-    "coordinator_submit",
-    "coordinator_verify",
-    "dashboard_open",
-    "document_read",
-    "document_search",
-    "git_evidence",
-    "reviewer_prompt",
-    "reviewer_verify",
-    "tool_help",
-    "worker_prompt",
-    "worker_verify",
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ExpectedTool {
+    pub(crate) name: &'static str,
+    read_only: bool,
+    destructive: bool,
+    idempotent: bool,
+    open_world: bool,
+}
+
+const fn expected_tool(
+    name: &'static str,
+    read_only: bool,
+    destructive: bool,
+    idempotent: bool,
+    open_world: bool,
+) -> ExpectedTool {
+    ExpectedTool {
+        name,
+        read_only,
+        destructive,
+        idempotent,
+        open_world,
+    }
+}
+
+pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 22] = [
+    expected_tool("admin_correct", false, true, false, false),
+    expected_tool("admin_import", false, false, false, false),
+    expected_tool("admin_purge", false, true, false, false),
+    expected_tool("commit_validate", true, false, true, false),
+    expected_tool("coordinator_edit", false, false, false, false),
+    expected_tool("coordinator_generate", false, true, false, false),
+    expected_tool("coordinator_next", false, false, true, false),
+    expected_tool("coordinator_prompt", true, false, true, false),
+    expected_tool("coordinator_publish", false, true, false, true),
+    expected_tool("coordinator_start", false, false, true, false),
+    expected_tool("coordinator_status", true, false, true, false),
+    expected_tool("coordinator_submit", false, false, false, false),
+    expected_tool("coordinator_verify", false, false, true, false),
+    expected_tool("dashboard_open", true, false, true, false),
+    expected_tool("document_read", true, false, true, false),
+    expected_tool("document_search", true, false, true, false),
+    expected_tool("git_evidence", true, false, true, false),
+    expected_tool("reviewer_prompt", true, false, true, false),
+    expected_tool("reviewer_verify", true, false, true, false),
+    expected_tool("tool_help", true, false, true, false),
+    expected_tool("worker_prompt", true, false, true, false),
+    expected_tool("worker_verify", true, false, true, false),
 ];
 
 pub(crate) fn validate_discovery(
@@ -45,7 +70,10 @@ pub(crate) fn validate_discovery(
                 .ok_or_else(|| "discovered tool omitted its string name".to_owned())
         })
         .collect::<Result<BTreeSet<_>, _>>()?;
-    let expected = EXPECTED_TOOLS.into_iter().collect::<BTreeSet<_>>();
+    let expected = EXPECTED_TOOLS
+        .iter()
+        .map(|tool| tool.name)
+        .collect::<BTreeSet<_>>();
     if tools.len() != EXPECTED_TOOLS.len() || names.len() != tools.len() || names != expected {
         return Err(format!(
             "tool inventory drift: expected {expected:?}, observed {names:?}"
@@ -56,6 +84,10 @@ pub(crate) fn validate_discovery(
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or("<unknown>");
+        let expected_tool = EXPECTED_TOOLS
+            .iter()
+            .find(|expected| expected.name == name)
+            .ok_or_else(|| format!("unexpected tool {name} escaped inventory validation"))?;
         require_object(tool, "inputSchema", name)?;
         require_object(tool, "outputSchema", name)?;
         if contains_key(tool, "$ref") {
@@ -67,6 +99,23 @@ pub(crate) fn validate_discovery(
             .is_none_or(str::is_empty)
         {
             return Err(format!("{name} omitted its description"));
+        }
+        let annotations = tool
+            .get("annotations")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("{name} omitted its annotations"))?;
+        for (field, expected) in [
+            ("readOnlyHint", expected_tool.read_only),
+            ("destructiveHint", expected_tool.destructive),
+            ("idempotentHint", expected_tool.idempotent),
+            ("openWorldHint", expected_tool.open_world),
+        ] {
+            let observed = annotations.get(field).and_then(Value::as_bool);
+            if observed != Some(expected) {
+                return Err(format!(
+                    "{name} annotation {field} drift: expected {expected}, observed {observed:?}"
+                ));
+            }
         }
     }
 

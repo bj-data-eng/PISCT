@@ -36,10 +36,30 @@ pub(crate) struct ScenarioFixture {
     repository: PathBuf,
     initial_commit: String,
     cleaned: bool,
+    retain_failures: bool,
+    failed: bool,
 }
 
 impl ScenarioFixture {
     pub(crate) fn new(label: &str) -> Result<Self, String> {
+        let retain_failures = match std::env::var("SURGEIST_CONFORMANCE_RETAIN_FAILURES") {
+            Ok(value) if value == "1" => true,
+            Ok(value) => {
+                return Err(format!(
+                    "SURGEIST_CONFORMANCE_RETAIN_FAILURES must be exactly 1 when set, got {value:?}"
+                ));
+            }
+            Err(std::env::VarError::NotPresent) => false,
+            Err(error) => {
+                return Err(format!(
+                    "SURGEIST_CONFORMANCE_RETAIN_FAILURES is not valid Unicode: {error}"
+                ));
+            }
+        };
+        Self::new_with_retention(label, retain_failures)
+    }
+
+    pub(crate) fn new_with_retention(label: &str, retain_failures: bool) -> Result<Self, String> {
         let root = std::env::temp_dir().join(format!(
             "surgeist-mcp-conformance-{label}-{}",
             Uuid::now_v7()
@@ -63,11 +83,13 @@ impl ScenarioFixture {
             repository,
             initial_commit: String::new(),
             cleaned: false,
+            retain_failures,
+            failed: false,
         };
         fixture.initial_commit = match fixture.initialize_repository() {
             Ok(commit) => commit,
             Err(error) => {
-                let _ = fixture.remove_root();
+                fixture.failed = true;
                 return Err(error);
             }
         };
@@ -162,9 +184,16 @@ impl ScenarioFixture {
 
     pub(crate) fn cleanup(mut self) -> Result<PathBuf, String> {
         let root = self.root.clone();
-        self.remove_root()?;
+        if let Err(error) = self.remove_root() {
+            self.failed = true;
+            return Err(error);
+        }
         self.cleaned = true;
         Ok(root)
+    }
+
+    pub(crate) fn retain_on_failure(&mut self) {
+        self.failed = true;
     }
 
     fn initialize_repository(&self) -> Result<String, String> {
@@ -215,8 +244,67 @@ impl ScenarioFixture {
 
 impl Drop for ScenarioFixture {
     fn drop(&mut self) {
-        if !self.cleaned {
+        if self.cleaned {
+            return;
+        }
+        if self.retain_failures && (self.failed || std::thread::panicking()) {
+            eprintln!(
+                "SURGEIST_CONFORMANCE_RETAINED path={} regular_file_bytes={}",
+                self.root.display(),
+                regular_file_bytes(&self.root)
+            );
+        } else {
             let _ = self.remove_root();
         }
+    }
+}
+
+fn regular_file_bytes(root: &Path) -> u64 {
+    let mut total = 0_u64;
+    let mut pending = vec![root.to_owned()];
+    while let Some(directory) = pending.pop() {
+        let Ok(entries) = fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.is_dir() {
+                pending.push(path);
+            } else if metadata.is_file() {
+                total = total.saturating_add(metadata.len());
+            }
+        }
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::ScenarioFixture;
+
+    #[test]
+    fn retention_keeps_only_a_marked_failed_fixture() {
+        let mut fixture =
+            ScenarioFixture::new_with_retention("retained-failure", true).expect("fixture");
+        let root = fixture.root().to_owned();
+        fixture.retain_on_failure();
+        drop(fixture);
+
+        assert!(root.exists(), "marked failed fixture was removed");
+        fs::remove_dir_all(root).expect("remove retained test fixture");
+    }
+
+    #[test]
+    fn successful_cleanup_ignores_failure_retention_setting() {
+        let fixture =
+            ScenarioFixture::new_with_retention("retained-success", true).expect("fixture");
+        let root = fixture.cleanup().expect("successful cleanup");
+
+        assert!(!root.exists(), "successful fixture was retained");
     }
 }
