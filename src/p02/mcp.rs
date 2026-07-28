@@ -363,6 +363,14 @@ impl P02Service {
             .next_action(&workspace_id, &scope)
             .await
             .map_err(tool_error)?;
+        let action = if action.state == StoredAssignmentState::Returned {
+            self.store
+                .retry_returned(&action)
+                .await
+                .map_err(tool_error)?
+        } else {
+            action
+        };
         if action.assignment_id.is_some() {
             let current = self
                 .store
@@ -4060,7 +4068,7 @@ mod tests {
     #[tokio::test]
     async fn blocked_and_returned_outcomes_do_not_require_verification_evidence() {
         let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
-        let (_repository, service, _workspace_id, _project, assignment) =
+        let (repository, service, _workspace_id, _project, assignment) =
             stale_submit_fixture_with_policy(&policy).await;
 
         submit_outcome(&service, &assignment, SubmissionOutcome::Blocked)
@@ -4074,6 +4082,19 @@ mod tests {
             table_count(&service.store, "p02_verification_runs").await,
             0
         );
+        let retry = service
+            .coordinator_next(
+                Parameters(PathRequest {
+                    path: assignment.path.clone(),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("returned assignment retry")
+            .0;
+        assert_eq!(retry.generation, assignment.generation + 1);
+        assert_ne!(retry.context_digest, assignment.context_digest);
+        assert_eq!(retry.state, crate::AssignmentStateInput::CheckedOut);
     }
 
     #[tokio::test]

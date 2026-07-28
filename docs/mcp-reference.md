@@ -80,6 +80,11 @@ Expected domain failures are structured tool errors with a stable code, message,
 retryability, path, and generation details where applicable. Protocol errors
 represent transport or internal serialization failures.
 
+Submitting `returned` preserves the completed attempt in the ledger and releases
+its worktree reservation. The next `coordinator_next` at that scope atomically
+creates a new assignment generation and compiles a fresh prompt. Ordinary
+worker or reviewer iteration therefore requires no administrative correction.
+
 ## Widget Resource
 
 The server advertises one MCP application resource:

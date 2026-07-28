@@ -118,6 +118,9 @@ current decision requires fields omitted from the compact view.
 Prompts and outcomes retain the exact assignment generation, planning revisions,
 context digest, accepted check-set digest, and Git basis supplied by the plane.
 A stale result fails closed and returns to the coordinator for a fresh action.
+A returned result releases its reservation; the next `coordinator_next`
+automatically creates and checks out a fresh generation. Do not use
+administrative recovery for an ordinary worker or reviewer return.
 
 ## Role Flow
 

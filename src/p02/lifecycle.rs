@@ -270,6 +270,10 @@ enum RoleEventPayload {
         invalidated_action_ids: Vec<String>,
         lifecycle_advance: Option<LifecycleAdvance>,
     },
+    ReturnedRetried {
+        returned_action_id: String,
+        new_action: ActionRecord,
+    },
     LifecycleTransitioned {
         decision_id: String,
         project_path: HierarchyPath,
@@ -579,7 +583,11 @@ impl P02Store {
             return Ok(existing.clone());
         }
         actions.retain(|action| {
-            action.stage == stage && action.state == StoredAssignmentState::Pending
+            action.stage == stage
+                && matches!(
+                    action.state,
+                    StoredAssignmentState::Pending | StoredAssignmentState::Returned
+                )
         });
         actions.sort_by(action_order);
         for action in actions {
@@ -637,6 +645,47 @@ impl P02Store {
             &payload,
         )
         .await
+    }
+
+    pub(super) async fn retry_returned(
+        &self,
+        returned: &ActionRecord,
+    ) -> Result<ActionRecord, LifecycleError> {
+        if returned.state != StoredAssignmentState::Returned {
+            return Err(LifecycleError::Corrupt(
+                "only returned work can be retried".into(),
+            ));
+        }
+        let generation = returned
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| LifecycleError::Corrupt("assignment generation overflow".into()))?;
+        let retry = new_action(
+            &returned.workspace_id,
+            &returned.project_path,
+            &returned.target_path,
+            generation,
+            returned.role,
+            returned.action,
+            returned.stage,
+            returned.precedence,
+            returned.planning_snapshot_id.clone(),
+            returned.planning_snapshot_digest.clone(),
+            returned.dependencies.clone(),
+        );
+        let payload = RoleEventPayload::ReturnedRetried {
+            returned_action_id: returned.action_id.clone(),
+            new_action: retry.clone(),
+        };
+        self.append_role_event(
+            &returned.workspace_id,
+            "returned_retried",
+            &returned.target_path,
+            &payload,
+            &payload,
+        )
+        .await?;
+        Ok(retry)
     }
 
     pub(super) async fn current_action_for_role(
@@ -1639,6 +1688,26 @@ async fn apply_role_payload(
                 )
                 .await?;
         }
+        RoleEventPayload::ReturnedRetried {
+            returned_action_id,
+            new_action,
+        } => {
+            let returned = latest_action(connection, workspace_id, &new_action.target_path).await?;
+            validate_returned_retry(&returned, returned_action_id, new_action)?;
+            connection
+                .execute(
+                    "UPDATE p02_action_projection
+                     SET invalidated_sequence = ?, last_sequence = ?
+                     WHERE action_id = ? AND invalidated_sequence IS NULL",
+                    vec![
+                        Value::Integer(to_i64(event_sequence)?),
+                        Value::Integer(to_i64(event_sequence)?),
+                        Value::Text(returned_action_id.clone()),
+                    ],
+                )
+                .await?;
+            upsert_action(connection, new_action, event_sequence).await?;
+        }
         RoleEventPayload::DependenciesEdited { action } => {
             upsert_action(connection, action, event_sequence).await?;
         }
@@ -2563,6 +2632,39 @@ fn transition_state(
         }
         _ => None,
     }
+}
+
+fn validate_returned_retry(
+    returned: &ActionRecord,
+    returned_action_id: &str,
+    retry: &ActionRecord,
+) -> Result<(), LifecycleError> {
+    let expected_generation = returned
+        .generation
+        .checked_add(1)
+        .ok_or_else(|| LifecycleError::Corrupt("assignment generation overflow".into()))?;
+    if returned.action_id != returned_action_id
+        || returned.state != StoredAssignmentState::Returned
+        || retry.action_id == returned.action_id
+        || retry.workspace_id != returned.workspace_id
+        || retry.project_path != returned.project_path
+        || retry.target_path != returned.target_path
+        || retry.generation != expected_generation
+        || retry.role != returned.role
+        || retry.action != returned.action
+        || retry.stage != returned.stage
+        || retry.state != StoredAssignmentState::Pending
+        || retry.precedence != returned.precedence
+        || retry.assignment_id.is_some()
+        || retry.planning_snapshot_id != returned.planning_snapshot_id
+        || retry.planning_snapshot_digest != returned.planning_snapshot_digest
+        || retry.dependencies != returned.dependencies
+    {
+        return Err(LifecycleError::Corrupt(
+            "returned retry does not preserve the prior assignment contract".into(),
+        ));
+    }
+    Ok(())
 }
 
 async fn lifecycle_advance_after(
