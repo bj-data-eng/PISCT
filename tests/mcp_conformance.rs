@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use conformance::{
@@ -562,6 +563,724 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
 
 #[test]
 #[ignore = "comprehensive conformance tier"]
+fn comprehensive_observability_generation_and_recovery() {
+    const RERUN: &str = "cargo test --offline --locked --test mcp_conformance \
+comprehensive_observability_generation_and_recovery \
+-- --ignored --exact --nocapture";
+
+    let mut scenario =
+        LifecycleScenario::new("comprehensive-observability", RERUN).expect("lifecycle scenario");
+    let author = scenario
+        .start("P01", "Observability Fixture")
+        .expect("initial author checkout");
+
+    let (author_compact, author_json) = read_pair(
+        &mut scenario,
+        "coordinator_prompt",
+        json!({"path": author.path}),
+        true,
+    )
+    .expect("coordinator prompt pair");
+    scenario_assert!(scenario, author_compact.contains("Path: P01"));
+    scenario_assert_eq!(
+        scenario,
+        author_json.pointer("/path").and_then(Value::as_str),
+        Some("P01")
+    );
+
+    let (help_compact, help_json) = read_pair(
+        &mut scenario,
+        "tool_help",
+        json!({"tool": "git_evidence"}),
+        true,
+    )
+    .expect("tool help pair");
+    scenario_assert!(scenario, help_compact.contains("git_evidence"));
+    scenario_assert_eq!(
+        scenario,
+        help_json.get("name").and_then(Value::as_str),
+        Some("git_evidence")
+    );
+
+    let (validation_compact, validation_json) = read_pair(
+        &mut scenario,
+        "commit_validate",
+        json!({"message": "test(conformance): prove topology recovery"}),
+        false,
+    )
+    .expect("commit validation pair");
+    scenario_assert!(scenario, validation_compact.starts_with("VALID\t"));
+    scenario_assert_eq!(
+        scenario,
+        validation_json.get("valid").and_then(Value::as_bool),
+        Some(true)
+    );
+
+    let (dashboard_compact, dashboard_json) = read_pair(
+        &mut scenario,
+        "dashboard_open",
+        json!({"path": "P01"}),
+        false,
+    )
+    .expect("dashboard pair");
+    let dashboard_url = dashboard_json
+        .pointer("/dashboard/dashboard_url")
+        .and_then(Value::as_str)
+        .expect("dashboard URL");
+    scenario_assert!(scenario, dashboard_compact.contains(dashboard_url));
+    scenario_assert!(scenario, dashboard_url.contains("project=P01"));
+    scenario_assert!(scenario, dashboard_url.contains("path=P01"));
+
+    author_project(&mut scenario, "P01", 1).expect("author one-task project");
+
+    let (document_compact, document_json) = read_pair(
+        &mut scenario,
+        "document_read",
+        json!({"path": "P01/I01/S01/C01/T01"}),
+        true,
+    )
+    .expect("document pair");
+    scenario_assert!(scenario, document_compact.contains("P01/I01/S01/C01/T01"));
+    scenario_assert_eq!(
+        scenario,
+        document_json.get("path").and_then(Value::as_str),
+        Some("P01/I01/S01/C01/T01")
+    );
+
+    let (search_compact, search_json) = read_pair(
+        &mut scenario,
+        "document_search",
+        json!({"path": "P01", "query": "Complete"}),
+        true,
+    )
+    .expect("search pair");
+    let search_matches = search_json
+        .get("matches")
+        .and_then(Value::as_array)
+        .expect("search matches");
+    scenario_assert!(scenario, !search_matches.is_empty());
+    scenario_assert!(scenario, search_compact.contains("matches="));
+
+    scenario
+        .submit(&author, "completed")
+        .expect("author completion");
+    scenario
+        .submit(&author, "accepted")
+        .expect("author acceptance");
+
+    let worker = accept_initial_planning(&mut scenario, "P01").expect("accepted planning");
+    let (worker_compact, worker_json) = read_pair(
+        &mut scenario,
+        "worker_prompt",
+        json!({"path": worker.path}),
+        true,
+    )
+    .expect("worker prompt pair");
+    scenario_assert!(scenario, worker_compact.contains(&worker.context_digest));
+    scenario_assert_eq!(
+        scenario,
+        worker_json.get("context_digest").and_then(Value::as_str),
+        Some(worker.context_digest.as_str())
+    );
+    let worker_prompt = json_result(worker_json.clone());
+    let worker_write_path =
+        authorized_fixture_path(&scenario, &worker_prompt, "T01-observability.txt")
+            .expect("worker write path");
+    let first_implementation_commit = scenario
+        .commit_implementation(
+            &worker_write_path,
+            "observable task implementation, part one\n",
+            "implement observable task part one",
+        )
+        .expect("first implementation commit");
+    let second_write_path =
+        authorized_fixture_path(&scenario, &worker_prompt, "T01-observability-followup.txt")
+            .expect("second worker write path");
+    let second_implementation_commit = scenario
+        .commit_implementation(
+            &second_write_path,
+            "observable task implementation, part two\n",
+            "implement observable task part two",
+        )
+        .expect("second implementation commit");
+
+    let verify_arguments = json!({
+        "path": worker.path,
+        "generation": worker.generation,
+        "context_digest": worker.context_digest
+    });
+    let (worker_verify_compact, worker_verify_json) =
+        read_pair(&mut scenario, "worker_verify", verify_arguments, true)
+            .expect("worker verification pair");
+    scenario_assert!(
+        scenario,
+        worker_verify_compact.contains("required_gate=passed")
+    );
+    scenario_assert_eq!(
+        scenario,
+        worker_verify_json
+            .get("required_gate")
+            .and_then(Value::as_str),
+        Some("passed")
+    );
+    scenario.verify(&worker).expect("persist worker gate");
+    scenario
+        .submit(&worker, "completed")
+        .expect("worker completion");
+
+    let review = scenario.next("P01").expect("task review");
+    let (review_compact, review_json) = read_pair(
+        &mut scenario,
+        "reviewer_prompt",
+        json!({"path": review.path}),
+        true,
+    )
+    .expect("reviewer prompt pair");
+    scenario_assert!(
+        scenario,
+        review_compact.contains(&first_implementation_commit)
+    );
+    scenario_assert!(
+        scenario,
+        review_compact.contains(&second_implementation_commit)
+    );
+    scenario_assert_eq!(
+        scenario,
+        review_json
+            .pointer("/git_evidence/aggregation")
+            .and_then(Value::as_str),
+        Some("direct")
+    );
+
+    let review_verify_arguments = json!({
+        "path": review.path,
+        "generation": review.generation,
+        "context_digest": review.context_digest
+    });
+    let (review_verify_compact, review_verify_json) = read_pair(
+        &mut scenario,
+        "reviewer_verify",
+        review_verify_arguments,
+        true,
+    )
+    .expect("review verification pair");
+    scenario_assert!(
+        scenario,
+        review_verify_compact.contains("required_gate=passed")
+    );
+    scenario_assert_eq!(
+        scenario,
+        review_verify_json
+            .get("required_gate")
+            .and_then(Value::as_str),
+        Some("passed")
+    );
+    scenario.verify(&review).expect("persist reviewer gate");
+    scenario
+        .submit(&review, "completed")
+        .expect("review completion");
+    scenario
+        .submit(&review, "accepted")
+        .expect("review acceptance");
+
+    let (task_evidence_compact, task_evidence) = read_pair(
+        &mut scenario,
+        "git_evidence",
+        json!({"path": "P01/I01/S01/C01/T01"}),
+        true,
+    )
+    .expect("task evidence pair");
+    scenario_assert!(
+        scenario,
+        task_evidence_compact.contains(&first_implementation_commit)
+    );
+    scenario_assert!(
+        scenario,
+        task_evidence_compact.contains(&second_implementation_commit)
+    );
+    scenario_assert_eq!(
+        scenario,
+        commit_ids(&scenario, &task_evidence, "/direct/commits").expect("task direct commits"),
+        vec![
+            first_implementation_commit.clone(),
+            second_implementation_commit.clone()
+        ]
+    );
+    scenario_assert_eq!(
+        scenario,
+        commit_ids(&scenario, &task_evidence, "/recursive/commits")
+            .expect("task recursive commits"),
+        vec![
+            first_implementation_commit.clone(),
+            second_implementation_commit.clone()
+        ]
+    );
+
+    let (_, cycle_evidence) = read_pair(
+        &mut scenario,
+        "git_evidence",
+        json!({"path": "P01/I01/S01/C01"}),
+        true,
+    )
+    .expect("cycle evidence pair");
+    scenario_assert!(
+        scenario,
+        commit_ids(&scenario, &cycle_evidence, "/direct/commits")
+            .expect("cycle direct commits")
+            .is_empty()
+    );
+    scenario_assert_eq!(
+        scenario,
+        commit_ids(&scenario, &cycle_evidence, "/recursive/commits")
+            .expect("cycle recursive commits"),
+        vec![first_implementation_commit, second_implementation_commit]
+    );
+
+    let (status_compact, status_json) = read_pair(
+        &mut scenario,
+        "coordinator_status",
+        json!({"path": "P01"}),
+        true,
+    )
+    .expect("status pair");
+    scenario_assert!(scenario, status_compact.contains("gate=Passed"));
+    scenario_assert_eq!(
+        scenario,
+        status_json.pointer("/scope/scope").and_then(Value::as_str),
+        Some("P01")
+    );
+
+    let holistic = scenario.next("P01").expect("holistic review");
+    complete_lifecycle_action(
+        &mut scenario,
+        &holistic,
+        "P01/I01/S01/C01",
+        "reviewer",
+        "review",
+        "holistic_cycle_review",
+    )
+    .expect("complete holistic review");
+    let sprawl = scenario.next("P01").expect("sprawl review");
+    complete_lifecycle_action(
+        &mut scenario,
+        &sprawl,
+        "P01/I01",
+        "reviewer",
+        "review",
+        "initiative_sprawl_review",
+    )
+    .expect("complete sprawl review");
+    let semver = scenario.next("P01").expect("semver classification");
+    complete_lifecycle_action(
+        &mut scenario,
+        &semver,
+        "P01/I01",
+        "coordinator",
+        "verify",
+        "semver_classification",
+    )
+    .expect("complete semver classification");
+
+    let generation = scenario.next("P01").expect("generation action");
+    assert_action(
+        &scenario,
+        &generation,
+        "P01",
+        "coordinator",
+        "generate",
+        "generated_planning_snapshot",
+    );
+    scenario.prompt(&generation).expect("generation prompt");
+    let preview = scenario
+        .call(
+            "coordinator_generate",
+            json!({"path": "P01", "mode": "preview"}),
+        )
+        .expect("generation preview");
+    let snapshot_digest =
+        required_response_str(&scenario, &preview, "/structuredContent/snapshot_digest")
+            .expect("generation snapshot digest")
+            .to_owned();
+    scenario_assert_eq!(
+        scenario,
+        preview
+            .pointer("/structuredContent/resulting_commit")
+            .and_then(Value::as_str),
+        None
+    );
+
+    let peer_one = scenario.spawn_peer().expect("first shared-runtime peer");
+    let peer_two = scenario.spawn_peer().expect("second shared-runtime peer");
+    let pending_generation = scenario
+        .begin_call(
+            "coordinator_generate",
+            json!({"path": "P01", "mode": "apply"}),
+        )
+        .expect("withheld generation apply");
+    let observed_generation =
+        await_recorded_generation(&mut scenario, &peer_one, "P01").expect("peer readback barrier");
+    let second_peer_status = scenario
+        .peer_call(
+            &peer_two,
+            "coordinator_status",
+            json!({"path": "P01", "format": "json"}),
+        )
+        .expect("second peer status");
+    scenario_assert_eq!(
+        scenario,
+        second_peer_status.pointer("/structuredContent/scope/generated_operation/resulting_commit"),
+        observed_generation
+            .pointer("/structuredContent/scope/generated_operation/resulting_commit")
+    );
+    let generated_commit = required_response_str(
+        &scenario,
+        &observed_generation,
+        "/structuredContent/scope/generated_operation/resulting_commit",
+    )
+    .expect("generated commit")
+    .to_owned();
+
+    scenario
+        .terminate_for_recovery()
+        .expect("terminate leader after public readback");
+    drop(pending_generation);
+    drop(peer_one);
+    drop(peer_two);
+    scenario.recover_process().expect("recover shared runtime");
+
+    let recovered_generation = scenario.status("P01").expect("recovered generation status");
+    scenario_assert_eq!(
+        scenario,
+        recovered_generation.pointer("/structuredContent/scope/generated_operation"),
+        observed_generation.pointer("/structuredContent/scope/generated_operation")
+    );
+    scenario_assert_eq!(
+        scenario,
+        scenario.repository_head().expect("repository HEAD"),
+        generated_commit
+    );
+    let clean_preview = scenario
+        .call(
+            "coordinator_generate",
+            json!({"path": "P01", "mode": "preview"}),
+        )
+        .expect("post-recovery generation preview");
+    scenario_assert_eq!(
+        scenario,
+        clean_preview
+            .pointer("/structuredContent/clean")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    scenario.verify(&generation).expect("generation gate");
+    scenario
+        .submit(&generation, "completed")
+        .expect("generation completion");
+    scenario
+        .submit(&generation, "accepted")
+        .expect("generation acceptance");
+
+    let publication = scenario.next("P01").expect("publication action");
+    assert_action(
+        &scenario,
+        &publication,
+        "P01",
+        "coordinator",
+        "publish",
+        "authorized_publication",
+    );
+    scenario.prompt(&publication).expect("publication prompt");
+    let preparation = scenario
+        .call(
+            "coordinator_publish",
+            json!({
+                "command": {
+                    "operation": "publication_prepare",
+                    "path": "P01",
+                    "target": {"target": "fsck"},
+                    "snapshot_digest": snapshot_digest
+                }
+            }),
+        )
+        .expect("publication prepare");
+    let expected_head = required_response_str(
+        &scenario,
+        &preparation,
+        "/structuredContent/publication_preparation/expected_head",
+    )
+    .expect("publication expected HEAD")
+    .to_owned();
+    let prepared_digest = required_response_str(
+        &scenario,
+        &preparation,
+        "/structuredContent/publication_preparation/prepared_operation_digest",
+    )
+    .expect("publication prepared digest")
+    .to_owned();
+    let prepared_status = scenario.status("P01").expect("prepared publication status");
+    scenario_assert_eq!(
+        scenario,
+        prepared_status
+            .pointer("/structuredContent/scope/publication/recovery")
+            .and_then(Value::as_str),
+        Some("await_attestation")
+    );
+    scenario
+        .call(
+            "coordinator_publish",
+            json!({
+                "command": {
+                    "operation": "publication_attestation",
+                    "path": "P01",
+                    "target": {"target": "fsck"},
+                    "snapshot_digest": snapshot_digest,
+                    "expected_head": expected_head,
+                    "prepared_operation_digest": prepared_digest,
+                    "one_use_proof": "fixture-proof-observability-01"
+                }
+            }),
+        )
+        .expect("publication attestation");
+    let published_status = scenario.status("P01").expect("recorded publication status");
+    scenario_assert_eq!(
+        scenario,
+        published_status
+            .pointer("/structuredContent/scope/publication/state")
+            .and_then(Value::as_str),
+        Some("recorded")
+    );
+    scenario_assert_eq!(
+        scenario,
+        published_status
+            .pointer("/structuredContent/scope/publication/attestation_state")
+            .and_then(Value::as_str),
+        Some("consumed")
+    );
+    scenario.verify(&publication).expect("publication gate");
+    scenario
+        .submit(&publication, "completed")
+        .expect("publication completion");
+    scenario
+        .submit(&publication, "accepted")
+        .expect("publication acceptance");
+    let complete_status = scenario.status("P01").expect("complete status");
+    scenario_assert_eq!(
+        scenario,
+        complete_status
+            .pointer("/structuredContent/scope/lifecycle_stage")
+            .and_then(Value::as_str),
+        Some("complete")
+    );
+
+    scenario
+        .call(
+            "coordinator_start",
+            json!({"path": "P02", "title": "Second Fixture Project"}),
+        )
+        .expect("second project in repository");
+    scenario
+        .call_rejected("dashboard_open", json!({}))
+        .expect("ambiguous dashboard requires a path");
+    let second_dashboard = scenario
+        .call("dashboard_open", json!({"path": "P02", "format": "json"}))
+        .expect("second project dashboard");
+    scenario_assert!(
+        scenario,
+        required_response_str(
+            &scenario,
+            &second_dashboard,
+            "/structuredContent/dashboard/dashboard_url"
+        )
+        .expect("second project URL")
+        .contains("project=P02")
+    );
+
+    let purge_preview = scenario
+        .call("admin_purge", json!({"path": "P01"}))
+        .expect("purge preview");
+    let confirmation =
+        required_response_str(&scenario, &purge_preview, "/structuredContent/confirmation")
+            .expect("purge confirmation")
+            .to_owned();
+    scenario
+        .call_rejected(
+            "admin_purge",
+            json!({"path": "P01", "confirmation": "wrong-confirmation"}),
+        )
+        .expect("wrong purge confirmation");
+    scenario
+        .call(
+            "admin_purge",
+            json!({"path": "P01", "confirmation": confirmation}),
+        )
+        .expect("confirmed workspace purge");
+    let absent = scenario
+        .call("coordinator_status", json!({"format": "json"}))
+        .expect("non-creating absent status");
+    scenario_assert_eq!(
+        scenario,
+        absent
+            .pointer("/structuredContent/workspace/registered")
+            .and_then(Value::as_bool),
+        Some(false)
+    );
+    scenario
+        .call(
+            "admin_import",
+            json!({"project_folder": "plans/P01-observability-fixture"}),
+        )
+        .expect("re-import generated project");
+    scenario
+        .call_rejected(
+            "coordinator_status",
+            json!({"path": "P01", "format": "json"}),
+        )
+        .expect("imported project requires an explicit lifecycle start");
+    scenario
+        .call("coordinator_start", json!({"path": "P01"}))
+        .expect("start re-imported project");
+    let reimported = scenario.status("P01").expect("re-imported status");
+    scenario_assert_eq!(
+        scenario,
+        reimported.pointer("/structuredContent/workspace/project_paths"),
+        Some(&json!(["P01"]))
+    );
+
+    scenario.finish().expect("observability scenario cleanup");
+}
+
+#[test]
+#[ignore = "comprehensive conformance tier"]
+fn comprehensive_repository_topology_is_isolated() {
+    const RERUN: &str = "cargo test --offline --locked --test mcp_conformance \
+comprehensive_repository_topology_is_isolated \
+-- --ignored --exact --nocapture";
+
+    let mut first =
+        LifecycleScenario::new("topology-first", RERUN).expect("first topology scenario");
+    let mut second =
+        LifecycleScenario::new("topology-second", RERUN).expect("second topology scenario");
+    let first_assignment = first
+        .start("P01", "First Repository Project")
+        .expect("first P01 checkout");
+    let second_assignment = second
+        .start("P01", "Second Repository Project")
+        .expect("second P01 checkout");
+    first
+        .insert_objective("P01", "First repository state.")
+        .expect("first repository objective");
+    second
+        .insert_objective("P01", "Second repository state.")
+        .expect("second repository objective");
+
+    let first_status = first.status("P01").expect("first repository status");
+    let second_status = second.status("P01").expect("second repository status");
+    let first_workspace = required_response_str(
+        &first,
+        &first_status,
+        "/structuredContent/workspace/workspace_id",
+    )
+    .expect("first workspace ID");
+    let second_workspace = required_response_str(
+        &second,
+        &second_status,
+        "/structuredContent/workspace/workspace_id",
+    )
+    .expect("second workspace ID");
+    scenario_assert!(first, first_workspace != second_workspace);
+    let first_incarnation = required_response_str(
+        &first,
+        &first_status,
+        "/structuredContent/workspace/incarnation",
+    )
+    .expect("first workspace incarnation");
+    let second_incarnation = required_response_str(
+        &second,
+        &second_status,
+        "/structuredContent/workspace/incarnation",
+    )
+    .expect("second workspace incarnation");
+    scenario_assert!(first, first_incarnation != second_incarnation);
+    scenario_assert_eq!(
+        first,
+        first_status.pointer("/structuredContent/workspace/project_paths"),
+        Some(&json!(["P01"]))
+    );
+    scenario_assert_eq!(
+        second,
+        second_status.pointer("/structuredContent/workspace/project_paths"),
+        Some(&json!(["P01"]))
+    );
+
+    let first_document = first.document("P01").expect("first P01 document");
+    let second_document = second.document("P01").expect("second P01 document");
+    scenario_assert_eq!(
+        first,
+        first_document
+            .pointer("/structuredContent/sections/0/body")
+            .and_then(Value::as_str),
+        Some("First repository state.")
+    );
+    scenario_assert_eq!(
+        second,
+        second_document
+            .pointer("/structuredContent/sections/0/body")
+            .and_then(Value::as_str),
+        Some("Second repository state.")
+    );
+
+    let linked_worktree = first
+        .add_linked_worktree("assignment-peer")
+        .expect("linked assignment worktree");
+    first
+        .call_from(
+            &linked_worktree,
+            "coordinator_start",
+            json!({"path": "P01"}),
+        )
+        .expect("register linked worktree for P01");
+    let next_rejection = first
+        .call_from_rejected(&linked_worktree, "coordinator_next", json!({"path": "P01"}))
+        .expect("linked worktree cannot take primary assignment");
+    scenario_assert!(
+        first,
+        next_rejection
+            .response
+            .as_ref()
+            .and_then(|response| response.pointer("/structuredContent/message"))
+            .and_then(Value::as_str)
+            == Some("assignment is reserved to a different canonical worktree")
+    );
+    first
+        .call_from_rejected(
+            &linked_worktree,
+            "coordinator_prompt",
+            json!({"path": "P01", "format": "json"}),
+        )
+        .expect("linked worktree cannot read primary assignment prompt");
+
+    let primary_readback = first.next("P01").expect("primary assignment readback");
+    scenario_assert_eq!(
+        first,
+        primary_readback.context_digest,
+        first_assignment.context_digest
+    );
+    scenario_assert_eq!(
+        first,
+        primary_readback.generation,
+        first_assignment.generation
+    );
+    scenario_assert!(
+        first,
+        first_assignment.context_digest != second_assignment.context_digest
+    );
+
+    first.finish().expect("first topology cleanup");
+    second.finish().expect("second topology cleanup");
+}
+
+#[test]
+#[ignore = "comprehensive conformance tier"]
 fn comprehensive_replanning_and_correction_preserve_only_unaffected_work() {
     const RERUN: &str = "cargo test --offline --locked --test mcp_conformance \
 comprehensive_replanning_and_correction_preserve_only_unaffected_work \
@@ -925,7 +1644,11 @@ fn author_project(
     document_paths.extend(documents.into_iter().map(|(path, _)| path));
     document_paths.extend((1..=task_count).map(|task| format!("{project}/I01/S01/C01/T{task:02}")));
     for path in document_paths {
-        let generation = if path.ends_with("/S01") { 2 } else { 1 };
+        let generation = if task_count > 1 && path.ends_with("/S01") {
+            2
+        } else {
+            1
+        };
         scenario.publish_revision(&path, generation)?;
     }
     scenario.publish_snapshot(project, &revision_paths(project, task_count, 1))
@@ -964,6 +1687,143 @@ fn assert_action(
     scenario_assert_eq!(scenario, action.role, role);
     scenario_assert_eq!(scenario, action.action, kind);
     scenario_assert_eq!(scenario, action.stage, stage);
+}
+
+fn complete_lifecycle_action(
+    scenario: &mut LifecycleScenario,
+    action: &Action,
+    path: &str,
+    role: &str,
+    kind: &str,
+    stage: &str,
+) -> Result<(), String> {
+    assert_action(scenario, action, path, role, kind, stage);
+    scenario.prompt(action)?;
+    scenario.verify(action)?;
+    scenario.submit(action, "completed")?;
+    scenario.submit(action, "accepted")?;
+    Ok(())
+}
+
+fn await_recorded_generation(
+    scenario: &mut LifecycleScenario,
+    peer: &McpProcess,
+    project: &str,
+) -> Result<Value, String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let status = scenario.peer_call(
+            peer,
+            "coordinator_status",
+            json!({"path": project, "format": "json"}),
+        )?;
+        if status
+            .pointer("/structuredContent/scope/generated_operation/state")
+            .and_then(Value::as_str)
+            == Some("recorded")
+        {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            return Err(scenario.decorate(format!(
+                "generated operation was not publicly recorded before the readback deadline: {status}"
+            )));
+        }
+        std::thread::park_timeout(Duration::from_millis(5));
+    }
+}
+
+fn required_response_str<'a>(
+    scenario: &LifecycleScenario,
+    response: &'a Value,
+    pointer: &str,
+) -> Result<&'a str, String> {
+    response
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            scenario.decorate(format!("response omitted string at {pointer}: {response}"))
+        })
+}
+
+fn read_pair(
+    scenario: &mut LifecycleScenario,
+    tool: &str,
+    arguments: Value,
+    expect_smaller: bool,
+) -> Result<(String, Value), String> {
+    let compact_response = scenario.call(tool, arguments.clone())?;
+    let repeated_compact = scenario.call(tool, arguments.clone())?;
+    if compact_response != repeated_compact {
+        return Err(scenario.decorate(format!(
+            "{tool} compact output changed across identical reads"
+        )));
+    }
+    if compact_response.get("structuredContent").is_some() {
+        return Err(scenario.decorate(format!(
+            "{tool} compact output unexpectedly contained structuredContent"
+        )));
+    }
+    let compact = compact_response
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate(format!("{tool} compact output omitted text")))?
+        .to_owned();
+    if compact.is_empty() {
+        return Err(scenario.decorate(format!("{tool} compact output is empty")));
+    }
+
+    let mut json_arguments = arguments;
+    json_arguments
+        .as_object_mut()
+        .ok_or_else(|| scenario.decorate(format!("{tool} arguments are not an object")))?
+        .insert("format".into(), Value::String("json".into()));
+    let json_response = scenario.call(tool, json_arguments)?;
+    let structured = json_response
+        .get("structuredContent")
+        .ok_or_else(|| scenario.decorate(format!("{tool} JSON output omitted structuredContent")))?
+        .clone();
+    if json_response
+        .get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|content| !content.is_empty())
+    {
+        return Err(scenario.decorate(format!("{tool} JSON output included redundant text")));
+    }
+    if expect_smaller && compact.len() >= structured.to_string().len() {
+        return Err(scenario.decorate(format!(
+            "{tool} compact output is not smaller than its JSON payload: {} >= {}",
+            compact.len(),
+            structured.to_string().len()
+        )));
+    }
+    Ok((compact, structured))
+}
+
+fn json_result(structured: Value) -> Value {
+    json!({"structuredContent": structured})
+}
+
+fn commit_ids(
+    scenario: &LifecycleScenario,
+    evidence: &Value,
+    pointer: &str,
+) -> Result<Vec<String>, String> {
+    evidence
+        .pointer(pointer)
+        .and_then(Value::as_array)
+        .ok_or_else(|| scenario.decorate(format!("Git evidence omitted {pointer}")))?
+        .iter()
+        .map(|commit| {
+            commit
+                .get("commit_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    scenario.decorate(format!("Git evidence has invalid commit: {commit}"))
+                })
+        })
+        .collect()
 }
 
 fn assert_rejected_without_cursor_change(

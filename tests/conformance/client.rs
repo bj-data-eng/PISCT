@@ -38,6 +38,19 @@ pub(crate) struct McpClient {
     state: Arc<ClientState>,
 }
 
+#[derive(Debug)]
+pub(crate) struct PendingRequest {
+    id: u64,
+    method: String,
+    receiver: Receiver<Result<Value, HarnessError>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct PendingToolCall {
+    name: String,
+    request: PendingRequest,
+}
+
 impl McpClient {
     pub(crate) fn initialize(&self) -> Result<Value, HarnessError> {
         let initialized = self.request(
@@ -56,6 +69,15 @@ impl McpClient {
     }
 
     pub(crate) fn request(&self, method: &str, params: Value) -> Result<Value, HarnessError> {
+        let pending = self.begin_request(method, params)?;
+        self.finish_request(pending)
+    }
+
+    pub(crate) fn begin_request(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<PendingRequest, HarnessError> {
         self.require_open_transport()?;
         let id = self.state.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -78,6 +100,19 @@ impl McpClient {
                 .remove(&id);
             return Err(error);
         }
+        Ok(PendingRequest {
+            id,
+            method: method.to_owned(),
+            receiver,
+        })
+    }
+
+    pub(crate) fn finish_request(&self, pending: PendingRequest) -> Result<Value, HarnessError> {
+        let PendingRequest {
+            id,
+            method,
+            receiver,
+        } = pending;
         let response = match self.await_response(
             &receiver,
             format!(
@@ -127,6 +162,16 @@ impl McpClient {
         arguments: Value,
         caller_metadata: Option<Value>,
     ) -> Result<Value, HarnessError> {
+        let pending = self.begin_tool_call(name, arguments, caller_metadata)?;
+        self.finish_tool_call(pending)
+    }
+
+    pub(crate) fn begin_tool_call(
+        &self,
+        name: &str,
+        arguments: Value,
+        caller_metadata: Option<Value>,
+    ) -> Result<PendingToolCall, HarnessError> {
         let mut params = json!({
             "name": name,
             "arguments": arguments
@@ -137,7 +182,15 @@ impl McpClient {
                 .expect("tool params object")
                 .insert("_meta".into(), metadata);
         }
-        let result = self.request("tools/call", params)?;
+        Ok(PendingToolCall {
+            name: name.to_owned(),
+            request: self.begin_request("tools/call", params)?,
+        })
+    }
+
+    pub(crate) fn finish_tool_call(&self, pending: PendingToolCall) -> Result<Value, HarnessError> {
+        let PendingToolCall { name, request } = pending;
+        let result = self.finish_request(request)?;
         if result
             .get("isError")
             .and_then(Value::as_bool)

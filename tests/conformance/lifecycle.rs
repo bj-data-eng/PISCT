@@ -1,9 +1,9 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::{
-    client::McpClient,
+    client::{McpClient, PendingToolCall},
     error::{FailureClass, HarnessError},
     fixture::ScenarioFixture,
     process::McpProcess,
@@ -192,20 +192,131 @@ impl LifecycleScenario {
         )
     }
 
+    pub(crate) fn begin_call(
+        &mut self,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<PendingToolCall, String> {
+        let pending = self
+            .client
+            .begin_tool_call(tool, arguments.clone(), Some(self.metadata.clone()))
+            .map_err(|error| {
+                let response = error_trace_value(&error);
+                self.trace.push(tool_trace_entry(
+                    tool,
+                    &arguments,
+                    &self.metadata,
+                    &response,
+                    None,
+                    "send_failure",
+                ));
+                self.decorate(format!("{tool}: {error}"))
+            })?;
+        self.trace.push(tool_trace_entry(
+            tool,
+            &arguments,
+            &self.metadata,
+            &json!({"status": "response withheld"}),
+            None,
+            "pending",
+        ));
+        Ok(pending)
+    }
+
+    pub(crate) fn spawn_peer(&mut self) -> Result<McpProcess, String> {
+        let process = spawn_process(&self.fixture, &mut self.trace, "process/peer-spawn")
+            .map_err(|error| self.decorate(error))?;
+        initialize_client(&process.client(), &mut self.trace)
+            .map_err(|error| self.decorate(error.to_string()))?;
+        Ok(process)
+    }
+
+    pub(crate) fn peer_call(
+        &mut self,
+        peer: &McpProcess,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, String> {
+        self.call_with_client(&peer.client(), tool, arguments)
+    }
+
+    pub(crate) fn repository_head(&self) -> Result<String, String> {
+        self.fixture.head().map_err(|error| self.decorate(error))
+    }
+
+    pub(crate) fn add_linked_worktree(&mut self, label: &str) -> Result<PathBuf, String> {
+        let request = json!({"label": label});
+        match self.fixture.add_linked_worktree(label) {
+            Ok(worktree) => {
+                self.trace.push(step_trace(
+                    "git/worktree-add",
+                    label,
+                    &request,
+                    &json!({"worktree": worktree.to_string_lossy()}),
+                    None,
+                    "success",
+                ));
+                Ok(worktree)
+            }
+            Err(error) => {
+                self.trace.push(step_trace(
+                    "git/worktree-add",
+                    label,
+                    &request,
+                    &json!({"error": error}),
+                    None,
+                    "failure",
+                ));
+                Err(self.decorate("linked-worktree creation failed"))
+            }
+        }
+    }
+
+    pub(crate) fn call_from(
+        &mut self,
+        worktree: &Path,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, String> {
+        let client = self.client.clone();
+        let metadata = ScenarioFixture::metadata_for(worktree);
+        self.call_with_client_and_metadata(&client, &metadata, tool, arguments)
+    }
+
+    pub(crate) fn call_from_rejected(
+        &mut self,
+        worktree: &Path,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<HarnessError, String> {
+        let client = self.client.clone();
+        let metadata = ScenarioFixture::metadata_for(worktree);
+        self.call_rejected_with_client_and_metadata(&client, &metadata, tool, arguments)
+    }
+
     pub(crate) fn call_rejected(
         &mut self,
         tool: &str,
         arguments: Value,
     ) -> Result<HarnessError, String> {
-        match self
-            .client
-            .call_tool(tool, arguments.clone(), Some(self.metadata.clone()))
-        {
+        let client = self.client.clone();
+        let metadata = self.metadata.clone();
+        self.call_rejected_with_client_and_metadata(&client, &metadata, tool, arguments)
+    }
+
+    fn call_rejected_with_client_and_metadata(
+        &mut self,
+        client: &McpClient,
+        metadata: &Value,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<HarnessError, String> {
+        match client.call_tool(tool, arguments.clone(), Some(metadata.clone())) {
             Ok(result) => {
                 self.trace.push(tool_trace_entry(
                     tool,
                     &arguments,
-                    &self.metadata,
+                    metadata,
                     &result,
                     None,
                     "unexpected_success",
@@ -215,12 +326,7 @@ impl LifecycleScenario {
             Err(error) => {
                 let response = error_trace_value(&error);
                 self.trace.push(tool_trace_entry(
-                    tool,
-                    &arguments,
-                    &self.metadata,
-                    &response,
-                    None,
-                    "rejected",
+                    tool, &arguments, metadata, &response, None, "rejected",
                 ));
                 if error.class == FailureClass::McpTool {
                     Ok(error)
@@ -442,6 +548,52 @@ impl LifecycleScenario {
         Ok(())
     }
 
+    pub(crate) fn terminate_for_recovery(&mut self) -> Result<(), String> {
+        let process = self
+            .process
+            .take()
+            .ok_or_else(|| self.decorate("scenario process is absent"))?;
+        match process.terminate() {
+            Ok(status) => {
+                self.trace.push(step_trace(
+                    "process/leader-terminate",
+                    "-",
+                    &json!({"operation": "force terminate leader"}),
+                    &json!({"status": status.to_string()}),
+                    None,
+                    "success",
+                ));
+                Ok(())
+            }
+            Err(error) => {
+                let response = error_trace_value(&error);
+                self.trace.push(step_trace(
+                    "process/leader-terminate",
+                    "-",
+                    &json!({"operation": "force terminate leader"}),
+                    &response,
+                    None,
+                    "failure",
+                ));
+                Err(self.decorate(error.to_string()))
+            }
+        }
+    }
+
+    pub(crate) fn recover_process(&mut self) -> Result<(), String> {
+        if self.process.is_some() {
+            return Err(self.decorate("scenario process is still present"));
+        }
+        let process = spawn_process(&self.fixture, &mut self.trace, "process/recovery-spawn")
+            .map_err(|error| self.decorate(error))?;
+        let client = process.client();
+        initialize_client(&client, &mut self.trace)
+            .map_err(|error| self.decorate(error.to_string()))?;
+        self.process = Some(process);
+        self.client = client;
+        Ok(())
+    }
+
     pub(crate) fn finish(mut self) -> Result<(), String> {
         let process = self
             .process
@@ -487,37 +639,44 @@ impl LifecycleScenario {
         Ok(())
     }
 
-    fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, String> {
-        let result =
-            match self
-                .client
-                .call_tool(tool, arguments.clone(), Some(self.metadata.clone()))
-            {
-                Ok(result) => result,
-                Err(error) => {
-                    let response = error_trace_value(&error);
-                    self.trace.push(tool_trace_entry(
-                        tool,
-                        &arguments,
-                        &self.metadata,
-                        &response,
-                        None,
-                        "failure",
-                    ));
-                    return Err(self.decorate(format!("{tool}: {error}")));
-                }
-            };
+    pub(crate) fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, String> {
+        let client = self.client.clone();
+        self.call_with_client(&client, tool, arguments)
+    }
+
+    fn call_with_client(
+        &mut self,
+        client: &McpClient,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, String> {
+        let metadata = self.metadata.clone();
+        self.call_with_client_and_metadata(client, &metadata, tool, arguments)
+    }
+
+    fn call_with_client_and_metadata(
+        &mut self,
+        client: &McpClient,
+        metadata: &Value,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, String> {
+        let result = match client.call_tool(tool, arguments.clone(), Some(metadata.clone())) {
+            Ok(result) => result,
+            Err(error) => {
+                let response = error_trace_value(&error);
+                self.trace.push(tool_trace_entry(
+                    tool, &arguments, metadata, &response, None, "failure",
+                ));
+                return Err(self.decorate(format!("{tool}: {error}")));
+            }
+        };
         let cursor = result
             .pointer("/structuredContent/workspace_cursor")
             .or_else(|| result.pointer("/structuredContent/workspace/cursor"))
             .and_then(Value::as_u64);
         self.trace.push(tool_trace_entry(
-            tool,
-            &arguments,
-            &self.metadata,
-            &result,
-            cursor,
-            "success",
+            tool, &arguments, metadata, &result, cursor, "success",
         ));
         Ok(result)
     }
