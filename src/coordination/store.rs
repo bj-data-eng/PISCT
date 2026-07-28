@@ -13,9 +13,9 @@ use super::{
     bootstrap::BootstrapError,
     document::DocumentError,
     domain::{
-        CanonicalRepositoryRoot, CommandId, DocumentId, EntityId, EventId, ModelError,
-        NormalizedCommand, NormalizedCreateWorkspace, RepositoryId, Title, WorkspaceId,
-        WorkspaceIncarnationId,
+        CanonicalRepositoryRoot, CommandId, ContentDigest, DocumentId, EntityId, EventId,
+        ModelError, NormalizedCommand, NormalizedCreateWorkspace, PlanningSnapshotId, RepositoryId,
+        Title, WorkspaceId, WorkspaceIncarnationId,
     },
     git_journal::GitJournalError,
     path::HierarchyPath,
@@ -700,6 +700,34 @@ pub(super) async fn execute_in_transaction(
     })
 }
 
+pub(super) async fn published_snapshot_for_result(
+    connection: &Connection,
+    result: &CommandResult,
+) -> Result<(PlanningSnapshotId, ContentDigest), CoordinationStoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT payload_json FROM coordination_events WHERE sequence = ? LIMIT 1",
+            vec![Value::Integer(to_i64(result.event.sequence)?)],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| CoordinationStoreError::CorruptLedger {
+            sequence: result.event.sequence,
+            reason: "snapshot command result references a missing event".into(),
+        })?;
+    let payload: StoredEventPayload = serde_json::from_str(&row.get::<String>(0)?)?;
+    let StoredEventPayload::Planning(PlanningEventPayload::SnapshotPublished(snapshot)) = payload
+    else {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: result.event.sequence,
+            reason: "snapshot command result references a non-snapshot event".into(),
+        });
+    };
+    Ok((snapshot.snapshot_id, snapshot.content_digest))
+}
+
 impl CoordinationStore {
     pub async fn snapshot(&self) -> Result<ProjectionSnapshot, CoordinationStoreError> {
         projection_snapshot(&self.database).await
@@ -728,6 +756,7 @@ impl CoordinationStore {
                  DELETE FROM coordination_action_dependencies;
                  DELETE FROM coordination_action_projection;
                  DELETE FROM coordination_lifecycle_decisions;
+                 DELETE FROM coordination_project_planning_projection;
                  DELETE FROM coordination_workspace_runtime;
                  DELETE FROM coordination_role_projection_metadata;
                  DELETE FROM coordination_publication_attestations;

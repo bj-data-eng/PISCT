@@ -1067,34 +1067,9 @@ impl RevisionSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct PlanningInvalidation {
-    pub(super) target_kind: PlanningInvalidationTarget,
-    pub(super) target_id: String,
-    pub(super) prior_revision_id: DocumentRevisionId,
-    pub(super) replacement_revision_id: DocumentRevisionId,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum PlanningInvalidationTarget {
-    Finding,
-    ReviewEvidence,
-}
-
-impl PlanningInvalidationTarget {
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Finding => "finding",
-            Self::ReviewEvidence => "review_evidence",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct RevisionPublishedEvent {
     pub(super) workspace_id: WorkspaceId,
     pub(super) revision: RevisionSnapshot,
-    pub(super) invalidations: Vec<PlanningInvalidation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -490,7 +490,7 @@ async fn search_orders_the_complete_union_before_truncating_independent_of_inser
 }
 
 #[tokio::test]
-async fn new_revision_invalidates_only_findings_dependent_on_prior_document() {
+async fn unpublished_revision_preserves_findings_on_the_accepted_snapshot() {
     let scenario = two_document_revisions().await;
     let store = scenario.store;
     let workspace_id = scenario.workspace_id;
@@ -571,7 +571,7 @@ async fn new_revision_invalidates_only_findings_dependent_on_prior_document() {
         .expect("project V02");
 
     assert!(
-        !store
+        store
             .read_finding(project_finding.finding_id())
             .await
             .expect("project read")

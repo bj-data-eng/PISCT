@@ -24,7 +24,10 @@ use super::{
         ActionInput, AssignmentStateInput, AssignmentView, LifecycleStageInput,
         RepositoryBasisView, RoleInput, StatusView, SubmissionOutcome,
     },
-    store::{CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction},
+    store::{
+        CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction,
+        published_snapshot_for_result,
+    },
 };
 
 #[derive(Debug)]
@@ -61,6 +64,7 @@ pub(super) enum LifecycleError {
         to: LifecycleStage,
     },
     ReplanningUnavailable(LifecycleStage),
+    PlanningCandidateActive(HierarchyPath),
     UnknownFinding(String),
     IncompleteVerificationGate,
     ReplayConflict,
@@ -123,6 +127,10 @@ impl fmt::Display for LifecycleError {
                     "planning revision is not available during the {stage:?} lifecycle stage"
                 )
             }
+            Self::PlanningCandidateActive(path) => write!(
+                formatter,
+                "project '{path}' already has a planning candidate under review"
+            ),
             Self::UnknownFinding(id) => {
                 write!(formatter, "finding '{id}' does not exist or is closed")
             }
@@ -307,12 +315,26 @@ struct LifecycleAdvance {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SnapshotBasis {
+    id: PlanningSnapshotId,
+    digest: ContentDigest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PlanningProjectionState {
+    accepted: Option<SnapshotBasis>,
+    candidate: Option<SnapshotBasis>,
+    interrupted_stage: Option<LifecycleStage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum RoleEventPayload {
     ProjectStarted {
         decision_id: String,
         project_path: HierarchyPath,
         stage: LifecycleStage,
+        candidate_snapshot: Option<SnapshotBasis>,
         actions: Vec<ActionRecord>,
     },
     AssignmentCheckedOut {
@@ -325,17 +347,35 @@ enum RoleEventPayload {
         invalidated_action_ids: Vec<String>,
         lifecycle_advance: Option<LifecycleAdvance>,
     },
-    PlanningSnapshotReconciled {
+    PlanningSnapshotProposed {
         project_path: HierarchyPath,
-        prior_snapshot_id: PlanningSnapshotId,
-        replacement_snapshot_id: PlanningSnapshotId,
+        accepted_snapshot: Option<SnapshotBasis>,
+        candidate_snapshot: SnapshotBasis,
+        interrupted_stage: LifecycleStage,
+        planning_review: Option<ActionRecord>,
+        lifecycle_advance: Option<LifecycleAdvance>,
+    },
+    PlanningSnapshotReturned {
+        action: ActionRecord,
+        accepted_snapshot: Option<SnapshotBasis>,
+        candidate_snapshot: SnapshotBasis,
+        interrupted_stage: LifecycleStage,
+        discarded_action_ids: Vec<String>,
+        replacement_author: Option<ActionRecord>,
+        lifecycle_resume: LifecycleAdvance,
+    },
+    PlanningSnapshotAccepted {
+        action: ActionRecord,
+        prior_accepted_snapshot: Option<SnapshotBasis>,
+        candidate_snapshot: SnapshotBasis,
         interrupted_stage: LifecycleStage,
         invalidated_action_ids: Vec<String>,
         preserved_action_ids: Vec<String>,
         released_assignment_ids: Vec<AssignmentId>,
-        planning_review: ActionRecord,
+        invalidated_planning_finding_ids: Vec<String>,
+        invalidated_planning_review_evidence_ids: Vec<String>,
         replacement_actions: Vec<ActionRecord>,
-        lifecycle_advance: Option<LifecycleAdvance>,
+        lifecycle_advance: LifecycleAdvance,
     },
     ReturnedRetried {
         returned_action_id: String,
@@ -605,7 +645,8 @@ impl CoordinationStore {
         {
             return role_cursor(&connection, workspace_id).await;
         }
-        let snapshot = latest_snapshot_basis(&connection, workspace_id, project_path).await?;
+        let snapshot =
+            latest_published_snapshot_basis(&connection, workspace_id, project_path).await?;
         let actions = vec![authored_planning_action(
             workspace_id,
             project_path,
@@ -616,6 +657,7 @@ impl CoordinationStore {
             decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
             project_path: project_path.clone(),
             stage,
+            candidate_snapshot: snapshot,
             actions,
         };
         self.append_role_event(
@@ -643,68 +685,99 @@ impl CoordinationStore {
         let attempt = async {
             let interrupted_stage =
                 project_stage(&transaction, &workspace_id, &project_path).await?;
-            let prior_snapshot =
-                latest_snapshot_basis(&transaction, &workspace_id, &project_path).await?;
-            let result = execute_in_transaction(&transaction, &normalized).await?;
-            let replacement_snapshot =
-                latest_snapshot_basis(&transaction, &workspace_id, &project_path)
-                    .await?
-                    .ok_or_else(|| {
-                        LifecycleError::Corrupt(
-                            "published planning snapshot is missing from projection".into(),
-                        )
-                    })?;
-            let Some(prior_snapshot) = prior_snapshot else {
-                return Ok(result);
+            let planning_state = match interrupted_stage {
+                Some(_) => Some(
+                    planning_projection_state(&transaction, &workspace_id, &project_path).await?,
+                ),
+                None => None,
             };
-            if prior_snapshot.id == replacement_snapshot.id {
-                return Ok(result);
+            if interrupted_stage == Some(LifecycleStage::PlanningReview)
+                && planning_state
+                    .as_ref()
+                    .is_some_and(|state| state.candidate.is_some())
+            {
+                return Err(LifecycleError::PlanningCandidateActive(
+                    project_path.clone(),
+                ));
             }
+            if let Some(stage) = interrupted_stage
+                && !matches!(
+                    stage,
+                    LifecycleStage::AuthoredPlanning | LifecycleStage::Implementation
+                )
+            {
+                return Err(LifecycleError::ReplanningUnavailable(stage));
+            }
+            let result = execute_in_transaction(&transaction, &normalized).await?;
+            let (candidate_id, candidate_digest) =
+                published_snapshot_for_result(&transaction, &result).await?;
+            let candidate_snapshot = SnapshotBasis {
+                id: candidate_id,
+                digest: candidate_digest,
+            };
             let Some(interrupted_stage) = interrupted_stage else {
                 return Ok(result);
             };
-            if interrupted_stage == LifecycleStage::AuthoredPlanning {
+            let planning_state = planning_state.ok_or_else(|| {
+                LifecycleError::Corrupt("started project has no planning projection".into())
+            })?;
+            if planning_state.candidate.as_ref() == Some(&candidate_snapshot)
+                || planning_state.accepted.as_ref() == Some(&candidate_snapshot)
+            {
                 return Ok(result);
             }
-            if !matches!(
-                interrupted_stage,
-                LifecycleStage::PlanningReview | LifecycleStage::Implementation
-            ) {
-                return Err(LifecycleError::ReplanningUnavailable(interrupted_stage));
-            }
-            let reconciliation = prepare_planning_reconciliation(
-                &transaction,
-                &workspace_id,
-                &project_path,
-                interrupted_stage,
-                &prior_snapshot,
-                &replacement_snapshot,
-            )
-            .await?;
-            for assignment_id in &reconciliation.released_assignment_ids {
-                release_git_reservation_in_transaction(
-                    &transaction,
-                    assignment_id,
-                    ReservationRelease::PlanningRevision,
-                )
-                .await?;
-            }
-            let payload = RoleEventPayload::PlanningSnapshotReconciled {
+            let (planning_review, lifecycle_advance) = match interrupted_stage {
+                LifecycleStage::AuthoredPlanning => (None, None),
+                LifecycleStage::Implementation => {
+                    let accepted = planning_state.accepted.as_ref().ok_or_else(|| {
+                        LifecycleError::Corrupt(
+                            "implementation project has no accepted planning snapshot".into(),
+                        )
+                    })?;
+                    let generation = next_action_generation(
+                        &transaction,
+                        &workspace_id,
+                        &project_path,
+                        StoredActionKind::Review,
+                    )
+                    .await?;
+                    let review = new_action(
+                        &workspace_id,
+                        &project_path,
+                        &project_path,
+                        generation,
+                        CoordinationRole::Reviewer,
+                        StoredActionKind::Review,
+                        LifecycleStage::PlanningReview,
+                        3,
+                        Some(candidate_snapshot.id.clone()),
+                        Some(candidate_snapshot.digest.clone()),
+                        Vec::new(),
+                    );
+                    let advance = LifecycleAdvance {
+                        decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+                        from: LifecycleStage::Implementation,
+                        to: LifecycleStage::PlanningReview,
+                        basis_digest: reconciliation_basis_digest(accepted, &candidate_snapshot),
+                    };
+                    (Some(review), Some(advance))
+                }
+                _ => {
+                    return Err(LifecycleError::ReplanningUnavailable(interrupted_stage));
+                }
+            };
+            let payload = RoleEventPayload::PlanningSnapshotProposed {
                 project_path: project_path.clone(),
-                prior_snapshot_id: prior_snapshot.id,
-                replacement_snapshot_id: replacement_snapshot.id,
+                accepted_snapshot: planning_state.accepted,
+                candidate_snapshot,
                 interrupted_stage,
-                invalidated_action_ids: reconciliation.invalidated_action_ids,
-                preserved_action_ids: reconciliation.preserved_action_ids,
-                released_assignment_ids: reconciliation.released_assignment_ids,
-                planning_review: reconciliation.planning_review,
-                replacement_actions: reconciliation.replacement_actions,
-                lifecycle_advance: reconciliation.lifecycle_advance,
+                planning_review,
+                lifecycle_advance,
             };
             append_role_event_in_transaction(
                 &transaction,
                 &workspace_id,
-                "planning_snapshot_reconciled",
+                "planning_snapshot_proposed",
                 &project_path,
                 &payload,
                 &payload,
@@ -998,8 +1071,7 @@ impl CoordinationStore {
             return Ok(());
         }
         let connection = self.database.connect()?;
-        let latest =
-            latest_snapshot_basis(&connection, &action.workspace_id, &action.project_path).await?;
+        let latest = assignment_snapshot_basis(&connection, &action.workspace_id, action).await?;
         match &latest {
             None if action.stage != LifecycleStage::AuthoredPlanning => {
                 return Err(LifecycleError::StaleContext);
@@ -1062,6 +1134,22 @@ impl CoordinationStore {
             self.require_terminal_verification_gate(&action, &frozen)
                 .await?;
         }
+        if action.stage == LifecycleStage::PlanningReview
+            && matches!(
+                outcome,
+                SubmissionOutcome::Returned | SubmissionOutcome::Accepted
+            )
+        {
+            return self
+                .transition_planning_snapshot_review(
+                    workspace_id,
+                    path,
+                    generation,
+                    context_digest,
+                    outcome,
+                )
+                .await;
+        }
         action.state = next_state;
         let mut derived_actions = Vec::new();
         if action.state == StoredAssignmentState::Completed
@@ -1082,13 +1170,13 @@ impl CoordinationStore {
             && action.stage == LifecycleStage::AuthoredPlanning
         {
             let snapshot =
-                latest_snapshot_basis(&connection, workspace_id, &action.project_path)
+                candidate_snapshot_basis(&connection, workspace_id, &action.project_path)
                     .await?
                     .ok_or_else(|| {
                         LifecycleError::Corrupt(
-                            "authored planning cannot be accepted before a planning snapshot is published"
-                                .into(),
-                        )
+                    "authored planning cannot be accepted before a planning snapshot is published"
+                        .into(),
+                )
                     })?;
             derived_actions.extend(
                 seed_planned_actions(&connection, workspace_id, &action.project_path, &snapshot)
@@ -1113,6 +1201,222 @@ impl CoordinationStore {
             )
             .await?;
         Ok((action, cursor))
+    }
+
+    async fn transition_planning_snapshot_review(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+        outcome: SubmissionOutcome,
+    ) -> Result<(ActionRecord, u64), LifecycleError> {
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        let attempt = async {
+            let mut action =
+                action_for_request(&transaction, workspace_id, path, generation, context_digest)
+                    .await?;
+            validate_assignment_identity(&transaction, &action, generation, context_digest).await?;
+            if action.stage != LifecycleStage::PlanningReview
+                || action.role != CoordinationRole::Reviewer
+                || action.action != StoredActionKind::Review
+            {
+                return Err(LifecycleError::Corrupt(
+                    "planning candidate outcome targets a non-planning review".into(),
+                ));
+            }
+            let from: AssignmentStateInput = action.state.into();
+            action.state = transition_state(action.state, outcome)
+                .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
+            let project_path = action.project_path.clone();
+            let planning_state =
+                planning_projection_state(&transaction, workspace_id, &project_path).await?;
+            let candidate_snapshot = planning_state.candidate.clone().ok_or_else(|| {
+                LifecycleError::Corrupt("planning review has no candidate snapshot".into())
+            })?;
+            let interrupted_stage = planning_state.interrupted_stage.ok_or_else(|| {
+                LifecycleError::Corrupt("planning candidate has no interrupted stage".into())
+            })?;
+            if action.planning_snapshot_id.as_ref() != Some(&candidate_snapshot.id)
+                || action.planning_snapshot_digest.as_ref() != Some(&candidate_snapshot.digest)
+            {
+                return Err(LifecycleError::StaleContext);
+            }
+
+            match outcome {
+                SubmissionOutcome::Returned => {
+                    let discarded_action_ids = if planning_state.accepted.is_none() {
+                        read_actions(&transaction, workspace_id, &project_path)
+                            .await?
+                            .into_iter()
+                            .filter(|candidate| {
+                                candidate.planning_snapshot_id.as_ref()
+                                    == Some(&candidate_snapshot.id)
+                                    && !matches!(
+                                        candidate.stage,
+                                        LifecycleStage::AuthoredPlanning
+                                            | LifecycleStage::PlanningReview
+                                    )
+                            })
+                            .map(|candidate| candidate.action_id)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let replacement_author =
+                        if interrupted_stage == LifecycleStage::AuthoredPlanning {
+                            let generation = next_action_generation(
+                                &transaction,
+                                workspace_id,
+                                &project_path,
+                                StoredActionKind::Author,
+                            )
+                            .await?;
+                            let mut author =
+                                authored_planning_action(workspace_id, &project_path, None);
+                            author.generation = generation;
+                            Some(author)
+                        } else {
+                            None
+                        };
+                    let lifecycle_resume = LifecycleAdvance {
+                        decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+                        from: LifecycleStage::PlanningReview,
+                        to: interrupted_stage,
+                        basis_digest: candidate_review_basis_digest(
+                            planning_state.accepted.as_ref(),
+                            &candidate_snapshot,
+                            "returned",
+                        ),
+                    };
+                    let payload = RoleEventPayload::PlanningSnapshotReturned {
+                        action: action.clone(),
+                        accepted_snapshot: planning_state.accepted,
+                        candidate_snapshot,
+                        interrupted_stage,
+                        discarded_action_ids,
+                        replacement_author,
+                        lifecycle_resume,
+                    };
+                    let cursor = append_role_event_in_transaction(
+                        &transaction,
+                        workspace_id,
+                        "planning_snapshot_returned",
+                        &project_path,
+                        &payload,
+                        &payload,
+                    )
+                    .await?;
+                    Ok((action, cursor))
+                }
+                SubmissionOutcome::Accepted => {
+                    let reconciliation = match planning_state.accepted.as_ref() {
+                        Some(accepted_snapshot) => {
+                            prepare_planning_reconciliation(
+                                &transaction,
+                                workspace_id,
+                                &project_path,
+                                accepted_snapshot,
+                                &candidate_snapshot,
+                            )
+                            .await?
+                        }
+                        None => PlanningReconciliation {
+                            invalidated_action_ids: Vec::new(),
+                            preserved_action_ids: read_actions(
+                                &transaction,
+                                workspace_id,
+                                &project_path,
+                            )
+                            .await?
+                            .into_iter()
+                            .filter(|candidate| {
+                                !matches!(
+                                    candidate.stage,
+                                    LifecycleStage::AuthoredPlanning
+                                        | LifecycleStage::PlanningReview
+                                )
+                            })
+                            .map(|candidate| candidate.action_id)
+                            .collect(),
+                            released_assignment_ids: Vec::new(),
+                            invalidated_planning_finding_ids: Vec::new(),
+                            invalidated_planning_review_evidence_ids: Vec::new(),
+                            replacement_actions: Vec::new(),
+                        },
+                    };
+                    for assignment_id in &reconciliation.released_assignment_ids {
+                        release_git_reservation_in_transaction(
+                            &transaction,
+                            assignment_id,
+                            ReservationRelease::PlanningRevision,
+                        )
+                        .await?;
+                    }
+                    let next_stage = planning_acceptance_stage(
+                        &transaction,
+                        workspace_id,
+                        &project_path,
+                        &reconciliation.invalidated_action_ids,
+                        &reconciliation.replacement_actions,
+                    )
+                    .await?;
+                    let lifecycle_advance = LifecycleAdvance {
+                        decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+                        from: LifecycleStage::PlanningReview,
+                        to: next_stage,
+                        basis_digest: candidate_review_basis_digest(
+                            planning_state.accepted.as_ref(),
+                            &candidate_snapshot,
+                            "accepted",
+                        ),
+                    };
+                    let payload = RoleEventPayload::PlanningSnapshotAccepted {
+                        action: action.clone(),
+                        prior_accepted_snapshot: planning_state.accepted,
+                        candidate_snapshot,
+                        interrupted_stage,
+                        invalidated_action_ids: reconciliation.invalidated_action_ids,
+                        preserved_action_ids: reconciliation.preserved_action_ids,
+                        released_assignment_ids: reconciliation.released_assignment_ids,
+                        invalidated_planning_finding_ids: reconciliation
+                            .invalidated_planning_finding_ids,
+                        invalidated_planning_review_evidence_ids: reconciliation
+                            .invalidated_planning_review_evidence_ids,
+                        replacement_actions: reconciliation.replacement_actions,
+                        lifecycle_advance,
+                    };
+                    let cursor = append_role_event_in_transaction(
+                        &transaction,
+                        workspace_id,
+                        "planning_snapshot_accepted",
+                        &project_path,
+                        &payload,
+                        &payload,
+                    )
+                    .await?;
+                    Ok((action, cursor))
+                }
+                _ => Err(LifecycleError::Corrupt(
+                    "planning candidate review received a nonterminal outcome".into(),
+                )),
+            }
+        }
+        .await;
+        match attempt {
+            Ok(result) => {
+                transaction.commit().await?;
+                Ok(result)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
     }
 
     pub(super) async fn edit_action_dependencies(
@@ -1609,7 +1913,34 @@ impl CoordinationStore {
             let payload: RoleEventPayload = serde_json::from_str(&row.get::<String>(0)?)?;
             payloads.push(payload);
         }
-        serde_json::to_vec(&payloads).map_err(LifecycleError::Serialize)
+        let mut rows = connection
+            .query(
+                "SELECT workspace_id, project_path, accepted_snapshot_id,
+                        accepted_snapshot_digest, candidate_snapshot_id,
+                        candidate_snapshot_digest, interrupted_stage, last_sequence
+                 FROM coordination_project_planning_projection
+                 ORDER BY workspace_id, project_path",
+                Vec::<Value>::new(),
+            )
+            .await?;
+        let mut planning = Vec::new();
+        while let Some(row) = rows.next().await? {
+            planning.push(serde_json::json!({
+                "workspace_id": row.get::<String>(0)?,
+                "project_path": row.get::<String>(1)?,
+                "accepted_snapshot_id": row.get::<Option<String>>(2)?,
+                "accepted_snapshot_digest": row.get::<Option<String>>(3)?,
+                "candidate_snapshot_id": row.get::<Option<String>>(4)?,
+                "candidate_snapshot_digest": row.get::<Option<String>>(5)?,
+                "interrupted_stage": row.get::<Option<String>>(6)?,
+                "last_sequence": row.get::<i64>(7)?,
+            }));
+        }
+        serde_json::to_vec(&serde_json::json!({
+            "events": payloads,
+            "planning": planning,
+        }))
+        .map_err(LifecycleError::Serialize)
     }
 
     #[cfg(test)]
@@ -1643,10 +1974,6 @@ impl CoordinationStore {
         serde_json::to_vec(&assignments).map_err(LifecycleError::Serialize)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one closed whole-workspace deletion manifest stays auditable in one boundary"
-    )]
     pub(super) async fn purge_workspace(
         &self,
         workspace_id: &WorkspaceId,
@@ -1664,12 +1991,6 @@ impl CoordinationStore {
             )
             .await?;
         for statement in [
-            "DELETE FROM coordination_planning_dependency_invalidations WHERE
-                (target_kind = 'finding' AND target_id IN (
-                    SELECT finding_id FROM coordination_findings WHERE workspace_id = ?
-                )) OR (target_kind = 'review_evidence' AND target_id IN (
-                    SELECT evidence_id FROM coordination_planning_review_evidence WHERE workspace_id = ?
-                ))",
             "DELETE FROM coordination_publication_attestations WHERE operation_id IN (
                 SELECT operation_id FROM coordination_git_operations WHERE workspace_id = ?
             )",
@@ -1720,6 +2041,7 @@ impl CoordinationStore {
             "coordination_role_assignment_context",
             "coordination_action_projection",
             "coordination_lifecycle_decisions",
+            "coordination_project_planning_projection",
             "coordination_version_decisions",
             "coordination_document_projection",
             "coordination_entity_projection",
@@ -1871,6 +2193,7 @@ async fn apply_role_payload(
             decision_id,
             project_path,
             stage,
+            candidate_snapshot,
             actions,
         } => {
             connection
@@ -1889,6 +2212,20 @@ async fn apply_role_payload(
                     ],
                 )
                 .await?;
+            write_planning_projection(
+                connection,
+                workspace_id,
+                project_path,
+                &PlanningProjectionState {
+                    accepted: None,
+                    candidate: candidate_snapshot.clone(),
+                    interrupted_stage: candidate_snapshot
+                        .as_ref()
+                        .map(|_| LifecycleStage::AuthoredPlanning),
+                },
+                event_sequence,
+            )
+            .await?;
             for action in actions {
                 upsert_action(connection, action, event_sequence).await?;
             }
@@ -1954,43 +2291,39 @@ async fn apply_role_payload(
                 .await?;
             }
         }
-        RoleEventPayload::PlanningSnapshotReconciled {
+        RoleEventPayload::PlanningSnapshotProposed {
             project_path,
-            prior_snapshot_id,
-            replacement_snapshot_id,
+            accepted_snapshot,
+            candidate_snapshot,
             interrupted_stage,
-            invalidated_action_ids,
-            preserved_action_ids,
-            released_assignment_ids,
             planning_review,
-            replacement_actions,
             lifecycle_advance,
         } => {
-            validate_planning_reconciliation(
+            validate_planning_proposal(
                 connection,
                 workspace_id,
                 project_path,
-                prior_snapshot_id,
-                replacement_snapshot_id,
+                accepted_snapshot.as_ref(),
+                candidate_snapshot,
                 *interrupted_stage,
-                invalidated_action_ids,
-                preserved_action_ids,
-                released_assignment_ids,
-                planning_review,
-                replacement_actions,
+                planning_review.as_ref(),
                 lifecycle_advance.as_ref(),
             )
             .await?;
-            invalidate_actions(
+            write_planning_projection(
                 connection,
                 workspace_id,
-                invalidated_action_ids,
+                project_path,
+                &PlanningProjectionState {
+                    accepted: accepted_snapshot.clone(),
+                    candidate: Some(candidate_snapshot.clone()),
+                    interrupted_stage: Some(*interrupted_stage),
+                },
                 event_sequence,
             )
             .await?;
-            upsert_action(connection, planning_review, event_sequence).await?;
-            for replacement in replacement_actions {
-                upsert_action(connection, replacement, event_sequence).await?;
+            if let Some(planning_review) = planning_review {
+                upsert_action(connection, planning_review, event_sequence).await?;
             }
             if let Some(advance) = lifecycle_advance {
                 insert_lifecycle_advance(
@@ -2002,6 +2335,159 @@ async fn apply_role_payload(
                 )
                 .await?;
             }
+        }
+        RoleEventPayload::PlanningSnapshotReturned {
+            action,
+            accepted_snapshot,
+            candidate_snapshot,
+            interrupted_stage,
+            discarded_action_ids,
+            replacement_author,
+            lifecycle_resume,
+        } => {
+            validate_planning_review_action(
+                connection,
+                workspace_id,
+                action,
+                accepted_snapshot.as_ref(),
+                candidate_snapshot,
+                *interrupted_stage,
+                StoredAssignmentState::Returned,
+            )
+            .await?;
+            if lifecycle_resume.from != LifecycleStage::PlanningReview
+                || lifecycle_resume.to != *interrupted_stage
+                || (*interrupted_stage == LifecycleStage::AuthoredPlanning)
+                    != replacement_author.is_some()
+            {
+                return Err(LifecycleError::Corrupt(
+                    "returned planning candidate has an invalid resume contract".into(),
+                ));
+            }
+            upsert_action(connection, action, event_sequence).await?;
+            let mut closed_action_ids = discarded_action_ids.clone();
+            closed_action_ids.push(action.action_id.clone());
+            invalidate_actions(connection, workspace_id, &closed_action_ids, event_sequence)
+                .await?;
+            if let Some(author) = replacement_author {
+                if author.stage != LifecycleStage::AuthoredPlanning
+                    || author.action != StoredActionKind::Author
+                    || author.state != StoredAssignmentState::Pending
+                    || author.assignment_id.is_some()
+                {
+                    return Err(LifecycleError::Corrupt(
+                        "returned initial planning candidate has an invalid author replacement"
+                            .into(),
+                    ));
+                }
+                upsert_action(connection, author, event_sequence).await?;
+            }
+            write_planning_projection(
+                connection,
+                workspace_id,
+                &action.project_path,
+                &PlanningProjectionState {
+                    accepted: accepted_snapshot.clone(),
+                    candidate: None,
+                    interrupted_stage: None,
+                },
+                event_sequence,
+            )
+            .await?;
+            insert_lifecycle_advance(
+                connection,
+                workspace_id,
+                &action.project_path,
+                lifecycle_resume,
+                event_sequence,
+            )
+            .await?;
+        }
+        RoleEventPayload::PlanningSnapshotAccepted {
+            action,
+            prior_accepted_snapshot,
+            candidate_snapshot,
+            interrupted_stage,
+            invalidated_action_ids,
+            preserved_action_ids,
+            released_assignment_ids,
+            invalidated_planning_finding_ids,
+            invalidated_planning_review_evidence_ids,
+            replacement_actions,
+            lifecycle_advance,
+        } => {
+            validate_planning_review_action(
+                connection,
+                workspace_id,
+                action,
+                prior_accepted_snapshot.as_ref(),
+                candidate_snapshot,
+                *interrupted_stage,
+                StoredAssignmentState::Accepted,
+            )
+            .await?;
+            validate_planning_reconciliation(
+                connection,
+                workspace_id,
+                &action.project_path,
+                candidate_snapshot,
+                invalidated_action_ids,
+                preserved_action_ids,
+                released_assignment_ids,
+                invalidated_planning_finding_ids,
+                invalidated_planning_review_evidence_ids,
+                replacement_actions,
+            )
+            .await?;
+            if lifecycle_advance.from != LifecycleStage::PlanningReview
+                || !matches!(
+                    lifecycle_advance.to,
+                    LifecycleStage::Implementation | LifecycleStage::HolisticCycleReview
+                )
+            {
+                return Err(LifecycleError::Corrupt(
+                    "accepted planning candidate has an invalid resume contract".into(),
+                ));
+            }
+            upsert_action(connection, action, event_sequence).await?;
+            invalidate_actions(
+                connection,
+                workspace_id,
+                invalidated_action_ids,
+                event_sequence,
+            )
+            .await?;
+            for replacement in replacement_actions {
+                upsert_action(connection, replacement, event_sequence).await?;
+            }
+            invalidate_planning_evidence(
+                connection,
+                workspace_id,
+                invalidated_planning_finding_ids,
+                invalidated_planning_review_evidence_ids,
+                event_sequence,
+            )
+            .await?;
+            write_planning_projection(
+                connection,
+                workspace_id,
+                &action.project_path,
+                &PlanningProjectionState {
+                    accepted: Some(candidate_snapshot.clone()),
+                    candidate: None,
+                    interrupted_stage: None,
+                },
+                event_sequence,
+            )
+            .await?;
+            insert_lifecycle_advance(
+                connection,
+                workspace_id,
+                &action.project_path,
+                lifecycle_advance,
+                event_sequence,
+            )
+            .await?;
         }
         RoleEventPayload::LifecycleTransitioned {
             decision_id,
@@ -2220,32 +2706,127 @@ async fn apply_role_payload(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "replay validates one complete failure-atomic planning reconciliation event"
+    reason = "replay validates one complete planning-candidate proposal"
+)]
+async fn validate_planning_proposal(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    accepted_snapshot: Option<&SnapshotBasis>,
+    candidate_snapshot: &SnapshotBasis,
+    interrupted_stage: LifecycleStage,
+    planning_review: Option<&ActionRecord>,
+    lifecycle_advance: Option<&LifecycleAdvance>,
+) -> Result<(), LifecycleError> {
+    let current = planning_projection_state(connection, workspace_id, project_path).await?;
+    if current.accepted.as_ref() != accepted_snapshot
+        || accepted_snapshot == Some(candidate_snapshot)
+        || project_stage(connection, workspace_id, project_path).await? != Some(interrupted_stage)
+    {
+        return Err(LifecycleError::Corrupt(
+            "planning candidate proposal does not match the current accepted basis".into(),
+        ));
+    }
+    require_snapshot_basis(connection, workspace_id, project_path, candidate_snapshot).await?;
+    match interrupted_stage {
+        LifecycleStage::AuthoredPlanning
+            if accepted_snapshot.is_none()
+                && planning_review.is_none()
+                && lifecycle_advance.is_none() => {}
+        LifecycleStage::Implementation => {
+            if current.candidate.is_some() {
+                return Err(LifecycleError::Corrupt(
+                    "planning candidate proposal is nested".into(),
+                ));
+            }
+            let planning_review = planning_review.ok_or_else(|| {
+                LifecycleError::Corrupt("active planning proposal has no review action".into())
+            })?;
+            if planning_review.workspace_id != *workspace_id
+                || planning_review.project_path != *project_path
+                || planning_review.target_path != *project_path
+                || planning_review.role != CoordinationRole::Reviewer
+                || planning_review.action != StoredActionKind::Review
+                || planning_review.stage != LifecycleStage::PlanningReview
+                || planning_review.state != StoredAssignmentState::Pending
+                || planning_review.assignment_id.is_some()
+                || planning_review.planning_snapshot_id.as_ref() != Some(&candidate_snapshot.id)
+                || planning_review.planning_snapshot_digest.as_ref()
+                    != Some(&candidate_snapshot.digest)
+            {
+                return Err(LifecycleError::Corrupt(
+                    "planning candidate review contract is invalid".into(),
+                ));
+            }
+            if !matches!(
+                lifecycle_advance,
+                Some(LifecycleAdvance {
+                    from: LifecycleStage::Implementation,
+                    to: LifecycleStage::PlanningReview,
+                    ..
+                })
+            ) {
+                return Err(LifecycleError::Corrupt(
+                    "active planning proposal has an invalid lifecycle transition".into(),
+                ));
+            }
+        }
+        _ => {
+            return Err(LifecycleError::Corrupt(
+                "planning candidate proposal has an invalid interrupted stage".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn validate_planning_review_action(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    accepted_snapshot: Option<&SnapshotBasis>,
+    candidate_snapshot: &SnapshotBasis,
+    interrupted_stage: LifecycleStage,
+    expected_state: StoredAssignmentState,
+) -> Result<(), LifecycleError> {
+    let current = planning_projection_state(connection, workspace_id, &action.project_path).await?;
+    if current.accepted.as_ref() != accepted_snapshot
+        || current.candidate.as_ref() != Some(candidate_snapshot)
+        || current.interrupted_stage != Some(interrupted_stage)
+        || project_stage(connection, workspace_id, &action.project_path).await?
+            != Some(LifecycleStage::PlanningReview)
+        || action.workspace_id != *workspace_id
+        || action.target_path != action.project_path
+        || action.role != CoordinationRole::Reviewer
+        || action.action != StoredActionKind::Review
+        || action.stage != LifecycleStage::PlanningReview
+        || action.state != expected_state
+        || action.planning_snapshot_id.as_ref() != Some(&candidate_snapshot.id)
+        || action.planning_snapshot_digest.as_ref() != Some(&candidate_snapshot.digest)
+    {
+        return Err(LifecycleError::Corrupt(
+            "planning candidate review does not match its frozen basis".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "replay validates one complete failure-atomic planning promotion"
 )]
 async fn validate_planning_reconciliation(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     project_path: &HierarchyPath,
-    prior_snapshot_id: &PlanningSnapshotId,
-    replacement_snapshot_id: &PlanningSnapshotId,
-    interrupted_stage: LifecycleStage,
+    candidate_snapshot: &SnapshotBasis,
     invalidated_action_ids: &[String],
     preserved_action_ids: &[String],
     released_assignment_ids: &[AssignmentId],
-    planning_review: &ActionRecord,
+    invalidated_planning_finding_ids: &[String],
+    invalidated_planning_review_evidence_ids: &[String],
     replacement_actions: &[ActionRecord],
-    lifecycle_advance: Option<&LifecycleAdvance>,
 ) -> Result<(), LifecycleError> {
-    if prior_snapshot_id == replacement_snapshot_id
-        || !matches!(
-            interrupted_stage,
-            LifecycleStage::PlanningReview | LifecycleStage::Implementation
-        )
-    {
-        return Err(LifecycleError::Corrupt(
-            "planning reconciliation has an invalid snapshot or interrupted stage".into(),
-        ));
-    }
     let invalidated = invalidated_action_ids
         .iter()
         .cloned()
@@ -2264,32 +2845,24 @@ async fn validate_planning_reconciliation(
     }
     for action_id in invalidated.iter().chain(&preserved) {
         let action = active_action_by_id(connection, workspace_id, action_id).await?;
-        if action.project_path != *project_path {
+        if action.project_path != *project_path
+            || matches!(
+                action.stage,
+                LifecycleStage::AuthoredPlanning | LifecycleStage::PlanningReview
+            )
+        {
             return Err(LifecycleError::Corrupt(
                 "planning reconciliation action is outside its project".into(),
             ));
         }
-    }
-    if planning_review.workspace_id != *workspace_id
-        || planning_review.project_path != *project_path
-        || planning_review.target_path != *project_path
-        || planning_review.role != CoordinationRole::Reviewer
-        || planning_review.action != StoredActionKind::Review
-        || planning_review.stage != LifecycleStage::PlanningReview
-        || planning_review.state != StoredAssignmentState::Pending
-        || planning_review.assignment_id.is_some()
-        || planning_review.planning_snapshot_id.as_ref() != Some(replacement_snapshot_id)
-    {
-        return Err(LifecycleError::Corrupt(
-            "planning reconciliation review contract is invalid".into(),
-        ));
     }
     for replacement in replacement_actions {
         if replacement.workspace_id != *workspace_id
             || replacement.project_path != *project_path
             || replacement.state != StoredAssignmentState::Pending
             || replacement.assignment_id.is_some()
-            || replacement.planning_snapshot_id.as_ref() != Some(replacement_snapshot_id)
+            || replacement.planning_snapshot_id.as_ref() != Some(&candidate_snapshot.id)
+            || replacement.planning_snapshot_digest.as_ref() != Some(&candidate_snapshot.digest)
             || matches!(
                 replacement.stage,
                 LifecycleStage::AuthoredPlanning | LifecycleStage::PlanningReview
@@ -2297,22 +2870,6 @@ async fn validate_planning_reconciliation(
         {
             return Err(LifecycleError::Corrupt(
                 "planning reconciliation replacement contract is invalid".into(),
-            ));
-        }
-    }
-    match (interrupted_stage, lifecycle_advance) {
-        (
-            LifecycleStage::Implementation,
-            Some(LifecycleAdvance {
-                from: LifecycleStage::Implementation,
-                to: LifecycleStage::PlanningReview,
-                ..
-            }),
-        )
-        | (LifecycleStage::PlanningReview, None) => {}
-        _ => {
-            return Err(LifecycleError::Corrupt(
-                "planning reconciliation lifecycle transition is invalid".into(),
             ));
         }
     }
@@ -2337,6 +2894,22 @@ async fn validate_planning_reconciliation(
             ));
         }
     }
+    validate_planning_evidence_ids(
+        connection,
+        workspace_id,
+        "coordination_findings",
+        "finding_id",
+        invalidated_planning_finding_ids,
+    )
+    .await?;
+    validate_planning_evidence_ids(
+        connection,
+        workspace_id,
+        "coordination_planning_review_evidence",
+        "evidence_id",
+        invalidated_planning_review_evidence_ids,
+    )
+    .await?;
     Ok(())
 }
 
@@ -2382,6 +2955,80 @@ async fn invalidate_actions(
             ],
         )
         .await?;
+    Ok(())
+}
+
+async fn validate_planning_evidence_ids(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    table: &str,
+    id_column: &str,
+    ids: &[String],
+) -> Result<(), LifecycleError> {
+    if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+        return Err(LifecycleError::Corrupt(
+            "planning promotion evidence invalidations contain duplicates".into(),
+        ));
+    }
+    for id in ids {
+        let count = scalar_u64(
+            connection,
+            &format!(
+                "SELECT COUNT(*) FROM {table}
+                 WHERE workspace_id = ? AND {id_column} = ? AND invalidated_sequence IS NULL"
+            ),
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(id.clone()),
+            ],
+        )
+        .await?;
+        if count != 1 {
+            return Err(LifecycleError::Corrupt(
+                "planning promotion references missing or stale evidence".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn invalidate_planning_evidence(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    finding_ids: &[String],
+    review_evidence_ids: &[String],
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    for (table, id_column, ids) in [
+        ("coordination_findings", "finding_id", finding_ids),
+        (
+            "coordination_planning_review_evidence",
+            "evidence_id",
+            review_evidence_ids,
+        ),
+    ] {
+        for id in ids {
+            let changed = connection
+                .execute(
+                    &format!(
+                        "UPDATE {table} SET invalidated_sequence = ?
+                         WHERE workspace_id = ? AND {id_column} = ?
+                           AND invalidated_sequence IS NULL"
+                    ),
+                    vec![
+                        Value::Integer(to_i64(event_sequence)?),
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(id.clone()),
+                    ],
+                )
+                .await?;
+            if changed != 1 {
+                return Err(LifecycleError::Corrupt(
+                    "planning promotion failed to invalidate selected evidence".into(),
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -2491,11 +3138,18 @@ async fn seed_planned_actions(
     project_path: &HierarchyPath,
     snapshot: &SnapshotBasis,
 ) -> Result<Vec<ActionRecord>, LifecycleError> {
+    let planning_review_generation = next_action_generation(
+        connection,
+        workspace_id,
+        project_path,
+        StoredActionKind::Review,
+    )
+    .await?;
     let mut actions = vec![new_action(
         workspace_id,
         project_path,
         project_path,
-        1,
+        planning_review_generation,
         CoordinationRole::Reviewer,
         StoredActionKind::Review,
         LifecycleStage::PlanningReview,
@@ -2512,11 +3166,14 @@ async fn seed_planned_actions(
             .iter()
             .filter_map(|(target, dependency)| (target == task).then_some(dependency.clone()))
             .collect();
+        let generation =
+            next_action_generation(connection, workspace_id, task, StoredActionKind::Implement)
+                .await?;
         actions.push(new_action(
             workspace_id,
             project_path,
             task,
-            1,
+            generation,
             CoordinationRole::Worker,
             StoredActionKind::Implement,
             LifecycleStage::Implementation,
@@ -2536,11 +3193,14 @@ async fn seed_planned_actions(
             .filter(|task| task.is_descendant_of(cycle))
             .cloned()
             .collect();
+        let generation =
+            next_action_generation(connection, workspace_id, cycle, StoredActionKind::Review)
+                .await?;
         actions.push(new_action(
             workspace_id,
             project_path,
             cycle,
-            1,
+            generation,
             CoordinationRole::Reviewer,
             StoredActionKind::Review,
             LifecycleStage::HolisticCycleReview,
@@ -2560,11 +3220,18 @@ async fn seed_planned_actions(
             .filter(|cycle| cycle.is_descendant_of(initiative))
             .cloned()
             .collect();
+        let review_generation = next_action_generation(
+            connection,
+            workspace_id,
+            initiative,
+            StoredActionKind::Review,
+        )
+        .await?;
         actions.push(new_action(
             workspace_id,
             project_path,
             initiative,
-            1,
+            review_generation,
             CoordinationRole::Reviewer,
             StoredActionKind::Review,
             LifecycleStage::InitiativeSprawlReview,
@@ -2573,11 +3240,18 @@ async fn seed_planned_actions(
             Some(snapshot.digest.clone()),
             cycle_dependencies,
         ));
+        let verification_generation = next_action_generation(
+            connection,
+            workspace_id,
+            initiative,
+            StoredActionKind::Verify,
+        )
+        .await?;
         actions.push(new_action(
             workspace_id,
             project_path,
             initiative,
-            1,
+            verification_generation,
             CoordinationRole::Coordinator,
             StoredActionKind::Verify,
             LifecycleStage::SemverClassification,
@@ -2600,11 +3274,13 @@ async fn seed_planned_actions(
             10,
         ),
     ] {
+        let generation =
+            next_action_generation(connection, workspace_id, project_path, action).await?;
         actions.push(new_action(
             workspace_id,
             project_path,
             project_path,
-            1,
+            generation,
             CoordinationRole::Coordinator,
             action,
             stage,
@@ -2678,9 +3354,9 @@ struct PlanningReconciliation {
     invalidated_action_ids: Vec<String>,
     preserved_action_ids: Vec<String>,
     released_assignment_ids: Vec<AssignmentId>,
-    planning_review: ActionRecord,
+    invalidated_planning_finding_ids: Vec<String>,
+    invalidated_planning_review_evidence_ids: Vec<String>,
     replacement_actions: Vec<ActionRecord>,
-    lifecycle_advance: Option<LifecycleAdvance>,
 }
 
 #[expect(
@@ -2691,7 +3367,6 @@ async fn prepare_planning_reconciliation(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     project_path: &HierarchyPath,
-    interrupted_stage: LifecycleStage,
     prior_snapshot: &SnapshotBasis,
     replacement_snapshot: &SnapshotBasis,
 ) -> Result<PlanningReconciliation, LifecycleError> {
@@ -2705,9 +3380,6 @@ async fn prepare_planning_reconciliation(
             continue;
         }
         if action.stage == LifecycleStage::PlanningReview {
-            if action.state != StoredAssignmentState::Accepted {
-                invalidated.insert(action.action_id.clone());
-            }
             continue;
         }
         let candidate = desired_contract_for(action, &desired);
@@ -2759,7 +3431,13 @@ async fn prepare_planning_reconciliation(
 
     let preserved_action_ids = actions
         .iter()
-        .filter(|action| !invalidated.contains(&action.action_id))
+        .filter(|action| {
+            !invalidated.contains(&action.action_id)
+                && !matches!(
+                    action.stage,
+                    LifecycleStage::AuthoredPlanning | LifecycleStage::PlanningReview
+                )
+        })
         .map(|action| action.action_id.clone())
         .collect::<Vec<_>>();
     let mut replacement_actions = Vec::new();
@@ -2788,47 +3466,98 @@ async fn prepare_planning_reconciliation(
     }
     replacement_actions.sort_by(action_order);
 
-    let planning_review_generation = next_action_generation(
-        connection,
-        workspace_id,
-        project_path,
-        StoredActionKind::Review,
-    )
-    .await?;
-    let planning_review = new_action(
-        workspace_id,
-        project_path,
-        project_path,
-        planning_review_generation,
-        CoordinationRole::Reviewer,
-        StoredActionKind::Review,
-        LifecycleStage::PlanningReview,
-        3,
-        Some(replacement_snapshot.id.clone()),
-        Some(replacement_snapshot.digest.clone()),
-        Vec::new(),
-    );
     let invalidated_actions = actions
         .iter()
         .filter(|action| invalidated.contains(&action.action_id))
         .collect::<Vec<_>>();
     reject_nonterminal_operations(connection, &invalidated_actions).await?;
     let released_assignment_ids = active_reservations(connection, &invalidated_actions).await?;
-    let lifecycle_advance =
-        (interrupted_stage == LifecycleStage::Implementation).then(|| LifecycleAdvance {
-            decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
-            from: LifecycleStage::Implementation,
-            to: LifecycleStage::PlanningReview,
-            basis_digest: reconciliation_basis_digest(prior_snapshot, replacement_snapshot),
-        });
+    let (invalidated_planning_finding_ids, invalidated_planning_review_evidence_ids) =
+        planning_evidence_invalidations(
+            connection,
+            workspace_id,
+            prior_snapshot,
+            replacement_snapshot,
+        )
+        .await?;
     Ok(PlanningReconciliation {
         invalidated_action_ids: invalidated.into_iter().collect(),
         preserved_action_ids,
         released_assignment_ids,
-        planning_review,
+        invalidated_planning_finding_ids,
+        invalidated_planning_review_evidence_ids,
         replacement_actions,
-        lifecycle_advance,
     })
+}
+
+async fn planning_evidence_invalidations(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    prior_snapshot: &SnapshotBasis,
+    replacement_snapshot: &SnapshotBasis,
+) -> Result<(Vec<String>, Vec<String>), LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT prior.revision_id
+             FROM coordination_snapshot_revisions prior
+             LEFT JOIN coordination_snapshot_revisions replacement
+               ON replacement.snapshot_id = ?
+              AND replacement.entity_path = prior.entity_path
+             WHERE prior.snapshot_id = ?
+               AND (
+                    replacement.revision_id IS NULL
+                    OR replacement.revision_id <> prior.revision_id
+               )
+             ORDER BY prior.entity_path",
+            vec![
+                Value::Text(replacement_snapshot.id.to_string()),
+                Value::Text(prior_snapshot.id.to_string()),
+            ],
+        )
+        .await?;
+    let mut replaced_revision_ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        replaced_revision_ids.push(row.get::<String>(0)?);
+    }
+
+    let mut finding_ids = Vec::new();
+    for revision_id in replaced_revision_ids {
+        let mut rows = connection
+            .query(
+                "SELECT finding_id FROM coordination_findings
+                 WHERE workspace_id = ? AND revision_id = ?
+                   AND invalidated_sequence IS NULL
+                 ORDER BY finding_id",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(revision_id),
+                ],
+            )
+            .await?;
+        while let Some(row) = rows.next().await? {
+            finding_ids.push(row.get::<String>(0)?);
+        }
+    }
+    finding_ids.sort();
+    finding_ids.dedup();
+
+    let mut rows = connection
+        .query(
+            "SELECT evidence_id FROM coordination_planning_review_evidence
+             WHERE workspace_id = ? AND snapshot_id = ?
+               AND invalidated_sequence IS NULL
+             ORDER BY evidence_id",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(prior_snapshot.id.to_string()),
+            ],
+        )
+        .await?;
+    let mut review_evidence_ids = Vec::new();
+    while let Some(row) = rows.next().await? {
+        review_evidence_ids.push(row.get::<String>(0)?);
+    }
+    Ok((finding_ids, review_evidence_ids))
 }
 
 fn desired_contract_for(action: &ActionRecord, desired: &[ActionRecord]) -> Option<ActionRecord> {
@@ -3012,12 +3741,233 @@ fn reconciliation_basis_digest(
     .expect("sha256 helper emits a context digest")
 }
 
-struct SnapshotBasis {
-    id: PlanningSnapshotId,
-    digest: ContentDigest,
+fn candidate_review_basis_digest(
+    accepted: Option<&SnapshotBasis>,
+    candidate: &SnapshotBasis,
+    outcome: &str,
+) -> ContextDigest {
+    let accepted = accepted.map_or("none", |snapshot| snapshot.id.as_str());
+    ContextDigest::parse(sha256::digest_hex(
+        format!(
+            "surgeist-agent:coordination:planning-candidate-review:v1:{accepted}:{}:{outcome}",
+            candidate.id
+        )
+        .as_bytes(),
+    ))
+    .expect("sha256 helper emits a context digest")
 }
 
-async fn latest_snapshot_basis(
+async fn planning_acceptance_stage(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    invalidated_action_ids: &[String],
+    replacement_actions: &[ActionRecord],
+) -> Result<LifecycleStage, LifecycleError> {
+    let invalidated = invalidated_action_ids.iter().collect::<BTreeSet<_>>();
+    let mut execution = read_actions(connection, workspace_id, project_path)
+        .await?
+        .into_iter()
+        .filter(|action| {
+            !invalidated.contains(&action.action_id)
+                && matches!(
+                    action.stage,
+                    LifecycleStage::Implementation | LifecycleStage::TaskReview
+                )
+        })
+        .collect::<Vec<_>>();
+    execution.extend(
+        replacement_actions
+            .iter()
+            .filter(|action| {
+                matches!(
+                    action.stage,
+                    LifecycleStage::Implementation | LifecycleStage::TaskReview
+                )
+            })
+            .cloned(),
+    );
+    if !execution.is_empty()
+        && execution
+            .iter()
+            .all(|action| action.state == StoredAssignmentState::Accepted)
+    {
+        Ok(LifecycleStage::HolisticCycleReview)
+    } else {
+        Ok(LifecycleStage::Implementation)
+    }
+}
+
+async fn planning_projection_state(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<PlanningProjectionState, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT accepted_snapshot_id, accepted_snapshot_digest,
+                    candidate_snapshot_id, candidate_snapshot_digest, interrupted_stage
+             FROM coordination_project_planning_projection
+             WHERE workspace_id = ? AND project_path = ? LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("started project has no planning projection".into())
+    })?;
+    let accepted_id = row.get::<Option<String>>(0)?;
+    let accepted_digest = row.get::<Option<String>>(1)?;
+    let candidate_id = row.get::<Option<String>>(2)?;
+    let candidate_digest = row.get::<Option<String>>(3)?;
+    let interrupted_stage = row
+        .get::<Option<String>>(4)?
+        .map(|stage| parse_stage(&stage))
+        .transpose()?;
+    let accepted = parse_optional_snapshot_basis(accepted_id, accepted_digest)?;
+    let candidate = parse_optional_snapshot_basis(candidate_id, candidate_digest)?;
+    if candidate.is_some() != interrupted_stage.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "planning candidate and interrupted stage disagree".into(),
+        ));
+    }
+    Ok(PlanningProjectionState {
+        accepted,
+        candidate,
+        interrupted_stage,
+    })
+}
+
+fn parse_optional_snapshot_basis(
+    id: Option<String>,
+    digest: Option<String>,
+) -> Result<Option<SnapshotBasis>, LifecycleError> {
+    match (id, digest) {
+        (Some(id), Some(digest)) => Ok(Some(SnapshotBasis {
+            id: PlanningSnapshotId::parse(id)?,
+            digest: ContentDigest::parse(digest)?,
+        })),
+        (None, None) => Ok(None),
+        _ => Err(LifecycleError::Corrupt(
+            "planning snapshot identity and digest disagree".into(),
+        )),
+    }
+}
+
+async fn write_planning_projection(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    state: &PlanningProjectionState,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    connection
+        .execute(
+            "INSERT INTO coordination_project_planning_projection (
+                workspace_id, project_path, accepted_snapshot_id, accepted_snapshot_digest,
+                candidate_snapshot_id, candidate_snapshot_digest, interrupted_stage,
+                last_sequence
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (workspace_id, project_path) DO UPDATE SET
+                accepted_snapshot_id = excluded.accepted_snapshot_id,
+                accepted_snapshot_digest = excluded.accepted_snapshot_digest,
+                candidate_snapshot_id = excluded.candidate_snapshot_id,
+                candidate_snapshot_digest = excluded.candidate_snapshot_digest,
+                interrupted_stage = excluded.interrupted_stage,
+                last_sequence = excluded.last_sequence",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+                state
+                    .accepted
+                    .as_ref()
+                    .map_or(Value::Null, |snapshot| Value::Text(snapshot.id.to_string())),
+                state.accepted.as_ref().map_or(Value::Null, |snapshot| {
+                    Value::Text(snapshot.digest.as_str().to_owned())
+                }),
+                state
+                    .candidate
+                    .as_ref()
+                    .map_or(Value::Null, |snapshot| Value::Text(snapshot.id.to_string())),
+                state.candidate.as_ref().map_or(Value::Null, |snapshot| {
+                    Value::Text(snapshot.digest.as_str().to_owned())
+                }),
+                state.interrupted_stage.map_or(Value::Null, |stage| {
+                    Value::Text(stage_text(stage).to_owned())
+                }),
+                Value::Integer(to_i64(event_sequence)?),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+async fn require_snapshot_basis(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    snapshot: &SnapshotBasis,
+) -> Result<(), LifecycleError> {
+    let count = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_planning_snapshots
+         WHERE workspace_id = ? AND scope_path = ? AND snapshot_id = ? AND content_digest = ?",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(project_path.to_string()),
+            Value::Text(snapshot.id.to_string()),
+            Value::Text(snapshot.digest.as_str().to_owned()),
+        ],
+    )
+    .await?;
+    if count == 1 {
+        Ok(())
+    } else {
+        Err(LifecycleError::Corrupt(
+            "planning projection references an unknown snapshot basis".into(),
+        ))
+    }
+}
+
+async fn accepted_snapshot_basis(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<Option<SnapshotBasis>, LifecycleError> {
+    Ok(
+        planning_projection_state(connection, workspace_id, project_path)
+            .await?
+            .accepted,
+    )
+}
+
+async fn candidate_snapshot_basis(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<Option<SnapshotBasis>, LifecycleError> {
+    Ok(
+        planning_projection_state(connection, workspace_id, project_path)
+            .await?
+            .candidate,
+    )
+}
+
+async fn assignment_snapshot_basis(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+) -> Result<Option<SnapshotBasis>, LifecycleError> {
+    if action.stage == LifecycleStage::PlanningReview {
+        candidate_snapshot_basis(connection, workspace_id, &action.project_path).await
+    } else {
+        accepted_snapshot_basis(connection, workspace_id, &action.project_path).await
+    }
+}
+
+async fn latest_published_snapshot_basis(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     project: &HierarchyPath,

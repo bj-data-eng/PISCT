@@ -247,6 +247,18 @@ impl CoordinationStore {
         let snapshot = self.resolve_project_snapshot(workspace_id, project).await?;
         render_project_snapshot(&snapshot)
     }
+
+    #[cfg(test)]
+    pub(super) async fn render_latest_project_candidate(
+        &self,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+    ) -> Result<GeneratedProjectCandidate, RenderError> {
+        let snapshot = self
+            .resolve_latest_project_snapshot(workspace_id, project)
+            .await?;
+        render_project_snapshot(&snapshot)
+    }
 }
 
 fn render_project_snapshot(

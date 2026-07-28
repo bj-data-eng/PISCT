@@ -11,8 +11,7 @@ use super::{
         DocumentDraft, DocumentEditedEvent, DocumentError, EntityCreatedEvent,
         FindingRecordedEvent, NormalizedCreateEntity, NormalizedEditDocument,
         NormalizedPublishRevision, NormalizedPublishSnapshot, NormalizedRecordFinding,
-        PlanningInvalidation, PlanningInvalidationTarget, RevisionPublishedEvent, RevisionSnapshot,
-        SectionSnapshot, SnapshotPublishedEvent,
+        RevisionPublishedEvent, RevisionSnapshot, SectionSnapshot, SnapshotPublishedEvent,
     },
     domain::{
         Body, CanonicalRepositoryRoot, ContentDigest, DocumentId, DocumentRevisionId, EntityId,
@@ -167,7 +166,6 @@ async fn prepare_revision(
     let revision_path = RevisionPath::parse(&format!("{}/V{revision_number:02}", command.path()))
         .map_err(super::domain::ModelError::from)?;
     let revision_id = DocumentRevisionId::generate();
-    let invalidations = planning_invalidations(connection, &document_id, &revision_id).await?;
     Ok(PlanningEventPayload::RevisionPublished(
         RevisionPublishedEvent {
             workspace_id: command.workspace_id().clone(),
@@ -180,63 +178,8 @@ async fn prepare_revision(
                 content_digest: draft.content_digest()?,
                 sections: draft.sections().to_vec(),
             },
-            invalidations,
         },
     ))
-}
-
-async fn planning_invalidations(
-    connection: &Connection,
-    document_id: &DocumentId,
-    replacement_revision_id: &DocumentRevisionId,
-) -> Result<Vec<PlanningInvalidation>, CoordinationStoreError> {
-    let mut invalidations = Vec::new();
-    let mut rows = connection
-        .query(
-            "SELECT finding.finding_id, prior.revision_id
-             FROM coordination_findings finding
-             JOIN coordination_snapshot_revisions selection
-               ON selection.snapshot_id = finding.snapshot_id
-              AND selection.revision_id = finding.revision_id
-             JOIN coordination_document_revisions prior
-               ON prior.revision_id = selection.revision_id
-             WHERE finding.invalidated_sequence IS NULL
-               AND prior.document_id = ?
-             ORDER BY finding.finding_id",
-            vec![Value::Text(document_id.to_string())],
-        )
-        .await?;
-    while let Some(row) = rows.next().await? {
-        invalidations.push(PlanningInvalidation {
-            target_kind: PlanningInvalidationTarget::Finding,
-            target_id: row.get::<String>(0)?,
-            prior_revision_id: DocumentRevisionId::parse(row.get::<String>(1)?)?,
-            replacement_revision_id: replacement_revision_id.clone(),
-        });
-    }
-    let mut rows = connection
-        .query(
-            "SELECT evidence.evidence_id, prior.revision_id
-             FROM coordination_planning_review_evidence evidence
-             JOIN coordination_snapshot_revisions selection
-               ON selection.snapshot_id = evidence.snapshot_id
-             JOIN coordination_document_revisions prior
-               ON prior.revision_id = selection.revision_id
-             WHERE evidence.invalidated_sequence IS NULL
-               AND prior.document_id = ?
-             ORDER BY evidence.evidence_id",
-            vec![Value::Text(document_id.to_string())],
-        )
-        .await?;
-    while let Some(row) = rows.next().await? {
-        invalidations.push(PlanningInvalidation {
-            target_kind: PlanningInvalidationTarget::ReviewEvidence,
-            target_id: row.get::<String>(0)?,
-            prior_revision_id: DocumentRevisionId::parse(row.get::<String>(1)?)?,
-            replacement_revision_id: replacement_revision_id.clone(),
-        });
-    }
-    Ok(invalidations)
 }
 
 async fn prepare_snapshot(
@@ -657,42 +600,6 @@ async fn apply_revision(
         event_sequence,
     )
     .await?;
-    for invalidation in &event.invalidations {
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO coordination_planning_dependency_invalidations (
-                    target_kind, target_id, prior_revision_id, replacement_revision_id,
-                    invalidated_sequence
-                 ) VALUES (?, ?, ?, ?, ?)",
-                vec![
-                    Value::Text(invalidation.target_kind.as_str().to_owned()),
-                    Value::Text(invalidation.target_id.clone()),
-                    Value::Text(invalidation.prior_revision_id.to_string()),
-                    Value::Text(invalidation.replacement_revision_id.to_string()),
-                    Value::Integer(to_i64(event_sequence)?),
-                ],
-            )
-            .await?;
-        let (table, id_column) = match invalidation.target_kind {
-            PlanningInvalidationTarget::Finding => ("coordination_findings", "finding_id"),
-            PlanningInvalidationTarget::ReviewEvidence => {
-                ("coordination_planning_review_evidence", "evidence_id")
-            }
-        };
-        connection
-            .execute(
-                &format!(
-                    "UPDATE {table}
-                     SET invalidated_sequence = ?
-                     WHERE {id_column} = ? AND invalidated_sequence IS NULL"
-                ),
-                vec![
-                    Value::Integer(to_i64(event_sequence)?),
-                    Value::Text(invalidation.target_id.clone()),
-                ],
-            )
-            .await?;
-    }
     Ok(())
 }
 

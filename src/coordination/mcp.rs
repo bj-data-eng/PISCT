@@ -2027,8 +2027,12 @@ mod tests {
 
     use super::*;
     use crate::coordination::dashboard::DashboardServer;
+    use crate::coordination::document::NormalizedRecordFinding;
+    use crate::coordination::domain::FindingSeverity;
     use crate::coordination::lifecycle::StoredActionKind;
-    use crate::coordination::role::{CreateEntityInput, DependencyEditInput, ReadFormat};
+    use crate::coordination::role::{
+        CreateEntityInput, DependencyEditInput, ReadFormat, RoleInput,
+    };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
@@ -3018,10 +3022,20 @@ mod tests {
             .await
             .expect("second implementation");
         let second_before = second.action_id.clone();
+        let accepted_snapshot = second
+            .planning_snapshot_id
+            .as_ref()
+            .expect("accepted planning basis")
+            .to_string();
         let second_assignment = service
             .checkout_action(second, &caller)
             .await
             .expect("second checkout");
+        let accepted_render = service
+            .store
+            .render_project_candidate(&workspace_id, &project)
+            .await
+            .expect("accepted project render");
         assert!(
             service
                 .store
@@ -3041,6 +3055,14 @@ mod tests {
             "Revised second task objective.",
         )
         .await;
+        assert_eq!(
+            service
+                .store
+                .render_project_candidate(&workspace_id, &project)
+                .await
+                .expect("candidate does not replace accepted render"),
+            accepted_render
+        );
 
         assert_eq!(
             service
@@ -3055,6 +3077,63 @@ mod tests {
             accepted_action_ids(&service.store, &workspace_id, "P02/I01/S01/C01/T01").await,
             accepted_first_before
         );
+        assert!(!action_is_invalidated(&service.store, &second_before).await);
+        assert!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("preserved second reservation")
+                .is_some()
+        );
+        service
+            .worker_prompt(
+                Parameters(PromptRequest {
+                    path: second_assignment.path.clone(),
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("accepted-basis worker prompt remains valid");
+        let second_during_review = active_action(
+            &service.store,
+            &workspace_id,
+            "P02/I01/S01/C01/T02",
+            "implement",
+        )
+        .await;
+        assert_eq!(second_during_review.0, 1);
+        assert_eq!(second_during_review.1, "checked_out");
+        assert_eq!(
+            second_during_review.2.as_deref(),
+            Some(accepted_snapshot.as_str())
+        );
+
+        let planning_review = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("replacement planning review");
+        assert_eq!(planning_review.stage, LifecycleStage::PlanningReview);
+        assert_eq!(planning_review.generation, 2);
+        let review_worktree = repository.add_worktree();
+        service
+            .store
+            .register_git_worktree(&workspace_id, &project, &review_worktree)
+            .await
+            .expect("review worktree registration");
+        let review_caller = caller_workspace(&review_worktree).await;
+        let planning_assignment = service
+            .checkout_action(planning_review, &review_caller)
+            .await
+            .expect("replacement planning checkout");
+        submit_outcome(&service, &planning_assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("replacement planning completion");
+        submit_outcome(&service, &planning_assignment, SubmissionOutcome::Accepted)
+            .await
+            .expect("replacement planning acceptance");
         assert!(action_is_invalidated(&service.store, &second_before).await);
         assert_eq!(
             service
@@ -3086,24 +3165,14 @@ mod tests {
         assert_eq!(second_after.0, 2);
         assert_eq!(second_after.1, "pending");
         assert_eq!(second_after.2.as_deref(), Some(snapshot.as_str()));
-
-        let planning_review = service
-            .store
-            .next_action(&workspace_id, &project)
-            .await
-            .expect("replacement planning review");
-        assert_eq!(planning_review.stage, LifecycleStage::PlanningReview);
-        assert_eq!(planning_review.generation, 2);
-        let planning_assignment = service
-            .checkout_action(planning_review, &caller)
-            .await
-            .expect("replacement planning checkout");
-        submit_outcome(&service, &planning_assignment, SubmissionOutcome::Completed)
-            .await
-            .expect("replacement planning completion");
-        submit_outcome(&service, &planning_assignment, SubmissionOutcome::Accepted)
-            .await
-            .expect("replacement planning acceptance");
+        assert_ne!(
+            service
+                .store
+                .render_project_candidate(&workspace_id, &project)
+                .await
+                .expect("promoted project render"),
+            accepted_render
+        );
         let resumed = service
             .store
             .next_action(&workspace_id, &project)
@@ -3130,6 +3199,7 @@ mod tests {
                 .expect("role projection after rebuild"),
             before_rebuild
         );
+        repository.remove_worktree(&review_worktree);
     }
 
     #[tokio::test]
@@ -3150,6 +3220,11 @@ mod tests {
             "implement",
         )
         .await;
+        let accepted_render = service
+            .store
+            .render_project_candidate(&workspace_id, &project)
+            .await
+            .expect("accepted project render");
 
         let snapshot = create_task_and_publish_snapshot(
             &service,
@@ -3171,16 +3246,23 @@ mod tests {
             .await,
             first_before
         );
-        let added = active_action(
-            &service.store,
-            &workspace_id,
-            "P02/I01/S01/C01/T02",
-            "implement",
-        )
-        .await;
-        assert_eq!(added.0, 1);
-        assert_eq!(added.1, "pending");
-        assert_eq!(added.2.as_deref(), Some(snapshot.as_str()));
+        assert!(
+            !active_action_exists(
+                &service.store,
+                &workspace_id,
+                "P02/I01/S01/C01/T02",
+                "implement",
+            )
+            .await
+        );
+        assert_eq!(
+            service
+                .store
+                .render_project_candidate(&workspace_id, &project)
+                .await
+                .expect("candidate does not replace accepted render"),
+            accepted_render
+        );
 
         let review = service
             .store
@@ -3198,6 +3280,24 @@ mod tests {
         submit_outcome(&service, &assignment, SubmissionOutcome::Accepted)
             .await
             .expect("new snapshot review acceptance");
+        let added = active_action(
+            &service.store,
+            &workspace_id,
+            "P02/I01/S01/C01/T02",
+            "implement",
+        )
+        .await;
+        assert_eq!(added.0, 1);
+        assert_eq!(added.1, "pending");
+        assert_eq!(added.2.as_deref(), Some(snapshot.as_str()));
+        assert_ne!(
+            service
+                .store
+                .render_project_candidate(&workspace_id, &project)
+                .await
+                .expect("promoted project render"),
+            accepted_render
+        );
         let resumed = service
             .store
             .next_action(&workspace_id, &project)
@@ -3261,11 +3361,11 @@ mod tests {
         let connection = service.store.database.connect().expect("connection");
         connection
             .execute_batch(
-                "CREATE TRIGGER fail_planning_reconciliation
+                "CREATE TRIGGER fail_planning_proposal
                  BEFORE INSERT ON coordination_role_events
-                 WHEN NEW.command_kind = 'planning_snapshot_reconciled'
+                 WHEN NEW.command_kind = 'planning_snapshot_proposed'
                  BEGIN
-                     SELECT RAISE(ABORT, 'forced planning reconciliation failure');
+                     SELECT RAISE(ABORT, 'forced planning proposal failure');
                  END;",
             )
             .await
@@ -3284,10 +3384,10 @@ mod tests {
             .await;
         assert!(
             result.is_err(),
-            "forced reconciliation unexpectedly succeeded"
+            "forced planning proposal unexpectedly succeeded"
         );
         connection
-            .execute_batch("DROP TRIGGER fail_planning_reconciliation;")
+            .execute_batch("DROP TRIGGER fail_planning_proposal;")
             .await
             .expect("drop failure trigger");
         assert_eq!(
@@ -3350,6 +3450,514 @@ mod tests {
             )
             .await
             .expect("retry after rollback");
+    }
+
+    #[tokio::test]
+    async fn returned_candidate_preserves_accepted_execution_and_rejects_nested_publication() {
+        let policy = required_git_policy(
+            &["later-holistic-check"],
+            &["reviewer"],
+            &["holistic_cycle_review"],
+        );
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture_with_entries(&policy, independent_task_entries()).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+        let first_worker = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("accepted-basis implementation");
+        let first_assignment = service
+            .checkout_action(first_worker, &caller)
+            .await
+            .expect("first implementation checkout");
+        repository.commit_source_change();
+        submit_outcome(&service, &first_assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("first implementation completion");
+        let first_review = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("first task review");
+        let first_review_assignment = service
+            .checkout_action(first_review, &caller)
+            .await
+            .expect("first task review checkout");
+        submit_outcome(
+            &service,
+            &first_review_assignment,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("first task review completion");
+        submit_outcome(
+            &service,
+            &first_review_assignment,
+            SubmissionOutcome::Accepted,
+        )
+        .await
+        .expect("first task review acceptance");
+
+        let worker = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("second accepted-basis implementation");
+        let worker_action_id = worker.action_id.clone();
+        let worker_assignment = service
+            .checkout_action(worker, &caller)
+            .await
+            .expect("second implementation checkout");
+        let worker_reservation = service
+            .store
+            .active_git_reservation(&workspace_id, &repository.canonical_path())
+            .await
+            .expect("worker reservation")
+            .expect("active worker reservation");
+        let accepted_before = planning_basis(&service.store, &workspace_id, &project).await;
+        record_planning_finding(
+            &service.store,
+            &workspace_id,
+            &project,
+            "P02/I01/S01/C01/T02",
+        )
+        .await;
+        let protected_evidence_before =
+            protected_evidence_bytes(&service.store, &workspace_id).await;
+        let revisions = prepare_revised_document_snapshot(
+            &service,
+            &caller,
+            &workspace_id,
+            &project,
+            "P02/I01/S01/C01/T02",
+            "Candidate objective that will be returned.",
+        )
+        .await;
+        service
+            .publish(
+                CoordinatorPublishRequest {
+                    command: CoordinatorPublishOperation::PlanningSnapshot {
+                        path: project.to_string(),
+                        revisions: revisions.clone(),
+                    },
+                },
+                &caller,
+            )
+            .await
+            .expect("candidate proposal");
+        let proposed = planning_basis(&service.store, &workspace_id, &project).await;
+        assert_eq!(proposed.0, accepted_before.0);
+        assert!(proposed.1.is_some());
+        assert_eq!(proposed.2.as_deref(), Some("implementation"));
+        assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("preserved worker reservation"),
+            Some(worker_reservation.clone())
+        );
+
+        let core_before_nested = service
+            .store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("core cursor before nested proposal");
+        let role_before_nested = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before nested proposal");
+        let nested = service
+            .publish(
+                CoordinatorPublishRequest {
+                    command: CoordinatorPublishOperation::PlanningSnapshot {
+                        path: project.to_string(),
+                        revisions,
+                    },
+                },
+                &caller,
+            )
+            .await
+            .expect_err("nested planning candidate must be rejected");
+        assert!(
+            nested
+                .into_failure()
+                .message
+                .contains("already has a planning candidate")
+        );
+        assert_eq!(
+            service
+                .store
+                .core_workspace_cursor(&workspace_id)
+                .await
+                .expect("core cursor after nested proposal"),
+            core_before_nested
+        );
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after nested proposal"),
+            role_before_nested
+        );
+
+        let review = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("candidate review");
+        let review_worktree = repository.add_worktree();
+        service
+            .store
+            .register_git_worktree(&workspace_id, &project, &review_worktree)
+            .await
+            .expect("candidate review worktree");
+        let review_caller = caller_workspace(&review_worktree).await;
+        let review_assignment = service
+            .checkout_action(review, &review_caller)
+            .await
+            .expect("candidate review checkout");
+        submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
+            .await
+            .expect("candidate review return");
+
+        assert_eq!(
+            service
+                .store
+                .lifecycle_status(&workspace_id, &project)
+                .await
+                .expect("resumed lifecycle")
+                .lifecycle_stage,
+            LifecycleStageInput::Implementation
+        );
+        let returned = planning_basis(&service.store, &workspace_id, &project).await;
+        assert_eq!(returned.0, accepted_before.0);
+        assert_eq!(returned.1, None);
+        assert_eq!(returned.2, None);
+        assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
+        assert_eq!(
+            active_action(
+                &service.store,
+                &workspace_id,
+                "P02/I01/S01/C01/T02",
+                "implement",
+            )
+            .await
+            .1,
+            "checked_out"
+        );
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("worker reservation after return"),
+            Some(worker_reservation)
+        );
+        assert_eq!(
+            protected_evidence_bytes(&service.store, &workspace_id).await,
+            protected_evidence_before
+        );
+        service
+            .worker_prompt(
+                Parameters(PromptRequest {
+                    path: worker_assignment.path,
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("accepted-basis worker remains valid");
+        submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
+            .await
+            .expect_err("returned candidate result must be stale");
+
+        let before_rebuild = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before returned replay");
+        service
+            .store
+            .rebuild_projections()
+            .await
+            .expect("returned candidate replay");
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after returned replay"),
+            before_rebuild
+        );
+        repository.remove_worktree(&review_worktree);
+    }
+
+    #[tokio::test]
+    async fn candidate_acceptance_rolls_back_invalidation_and_reservation_together() {
+        let policy = required_git_policy(
+            &["later-holistic-check"],
+            &["reviewer"],
+            &["holistic_cycle_review"],
+        );
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+        let worker = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("implementation");
+        let worker_action_id = worker.action_id.clone();
+        let worker_assignment = service
+            .checkout_action(worker, &caller)
+            .await
+            .expect("implementation checkout");
+        let worker_reservation = service
+            .store
+            .active_git_reservation(&workspace_id, &repository.canonical_path())
+            .await
+            .expect("worker reservation")
+            .expect("active worker reservation");
+        let finding_id = record_planning_finding(
+            &service.store,
+            &workspace_id,
+            &project,
+            "P02/I01/S01/C01/T01",
+        )
+        .await;
+        revise_document_and_publish_snapshot(
+            &service,
+            &caller,
+            &workspace_id,
+            &project,
+            "P02/I01/S01/C01/T01",
+            "Candidate objective for atomic promotion.",
+        )
+        .await;
+        let review = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("candidate review");
+        let review_worktree = repository.add_worktree();
+        service
+            .store
+            .register_git_worktree(&workspace_id, &project, &review_worktree)
+            .await
+            .expect("review worktree");
+        let review_caller = caller_workspace(&review_worktree).await;
+        let review_assignment = service
+            .checkout_action(review, &review_caller)
+            .await
+            .expect("candidate review checkout");
+        submit_outcome(&service, &review_assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("candidate review completion");
+
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before promotion failure");
+        let basis_before = planning_basis(&service.store, &workspace_id, &project).await;
+        let connection = service.store.database.connect().expect("connection");
+        connection
+            .execute_batch(
+                "CREATE TRIGGER fail_planning_promotion
+                 BEFORE INSERT ON coordination_role_events
+                 WHEN NEW.command_kind = 'planning_snapshot_accepted'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'forced planning promotion failure');
+                 END;",
+            )
+            .await
+            .expect("promotion failure trigger");
+        submit_outcome(&service, &review_assignment, SubmissionOutcome::Accepted)
+            .await
+            .expect_err("forced planning promotion must fail");
+        connection
+            .execute_batch("DROP TRIGGER fail_planning_promotion;")
+            .await
+            .expect("drop promotion failure trigger");
+
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after promotion failure"),
+            role_before
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            basis_before
+        );
+        assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
+        assert!(finding_is_current(&service.store, &finding_id).await);
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("worker reservation after failed promotion"),
+            Some(worker_reservation)
+        );
+        assert_eq!(
+            service
+                .store
+                .current_action_for_request(
+                    &workspace_id,
+                    &project,
+                    review_assignment.generation,
+                    &ContextDigest::parse(review_assignment.context_digest.clone())
+                        .expect("review context"),
+                )
+                .await
+                .expect("review remains completed")
+                .0
+                .state,
+            StoredAssignmentState::Completed
+        );
+        service
+            .worker_prompt(
+                Parameters(PromptRequest {
+                    path: worker_assignment.path,
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("worker remains valid after failed promotion");
+
+        submit_outcome(&service, &review_assignment, SubmissionOutcome::Accepted)
+            .await
+            .expect("promotion retry");
+        assert!(action_is_invalidated(&service.store, &worker_action_id).await);
+        assert!(!finding_is_current(&service.store, &finding_id).await);
+        repository.remove_worktree(&review_worktree);
+    }
+
+    #[tokio::test]
+    async fn accepted_candidate_invalidates_ancestor_and_dependency_closures() {
+        let policy = required_git_policy(
+            &["later-holistic-check"],
+            &["reviewer"],
+            &["holistic_cycle_review"],
+        );
+        let (ancestor_repository, ancestor_service, ancestor_workspace, ancestor_project) =
+            submit_project_fixture_with_entries(&policy, independent_task_entries()).await;
+        let ancestor_caller = caller_workspace(&ancestor_repository.canonical_path()).await;
+        accept_planning_actions(
+            &ancestor_service,
+            &ancestor_workspace,
+            &ancestor_project,
+            &ancestor_caller,
+        )
+        .await;
+        let ancestor_first = active_action_identifier(
+            &ancestor_service.store,
+            &ancestor_workspace,
+            "P02/I01/S01/C01/T01",
+            "implement",
+        )
+        .await;
+        let ancestor_second = active_action_identifier(
+            &ancestor_service.store,
+            &ancestor_workspace,
+            "P02/I01/S01/C01/T02",
+            "implement",
+        )
+        .await;
+        revise_document_and_publish_snapshot(
+            &ancestor_service,
+            &ancestor_caller,
+            &ancestor_workspace,
+            &ancestor_project,
+            "P02/I01/S01/C01",
+            "Revised cycle objective.",
+        )
+        .await;
+        accept_current_planning_review(
+            &ancestor_service,
+            &ancestor_workspace,
+            &ancestor_project,
+            &ancestor_caller,
+        )
+        .await;
+        assert!(action_is_invalidated(&ancestor_service.store, &ancestor_first).await);
+        assert!(action_is_invalidated(&ancestor_service.store, &ancestor_second).await);
+        assert_eq!(
+            active_action(
+                &ancestor_service.store,
+                &ancestor_workspace,
+                "P02/I01/S01/C01/T01",
+                "implement",
+            )
+            .await
+            .0,
+            2
+        );
+        assert_eq!(
+            active_action(
+                &ancestor_service.store,
+                &ancestor_workspace,
+                "P02/I01/S01/C01/T02",
+                "implement",
+            )
+            .await
+            .0,
+            2
+        );
+
+        let (dependency_repository, dependency_service, dependency_workspace, dependency_project) =
+            submit_project_fixture_with_entries(&policy, dependency_prompt_entries()).await;
+        let dependency_caller = caller_workspace(&dependency_repository.canonical_path()).await;
+        accept_planning_actions(
+            &dependency_service,
+            &dependency_workspace,
+            &dependency_project,
+            &dependency_caller,
+        )
+        .await;
+        let dependency_source = active_action_identifier(
+            &dependency_service.store,
+            &dependency_workspace,
+            "P02/I01/S01/C01/T01",
+            "implement",
+        )
+        .await;
+        let dependency_target = active_action_identifier(
+            &dependency_service.store,
+            &dependency_workspace,
+            "P02/I01/S01/C01/T02",
+            "implement",
+        )
+        .await;
+        revise_document_and_publish_snapshot(
+            &dependency_service,
+            &dependency_caller,
+            &dependency_workspace,
+            &dependency_project,
+            "P02/I01/S01/C01/T01",
+            "Revised dependency objective.",
+        )
+        .await;
+        accept_current_planning_review(
+            &dependency_service,
+            &dependency_workspace,
+            &dependency_project,
+            &dependency_caller,
+        )
+        .await;
+        assert!(action_is_invalidated(&dependency_service.store, &dependency_source).await);
+        assert!(action_is_invalidated(&dependency_service.store, &dependency_target).await);
     }
 
     #[tokio::test]
@@ -3628,7 +4236,7 @@ mod tests {
             serde_json::from_str(&frozen.prompt_json).expect("repeated frozen prompt");
         assert_eq!(repeated, prompt);
 
-        assert_targeted_prompt_invalidation(
+        assert_unaccepted_snapshots_preserve_frozen_prompt(
             &service,
             &workspace_id,
             &project,
@@ -3720,46 +4328,80 @@ mod tests {
             .0;
         assert_eq!(
             retry_assignment.generation,
-            review_assignment.generation + 1
+            author_assignment.generation + 1
+        );
+        assert_eq!(retry_assignment.role, RoleInput::Coordinator);
+        assert_eq!(
+            retry_assignment.stage,
+            LifecycleStageInput::AuthoredPlanning
         );
         assert_ne!(
             retry_assignment.context_digest,
-            review_assignment.context_digest
+            author_assignment.context_digest
+        );
+        assert!(
+            !active_action_exists(
+                &service.store,
+                &workspace_id,
+                "P02/I01/S01/C01/T01",
+                "implement",
+            )
+            .await
         );
 
-        let snapshot = service
-            .store
-            .latest_snapshot(&workspace_id, &project)
-            .await
-            .expect("planning review snapshot");
-        publish_changed_selection_snapshot(
-            &service.store,
+        revise_document_and_publish_snapshot(
+            &service,
+            &caller,
             &workspace_id,
             &project,
-            snapshot.snapshot_id().as_str(),
-            SnapshotReplacement {
-                entity_path: "P02/I01/S01/C01/T01",
-                prior_revision_path: "P02/I01/S01/C01/T01/V01",
-                replacement_revision_path: "P02/I01/S01/C01/T01/V02",
-                replacement_objective: "Changed descendant task objective.",
-            },
+            "P02/I01/S01/C01/T01",
+            "Changed descendant task objective.",
         )
         .await;
-        let stale = service
+        submit_outcome(&service, &retry_assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("replacement author completion");
+        submit_outcome(&service, &retry_assignment, SubmissionOutcome::Accepted)
+            .await
+            .expect("replacement author acceptance");
+        let replacement_review = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("replacement planning review");
+        assert_eq!(replacement_review.stage, LifecycleStage::PlanningReview);
+        assert_eq!(
+            replacement_review.generation,
+            review_assignment.generation + 1
+        );
+        let replacement_assignment = service
+            .checkout_action(replacement_review, &caller)
+            .await
+            .expect("replacement review checkout");
+        let replacement_prompt = service
             .reviewer_prompt(
                 Parameters(PromptRequest {
-                    path: retry_assignment.path,
+                    path: replacement_assignment.path,
                     format: Some(crate::ReadFormat::Json),
                 }),
                 caller_metadata(&repository.canonical_path()),
             )
             .await
-            .expect_err("changed descendant revision must invalidate planning review");
-        assert!(matches!(stale, ToolError::Domain(_)));
+            .expect("replacement planning review prompt")
+            .structured_content
+            .expect("structured replacement prompt");
+        let replacement_prompt: PromptEnvelope =
+            serde_json::from_value(replacement_prompt).expect("replacement prompt");
+        assert!(
+            replacement_prompt
+                .relevant_sections
+                .iter()
+                .any(|section| { section.body == "Changed descendant task objective." })
+        );
     }
 
     #[tokio::test]
-    async fn included_ancestor_revision_in_newer_snapshot_invalidates_frozen_prompt() {
+    async fn unaccepted_ancestor_revision_does_not_invalidate_frozen_prompt() {
         let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
         let (repository, service, workspace_id, project, assignment) =
             stale_submit_fixture_with_policy(&policy).await;
@@ -3783,7 +4425,7 @@ mod tests {
         )
         .await;
 
-        let stale = service
+        service
             .worker_prompt(
                 Parameters(PromptRequest {
                     path: assignment.path,
@@ -3792,8 +4434,7 @@ mod tests {
                 caller_metadata(&repository.canonical_path()),
             )
             .await
-            .expect_err("changed ancestor revision must invalidate the frozen prompt");
-        assert!(matches!(stale, ToolError::Domain(_)));
+            .expect("unaccepted ancestor revision must preserve the frozen prompt");
     }
 
     #[tokio::test]
@@ -5540,6 +6181,235 @@ mod tests {
         )
     }
 
+    async fn active_action_exists(
+        store: &CoordinationStore,
+        workspace_id: &WorkspaceId,
+        path: &str,
+        action_kind: &str,
+    ) -> bool {
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT 1 FROM coordination_action_projection
+                 WHERE workspace_id = ? AND target_path = ? AND action_kind = ?
+                   AND invalidated_sequence IS NULL LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(path.to_owned()),
+                    Value::Text(action_kind.to_owned()),
+                ],
+            )
+            .await
+            .expect("active action existence query");
+        rows.next()
+            .await
+            .expect("active action existence row")
+            .is_some()
+    }
+
+    async fn planning_basis(
+        store: &CoordinationStore,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+    ) -> (Option<String>, Option<String>, Option<String>) {
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT accepted_snapshot_id, candidate_snapshot_id, interrupted_stage
+                 FROM coordination_project_planning_projection
+                 WHERE workspace_id = ? AND project_path = ? LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(project.to_string()),
+                ],
+            )
+            .await
+            .expect("planning basis query");
+        let row = rows
+            .next()
+            .await
+            .expect("planning basis row")
+            .expect("planning basis exists");
+        (
+            row.get::<Option<String>>(0).expect("accepted basis"),
+            row.get::<Option<String>>(1).expect("candidate basis"),
+            row.get::<Option<String>>(2).expect("interrupted stage"),
+        )
+    }
+
+    async fn accept_current_planning_review(
+        service: &CoordinationService,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+        caller: &CallerWorkspace,
+    ) {
+        let review = service
+            .store
+            .next_action(workspace_id, project)
+            .await
+            .expect("planning review");
+        assert_eq!(review.stage, LifecycleStage::PlanningReview);
+        let assignment = service
+            .checkout_action(review, caller)
+            .await
+            .expect("planning review checkout");
+        submit_outcome(service, &assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("planning review completion");
+        submit_outcome(service, &assignment, SubmissionOutcome::Accepted)
+            .await
+            .expect("planning review acceptance");
+    }
+
+    async fn protected_evidence_bytes(
+        store: &CoordinationStore,
+        workspace_id: &WorkspaceId,
+    ) -> Vec<u8> {
+        let connection = store.database.connect().expect("connection");
+        let mut evidence = Vec::new();
+        for (tag, query) in [
+            (
+                "findings",
+                "SELECT json_array(
+                    finding_id, snapshot_id, revision_id, section_id, assignment_id,
+                    severity, summary, detail, disposition, recorded_sequence,
+                    invalidated_sequence
+                 ) FROM coordination_findings
+                 WHERE workspace_id = ? ORDER BY finding_id",
+            ),
+            (
+                "git_spans",
+                "SELECT json_array(
+                    git_span_id, git_basis_id, assignment_id, target_path, head_commit
+                 ) FROM coordination_git_spans
+                 WHERE workspace_id = ? ORDER BY git_span_id",
+            ),
+            (
+                "git_commits",
+                "SELECT json_array(
+                    span.git_span_id, span_commit.ordinal, span_commit.commit_id,
+                    span_commit.tree_id, span_commit.parents_json,
+                    span_commit.changed_paths_json
+                 ) FROM coordination_git_spans span
+                 JOIN coordination_git_span_commits span_commit
+                   ON span_commit.git_span_id = span.git_span_id
+                 WHERE span.workspace_id = ?
+                 ORDER BY span.git_span_id, span_commit.ordinal",
+            ),
+        ] {
+            let mut rows = connection
+                .query(query, vec![Value::Text(workspace_id.to_string())])
+                .await
+                .expect("protected evidence query");
+            while let Some(row) = rows.next().await.expect("protected evidence row") {
+                evidence.push((tag, row.get::<String>(0).expect("protected evidence")));
+            }
+        }
+        serde_json::to_vec(&evidence).expect("protected evidence serialization")
+    }
+
+    async fn record_planning_finding(
+        store: &CoordinationStore,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+        target: &str,
+    ) -> String {
+        let snapshot = store
+            .latest_snapshot(workspace_id, project)
+            .await
+            .expect("planning snapshot for finding");
+        let revision = snapshot
+            .revisions()
+            .iter()
+            .find_map(|(path, revision)| (path.to_string() == target).then_some(revision.clone()))
+            .expect("target revision for finding");
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT section.section_id
+                 FROM coordination_document_revisions revision
+                 JOIN coordination_revision_sections section
+                   ON section.revision_id = revision.revision_id
+                 WHERE revision.workspace_id = ? AND revision.revision_path = ?
+                   AND section.archived = 0
+                 ORDER BY section.ordinal, section.section_id LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(revision.to_string()),
+                ],
+            )
+            .await
+            .expect("finding section query");
+        let section_id = SectionId::parse(
+            rows.next()
+                .await
+                .expect("finding section row")
+                .expect("finding section exists")
+                .get::<String>(0)
+                .expect("finding section"),
+        )
+        .expect("finding section identity");
+        let cursor = store
+            .core_workspace_cursor(workspace_id)
+            .await
+            .expect("finding cursor");
+        store
+            .execute(&NormalizedCommand::RecordFinding(
+                NormalizedRecordFinding::new(
+                    CommandId::generate(),
+                    workspace_id.clone(),
+                    cursor,
+                    snapshot.snapshot_id().clone(),
+                    revision,
+                    section_id.clone(),
+                    FindingSeverity::Medium,
+                    Title::normalize("Candidate isolation finding").expect("finding summary"),
+                    Body::normalize("Must survive an unaccepted planning candidate.")
+                        .expect("finding detail"),
+                ),
+            ))
+            .await
+            .expect("record planning finding");
+        let connection = store.database.connect().expect("finding read connection");
+        let mut rows = connection
+            .query(
+                "SELECT finding_id FROM coordination_findings
+                 WHERE workspace_id = ? AND section_id = ?
+                 ORDER BY recorded_sequence DESC LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(section_id.to_string()),
+                ],
+            )
+            .await
+            .expect("recorded finding query");
+        rows.next()
+            .await
+            .expect("recorded finding row")
+            .expect("recorded finding exists")
+            .get::<String>(0)
+            .expect("recorded finding identity")
+    }
+
+    async fn finding_is_current(store: &CoordinationStore, finding_id: &str) -> bool {
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT invalidated_sequence IS NULL FROM coordination_findings
+                 WHERE finding_id = ? LIMIT 1",
+                vec![Value::Text(finding_id.to_owned())],
+            )
+            .await
+            .expect("finding state query");
+        rows.next()
+            .await
+            .expect("finding state row")
+            .expect("finding exists")
+            .get::<i64>(0)
+            .expect("finding state")
+            != 0
+    }
+
     async fn accepted_action_ids(
         store: &CoordinationStore,
         workspace_id: &WorkspaceId,
@@ -5592,7 +6462,7 @@ mod tests {
         replacement_objective: &'a str,
     }
 
-    async fn assert_targeted_prompt_invalidation(
+    async fn assert_unaccepted_snapshots_preserve_frozen_prompt(
         service: &CoordinationService,
         workspace_id: &WorkspaceId,
         project: &HierarchyPath,
@@ -5643,7 +6513,7 @@ mod tests {
             },
         )
         .await;
-        let stale = service
+        let unchanged = service
             .worker_prompt(
                 Parameters(PromptRequest {
                     path: assignment.path.clone(),
@@ -5652,8 +6522,13 @@ mod tests {
                 caller_metadata(Path::new(&assignment.repository.worktree_root)),
             )
             .await
-            .expect_err("changed dependency snapshot must invalidate the frozen prompt");
-        assert!(matches!(stale, ToolError::Domain(_)));
+            .expect("unaccepted dependency revision must preserve the frozen prompt")
+            .structured_content
+            .expect("structured prompt");
+        assert_eq!(
+            serde_json::from_value::<PromptEnvelope>(unchanged).expect("current prompt"),
+            *prompt
+        );
     }
 
     async fn publish_changed_selection_snapshot(

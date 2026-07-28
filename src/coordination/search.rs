@@ -229,11 +229,46 @@ impl SnapshotRead {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ProjectSnapshotBasis {
+    Accepted,
+    #[cfg(test)]
+    LatestPublished,
+}
+
 impl CoordinationStore {
     pub(super) async fn resolve_project_snapshot(
         &self,
         workspace_id: &WorkspaceId,
         scope: &HierarchyPath,
+    ) -> Result<ValidatedProjectSnapshotRead, CoordinationStoreError> {
+        self.resolve_project_snapshot_with_basis(
+            workspace_id,
+            scope,
+            ProjectSnapshotBasis::Accepted,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn resolve_latest_project_snapshot(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+    ) -> Result<ValidatedProjectSnapshotRead, CoordinationStoreError> {
+        self.resolve_project_snapshot_with_basis(
+            workspace_id,
+            scope,
+            ProjectSnapshotBasis::LatestPublished,
+        )
+        .await
+    }
+
+    async fn resolve_project_snapshot_with_basis(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+        basis: ProjectSnapshotBasis,
     ) -> Result<ValidatedProjectSnapshotRead, CoordinationStoreError> {
         if scope.kind() != EntityKind::Project {
             return Err(CoordinationStoreError::ProjectSnapshotRequired(
@@ -246,23 +281,36 @@ impl CoordinationStore {
             .transaction_with_behavior(turso::transaction::TransactionBehavior::Deferred)
             .await?;
         let (snapshot_id, observed_snapshot_digest) =
-            snapshot_header(&transaction, workspace_id, scope).await?;
-
-        let (all_paths, required_paths) =
-            scoped_entity_paths(&transaction, workspace_id, scope).await?;
-        validate_active_hierarchy(scope, &all_paths, &required_paths)?;
+            snapshot_header(&transaction, workspace_id, scope, basis).await?;
         let selected = snapshot_revisions(&transaction, workspace_id, &snapshot_id).await?;
-
         let selected_paths = selected.keys().cloned().collect::<BTreeSet<_>>();
-        if selected_paths != required_paths {
-            return Err(CoordinationStoreError::IncompleteSnapshot {
-                required: required_paths.into_iter().collect(),
-                selected: selected_paths.into_iter().collect(),
-            });
-        }
+        let require_latest_revision = match basis {
+            ProjectSnapshotBasis::Accepted => {
+                validate_active_hierarchy(scope, &selected_paths, &selected_paths)?;
+                false
+            }
+            #[cfg(test)]
+            ProjectSnapshotBasis::LatestPublished => {
+                let (all_paths, required_paths) =
+                    scoped_entity_paths(&transaction, workspace_id, scope).await?;
+                validate_active_hierarchy(scope, &all_paths, &required_paths)?;
+                if selected_paths != required_paths {
+                    return Err(CoordinationStoreError::IncompleteSnapshot {
+                        required: required_paths.into_iter().collect(),
+                        selected: selected_paths.into_iter().collect(),
+                    });
+                }
+                true
+            }
+        };
 
-        let (revisions, mut digest_selections) =
-            validate_selected_revisions(&transaction, workspace_id, selected).await?;
+        let (revisions, mut digest_selections) = validate_selected_revisions(
+            &transaction,
+            workspace_id,
+            selected,
+            require_latest_revision,
+        )
+        .await?;
         let expected_snapshot_digest = snapshot_digest(scope, &mut digest_selections);
         if expected_snapshot_digest != observed_snapshot_digest {
             return Err(CoordinationStoreError::SnapshotDigestMismatch {
@@ -619,15 +667,6 @@ impl CoordinationStore {
                  FROM coordination_findings ORDER BY workspace_id, finding_id",
             ),
             (
-                "invalidations",
-                "SELECT json_array(
-                            target_kind, target_id, prior_revision_id, replacement_revision_id,
-                            invalidated_sequence
-                        )
-                 FROM coordination_planning_dependency_invalidations
-                 ORDER BY target_kind, target_id, replacement_revision_id",
-            ),
-            (
                 "bootstrap",
                 "SELECT json_array(
                             packet_digest, workspace_id, project_path, normalized_packet_json,
@@ -653,20 +692,53 @@ async fn snapshot_header(
     connection: &turso::Connection,
     workspace_id: &WorkspaceId,
     scope: &HierarchyPath,
+    basis: ProjectSnapshotBasis,
 ) -> Result<(PlanningSnapshotId, ContentDigest), CoordinationStoreError> {
-    let mut rows = connection
-        .query(
+    let (query, parameters) = match basis {
+        ProjectSnapshotBasis::Accepted => {
+            let mut planning_rows = connection
+                .query(
+                    "SELECT accepted_snapshot_id
+                     FROM coordination_project_planning_projection
+                     WHERE workspace_id = ? AND project_path = ? LIMIT 1",
+                    vec![
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(scope.to_string()),
+                    ],
+                )
+                .await?;
+            let snapshot_id = planning_rows
+                .next()
+                .await?
+                .ok_or_else(|| CoordinationStoreError::UnknownSnapshot(scope.clone()))?
+                .get::<Option<String>>(0)?
+                .ok_or_else(|| CoordinationStoreError::UnknownSnapshot(scope.clone()))?;
+            (
+                "SELECT snapshot_id, content_digest
+                 FROM coordination_planning_snapshots
+                 WHERE workspace_id = ? AND scope_path = ? AND snapshot_id = ?
+                 LIMIT 1",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(scope.to_string()),
+                    Value::Text(snapshot_id),
+                ],
+            )
+        }
+        #[cfg(test)]
+        ProjectSnapshotBasis::LatestPublished => (
             "SELECT snapshot_id, content_digest
-             FROM coordination_planning_snapshots
-             WHERE workspace_id = ? AND scope_path = ?
-             ORDER BY published_sequence DESC
-             LIMIT 1",
+                 FROM coordination_planning_snapshots
+                 WHERE workspace_id = ? AND scope_path = ?
+                 ORDER BY published_sequence DESC
+                 LIMIT 1",
             vec![
                 Value::Text(workspace_id.to_string()),
                 Value::Text(scope.to_string()),
             ],
-        )
-        .await?;
+        ),
+    };
+    let mut rows = connection.query(query, parameters).await?;
     let row = rows
         .next()
         .await?
@@ -729,6 +801,7 @@ async fn validate_selected_revisions(
     connection: &turso::Connection,
     workspace_id: &WorkspaceId,
     selected: BTreeMap<HierarchyPath, RevisionSnapshot>,
+    require_latest_revision: bool,
 ) -> Result<
     (
         Vec<RevisionSnapshot>,
@@ -739,29 +812,31 @@ async fn validate_selected_revisions(
     let mut revisions = Vec::with_capacity(selected.len());
     let mut digest_selections = Vec::with_capacity(selected.len());
     for (_, revision) in selected {
-        let mut rows = connection
-            .query(
-                "SELECT MAX(revision_number)
-                 FROM coordination_document_revisions
-                 WHERE workspace_id = ? AND document_id = ?",
-                vec![
-                    Value::Text(workspace_id.to_string()),
-                    Value::Text(revision.document_id.to_string()),
-                ],
-            )
-            .await?;
-        let latest = rows
-            .next()
-            .await?
-            .and_then(|row| row.get::<Option<i64>>(0).ok().flatten())
-            .and_then(|value| u32::try_from(value).ok())
-            .ok_or_else(|| {
-                CoordinationStoreError::MissingSnapshotRevision(revision.entity_path.clone())
-            })?;
-        if latest != revision.revision_path.revision().get() {
-            return Err(CoordinationStoreError::StaleRevision(
-                revision.revision_path.clone(),
-            ));
+        if require_latest_revision {
+            let mut rows = connection
+                .query(
+                    "SELECT MAX(revision_number)
+                     FROM coordination_document_revisions
+                     WHERE workspace_id = ? AND document_id = ?",
+                    vec![
+                        Value::Text(workspace_id.to_string()),
+                        Value::Text(revision.document_id.to_string()),
+                    ],
+                )
+                .await?;
+            let latest = rows
+                .next()
+                .await?
+                .and_then(|row| row.get::<Option<i64>>(0).ok().flatten())
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| {
+                    CoordinationStoreError::MissingSnapshotRevision(revision.entity_path.clone())
+                })?;
+            if latest != revision.revision_path.revision().get() {
+                return Err(CoordinationStoreError::StaleRevision(
+                    revision.revision_path.clone(),
+                ));
+            }
         }
         let expected_digest = revision.validated_content_digest()?;
         if expected_digest != revision.content_digest {
@@ -782,6 +857,7 @@ async fn validate_selected_revisions(
     Ok((revisions, digest_selections))
 }
 
+#[cfg(test)]
 async fn scoped_entity_paths(
     connection: &turso::Connection,
     workspace_id: &WorkspaceId,

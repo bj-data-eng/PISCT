@@ -1,4 +1,4 @@
-pub(super) const SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v3";
+pub(super) const SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v4";
 
 #[cfg(test)]
 pub(super) const TABLES: &[&str] = &[
@@ -22,9 +22,9 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_git_spans",
     "coordination_git_worktrees",
     "coordination_lifecycle_decisions",
-    "coordination_planning_dependency_invalidations",
     "coordination_planning_review_evidence",
     "coordination_planning_snapshots",
+    "coordination_project_planning_projection",
     "coordination_project_repository_projection",
     "coordination_projection_metadata",
     "coordination_publication_attestations",
@@ -50,7 +50,7 @@ CREATE TABLE coordination_schema_metadata (
     value TEXT NOT NULL
 );
 INSERT INTO coordination_schema_metadata (key, value)
-VALUES ('schema_identity', 'surgeist-agent:coordination:v3');
+VALUES ('schema_identity', 'surgeist-agent:coordination:v4');
 
 CREATE TABLE coordination_purge_guard (
     workspace_id TEXT PRIMARY KEY
@@ -169,7 +169,7 @@ CREATE TABLE coordination_projection_metadata (
     workspace_id TEXT PRIMARY KEY,
     last_workspace_sequence INTEGER NOT NULL CHECK (last_workspace_sequence >= 0),
     last_event_sequence INTEGER NOT NULL CHECK (last_event_sequence >= 0),
-    schema_identity TEXT NOT NULL CHECK (schema_identity = 'surgeist-agent:coordination:v3')
+    schema_identity TEXT NOT NULL CHECK (schema_identity = 'surgeist-agent:coordination:v4')
 );
 
 CREATE TABLE coordination_document_sections (
@@ -387,26 +387,6 @@ CREATE TABLE coordination_planning_review_evidence (
     recorded_sequence INTEGER NOT NULL,
     invalidated_sequence INTEGER
 );
-CREATE TABLE coordination_planning_dependency_invalidations (
-    target_kind TEXT NOT NULL CHECK (target_kind IN ('finding', 'review_evidence')),
-    target_id TEXT NOT NULL,
-    prior_revision_id TEXT NOT NULL,
-    replacement_revision_id TEXT NOT NULL,
-    invalidated_sequence INTEGER NOT NULL,
-    PRIMARY KEY (target_kind, target_id, replacement_revision_id)
-);
-CREATE TRIGGER coordination_planning_dependency_invalidations_no_update
-BEFORE UPDATE ON coordination_planning_dependency_invalidations
-BEGIN
-    SELECT RAISE(ABORT, 'coordination planning dependency invalidations are immutable');
-END;
-CREATE TRIGGER coordination_planning_dependency_invalidations_no_delete
-BEFORE DELETE ON coordination_planning_dependency_invalidations
-WHEN NOT EXISTS (SELECT 1 FROM coordination_purge_guard)
-BEGIN
-    SELECT RAISE(ABORT, 'coordination planning dependency invalidations are immutable');
-END;
-
 CREATE TABLE coordination_bootstrap_packets (
     packet_digest TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
@@ -585,6 +565,41 @@ CREATE TABLE coordination_lifecycle_decisions (
     to_stage TEXT NOT NULL,
     basis_digest TEXT NOT NULL,
     recorded_sequence INTEGER NOT NULL
+);
+CREATE TABLE coordination_project_planning_projection (
+    workspace_id TEXT NOT NULL,
+    project_path TEXT NOT NULL,
+    accepted_snapshot_id TEXT,
+    accepted_snapshot_digest TEXT,
+    candidate_snapshot_id TEXT,
+    candidate_snapshot_digest TEXT,
+    interrupted_stage TEXT CHECK (
+        interrupted_stage IS NULL
+        OR interrupted_stage IN ('authored_planning', 'implementation')
+    ),
+    last_sequence INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, project_path),
+    CHECK (
+        (accepted_snapshot_id IS NULL AND accepted_snapshot_digest IS NULL)
+        OR (accepted_snapshot_id IS NOT NULL AND accepted_snapshot_digest IS NOT NULL)
+    ),
+    CHECK (
+        (
+            candidate_snapshot_id IS NULL
+            AND candidate_snapshot_digest IS NULL
+            AND interrupted_stage IS NULL
+        )
+        OR (
+            candidate_snapshot_id IS NOT NULL
+            AND candidate_snapshot_digest IS NOT NULL
+            AND interrupted_stage IS NOT NULL
+        )
+    ),
+    CHECK (
+        accepted_snapshot_id IS NULL
+        OR candidate_snapshot_id IS NULL
+        OR accepted_snapshot_id <> candidate_snapshot_id
+    )
 );
 CREATE TABLE coordination_version_decisions (
     decision_id TEXT PRIMARY KEY,

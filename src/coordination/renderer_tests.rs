@@ -42,7 +42,7 @@ async fn committed_bootstrap_snapshot_renders_all_markdown_byte_for_byte() {
     let (store, workspace_id) = imported_store(packet).await;
 
     let candidate = store
-        .render_project_candidate(&workspace_id, &path("P02"))
+        .render_latest_project_candidate(&workspace_id, &path("P02"))
         .await
         .expect("generated candidate");
     let markdown = candidate
@@ -97,11 +97,11 @@ async fn fresh_stores_and_shuffled_packet_order_produce_identical_candidates_and
     let (right_store, right_workspace) = imported_store(shuffled).await;
 
     let left = left_store
-        .render_project_candidate(&left_workspace, &path("P02"))
+        .render_latest_project_candidate(&left_workspace, &path("P02"))
         .await
         .expect("left candidate");
     let right = right_store
-        .render_project_candidate(&right_workspace, &path("P02"))
+        .render_latest_project_candidate(&right_workspace, &path("P02"))
         .await
         .expect("right candidate");
 
@@ -127,7 +127,7 @@ async fn archived_sections_are_excluded_and_remaining_sections_are_renumbered() 
     publish_archived_root(&store, &workspace_id, true).await;
 
     let candidate = store
-        .render_project_candidate(&workspace_id, &path("P02"))
+        .render_latest_project_candidate(&workspace_id, &path("P02"))
         .await
         .expect("candidate after archival");
     let directive = candidate
@@ -150,7 +150,7 @@ async fn resolver_rejects_non_project_incomplete_missing_stale_and_invalid_archi
     let (non_project_store, non_project_workspace) = imported_store(committed_packet()).await;
     assert!(matches!(
         non_project_store
-            .render_project_candidate(&non_project_workspace, &path("P02/I01"))
+            .render_latest_project_candidate(&non_project_workspace, &path("P02/I01"))
             .await,
         Err(RenderError::Store(
             CoordinationStoreError::ProjectSnapshotRequired(_)
@@ -168,7 +168,7 @@ async fn resolver_rejects_non_project_incomplete_missing_stale_and_invalid_archi
         .expect("remove one selection");
     assert!(matches!(
         incomplete_store
-            .render_project_candidate(&incomplete_workspace, &path("P02"))
+            .render_latest_project_candidate(&incomplete_workspace, &path("P02"))
             .await,
         Err(RenderError::Store(
             CoordinationStoreError::IncompleteSnapshot { .. }
@@ -185,7 +185,7 @@ async fn resolver_rejects_non_project_incomplete_missing_stale_and_invalid_archi
         .expect("remove selected revision");
     assert!(matches!(
         missing_store
-            .render_project_candidate(&missing_workspace, &path("P02"))
+            .render_latest_project_candidate(&missing_workspace, &path("P02"))
             .await,
         Err(RenderError::Store(
             CoordinationStoreError::MissingSnapshotRevision(_)
@@ -196,7 +196,7 @@ async fn resolver_rejects_non_project_incomplete_missing_stale_and_invalid_archi
     publish_archived_root(&stale_store, &stale_workspace, false).await;
     assert!(matches!(
         stale_store
-            .render_project_candidate(&stale_workspace, &path("P02"))
+            .render_latest_project_candidate(&stale_workspace, &path("P02"))
             .await,
         Err(RenderError::Store(CoordinationStoreError::StaleRevision(_)))
     ));
@@ -225,7 +225,7 @@ async fn resolver_rejects_non_project_incomplete_missing_stale_and_invalid_archi
         .expect("corrupt archived structure");
     assert!(matches!(
         archived_store
-            .render_project_candidate(&archived_workspace, &path("P02"))
+            .render_latest_project_candidate(&archived_workspace, &path("P02"))
             .await,
         Err(RenderError::Store(CoordinationStoreError::Document(
             DocumentError::ArchivedParent
@@ -249,7 +249,7 @@ async fn resolver_recomputes_revision_and_snapshot_content_digests() {
         .expect("corrupt revision digest");
     assert!(matches!(
         revision_digest_store
-            .render_project_candidate(&revision_digest_workspace, &path("P02"))
+            .render_latest_project_candidate(&revision_digest_workspace, &path("P02"))
             .await,
         Err(RenderError::Store(
             CoordinationStoreError::RevisionDigestMismatch { .. }
@@ -269,7 +269,7 @@ async fn resolver_recomputes_revision_and_snapshot_content_digests() {
         .expect("corrupt snapshot digest");
     assert!(matches!(
         snapshot_digest_store
-            .render_project_candidate(&snapshot_digest_workspace, &path("P02"))
+            .render_latest_project_candidate(&snapshot_digest_workspace, &path("P02"))
             .await,
         Err(RenderError::Store(
             CoordinationStoreError::SnapshotDigestMismatch { .. }
@@ -340,7 +340,7 @@ async fn renderer_rejects_empty_title_slugs_path_collisions_and_folder_escape() 
 async fn manifest_is_typed_path_ordered_and_excludes_internal_identity_and_runtime_fields() {
     let (store, workspace_id) = imported_store(committed_packet()).await;
     let candidate = store
-        .render_project_candidate(&workspace_id, &path("P02"))
+        .render_latest_project_candidate(&workspace_id, &path("P02"))
         .await
         .expect("candidate");
     let manifest_text = std::str::from_utf8(manifest_bytes(&candidate)).expect("manifest UTF-8");
@@ -421,7 +421,7 @@ async fn manifest_is_typed_path_ordered_and_excludes_internal_identity_and_runti
 async fn drift_reports_added_removed_changed_and_unexpected_paths_without_mutation() {
     let (store, workspace_id) = imported_store(committed_packet()).await;
     let candidate = store
-        .render_project_candidate(&workspace_id, &path("P02"))
+        .render_latest_project_candidate(&workspace_id, &path("P02"))
         .await
         .expect("candidate");
     let missing = candidate.preview_drift(None).expect("missing folder drift");
@@ -489,7 +489,7 @@ async fn drift_rejects_symlinks_and_invalid_entries_without_following_or_mutatin
 
     let (store, workspace_id) = imported_store(committed_packet()).await;
     let candidate = store
-        .render_project_candidate(&workspace_id, &path("P02"))
+        .render_latest_project_candidate(&workspace_id, &path("P02"))
         .await
         .expect("candidate");
     let (temporary_root, project_root) = temporary_project_folder();
