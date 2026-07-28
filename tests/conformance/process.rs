@@ -8,6 +8,7 @@ use std::{
 use super::{
     client::{McpClient, start_client_transport},
     error::{FailureClass, HarnessError},
+    fixture::ScenarioFixture,
     metrics::ScenarioMetrics,
 };
 
@@ -25,11 +26,11 @@ pub(crate) struct McpProcess {
 }
 
 impl McpProcess {
-    pub(crate) fn spawn(working_directory: &Path, database: &Path) -> Result<Self, HarnessError> {
-        Self::spawn_with_metrics(working_directory, database, ScenarioMetrics::new())
+    pub(crate) fn spawn(fixture: &ScenarioFixture) -> Result<Self, HarnessError> {
+        Self::spawn_with_metrics(fixture.root(), fixture.database(), fixture.metrics())
     }
 
-    pub(super) fn spawn_with_metrics(
+    fn spawn_with_metrics(
         working_directory: &Path,
         database: &Path,
         metrics: ScenarioMetrics,
@@ -81,10 +82,6 @@ impl McpProcess {
 
     pub(crate) fn client(&self) -> McpClient {
         self.client.clone()
-    }
-
-    pub(super) fn metrics(&self) -> ScenarioMetrics {
-        self.metrics.clone()
     }
 
     pub(crate) fn close(mut self) -> Result<ExitStatus, HarnessError> {
@@ -286,29 +283,25 @@ mod tests {
         time::Duration,
     };
 
-    use super::{force_reap, poll_until_reaped, spawn_background_reaper};
+    use super::{McpProcess, force_reap, poll_until_reaped, spawn_background_reaper};
     use crate::conformance::ScenarioFixture;
     use crate::conformance::metrics::ScenarioMetrics;
 
     #[test]
     fn forced_reap_confirms_child_exit_before_cleanup_completes() {
-        let fixture = ScenarioFixture::new_with_retention("forced-reap", false).expect("fixture");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
-            .arg("serve")
-            .current_dir(fixture.root())
-            .env("SURGEIST_COORDINATION_DB", fixture.database())
-            .env("SURGEIST_DASHBOARD_ADDR", "127.0.0.1:0")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("MCP child");
+        let metrics = ScenarioMetrics::new();
+        let fixture = ScenarioFixture::new_with_retention("forced-reap", false, metrics.clone())
+            .expect("fixture");
+        let mut process = McpProcess::spawn(&fixture).expect("MCP process");
+        let child = process.child.as_mut().expect("tracked MCP child");
 
-        assert!(force_reap(&mut child), "child was not reaped");
+        assert!(force_reap(child), "child was not reaped");
         assert!(
             child.try_wait().expect("child status").is_some(),
             "reaped child still appears live"
         );
+        drop(process);
+        assert_eq!(metrics.snapshot().process_live, 0);
         let root = fixture.cleanup().expect("fixture cleanup");
         assert!(!root.exists(), "fixture remained after child reap");
     }
@@ -331,8 +324,10 @@ mod tests {
 
     #[test]
     fn background_reaper_owns_child_until_exit_is_confirmed() {
+        let metrics = ScenarioMetrics::new();
         let fixture =
-            ScenarioFixture::new_with_retention("background-reap", false).expect("fixture");
+            ScenarioFixture::new_with_retention("background-reap", false, metrics.clone())
+                .expect("fixture");
         let child = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
             .arg("serve")
             .current_dir(fixture.root())
@@ -343,7 +338,6 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .expect("MCP child");
-        let metrics = ScenarioMetrics::new();
         metrics.process_started();
 
         spawn_background_reaper(child, metrics.clone())

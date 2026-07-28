@@ -82,7 +82,8 @@ fn documented_tiers_match_registered_commands() {
 }
 
 fn run_fast_contract_baseline() {
-    let fixture = ScenarioFixture::new("fast-baseline").expect("scenario fixture");
+    let metrics = ScenarioMetrics::new();
+    let fixture = ScenarioFixture::new("fast-baseline", metrics.clone()).expect("scenario fixture");
     let accepted_head = fixture.head().expect("fixture HEAD");
     let linked_worktree = fixture
         .add_linked_worktree("secondary")
@@ -95,9 +96,7 @@ fn run_fast_contract_baseline() {
             .map(serde_json::Map::len),
         Some(1)
     );
-    let process =
-        McpProcess::spawn(fixture.root(), fixture.database()).expect("production MCP process");
-    let metrics = process.metrics();
+    let process = McpProcess::spawn(&fixture).expect("production MCP process");
     let client = process.client();
 
     let initialized = client.initialize().expect("initialize");
@@ -303,10 +302,10 @@ fn run_fast_contract_baseline() {
 }
 
 fn forced_process_termination_is_bounded_and_fixture_cleanup_is_complete() {
-    let fixture = ScenarioFixture::new("forced-cleanup").expect("scenario fixture");
-    let process =
-        McpProcess::spawn(fixture.root(), fixture.database()).expect("production MCP process");
-    let metrics = process.metrics();
+    let metrics = ScenarioMetrics::new();
+    let fixture =
+        ScenarioFixture::new("forced-cleanup", metrics.clone()).expect("scenario fixture");
+    let process = McpProcess::spawn(&fixture).expect("production MCP process");
     process.client().initialize().expect("initialize");
 
     let status = process.terminate().expect("forced MCP termination");
@@ -637,17 +636,12 @@ pub(crate) fn run_stress() {
     const PROCESS_COUNT: usize = 17;
 
     let metrics = ScenarioMetrics::new();
-    let fixture = ScenarioFixture::new("stress-seventeen-processes")
+    let fixture = ScenarioFixture::new("stress-seventeen-processes", metrics.clone())
         .unwrap_or_else(|error| panic!("{error}\nrerun: {STRESS_COMMAND}"));
     let metadata = fixture.caller_metadata();
     let mut processes = Vec::with_capacity(PROCESS_COUNT);
     for index in 0..PROCESS_COUNT {
-        let process = McpProcess::spawn_with_metrics(
-            fixture.root(),
-            fixture.database(),
-            metrics.clone(),
-        )
-        .unwrap_or_else(|error| {
+        let process = McpProcess::spawn(&fixture).unwrap_or_else(|error| {
             panic!(
                 "stress process {index} failed to spawn: {error}\n{}\nrerun: {STRESS_COMMAND}",
                 metrics.report("stress-seventeen-processes")
@@ -2633,4 +2627,48 @@ fn revisions_with_replacement(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, panic::AssertUnwindSafe};
+
+    use super::{McpProcess, ScenarioFixture, ScenarioMetrics};
+
+    struct DirectScenarioResources {
+        _process: McpProcess,
+        _fixture: ScenarioFixture,
+    }
+
+    #[test]
+    fn direct_scenario_unwind_retains_fixture_until_pending_reaper_finishes() {
+        let metrics = ScenarioMetrics::new();
+        let fixture =
+            ScenarioFixture::new("direct-unwind", metrics.clone()).expect("scenario fixture");
+        let root = fixture.root().to_owned();
+        let process = McpProcess::spawn(&fixture).expect("production MCP process");
+        metrics.process_started();
+        let resources = DirectScenarioResources {
+            _process: process,
+            _fixture: fixture,
+        };
+
+        let unwind = std::panic::catch_unwind(AssertUnwindSafe(move || {
+            let _resources = resources;
+            panic!("forced direct-scenario unwind");
+        }));
+
+        assert!(unwind.is_err(), "direct scenario did not unwind");
+        assert_eq!(
+            metrics.snapshot().process_live,
+            1,
+            "owned process should stop before fixture cleanup"
+        );
+        assert!(
+            root.exists(),
+            "direct scenario removed its fixture while reaping was pending"
+        );
+        metrics.process_stopped();
+        fs::remove_dir_all(root).expect("remove retained direct-scenario fixture");
+    }
 }

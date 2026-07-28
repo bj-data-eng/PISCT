@@ -40,11 +40,11 @@ pub(crate) struct ScenarioFixture {
     cleaned: bool,
     retain_failures: bool,
     failed: bool,
-    cleanup_metrics: Option<ScenarioMetrics>,
+    cleanup_metrics: ScenarioMetrics,
 }
 
 impl ScenarioFixture {
-    pub(crate) fn new(label: &str) -> Result<Self, String> {
+    pub(super) fn new(label: &str, cleanup_metrics: ScenarioMetrics) -> Result<Self, String> {
         let retain_failures = match std::env::var("SURGEIST_CONFORMANCE_RETAIN_FAILURES") {
             Ok(value) if value == "1" => true,
             Ok(value) => {
@@ -59,10 +59,14 @@ impl ScenarioFixture {
                 ));
             }
         };
-        Self::new_with_retention(label, retain_failures)
+        Self::new_with_retention(label, retain_failures, cleanup_metrics)
     }
 
-    pub(crate) fn new_with_retention(label: &str, retain_failures: bool) -> Result<Self, String> {
+    pub(super) fn new_with_retention(
+        label: &str,
+        retain_failures: bool,
+        cleanup_metrics: ScenarioMetrics,
+    ) -> Result<Self, String> {
         let root = std::env::temp_dir().join(format!(
             "surgeist-mcp-conformance-{label}-{}",
             Uuid::now_v7()
@@ -88,7 +92,7 @@ impl ScenarioFixture {
             cleaned: false,
             retain_failures,
             failed: false,
-            cleanup_metrics: None,
+            cleanup_metrics,
         };
         fixture.initial_commit = match fixture.initialize_repository() {
             Ok(commit) => commit,
@@ -114,6 +118,10 @@ impl ScenarioFixture {
 
     pub(crate) fn initial_commit(&self) -> &str {
         &self.initial_commit
+    }
+
+    pub(super) fn metrics(&self) -> ScenarioMetrics {
+        self.cleanup_metrics.clone()
     }
 
     pub(crate) fn caller_metadata(&self) -> Value {
@@ -188,6 +196,14 @@ impl ScenarioFixture {
 
     pub(crate) fn cleanup(mut self) -> Result<PathBuf, String> {
         let root = self.root.clone();
+        let process_live = self.cleanup_metrics.snapshot().process_live;
+        if process_live > 0 {
+            self.failed = true;
+            return Err(format!(
+                "refusing to remove fixture {} while process_live={process_live}",
+                self.root.display()
+            ));
+        }
         if let Err(error) = self.remove_root() {
             self.failed = true;
             return Err(error);
@@ -198,10 +214,6 @@ impl ScenarioFixture {
 
     pub(crate) fn retain_on_failure(&mut self) {
         self.failed = true;
-    }
-
-    pub(super) fn track_cleanup_processes(&mut self, metrics: ScenarioMetrics) {
-        self.cleanup_metrics = Some(metrics);
     }
 
     fn initialize_repository(&self) -> Result<String, String> {
@@ -263,14 +275,11 @@ impl Drop for ScenarioFixture {
             );
             return;
         }
-        if self
-            .cleanup_metrics
-            .as_ref()
-            .is_some_and(|metrics| metrics.snapshot().process_live > 0)
-        {
+        let process_live = self.cleanup_metrics.snapshot().process_live;
+        if process_live > 0 {
             eprintln!(
                 "SURGEIST_CONFORMANCE_RETAINED path={} regular_file_bytes={} \
-reason=process_reaper_pending",
+reason=process_reaper_pending process_live={process_live}",
                 self.root.display(),
                 regular_file_bytes(&self.root)
             );
@@ -317,7 +326,8 @@ mod tests {
     #[test]
     fn retention_keeps_only_a_marked_failed_fixture() {
         let mut fixture =
-            ScenarioFixture::new_with_retention("retained-failure", true).expect("fixture");
+            ScenarioFixture::new_with_retention("retained-failure", true, ScenarioMetrics::new())
+                .expect("fixture");
         let root = fixture.root().to_owned();
         fixture.retain_on_failure();
         drop(fixture);
@@ -329,7 +339,8 @@ mod tests {
     #[test]
     fn successful_cleanup_ignores_failure_retention_setting() {
         let fixture =
-            ScenarioFixture::new_with_retention("retained-success", true).expect("fixture");
+            ScenarioFixture::new_with_retention("retained-success", true, ScenarioMetrics::new())
+                .expect("fixture");
         let root = fixture.cleanup().expect("successful cleanup");
 
         assert!(!root.exists(), "successful fixture was retained");
@@ -337,12 +348,11 @@ mod tests {
 
     #[test]
     fn pending_background_reaper_forces_reportable_retention() {
-        let mut fixture =
-            ScenarioFixture::new_with_retention("pending-reaper", false).expect("fixture");
-        let root = fixture.root().to_owned();
         let metrics = ScenarioMetrics::new();
+        let fixture = ScenarioFixture::new_with_retention("pending-reaper", false, metrics.clone())
+            .expect("fixture");
+        let root = fixture.root().to_owned();
         metrics.process_started();
-        fixture.track_cleanup_processes(metrics.clone());
         drop(fixture);
 
         assert!(
@@ -351,5 +361,22 @@ mod tests {
         );
         metrics.process_stopped();
         fs::remove_dir_all(root).expect("remove retained pending-reaper fixture");
+    }
+
+    #[test]
+    fn explicit_cleanup_rejects_a_pending_background_reaper() {
+        let metrics = ScenarioMetrics::new();
+        let fixture =
+            ScenarioFixture::new_with_retention("pending-cleanup", false, metrics.clone())
+                .expect("fixture");
+        let root = fixture.root().to_owned();
+        metrics.process_started();
+
+        let error = fixture.cleanup().expect_err("live-process cleanup");
+
+        assert!(error.contains("process_live=1"), "{error}");
+        assert!(root.exists(), "rejected cleanup removed the fixture");
+        metrics.process_stopped();
+        fs::remove_dir_all(root).expect("remove retained pending-cleanup fixture");
     }
 }

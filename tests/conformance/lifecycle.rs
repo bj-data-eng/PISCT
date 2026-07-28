@@ -69,7 +69,7 @@ impl LifecycleScenario {
                 "git commit -m test fixture"
             ]
         });
-        let mut fixture = match ScenarioFixture::new(label) {
+        let mut fixture = match ScenarioFixture::new(label, metrics.clone()) {
             Ok(fixture) => fixture,
             Err(error) => {
                 trace.push(step_trace(
@@ -88,7 +88,6 @@ impl LifecycleScenario {
                 ));
             }
         };
-        fixture.track_cleanup_processes(metrics.clone());
         trace.push(step_trace(
             "fixture/setup",
             label,
@@ -111,7 +110,7 @@ impl LifecycleScenario {
             None,
             "success",
         ));
-        let process = match spawn_process(&fixture, &metrics, &mut trace, "process/spawn") {
+        let process = match spawn_process(&fixture, &mut trace, "process/spawn") {
             Ok(process) => process,
             Err(error) => {
                 return Err(setup_failure(
@@ -260,13 +259,8 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn spawn_peer(&mut self) -> Result<McpProcess, String> {
-        let process = spawn_process(
-            &self.fixture,
-            &self.metrics,
-            &mut self.trace,
-            "process/peer-spawn",
-        )
-        .map_err(|error| self.decorate(error))?;
+        let process = spawn_process(&self.fixture, &mut self.trace, "process/peer-spawn")
+            .map_err(|error| self.decorate(error))?;
         initialize_client(&process.client(), &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
         Ok(process)
@@ -606,13 +600,8 @@ impl LifecycleScenario {
                 return Err(self.decorate(error.to_string()));
             }
         }
-        let process = spawn_process(
-            &self.fixture,
-            &self.metrics,
-            &mut self.trace,
-            "process/restart-spawn",
-        )
-        .map_err(|error| self.decorate(error))?;
+        let process = spawn_process(&self.fixture, &mut self.trace, "process/restart-spawn")
+            .map_err(|error| self.decorate(error))?;
         let client = process.client();
         initialize_client(&client, &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
@@ -657,13 +646,8 @@ impl LifecycleScenario {
         if self.process.is_some() {
             return Err(self.decorate("scenario process is still present"));
         }
-        let process = spawn_process(
-            &self.fixture,
-            &self.metrics,
-            &mut self.trace,
-            "process/recovery-spawn",
-        )
-        .map_err(|error| self.decorate(error))?;
+        let process = spawn_process(&self.fixture, &mut self.trace, "process/recovery-spawn")
+            .map_err(|error| self.decorate(error))?;
         let client = process.client();
         initialize_client(&client, &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
@@ -815,7 +799,6 @@ const TRACE_RESPONSE_BYTES: usize = 1024;
 
 fn spawn_process(
     fixture: &ScenarioFixture,
-    metrics: &ScenarioMetrics,
     trace: &mut Vec<String>,
     label: &str,
 ) -> Result<McpProcess, String> {
@@ -824,7 +807,7 @@ fn spawn_process(
         "database": fixture.database().to_string_lossy(),
         "dashboard": "127.0.0.1:0"
     });
-    match McpProcess::spawn_with_metrics(fixture.root(), fixture.database(), metrics.clone()) {
+    match McpProcess::spawn(fixture) {
         Ok(process) => {
             trace.push(step_trace(
                 label,
@@ -1140,7 +1123,8 @@ mod tests {
     fn post_fixture_setup_failure_marks_artifacts_for_retention() {
         let metrics = ScenarioMetrics::new();
         let mut fixture =
-            ScenarioFixture::new_with_retention("setup-failure", true).expect("fixture");
+            ScenarioFixture::new_with_retention("setup-failure", true, metrics.clone())
+                .expect("fixture");
         let root = fixture.root().to_owned();
         let diagnostic = setup_failure(
             &mut fixture,
