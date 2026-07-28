@@ -10,7 +10,7 @@ use super::sha256;
 
 use super::{
     check_policy::{AcceptedCheckPolicy, CheckDisposition},
-    domain::{Body, ContextDigest, CoordinationRole, SectionKind, WorkspaceId},
+    domain::{Body, ContextDigest, CoordinationRole, LifecycleStage, SectionKind, WorkspaceId},
     git_span::AssignmentGitBasis,
     lifecycle::{ActionRecord, StoredActionKind, dependency_edges_from_body},
     path::{EntityKind, HierarchyPath},
@@ -279,11 +279,12 @@ async fn selected_planning_revisions(
     action: &ActionRecord,
     snapshot_id: &str,
 ) -> Result<Vec<SelectedPlanningRevision>, PromptError> {
-    let mut selected_paths = ancestors_inclusive(&action.target_path)
+    let mut required_paths = ancestors_inclusive(&action.target_path)
         .into_iter()
         .map(|path| path.to_string())
         .collect::<BTreeSet<_>>();
-    selected_paths.extend(action.dependencies.iter().map(ToString::to_string));
+    required_paths.extend(action.dependencies.iter().map(ToString::to_string));
+    let complete_scope = complete_planning_scope(action);
     let connection = store.database.connect()?;
     let mut rows = connection
         .query(
@@ -298,10 +299,16 @@ async fn selected_planning_revisions(
             ],
         )
         .await?;
-    let mut revisions = Vec::with_capacity(selected_paths.len());
+    let mut revisions = Vec::with_capacity(required_paths.len());
     while let Some(row) = rows.next().await? {
         let entity_path = row.get::<String>(0)?;
-        if selected_paths.remove(&entity_path) {
+        let parsed_path =
+            HierarchyPath::parse(&entity_path).map_err(super::domain::ModelError::from)?;
+        let required = required_paths.remove(&entity_path);
+        let scoped_descendant = complete_scope
+            && (parsed_path == action.target_path
+                || parsed_path.is_descendant_of(&action.target_path));
+        if required || scoped_descendant {
             revisions.push(SelectedPlanningRevision {
                 entity_path,
                 revision_id: row.get::<String>(1)?,
@@ -309,7 +316,7 @@ async fn selected_planning_revisions(
             });
         }
     }
-    if let Some(path) = selected_paths.pop_first() {
+    if let Some(path) = required_paths.pop_first() {
         return Err(PromptError::MissingDependencyRevision(path));
     }
     Ok(revisions)
@@ -389,6 +396,7 @@ async fn relevant_sections(
         )
         .await?;
     let ancestors = ancestors_inclusive(&action.target_path);
+    let complete_scope = complete_planning_scope(action);
     let direct_dependencies = action
         .dependencies
         .iter()
@@ -397,22 +405,28 @@ async fn relevant_sections(
     let mut raw = Vec::new();
     while let Some(row) = rows.next().await? {
         let document_path = row.get::<String>(0)?;
+        let parsed_path =
+            HierarchyPath::parse(&document_path).map_err(super::domain::ModelError::from)?;
         let ancestor = ancestors
             .iter()
             .any(|path| path.to_string() == document_path);
         let direct_dependency = direct_dependencies.contains(&document_path);
-        if !ancestor && !direct_dependency {
+        let scoped_document = complete_scope
+            && (parsed_path == action.target_path
+                || parsed_path.is_descendant_of(&action.target_path));
+        if !ancestor && !direct_dependency && !scoped_document {
             continue;
         }
         let kind = parse_section_kind(&row.get::<String>(5)?)?;
         let exact = document_path == action.target_path.to_string();
-        if !(ancestor && selected_kind(exact, kind)
+        if !(scoped_document
+            || ancestor && selected_kind(exact, kind)
             || direct_dependency && selected_dependency_kind(kind))
         {
             continue;
         }
         let mut body = Body::normalize(row.get::<String>(7)?)?.as_str().to_owned();
-        if kind == SectionKind::Dependency {
+        if kind == SectionKind::Dependency && !scoped_document {
             let direct_edges = dependency_edges_from_body(&body, &snapshot_tasks)
                 .into_iter()
                 .filter(|(target, dependency)| {
@@ -545,6 +559,13 @@ fn ancestors_inclusive(path: &HierarchyPath) -> Vec<HierarchyPath> {
         current = parent;
     }
     values
+}
+
+const fn complete_planning_scope(action: &ActionRecord) -> bool {
+    matches!(
+        action.stage,
+        LifecycleStage::AuthoredPlanning | LifecycleStage::PlanningReview
+    )
 }
 
 const fn selected_kind(exact: bool, kind: SectionKind) -> bool {

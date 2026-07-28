@@ -2926,6 +2926,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn planning_review_prompt_includes_the_complete_snapshot_subtree() {
+        let policy = required_git_policy(&["future-review"], &["worker"], &["task_review"]);
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture_with_entries(&policy, planning_review_prompt_entries()).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+
+        let author = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("author action");
+        let author_assignment = service
+            .checkout_action(author, &caller)
+            .await
+            .expect("author checkout");
+        submit_outcome(&service, &author_assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("author completion");
+        submit_outcome(&service, &author_assignment, SubmissionOutcome::Accepted)
+            .await
+            .expect("author acceptance");
+
+        let review = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("planning review action");
+        assert_eq!(review.stage, LifecycleStage::PlanningReview);
+        let review_assignment = service
+            .checkout_action(review, &caller)
+            .await
+            .expect("planning review checkout");
+        let context = ContextDigest::parse(review_assignment.context_digest.clone())
+            .expect("planning review context");
+        let (_, frozen) = service
+            .store
+            .current_action_for_request(
+                &workspace_id,
+                &project,
+                review_assignment.generation,
+                &context,
+            )
+            .await
+            .expect("frozen planning review");
+        let prompt: PromptEnvelope =
+            serde_json::from_str(&frozen.prompt_json).expect("planning review prompt");
+        assert_eq!(
+            prompt
+                .relevant_sections
+                .iter()
+                .map(|section| section.document_path.as_str())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "P02",
+                "P02/I01",
+                "P02/I01/S01",
+                "P02/I01/S01/C01",
+                "P02/I01/S01/C01/T01",
+            ])
+        );
+        assert!(prompt.relevant_sections.iter().any(|section| {
+            section.kind == SectionKindInput::Narrative && section.body == "PLANNING_NARRATIVE"
+        }));
+
+        let snapshot = service
+            .store
+            .latest_snapshot(&workspace_id, &project)
+            .await
+            .expect("planning review snapshot");
+        publish_changed_selection_snapshot(
+            &service.store,
+            &workspace_id,
+            &project,
+            snapshot.snapshot_id().as_str(),
+            SnapshotReplacement {
+                entity_path: "P02/I01/S01/C01/T01",
+                prior_revision_path: "P02/I01/S01/C01/T01/V01",
+                replacement_revision_path: "P02/I01/S01/C01/T01/V02",
+                replacement_objective: "Changed descendant task objective.",
+            },
+        )
+        .await;
+        let stale = service
+            .reviewer_prompt(
+                Parameters(PromptRequest {
+                    path: review_assignment.path,
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect_err("changed descendant revision must invalidate planning review");
+        assert!(matches!(stale, P02ToolError::Domain(_)));
+    }
+
+    #[tokio::test]
     async fn included_ancestor_revision_in_newer_snapshot_invalidates_frozen_prompt() {
         let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
         let (repository, service, workspace_id, project, assignment) =
@@ -4617,6 +4713,39 @@ mod tests {
             (
                 "tasks/P02-I01-S01-C01-T03-unrelated.md",
                 "# P02/I01/S01/C01/T03 Unrelated\n\n## 01. Objective\n\nUNRELATED_SIBLING\n",
+            ),
+        ]
+        .into_iter()
+        .map(|(path, body)| (path.into(), body.as_bytes().to_vec()))
+        .collect()
+    }
+
+    fn planning_review_prompt_entries() -> Vec<(String, Vec<u8>)> {
+        [
+            (
+                "P02-coordination-plane-directive.md",
+                concat!(
+                    "# P02 Coordination Plane\n\n",
+                    "## 01. Purpose\n\nProject purpose.\n\n",
+                    "## 02. Design\n\nPLANNING_NARRATIVE\n\n",
+                    "## 03. Acceptance\n\nProject acceptance.\n",
+                ),
+            ),
+            (
+                "initiatives/P02-I01-path-driven.md",
+                "# P02/I01 Path Driven\n\n## 01. Objective\n\nInitiative objective.\n",
+            ),
+            (
+                "sequences/P02-I01-S01-replacement.md",
+                "# P02/I01/S01 Replacement\n\n## 01. Objective\n\nSequence objective.\n",
+            ),
+            (
+                "cycles/P02-I01-S01-C01-replacement.md",
+                "# P02/I01/S01/C01 Replacement\n\n## 01. Objective\n\nCycle objective.\n",
+            ),
+            (
+                "tasks/P02-I01-S01-C01-T01-implementation.md",
+                "# P02/I01/S01/C01/T01 Implementation\n\n## 01. Objective\n\nTask objective.\n",
             ),
         ]
         .into_iter()
