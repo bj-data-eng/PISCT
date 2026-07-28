@@ -1,0 +1,138 @@
+use std::{
+    path::Path,
+    process::{Child, Command, ExitStatus, Stdio},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use super::client::{FailureClass, HarnessError, McpClient, start_client_transport};
+
+const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug)]
+pub(crate) struct McpProcess {
+    child: Option<Child>,
+    client: McpClient,
+    stdout_thread: Option<JoinHandle<()>>,
+    stderr_thread: Option<JoinHandle<()>>,
+}
+
+impl McpProcess {
+    pub(crate) fn spawn(working_directory: &Path, database: &Path) -> Result<Self, HarnessError> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"));
+        command
+            .arg("serve")
+            .current_dir(working_directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("SURGEIST_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .env("SURGEIST_COORDINATION_DB", database)
+            .env("SURGEIST_DASHBOARD_ADDR", "127.0.0.1:0");
+
+        let mut child = command.spawn().map_err(|error| {
+            HarnessError::new(
+                FailureClass::Process,
+                format!("failed to start production MCP binary: {error}"),
+            )
+        })?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            HarnessError::new(FailureClass::Harness, "spawned MCP process has no stdin")
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            HarnessError::new(FailureClass::Harness, "spawned MCP process has no stdout")
+        })?;
+        let stderr = child.stderr.take().ok_or_else(|| {
+            HarnessError::new(FailureClass::Harness, "spawned MCP process has no stderr")
+        })?;
+        let transport = start_client_transport(stdin, stdout, stderr);
+
+        Ok(Self {
+            child: Some(child),
+            client: transport.client,
+            stdout_thread: Some(transport.stdout_thread),
+            stderr_thread: Some(transport.stderr_thread),
+        })
+    }
+
+    pub(crate) fn client(&self) -> McpClient {
+        self.client.clone()
+    }
+
+    pub(crate) fn close(mut self) -> Result<ExitStatus, HarnessError> {
+        self.client.close_stdin();
+        let status = wait_for_exit(
+            self.child
+                .as_mut()
+                .expect("MCP child is present before close"),
+        )?;
+        self.child.take();
+        self.join_readers();
+        if !status.success() {
+            return Err(self.client.error(
+                FailureClass::Process,
+                format!("MCP process exited unsuccessfully: {status}"),
+            ));
+        }
+        Ok(status)
+    }
+
+    fn join_readers(&mut self) {
+        if let Some(thread) = self.stdout_thread.take() {
+            let _ = thread.join();
+        }
+        if let Some(thread) = self.stderr_thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for McpProcess {
+    fn drop(&mut self) {
+        self.client.close_stdin();
+        if let Some(child) = self.child.as_mut()
+            && child.try_wait().ok().flatten().is_none()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.child.take();
+        self.join_readers();
+    }
+}
+
+fn wait_for_exit(child: &mut Child) -> Result<ExitStatus, HarnessError> {
+    let deadline = Instant::now() + PROCESS_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < deadline => thread::park_timeout(Duration::from_millis(5)),
+            Ok(None) => {
+                let _ = child.kill();
+                let status = child.wait().map_err(|error| {
+                    HarnessError::new(
+                        FailureClass::Process,
+                        format!("failed to reap timed-out MCP process: {error}"),
+                    )
+                })?;
+                return Err(HarnessError::new(
+                    FailureClass::Timeout,
+                    format!(
+                        "MCP process did not exit within {PROCESS_TIMEOUT:?}; killed as {status}"
+                    ),
+                ));
+            }
+            Err(error) => {
+                return Err(HarnessError::new(
+                    FailureClass::Process,
+                    format!("failed to read MCP process status: {error}"),
+                ));
+            }
+        }
+    }
+}
