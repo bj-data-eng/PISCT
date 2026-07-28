@@ -1,12 +1,11 @@
 use std::{
     collections::BTreeMap,
-    fmt,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufReader, Read, Write},
     process::{ChildStderr, ChildStdin, ChildStdout},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
     time::Duration,
@@ -14,71 +13,12 @@ use std::{
 
 use serde_json::{Value, json};
 
+use super::{
+    error::{Diagnostics, FailureClass, HarnessError},
+    protocol::{append_bounded, bounded_json, read_protocol_message},
+};
+
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FailureClass {
-    Protocol,
-    JsonRpc,
-    McpTool,
-    Process,
-    Timeout,
-    Harness,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct HarnessError {
-    pub(crate) class: FailureClass,
-    pub(crate) detail: String,
-    pub(crate) response: Option<Value>,
-    stderr: String,
-    last_message: Option<String>,
-}
-
-impl HarnessError {
-    pub(super) fn new(class: FailureClass, detail: impl Into<String>) -> Self {
-        Self {
-            class,
-            detail: detail.into(),
-            response: None,
-            stderr: String::new(),
-            last_message: None,
-        }
-    }
-
-    fn with_response(mut self, response: Value) -> Self {
-        self.response = Some(response);
-        self
-    }
-
-    fn with_diagnostics(mut self, diagnostics: &Diagnostics) -> Self {
-        self.stderr.clone_from(&diagnostics.stderr);
-        self.last_message.clone_from(&diagnostics.last_message);
-        self
-    }
-}
-
-impl fmt::Display for HarnessError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{:?}: {}", self.class, self.detail)?;
-        if let Some(message) = &self.last_message {
-            write!(formatter, "\nlast MCP message: {message}")?;
-        }
-        if !self.stderr.is_empty() {
-            write!(formatter, "\nserver stderr:\n{}", self.stderr)?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for HarnessError {}
-
-#[derive(Debug, Clone, Default)]
-struct Diagnostics {
-    stderr: String,
-    last_message: Option<String>,
-}
 
 type PendingSender = SyncSender<Result<Value, HarnessError>>;
 
@@ -89,6 +29,7 @@ struct ClientState {
     unsolicited: Mutex<Receiver<Result<Value, HarnessError>>>,
     next_id: AtomicU64,
     diagnostics: Arc<Mutex<Diagnostics>>,
+    terminal_error: Mutex<Option<HarnessError>>,
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +55,7 @@ impl McpClient {
     }
 
     pub(crate) fn request(&self, method: &str, params: Value) -> Result<Value, HarnessError> {
+        self.require_open_transport()?;
         let id = self.state.next_id.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::sync_channel(1);
         self.state
@@ -149,10 +91,12 @@ impl McpClient {
                 ));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(self.error(
-                    FailureClass::Process,
-                    format!("{method} request {id} lost its response channel"),
-                ));
+                return Err(self.terminal_error().unwrap_or_else(|| {
+                    self.error(
+                        FailureClass::Process,
+                        format!("{method} request {id} lost its response channel"),
+                    )
+                }));
             }
         };
         if let Some(error) = response.get("error") {
@@ -222,12 +166,18 @@ impl McpClient {
             .recv_timeout(REQUEST_TIMEOUT)
         {
             Ok(response) => response,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(self.error(
-                FailureClass::Timeout,
-                format!("raw request exceeded {REQUEST_TIMEOUT:?}"),
-            )),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(self.terminal_error().unwrap_or_else(|| {
+                    self.error(
+                        FailureClass::Timeout,
+                        format!("raw request exceeded {REQUEST_TIMEOUT:?}"),
+                    )
+                }))
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err(self.error(FailureClass::Process, "raw response channel disconnected"))
+                Err(self.terminal_error().unwrap_or_else(|| {
+                    self.error(FailureClass::Process, "raw response channel disconnected")
+                }))
             }
         }
     }
@@ -237,6 +187,7 @@ impl McpClient {
     }
 
     fn write_line(&self, line: &str) -> Result<(), HarnessError> {
+        self.require_open_transport()?;
         let mut guard = self.state.stdin.lock().expect("MCP stdin lock");
         let stdin = guard.as_mut().ok_or_else(|| {
             self.error(
@@ -269,6 +220,21 @@ impl McpClient {
             .clone();
         HarnessError::new(class, detail).with_diagnostics(&diagnostics)
     }
+
+    fn require_open_transport(&self) -> Result<(), HarnessError> {
+        if let Some(error) = self.terminal_error() {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn terminal_error(&self) -> Option<HarnessError> {
+        self.state
+            .terminal_error
+            .lock()
+            .expect("terminal error lock")
+            .clone()
+    }
 }
 
 #[derive(Debug)]
@@ -291,6 +257,7 @@ pub(super) fn start_client_transport(
         unsolicited: Mutex::new(unsolicited),
         next_id: AtomicU64::new(1),
         diagnostics: Arc::clone(&diagnostics),
+        terminal_error: Mutex::new(None),
     });
     let stdout_thread = spawn_stdout_reader(
         stdout,
@@ -306,35 +273,6 @@ pub(super) fn start_client_transport(
     }
 }
 
-pub(crate) fn parse_protocol_line(line: &str) -> Result<Value, HarnessError> {
-    let value = serde_json::from_str::<Value>(line).map_err(|error| {
-        HarnessError::new(
-            FailureClass::Protocol,
-            format!("stdout contained non-JSON protocol data: {error}"),
-        )
-    })?;
-    let object = value.as_object().ok_or_else(|| {
-        HarnessError::new(
-            FailureClass::Protocol,
-            "stdout JSON-RPC message is not an object",
-        )
-    })?;
-    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Err(HarnessError::new(
-            FailureClass::Protocol,
-            "stdout message omitted jsonrpc 2.0",
-        ));
-    }
-    if !object.contains_key("id") && !object.contains_key("method") && !object.contains_key("error")
-    {
-        return Err(HarnessError::new(
-            FailureClass::Protocol,
-            "stdout message has no response ID, notification method, or protocol error",
-        ));
-    }
-    Ok(value)
-}
-
 fn spawn_stdout_reader(
     stdout: impl Read + Send + 'static,
     state: Arc<ClientState>,
@@ -342,42 +280,29 @@ fn spawn_stdout_reader(
     diagnostics: Arc<Mutex<Diagnostics>>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines() {
-            let response = line
-                .map_err(|error| {
-                    HarnessError::new(
-                        FailureClass::Process,
-                        format!("failed to read MCP stdout: {error}"),
-                    )
-                })
-                .and_then(|line| parse_protocol_line(&line));
-            match response {
-                Ok(response) => {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            match read_protocol_message(&mut reader) {
+                Ok(None) => break,
+                Ok(Some(response)) => {
                     diagnostics.lock().expect("diagnostics lock").last_message =
                         Some(bounded_json(&response));
-                    if let Some(id) = response.get("id").and_then(Value::as_u64)
-                        && let Some(sender) = state
-                            .pending
-                            .lock()
-                            .expect("pending requests lock")
-                            .remove(&id)
-                    {
-                        let _ = sender.send(Ok(response));
-                        continue;
+                    if let Err(error) = route_response(&state.pending, &unsolicited, response) {
+                        terminate_transport(&state, &unsolicited, error, &diagnostics);
+                        return;
                     }
-                    let _ = unsolicited.send(Ok(response));
                 }
                 Err(error) => {
-                    fail_pending(&state, error.clone());
-                    let _ = unsolicited.send(Err(error));
+                    terminate_transport(&state, &unsolicited, error, &diagnostics);
                     return;
                 }
             }
         }
-        fail_pending(
+        terminate_transport(
             &state,
+            &unsolicited,
             HarnessError::new(FailureClass::Process, "MCP stdout closed"),
+            &diagnostics,
         );
     })
 }
@@ -387,21 +312,66 @@ fn spawn_stderr_reader(
     diagnostics: Arc<Mutex<Diagnostics>>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let reader = BufReader::new(stderr);
-        for line in reader.lines() {
-            let Ok(line) = line else {
-                return;
+        let mut reader = BufReader::new(stderr);
+        let mut buffer = [0_u8; 4096];
+        loop {
+            let count = match reader.read(&mut buffer) {
+                Ok(0) => return,
+                Ok(count) => count,
+                Err(error) => {
+                    let mut diagnostics = diagnostics.lock().expect("diagnostics lock");
+                    append_bounded(
+                        &mut diagnostics.stderr,
+                        &format!("failed to read MCP stderr: {error}"),
+                    );
+                    return;
+                }
             };
             let mut diagnostics = diagnostics.lock().expect("diagnostics lock");
-            if diagnostics.stderr.len() >= MAX_DIAGNOSTIC_BYTES {
-                continue;
-            }
-            append_bounded(&mut diagnostics.stderr, &line);
-            if diagnostics.stderr.len() < MAX_DIAGNOSTIC_BYTES {
-                diagnostics.stderr.push('\n');
-            }
+            let chunk = String::from_utf8_lossy(
+                buffer
+                    .get(..count)
+                    .expect("read count remains inside the stderr buffer"),
+            );
+            append_bounded(&mut diagnostics.stderr, &chunk);
         }
     })
+}
+
+fn route_response(
+    pending: &Mutex<BTreeMap<u64, PendingSender>>,
+    unsolicited: &SyncSender<Result<Value, HarnessError>>,
+    response: Value,
+) -> Result<(), HarnessError> {
+    if let Some(id) = response.get("id").and_then(Value::as_u64)
+        && let Some(sender) = pending.lock().expect("pending requests lock").remove(&id)
+    {
+        let _ = sender.send(Ok(response));
+        return Ok(());
+    }
+    unsolicited.try_send(Ok(response)).map_err(|error| {
+        let detail = match error {
+            TrySendError::Full(_) => "unsolicited MCP response queue exceeded its bound",
+            TrySendError::Disconnected(_) => "unsolicited MCP response receiver disconnected",
+        };
+        HarnessError::new(FailureClass::Protocol, detail)
+    })
+}
+
+fn terminate_transport(
+    state: &ClientState,
+    unsolicited: &SyncSender<Result<Value, HarnessError>>,
+    error: HarnessError,
+    diagnostics: &Mutex<Diagnostics>,
+) {
+    let error = error.with_diagnostics(&diagnostics.lock().expect("diagnostics lock"));
+    let mut terminal = state.terminal_error.lock().expect("terminal error lock");
+    if terminal.is_none() {
+        *terminal = Some(error.clone());
+    }
+    drop(terminal);
+    fail_pending(state, error.clone());
+    let _ = unsolicited.try_send(Err(error));
 }
 
 fn fail_pending(state: &ClientState, error: HarnessError) {
@@ -411,26 +381,73 @@ fn fail_pending(state: &ClientState, error: HarnessError) {
     }
 }
 
-fn bounded_json(value: &Value) -> String {
-    const TRUNCATED: &str = "\n<truncated>";
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
 
-    let encoded = value.to_string();
-    let mut bounded = String::with_capacity(encoded.len().min(MAX_DIAGNOSTIC_BYTES));
-    append_bounded(&mut bounded, &encoded);
-    if bounded.len() < encoded.len() {
-        while bounded.len() + TRUNCATED.len() > MAX_DIAGNOSTIC_BYTES {
-            bounded.pop();
-        }
-        bounded.push_str(TRUNCATED);
+    use super::*;
+
+    #[test]
+    fn response_router_correlates_out_of_order_ids() {
+        let pending = Mutex::new(BTreeMap::new());
+        let (first_sender, first_receiver) = mpsc::sync_channel(1);
+        let (second_sender, second_receiver) = mpsc::sync_channel(1);
+        pending
+            .lock()
+            .expect("pending lock")
+            .insert(1, first_sender);
+        pending
+            .lock()
+            .expect("pending lock")
+            .insert(2, second_sender);
+        let (unsolicited, _receiver) = mpsc::sync_channel(1);
+
+        route_response(
+            &pending,
+            &unsolicited,
+            json!({"jsonrpc": "2.0", "id": 2, "result": "second"}),
+        )
+        .expect("second response");
+        route_response(
+            &pending,
+            &unsolicited,
+            json!({"jsonrpc": "2.0", "id": 1, "result": "first"}),
+        )
+        .expect("first response");
+
+        assert_eq!(
+            first_receiver
+                .recv()
+                .expect("first routed response")
+                .expect("first response value")
+                .pointer("/result")
+                .and_then(Value::as_str),
+            Some("first")
+        );
+        assert_eq!(
+            second_receiver
+                .recv()
+                .expect("second routed response")
+                .expect("second response value")
+                .pointer("/result")
+                .and_then(Value::as_str),
+            Some("second")
+        );
     }
-    bounded
-}
 
-fn append_bounded(output: &mut String, input: &str) {
-    for character in input.chars() {
-        if output.len() + character.len_utf8() > MAX_DIAGNOSTIC_BYTES {
-            break;
-        }
-        output.push(character);
+    #[test]
+    fn unsolicited_queue_overflow_fails_without_blocking() {
+        let pending = Mutex::new(BTreeMap::new());
+        let (unsolicited, _receiver) = mpsc::sync_channel(1);
+        let response = json!({
+            "jsonrpc": "2.0",
+            "error": {"code": -32600, "message": "invalid"}
+        });
+
+        route_response(&pending, &unsolicited, response.clone()).expect("first response");
+        let error =
+            route_response(&pending, &unsolicited, response).expect_err("bounded queue overflow");
+        assert_eq!(error.class, FailureClass::Protocol);
+        assert!(error.detail.contains("queue exceeded"));
     }
 }

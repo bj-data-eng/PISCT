@@ -1,0 +1,189 @@
+use std::io::BufRead;
+
+use serde_json::Value;
+
+use super::error::{FailureClass, HarnessError};
+
+const MAX_PROTOCOL_LINE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
+
+pub(crate) fn parse_protocol_line(line: &str) -> Result<Value, HarnessError> {
+    let value = serde_json::from_str::<Value>(line).map_err(|error| {
+        HarnessError::new(
+            FailureClass::Protocol,
+            format!("stdout contained non-JSON protocol data: {error}"),
+        )
+    })?;
+    let object = value.as_object().ok_or_else(|| {
+        HarnessError::new(
+            FailureClass::Protocol,
+            "stdout JSON-RPC message is not an object",
+        )
+    })?;
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Err(HarnessError::new(
+            FailureClass::Protocol,
+            "stdout message omitted jsonrpc 2.0",
+        ));
+    }
+    if let Some(method) = object.get("method") {
+        if method.as_str().is_none_or(str::is_empty)
+            || object.contains_key("id")
+            || object.contains_key("result")
+            || object.contains_key("error")
+        {
+            return Err(HarnessError::new(
+                FailureClass::Protocol,
+                "stdout notification has an invalid method or response field",
+            ));
+        }
+        return Ok(value);
+    }
+
+    let has_result = object.contains_key("result");
+    let has_error = object.contains_key("error");
+    if has_result == has_error {
+        return Err(HarnessError::new(
+            FailureClass::Protocol,
+            "stdout response must contain exactly one of result or error",
+        ));
+    }
+    match object.get("id") {
+        Some(Value::Number(id)) if id.as_u64().is_some() => {}
+        Some(Value::Null) if has_error => {}
+        None if has_error => {}
+        _ => {
+            return Err(HarnessError::new(
+                FailureClass::Protocol,
+                "stdout response ID is not an unsigned request ID",
+            ));
+        }
+    }
+    if has_error {
+        let error = object
+            .get("error")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                HarnessError::new(
+                    FailureClass::Protocol,
+                    "stdout protocol error is not an object",
+                )
+            })?;
+        if error.get("code").and_then(Value::as_i64).is_none()
+            || error
+                .get("message")
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+        {
+            return Err(HarnessError::new(
+                FailureClass::Protocol,
+                "stdout protocol error lacks a numeric code or message",
+            ));
+        }
+    }
+    Ok(value)
+}
+
+pub(super) fn read_protocol_message(
+    reader: &mut impl BufRead,
+) -> Result<Option<Value>, HarnessError> {
+    let Some(line) = read_bounded_line(reader)? else {
+        return Ok(None);
+    };
+    parse_protocol_line(&line).map(Some)
+}
+
+pub(super) fn bounded_json(value: &Value) -> String {
+    const TRUNCATED: &str = "\n<truncated>";
+
+    let encoded = value.to_string();
+    let mut bounded = String::with_capacity(encoded.len().min(MAX_DIAGNOSTIC_BYTES));
+    append_bounded(&mut bounded, &encoded);
+    if bounded.len() < encoded.len() {
+        while bounded.len() + TRUNCATED.len() > MAX_DIAGNOSTIC_BYTES {
+            bounded.pop();
+        }
+        bounded.push_str(TRUNCATED);
+    }
+    bounded
+}
+
+pub(super) fn append_bounded(output: &mut String, input: &str) {
+    for character in input.chars() {
+        if output.len() + character.len_utf8() > MAX_DIAGNOSTIC_BYTES {
+            break;
+        }
+        output.push(character);
+    }
+}
+
+fn read_bounded_line(reader: &mut impl BufRead) -> Result<Option<String>, HarnessError> {
+    let mut line = Vec::new();
+    loop {
+        let (consumed, complete) = {
+            let available = reader.fill_buf().map_err(|error| {
+                HarnessError::new(
+                    FailureClass::Process,
+                    format!("failed to read MCP stdout: {error}"),
+                )
+            })?;
+            if available.is_empty() {
+                if line.is_empty() {
+                    return Ok(None);
+                }
+                return Err(HarnessError::new(
+                    FailureClass::Protocol,
+                    "MCP stdout ended with an unterminated message",
+                ));
+            }
+            let newline = available.iter().position(|byte| *byte == b'\n');
+            let count = newline.unwrap_or(available.len());
+            if line.len() + count > MAX_PROTOCOL_LINE_BYTES {
+                return Err(HarnessError::new(
+                    FailureClass::Protocol,
+                    format!("MCP stdout line exceeded {MAX_PROTOCOL_LINE_BYTES} bytes"),
+                ));
+            }
+            line.extend_from_slice(
+                available
+                    .get(..count)
+                    .expect("bounded line count remains inside the read buffer"),
+            );
+            (count + usize::from(newline.is_some()), newline.is_some())
+        };
+        reader.consume(consumed);
+        if complete {
+            return String::from_utf8(line).map(Some).map_err(|error| {
+                HarnessError::new(
+                    FailureClass::Protocol,
+                    format!("MCP stdout line is not UTF-8: {error}"),
+                )
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn protocol_reader_rejects_an_oversized_line_before_parsing() {
+        let input = vec![b'x'; MAX_PROTOCOL_LINE_BYTES + 1];
+        let error = read_bounded_line(&mut Cursor::new(input)).expect_err("oversized line");
+        assert_eq!(error.class, FailureClass::Protocol);
+        assert!(error.detail.contains("exceeded"));
+    }
+
+    #[test]
+    fn retained_protocol_diagnostic_never_exceeds_its_bound() {
+        let value = json!({"body": "x".repeat(MAX_DIAGNOSTIC_BYTES * 2)});
+        let diagnostic = bounded_json(&value);
+        assert!(diagnostic.len() <= MAX_DIAGNOSTIC_BYTES);
+        assert!(diagnostic.ends_with("<truncated>"));
+    }
+}

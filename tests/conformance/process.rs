@@ -5,7 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::client::{FailureClass, HarnessError, McpClient, start_client_transport};
+use super::{
+    client::{McpClient, start_client_transport},
+    error::{FailureClass, HarnessError},
+};
 
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -79,6 +82,24 @@ impl McpProcess {
                 format!("MCP process exited unsuccessfully: {status}"),
             ));
         }
+        Ok(status)
+    }
+
+    pub(crate) fn terminate(mut self) -> Result<ExitStatus, HarnessError> {
+        let child = self
+            .child
+            .as_mut()
+            .expect("MCP child is present before termination");
+        child.kill().map_err(|error| {
+            HarnessError::new(
+                FailureClass::Process,
+                format!("failed to terminate MCP process: {error}"),
+            )
+        })?;
+        self.client.close_stdin();
+        let status = wait_for_exit(child)?;
+        self.child.take();
+        self.join_readers();
         Ok(status)
     }
 

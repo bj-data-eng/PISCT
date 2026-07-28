@@ -2,6 +2,8 @@
 
 mod conformance;
 
+use std::net::SocketAddr;
+
 use conformance::{
     EXPECTED_RESOURCE_URI, FailureClass, McpProcess, ScenarioFixture, parse_protocol_line,
     validate_discovery,
@@ -130,6 +132,50 @@ fn fast_contract_baseline() {
             .and_then(Value::as_str),
         Some("P01")
     );
+    let dashboard = client
+        .call_tool(
+            "dashboard_open",
+            json!({"path": "P01", "format": "json"}),
+            Some(metadata.clone()),
+        )
+        .expect("dashboard_open");
+    let binding = dashboard
+        .pointer("/structuredContent/dashboard/binding")
+        .and_then(Value::as_str)
+        .expect("dashboard binding")
+        .parse::<SocketAddr>()
+        .expect("dashboard socket address");
+    assert!(binding.ip().is_loopback());
+    assert_ne!(binding.port(), 0);
+
+    let linked_metadata = ScenarioFixture::metadata_for(&linked_worktree);
+    let linked_started = client
+        .call_tool(
+            "coordinator_start",
+            json!({"path": "P02", "title": "Linked Worktree Fixture"}),
+            Some(linked_metadata.clone()),
+        )
+        .expect("linked-worktree coordinator_start");
+    assert_eq!(
+        linked_started
+            .pointer("/structuredContent/path")
+            .and_then(Value::as_str),
+        Some("P02")
+    );
+    let linked_status = client
+        .call_tool(
+            "coordinator_status",
+            json!({"path": "P02", "format": "json"}),
+            Some(linked_metadata),
+        )
+        .expect("linked-worktree coordinator_status");
+    assert_eq!(
+        linked_status
+            .pointer("/structuredContent/scope/scope")
+            .and_then(Value::as_str),
+        Some("P02")
+    );
+
     let assignment = client
         .call_tool(
             "coordinator_next",
@@ -174,6 +220,19 @@ fn fast_contract_baseline() {
 }
 
 #[test]
+fn forced_process_termination_is_bounded_and_fixture_cleanup_is_complete() {
+    let fixture = ScenarioFixture::new("forced-cleanup").expect("scenario fixture");
+    let process =
+        McpProcess::spawn(fixture.root(), fixture.database()).expect("production MCP process");
+    process.client().initialize().expect("initialize");
+
+    let status = process.terminate().expect("forced MCP termination");
+    assert!(!status.success());
+    let root = fixture.cleanup().expect("fixture cleanup");
+    assert!(!root.exists(), "fixture root remained after forced cleanup");
+}
+
+#[test]
 fn protocol_parser_rejects_non_json_and_non_rpc_stdout() {
     let non_json = parse_protocol_line("server ready").expect_err("non-JSON stdout");
     assert_eq!(non_json.class, FailureClass::Protocol);
@@ -185,5 +244,22 @@ fn protocol_parser_rejects_non_json_and_non_rpc_stdout() {
 
     let empty_rpc = parse_protocol_line(r#"{"jsonrpc":"2.0"}"#).expect_err("empty RPC message");
     assert_eq!(empty_rpc.class, FailureClass::Protocol);
-    assert!(empty_rpc.detail.contains("no response ID"));
+    assert!(empty_rpc.detail.contains("exactly one"));
+
+    let string_id = parse_protocol_line(r#"{"jsonrpc":"2.0","id":"one","result":{}}"#)
+        .expect_err("string response ID");
+    assert_eq!(string_id.class, FailureClass::Protocol);
+    assert!(string_id.detail.contains("unsigned request ID"));
+
+    let conflicting = parse_protocol_line(
+        r#"{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":-1,"message":"bad"}}"#,
+    )
+    .expect_err("conflicting response");
+    assert_eq!(conflicting.class, FailureClass::Protocol);
+    assert!(conflicting.detail.contains("exactly one"));
+
+    let invalid_notification = parse_protocol_line(r#"{"jsonrpc":"2.0","method":1}"#)
+        .expect_err("invalid notification method");
+    assert_eq!(invalid_notification.class, FailureClass::Protocol);
+    assert!(invalid_notification.detail.contains("invalid method"));
 }
