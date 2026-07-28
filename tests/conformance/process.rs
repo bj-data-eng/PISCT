@@ -96,9 +96,6 @@ impl McpProcess {
         ) {
             Ok(status) => status,
             Err(error) => {
-                self.child.take();
-                self.join_readers();
-                self.mark_stopped();
                 return Err(self.client.error(error.class, error.detail));
             }
         };
@@ -129,9 +126,6 @@ impl McpProcess {
         ) {
             Ok(status) => status,
             Err(error) => {
-                self.child.take();
-                self.join_readers();
-                self.mark_stopped();
                 return Err(self.client.error(error.class, error.detail));
             }
         };
@@ -170,16 +164,21 @@ impl McpProcess {
 impl Drop for McpProcess {
     fn drop(&mut self) {
         self.client.close_stdin();
-        if let Some(child) = self.child.as_mut()
-            && child.try_wait().ok().flatten().is_none()
-        {
-            let _ = child.kill();
-            let _ = wait_for_exit(child);
+        let reaped = self.child.as_mut().is_none_or(force_reap);
+        if reaped {
+            self.child.take();
+            self.mark_stopped();
         }
-        self.child.take();
         self.join_readers();
-        self.mark_stopped();
     }
+}
+
+fn force_reap(child: &mut Child) -> bool {
+    if child.try_wait().ok().flatten().is_some() {
+        return true;
+    }
+    let _ = child.kill();
+    child.wait().is_ok()
 }
 
 fn join_reader_until(thread: JoinHandle<()>, deadline: Instant) {
@@ -244,5 +243,36 @@ fn wait_for_exit(child: &mut Child) -> Result<ExitStatus, HarnessError> {
                 ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Stdio};
+
+    use super::force_reap;
+    use crate::conformance::ScenarioFixture;
+
+    #[test]
+    fn forced_reap_confirms_child_exit_before_cleanup_completes() {
+        let fixture = ScenarioFixture::new_with_retention("forced-reap", false).expect("fixture");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+            .arg("serve")
+            .current_dir(fixture.root())
+            .env("SURGEIST_COORDINATION_DB", fixture.database())
+            .env("SURGEIST_DASHBOARD_ADDR", "127.0.0.1:0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("MCP child");
+
+        assert!(force_reap(&mut child), "child was not reaped");
+        assert!(
+            child.try_wait().expect("child status").is_some(),
+            "reaped child still appears live"
+        );
+        let root = fixture.cleanup().expect("fixture cleanup");
+        assert!(!root.exists(), "fixture remained after child reap");
     }
 }

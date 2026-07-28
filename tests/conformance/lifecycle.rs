@@ -69,7 +69,7 @@ impl LifecycleScenario {
                 "git commit -m test fixture"
             ]
         });
-        let fixture = match ScenarioFixture::new(label) {
+        let mut fixture = match ScenarioFixture::new(label) {
             Ok(fixture) => fixture,
             Err(error) => {
                 trace.push(step_trace(
@@ -110,17 +110,30 @@ impl LifecycleScenario {
             None,
             "success",
         ));
-        let process = spawn_process(&fixture, &metrics, &mut trace, "process/spawn")
-            .map_err(|error| decorate_trace(error, &trace, rerun_filter, &metrics.report(label)))?;
+        let process = match spawn_process(&fixture, &metrics, &mut trace, "process/spawn") {
+            Ok(process) => process,
+            Err(error) => {
+                return Err(setup_failure(
+                    &mut fixture,
+                    error,
+                    &trace,
+                    rerun_filter,
+                    &metrics,
+                    label,
+                ));
+            }
+        };
         let client = process.client();
-        initialize_client(&client, &mut trace).map_err(|error| {
-            decorate_trace(
+        if let Err(error) = initialize_client(&client, &mut trace) {
+            return Err(setup_failure(
+                &mut fixture,
                 error.to_string(),
                 &trace,
                 rerun_filter,
-                &metrics.report(label),
-            )
-        })?;
+                &metrics,
+                label,
+            ));
+        }
         let metadata = fixture.caller_metadata();
         Ok(Self {
             process: Some(process),
@@ -979,6 +992,18 @@ fn decorate_trace(
     )
 }
 
+fn setup_failure(
+    fixture: &mut ScenarioFixture,
+    detail: impl AsRef<str>,
+    trace: &[String],
+    rerun_filter: &str,
+    metrics: &ScenarioMetrics,
+    label: &str,
+) -> String {
+    fixture.retain_on_failure();
+    decorate_trace(detail, trace, rerun_filter, &metrics.report(label))
+}
+
 fn render_trace(trace: &[String]) -> String {
     trace
         .iter()
@@ -1009,13 +1034,16 @@ fn required_u64(value: &Value, pointer: &str) -> Result<u64, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use serde_json::json;
 
     use super::{
         FailureClass, HarnessError, LifecycleScenario, TRACE_REQUEST_BYTES, TRACE_RESPONSE_BYTES,
-        error_trace_value, step_trace,
+        error_trace_value, setup_failure, step_trace,
     };
     use crate::conformance::error::Diagnostics;
+    use crate::conformance::{ScenarioFixture, metrics::ScenarioMetrics};
 
     #[test]
     fn error_trace_retains_transport_diagnostics() {
@@ -1105,5 +1133,26 @@ mod tests {
                     + TRACE_RESPONSE_BYTES
                     + "tool P01 cursor=7 outcome=rejected\n  request=\n  response=".len()
         );
+    }
+
+    #[test]
+    fn post_fixture_setup_failure_marks_artifacts_for_retention() {
+        let metrics = ScenarioMetrics::new();
+        let mut fixture =
+            ScenarioFixture::new_with_retention("setup-failure", true).expect("fixture");
+        let root = fixture.root().to_owned();
+        let diagnostic = setup_failure(
+            &mut fixture,
+            "process spawn failed",
+            &[],
+            "cargo test --test mcp_conformance fast -- --exact",
+            &metrics,
+            "setup-failure",
+        );
+        drop(fixture);
+
+        assert!(diagnostic.contains("process spawn failed"));
+        assert!(root.exists(), "failed setup fixture was removed");
+        fs::remove_dir_all(root).expect("remove retained setup fixture");
     }
 }
