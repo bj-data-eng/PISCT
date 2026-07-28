@@ -3,6 +3,7 @@
 mod conformance;
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
     path::{Path, PathBuf},
 };
@@ -684,6 +685,16 @@ comprehensive_replanning_and_correction_preserve_only_unaffected_work \
     scenario_assert_eq!(scenario, accepted_first.state, "accepted");
     scenario_assert_eq!(scenario, accepted_second.state, "accepted");
     scenario_assert_eq!(scenario, unaffected_third.state, "pending");
+    let accepted_task_actions =
+        task_actions(&scenario, &accepted_before_candidate).expect("accepted task action closure");
+    scenario_assert_eq!(
+        scenario,
+        accepted_task_actions
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        expected_task_action_keys("P01", 3, 2)
+    );
 
     scenario
         .create_document("P01/I01/S01/C01/T04", "Candidate Task")
@@ -761,22 +772,9 @@ comprehensive_replanning_and_correction_preserve_only_unaffected_work \
         .submit(&returned_review, "returned")
         .expect("candidate return");
     let after_return = scenario.status("P01").expect("status after return");
-    let returned_first =
-        current_action(&scenario, &after_return, "P01/I01/S01/C01/T01", "implement")
-            .expect("first action after candidate return");
-    let returned_second =
-        current_action(&scenario, &after_return, "P01/I01/S01/C01/T02", "implement")
-            .expect("second action after candidate return");
-    let returned_third =
-        current_action(&scenario, &after_return, "P01/I01/S01/C01/T03", "implement")
-            .expect("third action after candidate return");
-    scenario_assert_eq!(scenario, returned_first, accepted_first);
-    scenario_assert_eq!(scenario, returned_second, accepted_second);
-    scenario_assert_eq!(scenario, returned_third, unaffected_third);
-    scenario_assert!(
-        scenario,
-        !has_action(&after_return, "P01/I01/S01/C01/T04", "implement"),
-    );
+    let returned_task_actions =
+        task_actions(&scenario, &after_return).expect("returned task action closure");
+    scenario_assert_eq!(scenario, returned_task_actions, accepted_task_actions);
     assert_rejected_without_cursor_change(
         &mut scenario,
         "P01",
@@ -815,46 +813,85 @@ comprehensive_replanning_and_correction_preserve_only_unaffected_work \
         .expect("candidate acceptance");
 
     let after_acceptance = scenario.status("P01").expect("status after acceptance");
-    let invalidated_first = current_action(
+    let invalidated_task_actions =
+        task_actions(&scenario, &after_acceptance).expect("invalidated task action closure");
+    scenario_assert_eq!(
+        scenario,
+        invalidated_task_actions
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        expected_task_action_keys("P01", 4, 0)
+    );
+    let accepted_snapshot = after_acceptance
+        .pointer("/structuredContent/scope/planning/accepted/snapshot_digest")
+        .and_then(Value::as_str)
+        .expect("accepted candidate snapshot digest");
+    for task in ["T01", "T02"] {
+        let path = format!("P01/I01/S01/C01/{task}");
+        let before = current_task_action(&scenario, &accepted_task_actions, &path, "implement")
+            .expect("affected implementation before candidate");
+        let after = current_task_action(&scenario, &invalidated_task_actions, &path, "implement")
+            .expect("affected implementation after candidate");
+        scenario_assert!(scenario, after.generation > before.generation);
+        scenario_assert_eq!(scenario, after.state, "pending");
+        scenario_assert_eq!(
+            scenario,
+            after.snapshot_digest.as_deref(),
+            Some(accepted_snapshot)
+        );
+        scenario_assert!(
+            scenario,
+            accepted_task_actions.contains_key(&(path.clone(), "review".to_owned()))
+        );
+        scenario_assert!(
+            scenario,
+            !invalidated_task_actions.contains_key(&(path, "review".to_owned()))
+        );
+    }
+    let preserved = current_task_action(
         &scenario,
-        &after_acceptance,
-        "P01/I01/S01/C01/T01",
-        "implement",
-    )
-    .expect("invalidated first action");
-    let invalidated_second = current_action(
-        &scenario,
-        &after_acceptance,
-        "P01/I01/S01/C01/T02",
-        "implement",
-    )
-    .expect("invalidated second action");
-    let preserved_third = current_action(
-        &scenario,
-        &after_acceptance,
+        &accepted_task_actions,
         "P01/I01/S01/C01/T03",
         "implement",
     )
-    .expect("preserved third action");
-    let seeded_fourth = current_action(
+    .expect("preserved implementation before candidate");
+    let after = current_task_action(
         &scenario,
-        &after_acceptance,
+        &invalidated_task_actions,
+        "P01/I01/S01/C01/T03",
+        "implement",
+    )
+    .expect("preserved implementation after candidate");
+    scenario_assert_eq!(scenario, after, preserved);
+    let seeded = current_task_action(
+        &scenario,
+        &invalidated_task_actions,
         "P01/I01/S01/C01/T04",
         "implement",
     )
-    .expect("seeded fourth action");
-    scenario_assert!(
+    .expect("seeded implementation");
+    scenario_assert_eq!(scenario, seeded.state, "pending");
+    scenario_assert_eq!(
         scenario,
-        invalidated_first.generation > accepted_first.generation,
+        seeded.snapshot_digest.as_deref(),
+        Some(accepted_snapshot)
     );
-    scenario_assert!(
-        scenario,
-        invalidated_second.generation > accepted_second.generation,
-    );
-    scenario_assert_eq!(scenario, invalidated_first.state, "pending");
-    scenario_assert_eq!(scenario, invalidated_second.state, "pending");
-    scenario_assert_eq!(scenario, preserved_third, unaffected_third);
-    scenario_assert_eq!(scenario, seeded_fourth.state, "pending");
+    scenario.restart().expect("post-acceptance restart");
+    let after_restart = scenario
+        .status("P01")
+        .expect("status after candidate acceptance restart");
+    scenario_assert_eq!(scenario, after_restart, after_acceptance);
+    let restarted_task_actions =
+        task_actions(&scenario, &after_restart).expect("restarted task action closure");
+    scenario_assert_eq!(scenario, restarted_task_actions, invalidated_task_actions);
+    let invalidated_first = current_task_action(
+        &scenario,
+        &restarted_task_actions,
+        "P01/I01/S01/C01/T01",
+        "implement",
+    )
+    .expect("restarted first invalidated action");
     let resumed = scenario.next("P01").expect("resumed affected work");
     scenario_assert_eq!(scenario, resumed.path, "P01/I01/S01/C01/T01");
     scenario_assert_eq!(scenario, resumed.generation, invalidated_first.generation);
@@ -935,10 +972,19 @@ fn assert_rejected_without_cursor_change(
     tool: &str,
     arguments: Value,
 ) -> Result<(), String> {
+    let document_path = arguments
+        .pointer("/path")
+        .or_else(|| arguments.pointer("/command/path"))
+        .or_else(|| arguments.pointer("/correction/path"))
+        .and_then(Value::as_str)
+        .unwrap_or(scope)
+        .to_owned();
     let before_status = scenario.status(scope)?;
+    let before_document = scenario.document(&document_path)?;
     let before = status_cursor(scenario, &before_status)?;
     scenario.call_rejected(tool, arguments)?;
     let after_status = scenario.status(scope)?;
+    let after_document = scenario.document(&document_path)?;
     let after = status_cursor(scenario, &after_status)?;
     if after != before {
         return Err(scenario.decorate(format!(
@@ -948,6 +994,11 @@ fn assert_rejected_without_cursor_change(
     if after_status != before_status {
         return Err(scenario.decorate(format!(
             "{tool} rejection changed the public status projection"
+        )));
+    }
+    if after_document != before_document {
+        return Err(scenario.decorate(format!(
+            "{tool} rejection changed public document {document_path}"
         )));
     }
     Ok(())
@@ -1061,17 +1112,7 @@ struct CurrentAction {
     snapshot_digest: Option<String>,
 }
 
-fn has_action(status: &Value, path: &str, action: &str) -> bool {
-    status
-        .pointer("/structuredContent/scope/actions")
-        .and_then(Value::as_array)
-        .is_some_and(|actions| {
-            actions.iter().any(|entry| {
-                entry.get("path").and_then(Value::as_str) == Some(path)
-                    && entry.get("action").and_then(Value::as_str) == Some(action)
-            })
-        })
-}
+type TaskActionMap = BTreeMap<(String, String), CurrentAction>;
 
 fn current_action(
     scenario: &LifecycleScenario,
@@ -1083,18 +1124,94 @@ fn current_action(
         .pointer("/structuredContent/scope/actions")
         .and_then(Value::as_array)
         .ok_or_else(|| scenario.decorate("status omitted the action list"))?;
-    let current = actions
-        .iter()
-        .filter(|entry| {
-            entry.get("path").and_then(Value::as_str) == Some(path)
-                && entry.get("action").and_then(Value::as_str) == Some(action)
+    let mut matches = actions.iter().filter(|entry| {
+        entry.get("path").and_then(Value::as_str) == Some(path)
+            && entry.get("action").and_then(Value::as_str) == Some(action)
+    });
+    let current = matches.next().ok_or_else(|| {
+        scenario.decorate(format!(
+            "status has no {action} action for {path}: {status}"
+        ))
+    })?;
+    if matches.next().is_some() {
+        return Err(scenario.decorate(format!(
+            "status has duplicate current {action} actions for {path}: {status}"
+        )));
+    }
+    current_action_value(scenario, current)
+}
+
+fn task_actions(scenario: &LifecycleScenario, status: &Value) -> Result<TaskActionMap, String> {
+    let actions = status
+        .pointer("/structuredContent/scope/actions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| scenario.decorate("status omitted the action list"))?;
+    let mut current = BTreeMap::new();
+    for entry in actions {
+        let path = entry
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| scenario.decorate("status action omitted its path"))?;
+        let action = entry
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or_else(|| scenario.decorate("status action omitted its kind"))?;
+        if !path
+            .rsplit('/')
+            .next()
+            .is_some_and(|component| component.starts_with('T'))
+            || !matches!(action, "implement" | "review")
+        {
+            continue;
+        }
+        let key = (path.to_owned(), action.to_owned());
+        let value = current_action_value(scenario, entry)?;
+        if current.insert(key.clone(), value).is_some() {
+            return Err(
+                scenario.decorate(format!("status has duplicate current task action {key:?}"))
+            );
+        }
+    }
+    Ok(current)
+}
+
+fn current_task_action<'a>(
+    scenario: &LifecycleScenario,
+    actions: &'a TaskActionMap,
+    path: &str,
+    action: &str,
+) -> Result<&'a CurrentAction, String> {
+    actions
+        .get(&(path.to_owned(), action.to_owned()))
+        .ok_or_else(|| scenario.decorate(format!("task action set omitted {path} {action}")))
+}
+
+fn expected_task_action_keys(
+    project: &str,
+    task_count: usize,
+    reviewed_task_count: usize,
+) -> BTreeSet<(String, String)> {
+    let mut keys = (1..=task_count)
+        .map(|task| {
+            (
+                format!("{project}/I01/S01/C01/T{task:02}"),
+                "implement".to_owned(),
+            )
         })
-        .max_by_key(|entry| entry.get("generation").and_then(Value::as_u64))
-        .ok_or_else(|| {
-            scenario.decorate(format!(
-                "status has no {action} action for {path}: {status}"
-            ))
-        })?;
+        .collect::<BTreeSet<_>>();
+    keys.extend((1..=reviewed_task_count).map(|task| {
+        (
+            format!("{project}/I01/S01/C01/T{task:02}"),
+            "review".to_owned(),
+        )
+    }));
+    keys
+}
+
+fn current_action_value(
+    scenario: &LifecycleScenario,
+    current: &Value,
+) -> Result<CurrentAction, String> {
     Ok(CurrentAction {
         generation: current
             .get("generation")
