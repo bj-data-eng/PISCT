@@ -69,11 +69,18 @@ impl McpProcess {
 
     pub(crate) fn close(mut self) -> Result<ExitStatus, HarnessError> {
         self.client.close_stdin();
-        let status = wait_for_exit(
+        let status = match wait_for_exit(
             self.child
                 .as_mut()
                 .expect("MCP child is present before close"),
-        )?;
+        ) {
+            Ok(status) => status,
+            Err(error) => {
+                self.child.take();
+                self.join_readers();
+                return Err(self.client.error(error.class, error.detail));
+            }
+        };
         self.child.take();
         self.join_readers();
         if !status.success() {
@@ -97,7 +104,14 @@ impl McpProcess {
             )
         })?;
         self.client.close_stdin();
-        let status = wait_for_exit(child)?;
+        let status = match wait_for_exit(child) {
+            Ok(status) => status,
+            Err(error) => {
+                self.child.take();
+                self.join_readers();
+                return Err(self.client.error(error.class, error.detail));
+            }
+        };
         self.child.take();
         self.join_readers();
         Ok(status)

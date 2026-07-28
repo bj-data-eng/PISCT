@@ -700,7 +700,8 @@ fn error_trace_value(error: &HarnessError) -> Value {
     json!({
         "class": format!("{:?}", error.class),
         "detail": error.detail.clone(),
-        "response": error.response.clone()
+        "response": error.response.clone(),
+        "diagnostic": error.to_string()
     })
 }
 
@@ -749,7 +750,35 @@ fn required_u64(value: &Value, pointer: &str) -> Result<u64, String> {
 mod tests {
     use serde_json::json;
 
-    use super::{LifecycleScenario, TRACE_REQUEST_BYTES, TRACE_RESPONSE_BYTES, step_trace};
+    use super::{
+        FailureClass, HarnessError, LifecycleScenario, TRACE_REQUEST_BYTES, TRACE_RESPONSE_BYTES,
+        error_trace_value, step_trace,
+    };
+    use crate::conformance::error::Diagnostics;
+
+    #[test]
+    fn error_trace_retains_transport_diagnostics() {
+        let error = HarnessError::new(FailureClass::Timeout, "restart timed out").with_diagnostics(
+            &Diagnostics {
+                stderr: "server detail".into(),
+                last_message: Some(r#"{"jsonrpc":"2.0","id":7}"#.into()),
+            },
+        );
+        let trace = error_trace_value(&error);
+
+        assert_eq!(
+            trace.pointer("/class").and_then(serde_json::Value::as_str),
+            Some("Timeout")
+        );
+        assert!(
+            trace
+                .pointer("/diagnostic")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|diagnostic| {
+                    diagnostic.contains("last MCP message") && diagnostic.contains("server detail")
+                })
+        );
+    }
 
     #[test]
     fn lifecycle_trace_covers_setup_handshake_and_restart_boundaries() {
