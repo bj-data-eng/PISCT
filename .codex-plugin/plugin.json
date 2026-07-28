@@ -1,6 +1,6 @@
 {
   "name": "surgeist-agent",
-  "version": "0.6.0+codex.20260727122035",
+  "version": "0.7.0+codex.20260728010234",
   "description": "Path-driven P02 coordination, role prompts, verification, and disciplined Surgeist delivery.",
   "author": {
     "name": "bj-data-eng",
