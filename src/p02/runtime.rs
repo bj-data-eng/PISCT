@@ -62,7 +62,7 @@ impl P02Runtime {
     /// # Errors
     ///
     /// Returns an error when the P02 database, worktree, service, or dashboard is invalid.
-    pub async fn open(config: P02RuntimeConfig) -> Result<Self, P02RuntimeOpenError> {
+    pub(super) async fn open(config: P02RuntimeConfig) -> Result<Self, P02RuntimeOpenError> {
         let store = P02Store::open(&config.database_path)
             .await
             .map_err(|error| P02RuntimeOpenError::new(error.to_string()))?;

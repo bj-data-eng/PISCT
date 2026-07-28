@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
 use surgeist_agent::P02Service;
 
@@ -112,6 +112,29 @@ fn production_runtime_selects_only_p02_and_a_fresh_database() {
     assert!(!runtime.contains("current_dir"));
     assert!(!runtime.contains("SURGEIST_WORKSPACE"));
     assert!(!runtime.contains("worktree_root"));
+}
+
+#[test]
+fn binary_has_one_runtime_owner_command() {
+    let help = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+        .arg("--help")
+        .output()
+        .expect("binary help");
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).expect("UTF-8 help");
+    assert!(help.contains("[serve|print-path]"));
+    assert!(!help.contains("dashboard   "));
+
+    let dashboard = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+        .arg("dashboard")
+        .output()
+        .expect("removed dashboard command");
+    assert!(!dashboard.status.success());
+    assert!(
+        String::from_utf8(dashboard.stderr)
+            .expect("UTF-8 dashboard error")
+            .contains("unknown command 'dashboard'")
+    );
 }
 
 #[test]

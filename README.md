@@ -106,12 +106,12 @@ fallback when the installed plugin is unavailable.
 `SURGEIST_DASHBOARD_ADDR` selects a loopback development bind address and
 defaults to `127.0.0.1:0`; non-loopback addresses are rejected. `print-path`
 reports the resolved database without opening it. `serve` runs stdio MCP and the
-dashboard together, while `dashboard` runs only the dashboard until interrupted.
+dashboard together through the same elected shared-runtime owner. There is no
+standalone dashboard owner.
 
 ```sh
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 cargo run --offline --locked --bin surgeist-agent-mcp -- serve
-cargo run --offline --locked --bin surgeist-agent-mcp -- dashboard
 ```
 
 ## Verification

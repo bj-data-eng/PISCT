@@ -10,6 +10,10 @@ loopback and proxy their stdio transports to that shared service without
 opening the database. The adjacent `.runtime.lock` lease and `.runtime.json`
 record are owner-only ephemeral discovery state. They contain a random token
 and runtime generation but no coordination authority or planning data.
+Database paths are canonical and may not be symbolic links or multiply linked
+files, so aliases cannot elect independent owners. The loopback proxy admits at
+most 32 concurrent sessions and rejects any inbound MCP message over 2 MiB
+before RMCP parsing.
 
 If a leader disappears, its followers terminate and a newly started process
 replaces the stale generation before opening Turso. Leader election therefore

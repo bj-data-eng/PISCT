@@ -92,9 +92,9 @@ cargo run --offline --locked --bin surgeist-agent-mcp -- --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
 ```
 
-There is no tracked task runner or CI configuration. The `serve` and `dashboard`
-subcommands are long-running local operations, not verification gates; both keep
-the dashboard on loopback as documented in `README.md` and enforced by source.
+There is no tracked task runner or CI configuration. The `serve` subcommand is a
+long-running local operation, not a verification gate; it keeps the dashboard on
+loopback as documented in `README.md` and enforced by source.
 
 Discovery is complete when the owning repository, public front door, dependency
 and feature facts, verification sources, plugin and API-artifact owners, and

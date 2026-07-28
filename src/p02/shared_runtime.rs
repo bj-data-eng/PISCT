@@ -4,14 +4,18 @@ use std::{
     io::{self, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
     time::Duration,
 };
 
 use rmcp::ServiceExt;
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf},
     net::{TcpListener, TcpStream},
+    sync::Semaphore,
     task::JoinHandle,
     time::{sleep, timeout},
 };
@@ -26,6 +30,8 @@ use super::{
 const RUNTIME_SCHEMA: u32 = 1;
 const RUNTIME_PROTOCOL: &str = "SURGEIST-P02";
 const MAX_HANDSHAKE_BYTES: usize = 512;
+const MAX_MCP_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_RUNTIME_CONNECTIONS: usize = 32;
 const MAX_RECORD_BYTES: u64 = 4096;
 const DISCOVERY_ATTEMPTS: usize = 100;
 const DISCOVERY_INTERVAL: Duration = Duration::from_millis(25);
@@ -391,6 +397,7 @@ async fn authenticate_follower(
 }
 
 async fn accept_connections(listener: TcpListener, service: P02Service, record: RuntimeRecord) {
+    let permits = Arc::new(Semaphore::new(MAX_RUNTIME_CONNECTIONS));
     loop {
         let accepted = listener.accept().await;
         let Ok((stream, peer)) = accepted else {
@@ -399,9 +406,13 @@ async fn accept_connections(listener: TcpListener, service: P02Service, record: 
         if !peer.ip().is_loopback() {
             continue;
         }
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            continue;
+        };
         let service = service.clone();
         let record = record.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             if let Err(error) = serve_authenticated_peer(stream, service, &record).await {
                 eprintln!("surgeist-agent: rejected shared runtime connection: {error}");
             }
@@ -429,6 +440,7 @@ async fn serve_authenticated_peer(
     let response = format!("{RUNTIME_PROTOCOL} OK {}\n", record.generation);
     stream.write_all(response.as_bytes()).await?;
     let (read, write) = stream.into_split();
+    let read = BoundedLineReader::new(read, MAX_MCP_MESSAGE_BYTES);
     service
         .serve((read, write))
         .await
@@ -437,6 +449,60 @@ async fn serve_authenticated_peer(
         .await
         .map(|_| ())
         .map_err(|error| SharedRuntimeError::Mcp(error.to_string()))
+}
+
+#[derive(Debug)]
+struct BoundedLineReader<R> {
+    inner: R,
+    bytes_since_newline: usize,
+    max_line_bytes: usize,
+}
+
+impl<R> BoundedLineReader<R> {
+    const fn new(inner: R, max_line_bytes: usize) -> Self {
+        Self {
+            inner,
+            bytes_since_newline: 0,
+            max_line_bytes,
+        }
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for BoundedLineReader<R> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        output: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if output.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        let mut scratch = [0_u8; 8192];
+        let writable = output.remaining().min(scratch.len());
+        let mut scratch_buffer = ReadBuf::new(&mut scratch[..writable]);
+        match Pin::new(&mut this.inner).poll_read(context, &mut scratch_buffer) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Ready(Ok(())) => {
+                for byte in scratch_buffer.filled() {
+                    if *byte == b'\n' {
+                        this.bytes_since_newline = 0;
+                    } else {
+                        this.bytes_since_newline = this.bytes_since_newline.saturating_add(1);
+                        if this.bytes_since_newline > this.max_line_bytes {
+                            return Poll::Ready(Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "shared MCP message exceeds its byte bound",
+                            )));
+                        }
+                    }
+                }
+                output.put_slice(scratch_buffer.filled());
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
 }
 
 async fn read_bounded_line(stream: &mut TcpStream) -> Result<Vec<u8>, SharedRuntimeError> {
@@ -464,6 +530,32 @@ fn normalize_database_path(path: &Path) -> Result<PathBuf, SharedRuntimeError> {
     } else {
         std::env::current_dir()?.join(path)
     };
+    match fs::symlink_metadata(&absolute) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(SharedRuntimeError::InvalidConfiguration(
+                    "database path must not be a symbolic link".into(),
+                ));
+            }
+            if !metadata.is_file() {
+                return Err(SharedRuntimeError::InvalidConfiguration(
+                    "database path must identify a regular file".into(),
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if metadata.nlink() != 1 {
+                    return Err(SharedRuntimeError::InvalidConfiguration(
+                        "database file must not have hard-link aliases".into(),
+                    ));
+                }
+            }
+            return absolute.canonicalize().map_err(Into::into);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     let parent = absolute.parent().ok_or_else(|| {
         SharedRuntimeError::InvalidConfiguration("database path has no parent directory".into())
     })?;
@@ -593,6 +685,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use tokio::io::duplex;
 
     fn test_config(root: &Path) -> P02RuntimeConfig {
         P02RuntimeConfig {
@@ -768,6 +861,134 @@ mod tests {
         }
 
         drop(runtime);
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_connections_are_admission_bounded() {
+        let root = temporary_root("shared-runtime-admission");
+        fs::create_dir(&root).expect("runtime root");
+        let config = test_config(&root);
+        let database = normalize_database_path(&config.database_path).expect("database path");
+        let paths = RuntimePaths::for_database(&database);
+        let runtime = PluginRuntime::open(config)
+            .await
+            .expect("shared runtime leader");
+        let record = read_record(&paths.record)
+            .expect("runtime record read")
+            .expect("runtime record");
+        let endpoint = record
+            .validate(&runtime_identity(&database))
+            .expect("validated runtime record")
+            .endpoint;
+
+        let mut held = Vec::with_capacity(MAX_RUNTIME_CONNECTIONS);
+        for _ in 0..MAX_RUNTIME_CONNECTIONS {
+            held.push(
+                TcpStream::connect(endpoint)
+                    .await
+                    .expect("held unauthenticated connection"),
+            );
+        }
+        sleep(Duration::from_millis(100)).await;
+
+        let mut overflow = TcpStream::connect(endpoint)
+            .await
+            .expect("overflow connection");
+        let _ = overflow.write_all(b"x").await;
+        let mut byte = [0_u8; 1];
+        let closed = timeout(Duration::from_secs(1), overflow.read(&mut byte))
+            .await
+            .expect("overflow connection decision");
+        assert!(
+            matches!(closed, Ok(0))
+                || matches!(
+                    closed,
+                    Err(ref error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::ConnectionAborted
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::BrokenPipe
+                        )
+                ),
+            "overflow connection was not rejected: {closed:?}"
+        );
+
+        drop(held);
+        drop(runtime);
+        fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+
+    #[tokio::test]
+    async fn authenticated_mcp_input_is_line_bounded() {
+        let (mut writer, reader) = duplex(64);
+        writer
+            .write_all(b"12345")
+            .await
+            .expect("oversized input write");
+        writer.shutdown().await.expect("oversized input shutdown");
+
+        let mut bounded = BoundedLineReader::new(reader, 4);
+        let mut received = Vec::new();
+        let error = bounded
+            .read_to_end(&mut received)
+            .await
+            .expect_err("oversized MCP line");
+
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(received.is_empty());
+    }
+
+    #[tokio::test]
+    async fn authenticated_mcp_input_resets_its_bound_per_line() {
+        let (mut writer, reader) = duplex(64);
+        writer
+            .write_all(b"1234\n5678\n")
+            .await
+            .expect("bounded input write");
+        writer.shutdown().await.expect("bounded input shutdown");
+
+        let mut bounded = BoundedLineReader::new(reader, 4);
+        let mut received = Vec::new();
+        bounded
+            .read_to_end(&mut received)
+            .await
+            .expect("bounded MCP lines");
+
+        assert_eq!(received, b"1234\n5678\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_aliases_are_rejected_before_election() {
+        use std::os::unix::fs::symlink;
+
+        let root = temporary_root("shared-runtime-alias");
+        fs::create_dir(&root).expect("runtime root");
+        let database = root.join("coordination.db");
+        fs::write(&database, []).expect("database file");
+        let symbolic_alias = root.join("symbolic.db");
+        symlink(&database, &symbolic_alias).expect("symbolic alias");
+        assert!(matches!(
+            normalize_database_path(&symbolic_alias),
+            Err(SharedRuntimeError::InvalidConfiguration(message))
+                if message.contains("symbolic link")
+        ));
+
+        let hard_alias = root.join("hard.db");
+        fs::hard_link(&database, &hard_alias).expect("hard alias");
+        assert!(matches!(
+            normalize_database_path(&database),
+            Err(SharedRuntimeError::InvalidConfiguration(message))
+                if message.contains("hard-link aliases")
+        ));
+        assert!(matches!(
+            normalize_database_path(&hard_alias),
+            Err(SharedRuntimeError::InvalidConfiguration(message))
+                if message.contains("hard-link aliases")
+        ));
+
         fs::remove_dir_all(root).expect("runtime cleanup");
     }
 
