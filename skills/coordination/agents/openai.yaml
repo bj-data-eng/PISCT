@@ -1,4 +1,4 @@
 interface:
   display_name: "Surgeist Coordination"
-  short_description: "Operate the P02 plane by canonical path"
-  default_prompt: "Use $surgeist-agent:coordination to operate this P02 coordination action by canonical path."
+  short_description: "Operate the coordination plane by canonical path"
+  default_prompt: "Use $surgeist-agent:coordination to operate this coordination action by canonical path."

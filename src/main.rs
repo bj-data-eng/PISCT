@@ -1,6 +1,9 @@
-use std::error::Error;
+use std::{error::Error, str::FromStr as _};
 
-use surgeist_agent::{P02Runtime, P02RuntimeConfig, default_p02_database_path};
+use surgeist_agent::{
+    CoordinationRuntime, CoordinationRuntimeConfig, CoordinationService, ToolName,
+    default_database_path,
+};
 
 #[tokio::main]
 async fn main() {
@@ -11,24 +14,71 @@ async fn main() {
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
-    let command = std::env::args().nth(1).unwrap_or_else(|| "serve".into());
-    match command.as_str() {
-        "serve" => serve_mcp().await,
-        "print-path" => {
-            println!("{}", default_p02_database_path()?.display());
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    match arguments.as_slice() {
+        [] => serve_mcp().await,
+        [command] if command == "serve" => serve_mcp().await,
+        [command] if command == "print-path" => {
+            println!("{}", default_database_path()?.display());
             Ok(())
         }
-        "help" | "--help" | "-h" => {
+        [command] if matches!(command.as_str(), "help" | "--help" | "-h") => {
+            print_root_help();
+            Ok(())
+        }
+        [command, flag] if flag == "--help" || flag == "-h" => {
+            print_command_help(command)?;
+            Ok(())
+        }
+        [command] => match ToolName::from_str(command) {
+            Ok(_) => Err(format!(
+                "'{command}' is an MCP operation, not a CLI command; use '{command} --help'"
+            )
+            .into()),
+            Err(_) => Err(format!("unknown command '{command}'; use --help").into()),
+        },
+        [command, ..] => Err(format!("unexpected arguments after '{command}'; use --help").into()),
+    }
+}
+
+fn print_root_help() {
+    println!(
+        "surgeist-agent-mcp [serve|print-path]\n\n\
+         Development commands:\n\
+         serve       Run the shared stdio MCP server and local dashboard (default)\n\
+         print-path  Print the local Turso database path\n\n\
+         MCP operation help:\n\
+         surgeist-agent-mcp <operation> --help"
+    );
+    for tool in ToolName::ALL {
+        println!("  {tool}");
+    }
+}
+
+fn print_command_help(command: &str) -> Result<(), Box<dyn Error>> {
+    match command {
+        "serve" => {
             println!(
-                "surgeist-agent-mcp [serve|print-path]\n\nserve       Run the shared stdio MCP server and local dashboard (default)\nprint-path  Print the local Turso database path"
+                "surgeist-agent-mcp serve\n\nRun the shared stdio MCP server and local dashboard."
             );
             Ok(())
         }
-        other => Err(format!("unknown command '{other}'; use --help").into()),
+        "print-path" => {
+            println!(
+                "surgeist-agent-mcp print-path\n\nPrint the local Turso database path without starting the service."
+            );
+            Ok(())
+        }
+        _ => {
+            let tool = ToolName::from_str(command)?;
+            let view = CoordinationService::describe_tool(tool)?;
+            print!("{}", view.compact());
+            Ok(())
+        }
     }
 }
 
 async fn serve_mcp() -> Result<(), Box<dyn Error>> {
-    P02Runtime::serve_stdio(P02RuntimeConfig::from_environment()?).await?;
+    CoordinationRuntime::serve_stdio(CoordinationRuntimeConfig::from_environment()?).await?;
     Ok(())
 }

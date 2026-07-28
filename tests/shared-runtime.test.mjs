@@ -27,7 +27,7 @@ class Client {
       env: {
         ...process.env,
         SURGEIST_DASHBOARD_ADDR: dashboardAddress,
-        SURGEIST_P02_DB: database
+        SURGEIST_COORDINATION_DB: database
       },
       stdio: ["pipe", "pipe", "pipe"]
     });
@@ -149,8 +149,8 @@ async function temporaryRuntime(label) {
   };
 }
 
-test("two stdio clients share one P02 service and recover after leader loss", async (t) => {
-  const runtime = await temporaryRuntime("shared-p02");
+test("two stdio clients share one coordination service and recover after leader loss", async (t) => {
+  const runtime = await temporaryRuntime("shared-coordination");
   const clients = [];
   t.after(async () => {
     for (const client of clients.reverse()) {
@@ -174,7 +174,7 @@ test("two stdio clients share one P02 service and recover after leader loss", as
     leader.resources(),
     follower.resources()
   ]);
-  assert.equal(leaderTools.length, 20);
+  assert.equal(leaderTools.length, 21);
   assert.deepEqual(followerTools, leaderTools);
   assert.equal(leaderResources.length, 1);
   assert.deepEqual(followerResources, leaderResources);
@@ -243,7 +243,7 @@ test("two stdio clients share one P02 service and recover after leader loss", as
 });
 
 test("seventeen plugin processes converge on one recorded leader", async (t) => {
-  const runtime = await temporaryRuntime("shared-p02-race");
+  const runtime = await temporaryRuntime("shared-coordination-race");
   await writeFile(`${runtime.database}.runtime.json`, "{\"schema\":", { mode: 0o600 });
   const clients = Array.from({ length: 17 }, () => new Client(runtime.root, runtime.database));
   t.after(async () => {
@@ -258,7 +258,7 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
   await Promise.all(clients.map((client) => client.initialize()));
   const inventories = await Promise.all(clients.map((client) => client.tools()));
   for (const inventory of inventories) {
-    assert.equal(inventory.length, 20);
+    assert.equal(inventory.length, 21);
   }
 
   const starts = await Promise.allSettled(

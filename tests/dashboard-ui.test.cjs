@@ -210,11 +210,11 @@ async function runDashboard(href, snapshot = dashboardSnapshot()) {
   return { document, location };
 }
 
-test("P02 dashboard application script is syntactically valid", () => {
+test("coordination dashboard application script is syntactically valid", () => {
   assert.doesNotThrow(() => new vm.Script(applicationScript()));
 });
 
-test("dense P02 navigation has unambiguous workspace/project routes and collapse all", () => {
+test("dense coordination navigation has unambiguous workspace/project routes and collapse all", () => {
   assert.match(html, /id="collapseAll"/);
   assert.match(html, /workspace\.workspace_key/);
   assert.match(html, /url\.searchParams\.set\("workspace", state\.workspace\.workspace_key\)/);
@@ -252,8 +252,8 @@ test("operational views and complete user-visible states are present", () => {
     "Assignment",
     "Verification",
     "Git & Generation",
-    "Loading P02",
-    "Empty P02 plane",
+    "Loading coordination",
+    "Empty coordination plane",
     "Stale generation conflict",
     "Validation failed",
     "Server error",

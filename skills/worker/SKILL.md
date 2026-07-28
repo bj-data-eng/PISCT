@@ -1,6 +1,6 @@
 ---
 name: worker
-description: Use when acting as a Surgeist implementation worker for one exact P02 task path, focused fix, or authorized diagnostic-instrumentation assignment. Consumes a frozen worker prompt, applies strict code and test discipline, commits only the assigned scope, and returns role verification evidence without coordinating or reviewing.
+description: Use when acting as a Surgeist implementation worker for one exact coordination task path, focused fix, or authorized diagnostic-instrumentation assignment. Consumes a frozen worker prompt, applies strict code and test discipline, commits only the assigned scope, and returns role verification evidence without coordinating or reviewing.
 ---
 
 # Surgeist Worker

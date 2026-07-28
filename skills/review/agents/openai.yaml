@@ -1,4 +1,4 @@
 interface:
   display_name: "Surgeist Review"
-  short_description: "Review one frozen P02 action read-only"
+  short_description: "Review one frozen coordination action read-only"
   default_prompt: "Use $surgeist-agent:review to review this canonical action path from its frozen reviewer prompt."

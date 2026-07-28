@@ -15,7 +15,7 @@
 ## 1. Authority And Scope
 
 The coordinator owns one immutable envelope derived from the user's authorized
-goal. The P02 plane owns current lifecycle and supplies frozen action prompts.
+goal. The coordination plane owns current lifecycle and supplies frozen action prompts.
 Turso documents and immutable revisions own semantic planning; the event ledger
 owns accepted command history; projections own current views; Git owns source
 objects and topology; generated `plans/Pxx-*` is one deterministic reviewed

@@ -1,0 +1,273 @@
+#![forbid(unsafe_code)]
+
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
+
+use surgeist_agent::CoordinationService;
+
+const EXPECTED_TOOLS: [&str; 21] = [
+    "coordinator_start",
+    "coordinator_next",
+    "coordinator_prompt",
+    "coordinator_edit",
+    "coordinator_publish",
+    "coordinator_verify",
+    "coordinator_submit",
+    "coordinator_status",
+    "coordinator_generate",
+    "worker_prompt",
+    "worker_verify",
+    "reviewer_prompt",
+    "reviewer_verify",
+    "document_read",
+    "document_search",
+    "commit_validate",
+    "dashboard_open",
+    "tool_help",
+    "admin_correct",
+    "admin_import",
+    "admin_purge",
+];
+
+const EXPECTED_PUBLIC_EXPORTS: [&str; 72] = [
+    "ActionInput",
+    "AdminCorrectionOperation",
+    "AdminCorrectionRequest",
+    "AdminImportRequest",
+    "AdminPurgeRequest",
+    "AssignmentStateInput",
+    "AssignmentView",
+    "CheckDispositionInput",
+    "CheckResult",
+    "CheckResultClass",
+    "CommitMessageTrailer",
+    "CommitMessageValidationResult",
+    "CommitMessageViolation",
+    "CommitMessageViolationCode",
+    "CommitTrailerKind",
+    "CommitType",
+    "CoordinatorEditRequest",
+    "CoordinatorGenerateRequest",
+    "CoordinatorPublishOperation",
+    "CoordinatorPublishRequest",
+    "CoordinatorStartRequest",
+    "CoordinatorSubmitRequest",
+    "CreateEntityInput",
+    "DEFAULT_DASHBOARD_ADDRESS",
+    "DashboardInfo",
+    "DashboardOpenResult",
+    "DependencyEditInput",
+    "DocumentEditInput",
+    "DocumentReadRequest",
+    "DocumentSearchInput",
+    "DocumentSearchMatchView",
+    "DocumentSearchView",
+    "DocumentSectionView",
+    "DocumentView",
+    "GenerationMode",
+    "GenerationResult",
+    "ImportResult",
+    "LifecycleStageInput",
+    "OpenDashboardRequest",
+    "OperationResult",
+    "CoordinationRuntime",
+    "CoordinationRuntimeConfig",
+    "CoordinationRuntimeOpenError",
+    "CoordinationService",
+    "CoordinationServiceConfig",
+    "CoordinationServiceOpenError",
+    "PathRequest",
+    "ProcessInvocation",
+    "PromptCheck",
+    "PromptEnvelope",
+    "PromptRequest",
+    "PromptSection",
+    "PublicationTargetInput",
+    "PurgePreview",
+    "ReadFormat",
+    "RepositoryBasisView",
+    "RequiredGateOutcome",
+    "ReturnContract",
+    "RoleInput",
+    "SectionKindInput",
+    "StatusRequest",
+    "StatusView",
+    "SubmissionOutcome",
+    "ToolHelpRequest",
+    "ToolHelpView",
+    "ToolName",
+    "ToolNameParseError",
+    "ValidateCommitMessageRequest",
+    "VerificationBundle",
+    "VerifyRequest",
+    "default_database_path",
+    "validate_commit_message",
+];
+
+#[test]
+fn production_runtime_selects_only_coordination_and_a_fresh_database() {
+    let main = include_str!("../src/main.rs");
+    let runtime = include_str!("../src/coordination/runtime.rs");
+    let service = include_str!("../src/coordination/mcp.rs");
+
+    assert!(main.contains("CoordinationRuntime"));
+    assert!(main.contains("default_database_path"));
+    assert!(!main.contains("TelemetryService"));
+    assert!(!main.contains("TelemetryStore"));
+    assert!(!runtime.contains("current_dir"));
+    assert!(!runtime.contains("SURGEIST_WORKSPACE"));
+    assert!(!runtime.contains("worktree_root"));
+    assert!(!service.contains("pub async fn open(\n        database_path"));
+}
+
+#[test]
+fn binary_has_one_runtime_owner_command() {
+    let help = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+        .arg("--help")
+        .output()
+        .expect("binary help");
+    assert!(help.status.success());
+    let help = String::from_utf8(help.stdout).expect("UTF-8 help");
+    assert!(help.contains("[serve|print-path]"));
+    assert!(!help.contains("dashboard   "));
+
+    let dashboard = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+        .arg("dashboard")
+        .output()
+        .expect("removed dashboard command");
+    assert!(!dashboard.status.success());
+    assert!(
+        String::from_utf8(dashboard.stderr)
+            .expect("UTF-8 dashboard error")
+            .contains("unknown command 'dashboard'")
+    );
+}
+
+#[test]
+fn every_mcp_operation_has_pure_cli_help() {
+    for tool in EXPECTED_TOOLS {
+        let output = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+            .args([tool, "--help"])
+            .output()
+            .expect("operation help");
+        assert!(
+            output.status.success(),
+            "{tool}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let help = String::from_utf8(output.stdout).expect("UTF-8 operation help");
+        assert!(help.starts_with(tool), "{tool}");
+        assert!(help.contains("\nInput\n"), "{tool}");
+        assert!(help.contains("\nBehavior hints\n"), "{tool}");
+    }
+}
+
+#[test]
+fn mcp_operation_names_cannot_start_a_cli_runtime() {
+    let output = Command::new(env!("CARGO_BIN_EXE_surgeist-agent-mcp"))
+        .arg("worker_prompt")
+        .output()
+        .expect("rejected MCP operation");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .expect("UTF-8 operation error")
+            .contains("is an MCP operation, not a CLI command")
+    );
+}
+
+#[test]
+fn production_tool_inventory_is_exactly_the_coordination_contract() {
+    assert_eq!(CoordinationService::declared_tool_names(), EXPECTED_TOOLS);
+}
+
+#[test]
+fn source_tree_has_no_removed_server_modules_or_symbols() {
+    let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut top_level = fs::read_dir(&source_root)
+        .expect("read source root")
+        .map(|entry| {
+            entry
+                .expect("source entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    top_level.sort();
+    assert_eq!(top_level, ["coordination", "lib.rs", "main.rs"]);
+
+    let forbidden_files = [
+        "commit_message.rs",
+        "dashboard.rs",
+        "dashboard_launch.rs",
+        "history_import.rs",
+        "history_import_store.rs",
+        "history_import_tests.rs",
+        "mcp.rs",
+        "model.rs",
+        "read_output.rs",
+        "reference.rs",
+        "schema_upgrade.rs",
+        "sha256.rs",
+        "store.rs",
+        "store",
+        "workflow.rs",
+    ];
+    for path in forbidden_files {
+        assert!(
+            !source_root.join(path).exists(),
+            "obsolete source remains: {path}"
+        );
+    }
+
+    let forbidden_symbols = ["TelemetryService", "TelemetryStore"];
+    for path in rust_files(&source_root) {
+        let source = fs::read_to_string(&path).expect("read Rust source");
+        let tokens = source
+            .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .collect::<BTreeSet<_>>();
+        for symbol in forbidden_symbols {
+            assert!(
+                !tokens.contains(symbol),
+                "removed symbol {symbol} remains in {}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn root_public_exports_are_exactly_the_coordination_contract() {
+    let source = include_str!("../src/lib.rs");
+    let exports = source
+        .strip_prefix("#![forbid(unsafe_code)]\n\nmod coordination;\n\npub use coordination::{")
+        .and_then(|source| source.strip_suffix("};\n"))
+        .expect("lib.rs contains only the private coordination module and its explicit exports");
+    let mut actual = exports
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>();
+    actual.sort_unstable();
+    let mut expected = EXPECTED_PUBLIC_EXPORTS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+}
+
+fn rust_files(root: &Path) -> Vec<std::path::PathBuf> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut files = Vec::new();
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory).expect("read source directory") {
+            let entry = entry.expect("source entry");
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}

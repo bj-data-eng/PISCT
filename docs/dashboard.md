@@ -1,6 +1,6 @@
-# P02 Dashboard And Widget
+# Coordination Dashboard And Widget
 
-`P02Runtime` binds the dashboard only to a loopback address.
+`CoordinationRuntime` binds the dashboard only to a loopback address.
 `SURGEIST_DASHBOARD_ADDR` defaults to `127.0.0.1:0`, selecting an ephemeral
 port. A non-loopback address is rejected before binding.
 

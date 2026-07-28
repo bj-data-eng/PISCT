@@ -1,7 +1,7 @@
 {
   "name": "surgeist-agent",
   "version": "0.7.1+codex.20260728023621",
-  "description": "Path-driven P02 coordination, role prompts, verification, and disciplined Surgeist delivery.",
+  "description": "Path-driven coordination, role prompts, verification, and disciplined Surgeist delivery.",
   "author": {
     "name": "bj-data-eng",
     "url": "https://github.com/bj-data-eng"
@@ -20,7 +20,7 @@
   "interface": {
     "displayName": "Surgeist Agent",
     "shortDescription": "Coordinate Surgeist work by canonical path",
-    "longDescription": "Use the local P02 coordination plane for structured planning, frozen role prompts, registered verification, derived Git evidence, deterministic plan generation, and publication discipline.",
+    "longDescription": "Use the local coordination plane for structured planning, frozen role prompts, registered verification, derived Git evidence, deterministic plan generation, and publication discipline.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [
@@ -31,8 +31,8 @@
       "Interactive"
     ],
     "defaultPrompt": [
-      "Use $surgeist-agent:workflow to plan and deliver this repository change through the P02 coordination plane.",
-      "Use $surgeist-agent:coordination to operate the P02 plane by canonical path.",
+      "Use $surgeist-agent:workflow to plan and deliver this repository change through the coordination plane.",
+      "Use $surgeist-agent:coordination to operate the coordination plane by canonical path.",
       "Use $surgeist-agent:review to review one canonical Surgeist action read-only."
     ]
   }

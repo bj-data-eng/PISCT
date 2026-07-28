@@ -1,6 +1,6 @@
 ---
 name: review
-description: Use when acting as a Surgeist planning, task, holistic-cycle, adjudication, root-integration, or instruction-consistency reviewer for one canonical P02 action path. Consumes a frozen reviewer prompt, applies the matching rubric read-only, and returns verification evidence without coordinating, implementing, or publishing.
+description: Use when acting as a Surgeist planning, task, holistic-cycle, adjudication, root-integration, or instruction-consistency reviewer for one canonical action path. Consumes a frozen reviewer prompt, applies the matching rubric read-only, and returns verification evidence without coordinating, implementing, or publishing.
 ---
 
 # Surgeist Review

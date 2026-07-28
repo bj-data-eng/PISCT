@@ -1,4 +1,4 @@
 interface:
   display_name: "Surgeist Instruction Review"
-  short_description: "Review P02 instruction consistency"
+  short_description: "Review coordination instruction consistency"
   default_prompt: "Use $surgeist-agent:instruction-review to review this canonical instruction-change action read-only."

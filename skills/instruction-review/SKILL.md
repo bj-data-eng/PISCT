@@ -1,6 +1,6 @@
 ---
 name: instruction-review
-description: Use for independent read-only review of one behavioral or structural Surgeist instruction-system change at a canonical P02 action path. Checks authority, routing, profile registration, path-first role behavior, and preserved delivery decisions without coordinating, implementing, publishing, or delegating.
+description: Use for independent read-only review of one behavioral or structural Surgeist instruction-system change at a canonical action path. Checks authority, routing, profile registration, path-first role behavior, and preserved delivery decisions without coordinating, implementing, publishing, or delegating.
 ---
 
 # Surgeist Instruction Review

@@ -1,13 +1,13 @@
-# Surgeist Agent P02 Coordination Plane
+# Surgeist Agent Coordination Plane
 
-`surgeist-agent` is the local P02 coordination plane for Surgeist work. It
-serves exactly twenty typed MCP tools over stdio, stores structured PISCT
+`surgeist-agent` is the local coordination plane for Surgeist work. It
+serves exactly twenty-one typed MCP tools over stdio, stores structured PISCT
 documents and current coordination state in local Turso, binds decisions to
 authoritative Git observations, and serves one loopback dashboard and MCP
 widget.
 
-The public Rust front door is [`src/lib.rs`](src/lib.rs). `P02Service` and
-`P02Runtime` are the only public server and runtime types. Backend types,
+The public Rust front door is [`src/lib.rs`](src/lib.rs). `CoordinationService`
+and `CoordinationRuntime` are the only public server and runtime types. Backend types,
 including the Turso store and `gix` integration, remain private.
 
 ## Authority
@@ -32,13 +32,13 @@ planning snapshot. The canonical bootstrap packet is
 created through `admin_import`, not by editing Turso or maintaining a separate
 manual workflow.
 
-See [P02 authority](docs/p02-authority.md), the
+See [coordination authority](docs/coordination-authority.md), the
 [MCP reference](docs/mcp-reference.md), [storage](docs/storage.md), and the
 [dashboard](docs/dashboard.md).
 
 ## Exact Tool Inventory
 
-The server exposes these twenty tools and no aliases:
+The server exposes these twenty-one tools and no aliases:
 
 | Role | Tools |
 | --- | --- |
@@ -46,12 +46,14 @@ The server exposes these twenty tools and no aliases:
 | Worker | `worker_prompt`, `worker_verify` |
 | Reviewer | `reviewer_prompt`, `reviewer_verify` |
 | Documents | `document_read`, `document_search` |
-| Shared | `commit_validate`, `dashboard_open` |
+| Shared | `commit_validate`, `dashboard_open`, `tool_help` |
 | Administration | `admin_correct`, `admin_import`, `admin_purge` |
 
 Requests and results are typed Rust models with generated, fully inlined MCP
 schemas. Read operations default to compact text and accept `"format": "json"`
-for complete structured output. Role prompts and submissions retain their exact
+for complete structured output. `tool_help` reads the exact finalized router
+descriptor for any operation; the development binary exposes the same contract
+through `<operation> --help`. Role prompts and submissions retain their exact
 generation and context digest.
 
 ## Installed Runtime
@@ -81,13 +83,13 @@ the single resource `ui://surgeist/dashboard-launcher.html` and opens that URL
 through the host link capability.
 
 The installed runtime opens a fresh-schema database named
-`coordination-p02.db` under the platform user-data directory:
+`coordination.db` under the platform user-data directory:
 
 | Platform | Default |
 | --- | --- |
-| macOS | `~/Library/Application Support/surgeist-agent/coordination-p02.db` |
-| Linux and other Unix | `${XDG_DATA_HOME:-~/.local/share}/surgeist-agent/coordination-p02.db` |
-| Windows | `%LOCALAPPDATA%\surgeist-agent\coordination-p02.db` |
+| macOS | `~/Library/Application Support/surgeist-agent/coordination.db` |
+| Linux and other Unix | `${XDG_DATA_HOME:-~/.local/share}/surgeist-agent/coordination.db` |
+| Windows | `%LOCALAPPDATA%\surgeist-agent\coordination.db` |
 
 The MCP process may start from an installed plugin cache or any other
 non-repository directory. Path-based calls resolve exactly one caller worktree
@@ -102,7 +104,7 @@ Direct startup is reserved for explicitly authorized development or testing of
 `surgeist-agent` itself. It is not an installation path, user runtime, or
 fallback when the installed plugin is unavailable.
 
-`SURGEIST_P02_DB` selects an explicit development database path.
+`SURGEIST_COORDINATION_DB` selects an explicit development database path.
 `SURGEIST_DASHBOARD_ADDR` selects a loopback development bind address and
 defaults to `127.0.0.1:0`; non-loopback addresses are rejected. `print-path`
 reports the resolved database without opening it. `serve` runs stdio MCP and the

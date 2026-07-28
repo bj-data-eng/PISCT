@@ -1,7 +1,7 @@
-# P02 MCP Reference
+# Coordination MCP Reference
 
 The running server is the schema authority. Tool definitions and annotations
-live in [`src/p02/mcp.rs`](../src/p02/mcp.rs); public request and result models
+live in [`src/coordination/mcp.rs`](../src/coordination/mcp.rs); public request and result models
 are reexported by [`src/lib.rs`](../src/lib.rs). Every tool schema is fully
 inlined before discovery.
 
@@ -26,11 +26,12 @@ inlined before discovery.
 | `document_search` | Search bounded headings and bodies under a canonical scope. |
 | `commit_validate` | Validate a Surgeist commit message without reading Git or Turso. |
 | `dashboard_open` | Return the service-owned loopback dashboard URL. |
+| `tool_help` | Describe one operation from the exact finalized MCP router. |
 | `admin_correct` | Apply one modeled recovery transition. |
 | `admin_import` | Validate and atomically import the canonical bootstrap packet. |
 | `admin_purge` | Preview or execute one confirmation-bound project purge. |
 
-The inventory is fixed at twenty.
+The inventory is fixed at twenty-one.
 
 ## Structured Authoring
 
@@ -41,7 +42,7 @@ and accepts only its normalized title:
 
 ```json
 {
-  "path": "P02/I02/S01/C01/T01",
+  "path": "P01/I02/S01/C01/T01",
   "expected_generation": 0,
   "create": {
     "title": "Incremental Authoring"
@@ -66,13 +67,14 @@ basename, project path, or reported metadata commit as repository authority.
 
 The Git common directory selects the logical workspace. Assignment-bound calls
 also require the exact caller worktree recorded in the frozen assignment basis.
-`commit_validate`, tool discovery, and widget resource discovery are
+`commit_validate`, `tool_help`, tool discovery, and widget resource discovery are
 context-free.
 
 ## Read Modes And Errors
 
 `coordinator_prompt`, `coordinator_status`, worker/reviewer prompts and
-verification, document reads/searches, commit validation, and dashboard opening
+verification, document reads/searches, commit validation, dashboard opening,
+and tool help
 accept `ReadFormat`. Summary is the default. JSON returns the complete typed
 result without duplicating it into text.
 

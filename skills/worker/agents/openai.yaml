@@ -1,4 +1,4 @@
 interface:
   display_name: "Surgeist Worker"
-  short_description: "Implement one frozen P02 assignment"
+  short_description: "Implement one frozen coordination assignment"
   default_prompt: "Use $surgeist-agent:worker to implement the exact canonical task path from its frozen worker prompt."

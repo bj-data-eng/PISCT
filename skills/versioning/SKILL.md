@@ -1,6 +1,6 @@
 ---
 name: versioning
-description: Use for the P02 initiative-closing SemVer action after a clean whole-crate sprawl review, including Cargo-led classification, lockfile synchronization, and Codex plugin manifest synchronization. Does not authorize implementation, CI, tags, changelogs, registry publication, or dependency changes.
+description: Use for the initiative-closing SemVer action after a clean whole-crate sprawl review, including Cargo-led classification, lockfile synchronization, and Codex plugin manifest synchronization. Does not authorize implementation, CI, tags, changelogs, registry publication, or dependency changes.
 ---
 
 # Surgeist Versioning

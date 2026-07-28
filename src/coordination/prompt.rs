@@ -1,0 +1,714 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
+
+use serde::Serialize;
+use turso::{Connection, Error as TursoError, Value};
+
+use super::sha256;
+
+use super::{
+    check_policy::{AcceptedCheckPolicy, CheckDisposition},
+    domain::{Body, ContextDigest, CoordinationRole, LifecycleStage, SectionKind, WorkspaceId},
+    git_span::AssignmentGitBasis,
+    lifecycle::{ActionRecord, StoredActionKind, dependency_edges_from_body},
+    path::{EntityKind, HierarchyPath},
+    role::{
+        CheckDispositionInput, PromptCheck, PromptEnvelope, PromptSection, RepositoryBasisView,
+        ReturnContract, SectionKindInput,
+    },
+    store::CoordinationStore,
+};
+
+#[derive(Debug)]
+pub(super) enum PromptError {
+    Backend(TursoError),
+    Serialize(serde_json::Error),
+    Model(super::domain::ModelError),
+    MissingSnapshot,
+    MissingDependencyRevision(String),
+    InvalidSectionGraph,
+}
+
+impl fmt::Display for PromptError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Backend(error) => write!(formatter, "prompt state read failed: {error}"),
+            Self::Serialize(error) => write!(formatter, "prompt serialization failed: {error}"),
+            Self::Model(error) => error.fmt(formatter),
+            Self::MissingSnapshot => {
+                formatter.write_str("assignment has no frozen planning snapshot")
+            }
+            Self::MissingDependencyRevision(path) => {
+                write!(
+                    formatter,
+                    "assignment dependency '{path}' has no frozen planning revision"
+                )
+            }
+            Self::InvalidSectionGraph => {
+                formatter.write_str("selected prompt section graph is invalid")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PromptError {}
+
+impl From<TursoError> for PromptError {
+    fn from(error: TursoError) -> Self {
+        Self::Backend(error)
+    }
+}
+
+impl From<serde_json::Error> for PromptError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Serialize(error)
+    }
+}
+
+impl From<super::domain::ModelError> for PromptError {
+    fn from(error: super::domain::ModelError) -> Self {
+        Self::Model(error)
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct ContextInputs<'a> {
+    frame: &'static str,
+    action: &'a ActionRecord,
+    summary: &'a Option<String>,
+    repository_basis: &'a RepositoryBasisView,
+    policy_blob: &'a str,
+    policy_digest: &'a str,
+    sections: &'a [PromptSection],
+    dependencies: &'a [String],
+    checks: &'a [PromptCheck],
+}
+
+#[derive(Debug, Serialize)]
+struct SelectedPlanningRevision {
+    entity_path: String,
+    revision_id: String,
+    revision_path: String,
+}
+
+#[derive(Debug, Serialize)]
+struct PlanningContextInputs<'a> {
+    frame: &'static str,
+    revisions: &'a [SelectedPlanningRevision],
+    sections: &'a [PromptSection],
+    dependencies: &'a [String],
+}
+
+struct PlanningContextSelection {
+    sections: Vec<PromptSection>,
+    dependencies: Vec<String>,
+    digest: ContextDigest,
+}
+
+pub(super) struct CompiledPrompt {
+    pub(super) envelope: PromptEnvelope,
+    pub(super) planning_context_digest: ContextDigest,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one compiler boundary assembles and digests the complete typed prompt envelope"
+)]
+pub(super) async fn compile_prompt(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    basis: &AssignmentGitBasis,
+    policy: &AcceptedCheckPolicy,
+    summary: Option<String>,
+) -> Result<CompiledPrompt, PromptError> {
+    let snapshot_id = action
+        .planning_snapshot_id
+        .as_ref()
+        .ok_or(PromptError::MissingSnapshot)?;
+    let connection = store.database.connect()?;
+    let planning =
+        planning_context_selection(&connection, workspace_id, action, snapshot_id.as_str()).await?;
+    let sections = planning.sections;
+    let dependencies = planning.dependencies;
+    let objective = sections
+        .iter()
+        .find(|section| {
+            section.document_path == action.target_path.to_string()
+                && matches!(
+                    section.kind,
+                    SectionKindInput::Objective | SectionKindInput::Purpose
+                )
+        })
+        .or_else(|| {
+            sections.iter().find(|section| {
+                matches!(
+                    section.kind,
+                    SectionKindInput::Objective | SectionKindInput::Purpose
+                )
+            })
+        })
+        .map(|section| section.body.clone())
+        .or(summary.clone())
+        .unwrap_or_else(|| {
+            format!(
+                "Perform the {:?} action for {} at the {:?} stage.",
+                action.action, action.target_path, action.stage
+            )
+        });
+    let constraints = sections
+        .iter()
+        .filter(|section| section.kind == SectionKindInput::Constraint)
+        .map(|section| section.body.clone())
+        .collect::<Vec<_>>();
+    let acceptance = sections
+        .iter()
+        .filter(|section| {
+            section.document_path == action.target_path.to_string()
+                && section.kind == SectionKindInput::Acceptance
+        })
+        .map(|section| section.body.clone())
+        .collect::<Vec<_>>();
+    let checks = policy
+        .policy()
+        .applicable(action.role, action.stage)
+        .into_iter()
+        .map(|definition| PromptCheck {
+            id: definition.id().to_owned(),
+            disposition: match definition.disposition() {
+                CheckDisposition::Required => CheckDispositionInput::Required,
+                CheckDisposition::Advisory => CheckDispositionInput::Advisory,
+            },
+            provider: definition.provider().name().to_owned(),
+        })
+        .collect::<Vec<_>>();
+    let repository_basis = repository_basis(basis);
+    let inputs = ContextInputs {
+        frame: "surgeist-agent:coordination:assignment-context:v1",
+        action,
+        summary: &summary,
+        repository_basis: &repository_basis,
+        policy_blob: policy.blob_id().as_str(),
+        policy_digest: policy.digest().as_str(),
+        sections: &sections,
+        dependencies: &dependencies,
+        checks: &checks,
+    };
+    let context_digest = ContextDigest::parse(sha256::digest_hex(&serde_json::to_vec(&inputs)?))?;
+    let (profile, required_skills) = profile(action, &sections);
+    let return_contract = ReturnContract {
+        required_fields: vec![
+            "path".into(),
+            "generation".into(),
+            "context_digest".into(),
+            "outcome".into(),
+            "summary".into(),
+        ],
+        rejects_authored_commit_sha: true,
+        exact_generation: action.generation,
+        exact_context_digest: context_digest.as_str().to_owned(),
+    };
+    Ok(CompiledPrompt {
+        envelope: PromptEnvelope {
+            path: action.target_path.to_string(),
+            role: action.role.into(),
+            action: action.action.into(),
+            stage: action.stage.into(),
+            context_digest: context_digest.as_str().to_owned(),
+            objective,
+            constraints,
+            acceptance,
+            relevant_sections: sections,
+            dependencies,
+            repository_basis,
+            git_evidence: vec![
+                format!("base={}", basis.base_commit().as_str()),
+                format!("tree={}", basis.base_tree().as_str()),
+                format!("status={}", basis.preexisting_status().digest().as_str()),
+            ],
+            checks,
+            required_skills,
+            profile,
+            return_contract,
+        },
+        planning_context_digest: planning.digest,
+    })
+}
+
+pub(super) async fn planning_context_digest(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    snapshot_id: &str,
+) -> Result<ContextDigest, PromptError> {
+    let connection = store.database.connect()?;
+    planning_context_digest_with_connection(&connection, workspace_id, action, snapshot_id).await
+}
+
+pub(super) async fn planning_context_digest_with_connection(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    snapshot_id: &str,
+) -> Result<ContextDigest, PromptError> {
+    Ok(
+        planning_context_selection(connection, workspace_id, action, snapshot_id)
+            .await?
+            .digest,
+    )
+}
+
+async fn planning_context_selection(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    snapshot_id: &str,
+) -> Result<PlanningContextSelection, PromptError> {
+    if action.role == CoordinationRole::Coordinator
+        && action.action == StoredActionKind::Author
+        && action.stage == LifecycleStage::AuthoredPlanning
+        && !snapshot_has_revisions(connection, workspace_id, snapshot_id).await?
+    {
+        return finish_planning_context(Vec::new(), Vec::new(), Vec::new());
+    }
+    let sections = relevant_sections(connection, workspace_id, action, snapshot_id).await?;
+    let dependencies =
+        direct_dependency_revisions(connection, workspace_id, action, snapshot_id).await?;
+    let revisions =
+        selected_planning_revisions(connection, workspace_id, action, snapshot_id).await?;
+    finish_planning_context(sections, dependencies, revisions)
+}
+
+fn finish_planning_context(
+    sections: Vec<PromptSection>,
+    dependencies: Vec<String>,
+    revisions: Vec<SelectedPlanningRevision>,
+) -> Result<PlanningContextSelection, PromptError> {
+    let inputs = PlanningContextInputs {
+        frame: "surgeist-agent:coordination:planning-context:v1",
+        revisions: &revisions,
+        sections: &sections,
+        dependencies: &dependencies,
+    };
+    let digest = ContextDigest::parse(sha256::digest_hex(&serde_json::to_vec(&inputs)?))?;
+    Ok(PlanningContextSelection {
+        sections,
+        dependencies,
+        digest,
+    })
+}
+
+async fn snapshot_has_revisions(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    snapshot_id: &str,
+) -> Result<bool, PromptError> {
+    let mut rows = connection
+        .query(
+            "SELECT 1 FROM coordination_snapshot_revisions selection
+             JOIN coordination_planning_snapshots snapshot
+               ON snapshot.snapshot_id = selection.snapshot_id
+             WHERE selection.snapshot_id = ? AND snapshot.workspace_id = ? LIMIT 1",
+            vec![
+                Value::Text(snapshot_id.to_owned()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    Ok(rows.next().await?.is_some())
+}
+
+async fn selected_planning_revisions(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    snapshot_id: &str,
+) -> Result<Vec<SelectedPlanningRevision>, PromptError> {
+    let mut required_paths = ancestors_inclusive(&action.target_path)
+        .into_iter()
+        .map(|path| path.to_string())
+        .collect::<BTreeSet<_>>();
+    required_paths.extend(action.dependencies.iter().map(ToString::to_string));
+    let complete_scope = complete_planning_scope(action);
+    let mut rows = connection
+        .query(
+            "SELECT selection.entity_path, revision.revision_id, revision.revision_path
+             FROM coordination_snapshot_revisions selection
+             JOIN coordination_document_revisions revision ON revision.revision_id = selection.revision_id
+             WHERE selection.snapshot_id = ? AND revision.workspace_id = ?
+             ORDER BY selection.entity_path",
+            vec![
+                Value::Text(snapshot_id.to_owned()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    let mut revisions = Vec::with_capacity(required_paths.len());
+    while let Some(row) = rows.next().await? {
+        let entity_path = row.get::<String>(0)?;
+        let parsed_path =
+            HierarchyPath::parse(&entity_path).map_err(super::domain::ModelError::from)?;
+        let required = required_paths.remove(&entity_path);
+        let scoped_descendant = complete_scope
+            && (parsed_path == action.target_path
+                || parsed_path.is_descendant_of(&action.target_path));
+        if required || scoped_descendant {
+            revisions.push(SelectedPlanningRevision {
+                entity_path,
+                revision_id: row.get::<String>(1)?,
+                revision_path: row.get::<String>(2)?,
+            });
+        }
+    }
+    if let Some(path) = required_paths.pop_first() {
+        return Err(PromptError::MissingDependencyRevision(path));
+    }
+    Ok(revisions)
+}
+
+fn repository_basis(basis: &AssignmentGitBasis) -> RepositoryBasisView {
+    RepositoryBasisView {
+        repository_root: basis.repository_directory().as_str().to_owned(),
+        worktree_root: basis.worktree_root().as_str().to_owned(),
+        branch: basis.head_reference().as_str().to_owned(),
+        base_commit: basis.base_commit().as_str().to_owned(),
+        base_tree: basis.base_tree().as_str().to_owned(),
+        status_digest: basis.preexisting_status().digest().as_str().to_owned(),
+    }
+}
+
+fn profile(action: &ActionRecord, sections: &[PromptSection]) -> (String, Vec<String>) {
+    match action.role {
+        CoordinationRole::Coordinator => (
+            "coordinator".into(),
+            vec!["surgeist-agent:coordination".into()],
+        ),
+        CoordinationRole::Reviewer => ("reviewer".into(), vec!["surgeist-agent:review".into()]),
+        CoordinationRole::Worker => {
+            let mut skills = vec!["surgeist-agent:worker".into()];
+            if action.action == StoredActionKind::Implement
+                && sections.iter().any(|section| {
+                    let body = section.body.to_ascii_lowercase();
+                    body.contains("rust")
+                        || body.contains("state machine")
+                        || body.contains("public api")
+                })
+            {
+                skills.push("surgeist-agent:rust-modeling".into());
+            }
+            ("worker".into(), skills)
+        }
+    }
+}
+
+#[derive(Debug)]
+struct RawPromptSection {
+    document_path: String,
+    revision_path: String,
+    section_id: String,
+    parent_id: Option<String>,
+    ordinal: u32,
+    kind: SectionKind,
+    heading: String,
+    body: String,
+}
+
+async fn relevant_sections(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    snapshot_id: &str,
+) -> Result<Vec<PromptSection>, PromptError> {
+    let snapshot_tasks = snapshot_task_paths(connection, workspace_id, snapshot_id).await?;
+    let mut rows = connection
+        .query(
+            "SELECT selection.entity_path, revision.revision_path, section.section_id,
+                    section.parent_section_id, section.ordinal, section.section_kind,
+                    section.heading, section.body
+             FROM coordination_snapshot_revisions selection
+             JOIN coordination_document_revisions revision ON revision.revision_id = selection.revision_id
+             JOIN coordination_revision_sections section ON section.revision_id = revision.revision_id
+             WHERE selection.snapshot_id = ? AND revision.workspace_id = ?
+               AND section.archived = 0
+             ORDER BY selection.entity_path, section.parent_section_id, section.ordinal,
+                      section.section_id",
+            vec![
+                Value::Text(snapshot_id.to_owned()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    let ancestors = ancestors_inclusive(&action.target_path);
+    let complete_scope = complete_planning_scope(action);
+    let direct_dependencies = action
+        .dependencies
+        .iter()
+        .map(ToString::to_string)
+        .collect::<BTreeSet<_>>();
+    let mut raw = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let document_path = row.get::<String>(0)?;
+        let parsed_path =
+            HierarchyPath::parse(&document_path).map_err(super::domain::ModelError::from)?;
+        let ancestor = ancestors
+            .iter()
+            .any(|path| path.to_string() == document_path);
+        let direct_dependency = direct_dependencies.contains(&document_path);
+        let scoped_document = complete_scope
+            && (parsed_path == action.target_path
+                || parsed_path.is_descendant_of(&action.target_path));
+        if !ancestor && !direct_dependency && !scoped_document {
+            continue;
+        }
+        let kind = parse_section_kind(&row.get::<String>(5)?)?;
+        let exact = document_path == action.target_path.to_string();
+        if !(scoped_document
+            || ancestor && selected_kind(exact, kind)
+            || direct_dependency && selected_dependency_kind(kind))
+        {
+            continue;
+        }
+        let mut body = Body::normalize(row.get::<String>(7)?)?.as_str().to_owned();
+        if kind == SectionKind::Dependency && !scoped_document {
+            let direct_edges = dependency_edges_from_body(&body, &snapshot_tasks)
+                .into_iter()
+                .filter(|(target, dependency)| {
+                    target == &action.target_path && action.dependencies.contains(dependency)
+                })
+                .collect::<Vec<_>>();
+            if direct_edges.is_empty() {
+                continue;
+            }
+            body = direct_edges
+                .into_iter()
+                .map(|(target, dependency)| format!("{dependency} -> {target}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        raw.push(RawPromptSection {
+            document_path,
+            revision_path: row.get::<String>(1)?,
+            section_id: row.get::<String>(2)?,
+            parent_id: row.get::<Option<String>>(3)?,
+            ordinal: u32::try_from(row.get::<i64>(4)?)
+                .map_err(|_| PromptError::InvalidSectionGraph)?,
+            kind,
+            heading: row.get::<String>(6)?,
+            body,
+        });
+    }
+    let numbers = display_numbers(&raw)?;
+    let mut selected = raw
+        .into_iter()
+        .map(|section| {
+            let number = numbers
+                .get(&section.section_id)
+                .cloned()
+                .ok_or(PromptError::InvalidSectionGraph)?;
+            Ok(PromptSection {
+                document_path: section.document_path,
+                revision_path: section.revision_path,
+                section_id: section.section_id,
+                number,
+                kind: section.kind.into(),
+                heading: section.heading,
+                body: section.body,
+            })
+        })
+        .collect::<Result<Vec<_>, PromptError>>()?;
+    selected.sort_by(|left, right| {
+        left.document_path
+            .cmp(&right.document_path)
+            .then_with(|| left.number.cmp(&right.number))
+            .then_with(|| left.section_id.cmp(&right.section_id))
+    });
+    Ok(selected)
+}
+
+async fn snapshot_task_paths(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    snapshot_id: &str,
+) -> Result<Vec<HierarchyPath>, PromptError> {
+    let mut rows = connection
+        .query(
+            "SELECT selection.entity_path
+             FROM coordination_snapshot_revisions selection
+             JOIN coordination_document_revisions revision ON revision.revision_id = selection.revision_id
+             WHERE selection.snapshot_id = ? AND revision.workspace_id = ?
+             ORDER BY selection.entity_path",
+            vec![
+                Value::Text(snapshot_id.to_owned()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    let mut tasks = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let path = HierarchyPath::parse(&row.get::<String>(0)?)
+            .map_err(super::domain::ModelError::from)?;
+        if path.kind() == EntityKind::Task {
+            tasks.push(path);
+        }
+    }
+    Ok(tasks)
+}
+
+async fn direct_dependency_revisions(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+    snapshot_id: &str,
+) -> Result<Vec<String>, PromptError> {
+    if action.dependencies.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rows = connection
+        .query(
+            "SELECT selection.entity_path, revision.revision_path
+             FROM coordination_snapshot_revisions selection
+             JOIN coordination_document_revisions revision ON revision.revision_id = selection.revision_id
+             WHERE selection.snapshot_id = ? AND revision.workspace_id = ?
+             ORDER BY selection.entity_path, revision.revision_path",
+            vec![
+                Value::Text(snapshot_id.to_owned()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await?;
+    let mut revisions = BTreeMap::new();
+    while let Some(row) = rows.next().await? {
+        revisions.insert(row.get::<String>(0)?, row.get::<String>(1)?);
+    }
+    action
+        .dependencies
+        .iter()
+        .map(|dependency| {
+            let path = dependency.to_string();
+            revisions
+                .get(&path)
+                .map(|revision| format!("{path} @ {revision}"))
+                .ok_or(PromptError::MissingDependencyRevision(path))
+        })
+        .collect()
+}
+
+fn ancestors_inclusive(path: &HierarchyPath) -> Vec<HierarchyPath> {
+    let mut values = vec![path.clone()];
+    let mut current = path.clone();
+    while let Some(parent) = current.parent() {
+        values.push(parent.clone());
+        current = parent;
+    }
+    values
+}
+
+const fn complete_planning_scope(action: &ActionRecord) -> bool {
+    matches!(
+        action.stage,
+        LifecycleStage::AuthoredPlanning | LifecycleStage::PlanningReview
+    )
+}
+
+const fn selected_kind(exact: bool, kind: SectionKind) -> bool {
+    if exact {
+        matches!(
+            kind,
+            SectionKind::Objective
+                | SectionKind::Purpose
+                | SectionKind::Scope
+                | SectionKind::Constraint
+                | SectionKind::Acceptance
+                | SectionKind::Evidence
+                | SectionKind::Dependency
+                | SectionKind::ReturnContract
+        )
+    } else {
+        matches!(
+            kind,
+            SectionKind::Objective
+                | SectionKind::Purpose
+                | SectionKind::Constraint
+                | SectionKind::Dependency
+        )
+    }
+}
+
+const fn selected_dependency_kind(kind: SectionKind) -> bool {
+    matches!(
+        kind,
+        SectionKind::Objective
+            | SectionKind::Purpose
+            | SectionKind::Constraint
+            | SectionKind::Acceptance
+            | SectionKind::ReturnContract
+    )
+}
+
+fn display_numbers(sections: &[RawPromptSection]) -> Result<BTreeMap<String, String>, PromptError> {
+    let mut by_id = BTreeMap::new();
+    for section in sections {
+        by_id.insert(section.section_id.clone(), section);
+    }
+    let mut output = BTreeMap::new();
+    for section in sections {
+        let mut ordinals = vec![section.ordinal];
+        let mut parent = section.parent_id.as_ref();
+        let mut visited = BTreeSet::new();
+        while let Some(parent_id) = parent {
+            if !visited.insert(parent_id) {
+                return Err(PromptError::InvalidSectionGraph);
+            }
+            let Some(parent_section) = by_id.get(parent_id) else {
+                // A selected child may have an unselected narrative parent. The stable
+                // section ID remains sufficient; its own ordinal is still deterministic.
+                break;
+            };
+            ordinals.push(parent_section.ordinal);
+            parent = parent_section.parent_id.as_ref();
+        }
+        ordinals.reverse();
+        output.insert(
+            section.section_id.clone(),
+            ordinals
+                .into_iter()
+                .map(|ordinal| format!("{ordinal:02}"))
+                .collect::<Vec<_>>()
+                .join("."),
+        );
+    }
+    Ok(output)
+}
+
+fn parse_section_kind(value: &str) -> Result<SectionKind, PromptError> {
+    match value {
+        "purpose" => Ok(SectionKind::Purpose),
+        "objective" => Ok(SectionKind::Objective),
+        "scope" => Ok(SectionKind::Scope),
+        "constraint" => Ok(SectionKind::Constraint),
+        "acceptance" => Ok(SectionKind::Acceptance),
+        "evidence" => Ok(SectionKind::Evidence),
+        "dependency" => Ok(SectionKind::Dependency),
+        "return_contract" => Ok(SectionKind::ReturnContract),
+        "narrative" => Ok(SectionKind::Narrative),
+        _ => Err(PromptError::InvalidSectionGraph),
+    }
+}
+
+impl From<SectionKind> for SectionKindInput {
+    fn from(value: SectionKind) -> Self {
+        match value {
+            SectionKind::Purpose => Self::Purpose,
+            SectionKind::Objective => Self::Objective,
+            SectionKind::Scope => Self::Scope,
+            SectionKind::Constraint => Self::Constraint,
+            SectionKind::Acceptance => Self::Acceptance,
+            SectionKind::Evidence => Self::Evidence,
+            SectionKind::Dependency => Self::Dependency,
+            SectionKind::ReturnContract => Self::ReturnContract,
+            SectionKind::Narrative => Self::Narrative,
+        }
+    }
+}

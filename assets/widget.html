@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
-  <title>Open Surgeist P02</title>
+  <title>Open Surgeist Coordination</title>
   <style>
     :root { color-scheme: light dark; font: 13px/1.35 ui-sans-serif, system-ui, sans-serif; }
     * { box-sizing: border-box; }
@@ -27,7 +27,7 @@
 <body>
   <main>
     <div>
-      <h1>Surgeist P02 coordination</h1>
+      <h1>Surgeist coordination</h1>
       <p id="status" role="status" aria-live="polite">Waiting for dashboard URL</p>
     </div>
     <a id="openDashboard" href="#" aria-disabled="true">Open dashboard</a>
@@ -79,7 +79,7 @@
           }
           const record = block.text.split("\n").find((line) => line.startsWith("URL\t"));
           if (record) return record.slice(4);
-          const markdown = block.text.match(/\[Open P02 dashboard\]\((http:\/\/[^)\s]+)\)/u);
+          const markdown = block.text.match(/\[Open coordination dashboard\]\((http:\/\/[^)\s]+)\)/u);
           if (markdown) return markdown[1];
         }
         return null;
@@ -129,7 +129,7 @@
       async function initialize() {
         const result = await request("ui/initialize", {
           appCapabilities: { openLinks: {} },
-          appInfo: { name: "surgeist-p02-dashboard", version: "1.0.0" },
+          appInfo: { name: "surgeist-coordination-dashboard", version: "1.0.0" },
           protocolVersion
         });
         if (!isRecord(result) || result.protocolVersion !== protocolVersion) {

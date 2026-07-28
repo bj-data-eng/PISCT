@@ -66,7 +66,7 @@ async function initialize(host) {
     method: "ui/initialize",
     params: {
       appCapabilities: { openLinks: {} },
-      appInfo: { name: "surgeist-p02-dashboard", version: "1.0.0" },
+      appInfo: { name: "surgeist-coordination-dashboard", version: "1.0.0" },
       protocolVersion: "2026-01-26"
     }
   });
@@ -91,7 +91,7 @@ test("launcher is a visible host-recognized link and never calls an MCP alias", 
   assert.doesNotMatch(widgetHtml, /\.location\s*=/u);
 });
 
-test("nested P02 structured output hydrates the link and opens through ui/open-link", async () => {
+test("nested coordination structured output hydrates the link and opens through ui/open-link", async () => {
   const host = createHost();
   const url =
     "http://127.0.0.1:4317/dashboard?workspace=target%20%2B%2F%25%3F%26%3D%C3%9F&project=P02&path=P02";
@@ -133,7 +133,7 @@ test("compact markdown/URL output remains a working preview link", async () => {
     params: {
       content: [{
         type: "text",
-        text: `[Open P02 dashboard](${url})\nURL\t${url}\nlocal_only=true project=P02\n`
+        text: `[Open coordination dashboard](${url})\nURL\t${url}\nlocal_only=true project=P02\n`
       }]
     }
   });

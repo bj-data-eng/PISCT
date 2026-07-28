@@ -1,13 +1,13 @@
 ---
 name: workflow
-description: Use for coordinating a complete Surgeist planning-to-publication workflow or cross-repository/root integration through the P02 path-driven coordination plane. For one standalone investigation, coordination operation, worker assignment, review, sprawl review, Rust model, repository guide, commit message, Clippy policy, or version transition, use the corresponding focused skill.
+description: Use for coordinating a complete Surgeist planning-to-publication workflow or cross-repository/root integration through the path-driven coordination plane. For one standalone investigation, coordination operation, worker assignment, review, sprawl review, Rust model, repository guide, commit message, Clippy policy, or version transition, use the corresponding focused skill.
 ---
 
 # Surgeist Workflow
 
 Coordinate one bounded Surgeist change from semantic planning through verified
 publication. Use `$surgeist-agent:coordination` for every persisted lifecycle
-decision; mutable task data comes from frozen P02 prompt envelopes.
+decision; mutable task data comes from frozen coordination prompt envelopes.
 
 ## Establish Context
 
@@ -109,6 +109,9 @@ spawn only fresh sprawl sub-reviewers for bounded read-only partitions.
 - One canonical worktree has at most one active assignment. Parallel work
   requires dependency independence, distinct registered worktrees, and
   non-overlapping write ownership.
+- Review each completed implementation task immediately. A dependent task is
+  ineligible until the dependency's task review is accepted; never batch task
+  reviews at cycle end.
 - Use test-first RED/GREEN evidence for behavior changes. Pure documentation,
   generated output, and mechanical configuration use their authoritative
   deterministic check.
@@ -118,6 +121,8 @@ spawn only fresh sprawl sub-reviewers for bounded read-only partitions.
   complete affected scope receives a fresh review. Holistic review covers the
   composed cycle result.
 - Keep reviewer behavior read-only even when its sandbox permits commands.
+- Only the coordinator may install or update the plugin or request a Codex
+  restart. Restart only after all reviewed publication work is complete.
 - Never claim complete, clean, integrated, generated, or published without
   current plane, command, and Git evidence.
 

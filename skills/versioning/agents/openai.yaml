@@ -1,4 +1,4 @@
 interface:
   display_name: "Versioning"
-  short_description: "Apply a P02 initiative SemVer action"
+  short_description: "Apply an initiative SemVer action"
   default_prompt: "Use $surgeist-agent:versioning to classify and apply this canonical initiative version action."

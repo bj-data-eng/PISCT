@@ -16,7 +16,7 @@
       ],
       "cwd": ".",
       "env_vars": [
-        "SURGEIST_P02_DB",
+        "SURGEIST_COORDINATION_DB",
         "SURGEIST_DASHBOARD_ADDR"
       ],
       "tool_timeout_sec": 120

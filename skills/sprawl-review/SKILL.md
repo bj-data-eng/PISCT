@@ -1,6 +1,6 @@
 ---
 name: sprawl-review
-description: Use for the P02 initiative-closure whole-crate review that finds evidence-backed mechanical refactor opportunities after the final cycle is published. The parent reviewer may delegate bounded read-only evidence partitions, reconciles one verdict, and never implements, coordinates, publishes, or writes the plane.
+description: Use for the initiative-closure whole-crate review that finds evidence-backed mechanical refactor opportunities after the final cycle is published. The parent reviewer may delegate bounded read-only evidence partitions, reconciles one verdict, and never implements, coordinates, publishes, or writes the plane.
 ---
 
 # Surgeist Sprawl Review

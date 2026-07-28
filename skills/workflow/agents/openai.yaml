@@ -1,4 +1,4 @@
 interface:
   display_name: "Surgeist Workflow"
-  short_description: "Coordinate P02 Surgeist delivery"
-  default_prompt: "Use $surgeist-agent:workflow to coordinate this canonical Surgeist change through P02 planning, implementation, review, verification, and publication."
+  short_description: "Coordinate Surgeist delivery"
+  default_prompt: "Use $surgeist-agent:workflow to coordinate this canonical Surgeist change through coordination planning, implementation, review, verification, and publication."

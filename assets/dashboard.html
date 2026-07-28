@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <link rel="icon" href="data:,">
-  <title>Surgeist P02 Operations</title>
+  <title>Surgeist Coordination</title>
   <style>
     :root {
       color-scheme: light;
@@ -147,7 +147,7 @@
 <body>
   <div class="shell">
     <header class="topbar">
-      <div class="brand">Surgeist P02</div>
+      <div class="brand">Surgeist Coordination</div>
       <div id="crumbs" class="crumbs">Loading coordination plane…</div>
       <div class="connection">Loopback only</div>
     </header>
@@ -163,14 +163,14 @@
         <div class="page-head">
           <div>
             <h1 id="pageTitle">Coordination operations</h1>
-            <div id="pageSubtitle" class="subtitle">Loading the P02 projection</div>
+            <div id="pageSubtitle" class="subtitle">Loading the coordination projection</div>
           </div>
           <div id="pageBadges" class="badges"></div>
         </div>
         <div id="tabs" class="tabs" role="tablist" aria-label="Project operations"></div>
         <div id="notice" role="status" aria-live="polite"></div>
         <section id="content" class="panel" aria-live="polite">
-          <div class="state"><div><strong>Loading P02</strong><p>Reading one compact local snapshot.</p></div></div>
+          <div class="state"><div><strong>Loading coordination</strong><p>Reading one compact local snapshot.</p></div></div>
         </section>
       </div>
     </main>
@@ -317,7 +317,7 @@
 
       function renderHeader() {
         if (!state.project) {
-          refs.crumbs.textContent = "P02 / empty";
+          refs.crumbs.textContent = "Coordination / empty";
           refs.title.textContent = "Coordination operations";
           refs.subtitle.textContent = "No project is registered in this local plane.";
           refs.badges.replaceChildren();
@@ -645,7 +645,7 @@
 
       function renderContent() {
         refs.content.replaceChildren();
-        if (!state.project) { refs.content.append(stateView("Empty P02 plane", "Register or import a project through the coordinator boundary.")); return; }
+        if (!state.project) { refs.content.append(stateView("Empty coordination plane", "Register or import a project through the coordinator boundary.")); return; }
         const views = {
           Document: renderDocument, Search: renderSearch, Review: renderReview,
           Assignment: renderAssignments, Verification: renderVerification, "Git & Generation": renderGit
@@ -700,7 +700,7 @@
           if (state.entityPath) await loadDocument(state.entityPath);
         } catch (error) {
           refs.content.replaceChildren(stateView("Server error", error.message + " Reload the local dashboard to retry.", "error"));
-          refs.crumbs.textContent = "P02 / unavailable";
+          refs.crumbs.textContent = "Coordination / unavailable";
         }
       }
 

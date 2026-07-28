@@ -1,11 +1,11 @@
 ---
 name: coordination
-description: "Use for live P02 path-driven Surgeist coordination: starting or inspecting a project, selecting the next action, compiling role prompts, editing and publishing planning documents, running registered verification, submitting outcomes, generating plans, opening the dashboard, or performing an explicitly authorized administrative operation."
+description: "Use for live path-driven Surgeist coordination: starting or inspecting a project, selecting the next action, compiling role prompts, editing and publishing planning documents, running registered verification, submitting outcomes, generating plans, opening the dashboard, or performing an explicitly authorized administrative operation."
 ---
 
 # Surgeist Coordination Plane
 
-Operate the local P02 MCP server by canonical `Pxx/Ixx/Sxx/Cxx/Txx` paths. This
+Operate the local coordination MCP server by canonical `Pxx/Ixx/Sxx/Cxx/Txx` paths. This
 skill owns plane operation only. It grants no product-code, review-verdict,
 publication, purge, or direct-database authority.
 
@@ -50,6 +50,11 @@ If the installed plugin process or tools are unavailable, report the exact
 plugin startup or registration blocker. Do not start another process or
 substitute a development checkout.
 
+Only the coordinator may install or update the plugin or ask the user to restart
+Codex. A worker or reviewer must return that requirement as a blocker. Install
+only the reviewed, published artifact; make a required Codex restart the final
+remaining action rather than continuing work against mixed plugin generations.
+
 ## Identity And Isolation
 
 The hierarchy is:
@@ -81,19 +86,24 @@ distinct registered worktrees.
 
 ## Exact Tool Surface
 
-The final surface contains exactly these twenty tools:
+The final surface contains exactly these twenty-one tools:
 
 | Purpose | Tools |
 | --- | --- |
 | Coordinator lifecycle | `coordinator_start`, `coordinator_next`, `coordinator_prompt`, `coordinator_edit`, `coordinator_publish`, `coordinator_verify`, `coordinator_submit`, `coordinator_status`, `coordinator_generate` |
 | Worker role | `worker_prompt`, `worker_verify` |
 | Reviewer role | `reviewer_prompt`, `reviewer_verify` |
-| Shared reads | `document_read`, `document_search`, `commit_validate`, `dashboard_open` |
+| Shared reads | `document_read`, `document_search`, `commit_validate`, `dashboard_open`, `tool_help` |
 | Explicit administration | `admin_correct`, `admin_import`, `admin_purge` |
 
 Treat any additional, missing, renamed, or aliased tool as a registration
 failure. Compact text is the default for reads; request typed JSON only when the
 current decision requires fields omitted from the compact view.
+
+When an operation or parameter is unclear, call `tool_help` with its exact tool
+name. Its compact response is the normal usage reference; `format: "json"`
+returns the exact finalized descriptor exposed by `tools/list`. Never inspect
+the plugin cache, repository source, or database to discover an MCP contract.
 
 ## Normal Coordinator Flow
 
@@ -131,6 +141,14 @@ A stale result fails closed and returns to the coordinator for a fresh action.
 A returned result releases its reservation; the next `coordinator_next`
 automatically creates and checks out a fresh generation. Do not use
 administrative recovery for an ordinary worker or reviewer return.
+
+Every completed implementation task is reviewed immediately. Its task-review
+action must be accepted before any dependent task becomes eligible; never defer
+task reviews until the cycle's implementations are complete. A reviewed
+planning revision may interrupt implementation, but the plane invalidates only
+actions whose frozen planning context changed and their dependent closure,
+releases their reservations, and requires the replacement planning review before
+work resumes.
 
 ## Role Flow
 

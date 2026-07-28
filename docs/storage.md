@@ -1,7 +1,7 @@
-# P02 Storage
+# Coordination Storage
 
-P02 uses the local `turso` Rust crate. The runtime opens
-`coordination-p02.db`; `SURGEIST_P02_DB` is the explicit path override. No cloud
+The coordination plane uses the local `turso` Rust crate. The runtime opens
+`coordination.db`; `SURGEIST_COORDINATION_DB` is the explicit path override. No cloud
 URL, token, replica, synchronization, or upload path is configured.
 
 Codex may launch multiple stdio MCP processes for the same database. Exactly one
@@ -20,13 +20,13 @@ replaces the stale generation before opening Turso. Leader election therefore
 preserves one database owner while allowing independent Codex agent sessions to
 receive the same MCP tool surface.
 
-The schema identity is `surgeist-agent:p02:v3`. A non-empty database must match
+The schema identity is `surgeist-agent:coordination:v3`. A non-empty database must match
 the compiled schema definition and identity exactly. Runtime startup does not
 rewrite an unrecognized schema.
 
 The storage model contains:
 
-- `p02_events` and immutable command receipts for structured coordination
+- `coordination_events` and immutable command receipts for structured coordination
   commands;
 - workspace, repository, hierarchy, document, section, immutable revision, and
   planning-snapshot projections;

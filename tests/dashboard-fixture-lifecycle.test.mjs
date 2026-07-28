@@ -9,8 +9,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const FIXTURE = path.join(SCRIPT_DIR, "p02-dashboard-fixture.mjs");
-const DATABASE = "coordination-p02.db";
+const FIXTURE = path.join(SCRIPT_DIR, "coordination-dashboard-fixture.mjs");
+const DATABASE = "coordination.db";
 const DEADLINE_MS = 120_000;
 const SHUTDOWN_DEADLINE_MS = 30_000;
 
@@ -104,7 +104,7 @@ test(
   { skip: process.platform === "win32" },
   async (t) => {
     const temporaryRoot = await mkdtemp(
-      path.join(tmpdir(), "surgeist-p02-dashboard-lifecycle-test-")
+      path.join(tmpdir(), "surgeist-coordination-dashboard-lifecycle-test-")
     );
     assert.deepEqual(await readdir(temporaryRoot), []);
 
@@ -139,10 +139,10 @@ test(
     );
     const { databasePath, fixtureDirectory } = fixture;
     assert.equal(
-      fixture.entries.filter((entry) => /^surgeist-p02-dashboard-/u.test(entry)).length,
+      fixture.entries.filter((entry) => /^surgeist-coordination-dashboard-/u.test(entry)).length,
       1
     );
-    assert.match(path.basename(fixtureDirectory), /^surgeist-p02-dashboard-/u);
+    assert.match(path.basename(fixtureDirectory), /^surgeist-coordination-dashboard-/u);
     assert.equal(processGroupExists(child.pid), true);
 
     const closed = withTimeout(
