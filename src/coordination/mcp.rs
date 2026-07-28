@@ -2171,6 +2171,7 @@ mod tests {
     use crate::coordination::dashboard::DashboardServer;
     use crate::coordination::document::{NormalizedCreateEntity, NormalizedRecordFinding};
     use crate::coordination::domain::FindingSeverity;
+    use crate::coordination::git_store::GitStoreError;
     use crate::coordination::lifecycle::StoredActionKind;
     use crate::coordination::role::{
         CreateEntityInput, DependencyEditInput, LifecycleStageInput, ReadFormat, RoleInput,
@@ -7182,6 +7183,37 @@ mod tests {
             table_count(&service.store, "coordination_git_events").await,
             git_events_before
         );
+    }
+
+    #[tokio::test]
+    async fn frozen_git_basis_rejects_advertised_write_scope_drift() {
+        let (_repository, service, workspace_id, _project, assignment) =
+            stale_submit_fixture().await;
+        let path = HierarchyPath::parse(&assignment.path).expect("assignment path");
+        let context = ContextDigest::parse(assignment.context_digest).expect("assignment context");
+        let (action, frozen) = service
+            .store
+            .current_action_for_request(&workspace_id, &path, assignment.generation, &context)
+            .await
+            .expect("frozen assignment");
+        let assignment_id = action.assignment_id.expect("assignment Git basis");
+        service
+            .store
+            .validate_frozen_git_basis(&assignment_id, &frozen.repository_basis)
+            .await
+            .expect("unchanged frozen basis");
+
+        let mut drifted = frozen.repository_basis;
+        drifted.authorized_write_paths = vec!["src".into()];
+        let error = service
+            .store
+            .validate_frozen_git_basis(&assignment_id, &drifted)
+            .await
+            .expect_err("write-scope drift must fail");
+        assert!(matches!(
+            error,
+            GitStoreError::WorktreeIdentityMismatch("frozen assignment basis")
+        ));
     }
 
     #[tokio::test]

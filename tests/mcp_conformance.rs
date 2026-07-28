@@ -445,6 +445,18 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
         }),
     )
     .expect("stale returned worker fails closed");
+    assert_rejected_without_cursor_change(
+        &mut scenario,
+        "P01",
+        "coordinator_verify",
+        json!({
+            "path": second_worker.path,
+            "generation": second_worker.generation,
+            "context_digest": returned_worker.context_digest,
+            "format": "json"
+        }),
+    )
+    .expect("current worker generation rejects stale context");
 
     let second_prompt = scenario
         .prompt(&second_worker)
@@ -519,6 +531,18 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
     scenario
         .verify(&second_review)
         .expect("second reviewer gate");
+    assert_rejected_without_cursor_change(
+        &mut scenario,
+        "P01",
+        "coordinator_submit",
+        json!({
+            "path": second_review.path,
+            "generation": second_review.generation,
+            "context_digest": returned_review.context_digest,
+            "outcome": "completed"
+        }),
+    )
+    .expect("current reviewer generation rejects stale context");
     scenario
         .submit(&second_review, "completed")
         .expect("second review completion");

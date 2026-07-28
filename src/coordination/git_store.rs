@@ -311,6 +311,11 @@ impl CoordinationStore {
             || basis.base_commit().as_str() != frozen.base_commit
             || basis.base_tree().as_str() != frozen.base_tree
             || basis.preexisting_status().digest().as_str() != frozen.status_digest
+            || !basis
+                .authorized_write_set()
+                .paths()
+                .map(|path| path.as_str())
+                .eq(frozen.authorized_write_paths.iter().map(String::as_str))
         {
             return Err(GitStoreError::WorktreeIdentityMismatch(
                 "frozen assignment basis",
