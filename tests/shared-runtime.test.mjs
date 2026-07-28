@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -244,6 +244,7 @@ test("two stdio clients share one P02 service and recover after leader loss", as
 
 test("seventeen plugin processes converge on one recorded leader", async (t) => {
   const runtime = await temporaryRuntime("shared-p02-race");
+  await writeFile(`${runtime.database}.runtime.json`, "{\"schema\":", { mode: 0o600 });
   const clients = Array.from({ length: 17 }, () => new Client(runtime.root, runtime.database));
   t.after(async () => {
     for (const client of clients) {
@@ -260,6 +261,43 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
     assert.equal(inventory.length, 20);
   }
 
+  const starts = await Promise.allSettled(
+    clients.map((client) => client.tool("coordinator_start", {
+      path: "P98",
+      title: "Maximum contention"
+    }))
+  );
+  const acceptedStarts = starts
+    .filter((result) => result.status === "fulfilled")
+    .map((result) => result.value.structuredContent);
+  const rejectedStarts = starts.filter((result) => result.status === "rejected");
+  assert.notEqual(acceptedStarts.length, 0);
+  for (const result of rejectedStarts) {
+    assert.doesNotMatch(result.reason.message, /timed out|process exited/iu);
+  }
+  assert.equal(
+    new Set(acceptedStarts.map((result) => result.workspace_cursor)).size,
+    1,
+    "accepted retries advanced the workspace cursor more than once"
+  );
+
+  const statuses = await Promise.all(clients.map((client) => client.tool(
+    "coordinator_status",
+    { path: "P98", format: "json" }
+  )));
+  for (const status of statuses) {
+    assert.equal(status.structuredContent.scope, "P98");
+    assert.equal(status.structuredContent.lifecycle_stage, "authored_planning");
+  }
+
+  const dashboards = await Promise.all(
+    clients.map((client) => client.tool("dashboard_open", { format: "json" }))
+  );
+  assert.equal(
+    new Set(dashboards.map((result) => result.structuredContent.dashboard.binding)).size,
+    1
+  );
+
   const record = JSON.parse(
     await readFile(`${runtime.database}.runtime.json`, "utf8")
   );
@@ -267,6 +305,40 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
 
   const leader = clients.find((client) => client.pid === record.process_id);
   const followers = clients.filter((client) => client !== leader);
-  await Promise.all(followers.map((client) => client.close()));
-  await leader.close();
+  const followerExits = followers.map((client) => client.waitForExit());
+  await leader.kill();
+  for (const [code, signal] of await Promise.all(followerExits)) {
+    assert.equal(signal, null);
+    assert.equal(code, 1);
+  }
+  for (const follower of followers) {
+    assert.match(follower.stderr, /shared runtime leader closed the MCP connection/u);
+  }
+
+  const replacement = new Client(runtime.root, runtime.database);
+  clients.push(replacement);
+  await replacement.initialize();
+  const replacementRecord = JSON.parse(
+    await readFile(`${runtime.database}.runtime.json`, "utf8")
+  );
+  assert.equal(replacementRecord.process_id, replacement.pid);
+  assert.notEqual(replacementRecord.generation, record.generation);
+
+  const recovered = await replacement.tool("coordinator_status", {
+    path: "P98",
+    format: "json"
+  });
+  assert.equal(recovered.structuredContent.scope, "P98");
+  assert.equal(recovered.structuredContent.lifecycle_stage, "authored_planning");
+
+  const retried = await replacement.tool("coordinator_start", {
+    path: "P98",
+    title: "Maximum contention"
+  });
+  assert.equal(
+    retried.structuredContent.workspace_cursor,
+    acceptedStarts[0].workspace_cursor,
+    "a recovered retry duplicated an accepted command"
+  );
+  await replacement.close();
 });
