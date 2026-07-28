@@ -11,6 +11,7 @@ use super::{
 };
 
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
+const FORCED_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug)]
 pub(crate) struct McpProcess {
@@ -93,18 +94,18 @@ impl McpProcess {
     }
 
     pub(crate) fn terminate(mut self) -> Result<ExitStatus, HarnessError> {
-        let child = self
+        let kill_error = self
             .child
             .as_mut()
-            .expect("MCP child is present before termination");
-        child.kill().map_err(|error| {
-            HarnessError::new(
-                FailureClass::Process,
-                format!("failed to terminate MCP process: {error}"),
-            )
-        })?;
+            .expect("MCP child is present before termination")
+            .kill()
+            .err();
         self.client.close_stdin();
-        let status = match wait_for_exit(child) {
+        let status = match wait_for_exit(
+            self.child
+                .as_mut()
+                .expect("MCP child is present while awaiting termination"),
+        ) {
             Ok(status) => status,
             Err(error) => {
                 self.child.take();
@@ -114,15 +115,24 @@ impl McpProcess {
         };
         self.child.take();
         self.join_readers();
+        if let Some(error) = kill_error {
+            return Err(self.client.error(
+                FailureClass::Process,
+                format!(
+                    "initial MCP termination request failed as {error}; process exited as {status}"
+                ),
+            ));
+        }
         Ok(status)
     }
 
     fn join_readers(&mut self) {
+        let deadline = Instant::now() + FORCED_EXIT_TIMEOUT;
         if let Some(thread) = self.stdout_thread.take() {
-            let _ = thread.join();
+            join_reader_until(thread, deadline);
         }
         if let Some(thread) = self.stderr_thread.take() {
-            let _ = thread.join();
+            join_reader_until(thread, deadline);
         }
     }
 }
@@ -134,10 +144,19 @@ impl Drop for McpProcess {
             && child.try_wait().ok().flatten().is_none()
         {
             let _ = child.kill();
-            let _ = child.wait();
+            let _ = wait_for_exit(child);
         }
         self.child.take();
         self.join_readers();
+    }
+}
+
+fn join_reader_until(thread: JoinHandle<()>, deadline: Instant) {
+    while !thread.is_finished() && Instant::now() < deadline {
+        thread::park_timeout(Duration::from_millis(5));
+    }
+    if thread.is_finished() {
+        let _ = thread.join();
     }
 }
 
@@ -148,19 +167,44 @@ fn wait_for_exit(child: &mut Child) -> Result<ExitStatus, HarnessError> {
             Ok(Some(status)) => return Ok(status),
             Ok(None) if Instant::now() < deadline => thread::park_timeout(Duration::from_millis(5)),
             Ok(None) => {
-                let _ = child.kill();
-                let status = child.wait().map_err(|error| {
+                child.kill().map_err(|error| {
                     HarnessError::new(
                         FailureClass::Process,
-                        format!("failed to reap timed-out MCP process: {error}"),
+                        format!(
+                            "MCP process did not exit within {PROCESS_TIMEOUT:?} and could not be killed: {error}"
+                        ),
                     )
                 })?;
-                return Err(HarnessError::new(
-                    FailureClass::Timeout,
-                    format!(
-                        "MCP process did not exit within {PROCESS_TIMEOUT:?}; killed as {status}"
-                    ),
-                ));
+                let forced_deadline = Instant::now() + FORCED_EXIT_TIMEOUT;
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            return Err(HarnessError::new(
+                                FailureClass::Timeout,
+                                format!(
+                                    "MCP process did not exit within {PROCESS_TIMEOUT:?}; killed as {status}"
+                                ),
+                            ));
+                        }
+                        Ok(None) if Instant::now() < forced_deadline => {
+                            thread::park_timeout(Duration::from_millis(5));
+                        }
+                        Ok(None) => {
+                            return Err(HarnessError::new(
+                                FailureClass::Timeout,
+                                format!(
+                                    "killed MCP process did not report exit within {FORCED_EXIT_TIMEOUT:?}"
+                                ),
+                            ));
+                        }
+                        Err(error) => {
+                            return Err(HarnessError::new(
+                                FailureClass::Process,
+                                format!("failed to reap killed MCP process: {error}"),
+                            ));
+                        }
+                    }
+                }
             }
             Err(error) => {
                 return Err(HarnessError::new(
