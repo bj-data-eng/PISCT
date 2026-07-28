@@ -1,6 +1,7 @@
 use std::{
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
+    sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -23,6 +24,7 @@ pub(crate) struct McpProcess {
     stderr_thread: Option<JoinHandle<()>>,
     metrics: ScenarioMetrics,
     active: bool,
+    deferred_reaper_gate: Option<Receiver<()>>,
 }
 
 impl McpProcess {
@@ -77,11 +79,25 @@ impl McpProcess {
             stderr_thread: Some(transport.stderr_thread),
             metrics,
             active: true,
+            deferred_reaper_gate: None,
         })
     }
 
     pub(crate) fn client(&self) -> McpClient {
         self.client.clone()
+    }
+
+    pub(super) fn defer_reaping_until_released(&mut self) -> Sender<()> {
+        assert!(
+            self.child.is_some(),
+            "cannot defer reaping without a live child handle"
+        );
+        let (release, gate) = mpsc::channel();
+        assert!(
+            self.deferred_reaper_gate.replace(gate).is_none(),
+            "deferred reaping was already armed"
+        );
+        release
     }
 
     pub(crate) fn close(mut self) -> Result<ExitStatus, HarnessError> {
@@ -161,14 +177,16 @@ impl McpProcess {
 impl Drop for McpProcess {
     fn drop(&mut self) {
         self.client.close_stdin();
-        let reaped = self.child.as_mut().is_none_or(force_reap);
+        let reaper_gate = self.deferred_reaper_gate.take();
+        let force_deferred_reaping = reaper_gate.is_some() && self.child.is_some();
+        let reaped = !force_deferred_reaping && self.child.as_mut().is_none_or(force_reap);
         if reaped {
             self.child.take();
             self.mark_stopped();
         } else if let Some(child) = self.child.take() {
             let metrics = self.metrics.clone();
             self.active = false;
-            drop(spawn_background_reaper(child, metrics));
+            drop(spawn_background_reaper_after(child, metrics, reaper_gate));
         }
         self.join_readers();
     }
@@ -202,8 +220,19 @@ fn poll_until_reaped(timeout: Duration, mut reaped: impl FnMut() -> bool) -> boo
     }
 }
 
-fn spawn_background_reaper(mut child: Child, metrics: ScenarioMetrics) -> JoinHandle<()> {
+fn spawn_background_reaper(child: Child, metrics: ScenarioMetrics) -> JoinHandle<()> {
+    spawn_background_reaper_after(child, metrics, None)
+}
+
+fn spawn_background_reaper_after(
+    mut child: Child,
+    metrics: ScenarioMetrics,
+    gate: Option<Receiver<()>>,
+) -> JoinHandle<()> {
     thread::spawn(move || {
+        if let Some(gate) = gate {
+            let _ = gate.recv_timeout(PROCESS_TIMEOUT);
+        }
         let _ = child.kill();
         if child.wait().is_ok() {
             metrics.process_stopped();

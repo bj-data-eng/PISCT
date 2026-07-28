@@ -2631,44 +2631,61 @@ fn revisions_with_replacement(
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, panic::AssertUnwindSafe};
+    use std::{fs, panic::AssertUnwindSafe, time::Duration};
 
     use super::{McpProcess, ScenarioFixture, ScenarioMetrics};
 
     struct DirectScenarioResources {
-        _process: McpProcess,
+        _processes: Vec<McpProcess>,
         _fixture: ScenarioFixture,
     }
 
     #[test]
     fn direct_scenario_unwind_retains_fixture_until_pending_reaper_finishes() {
+        assert_deferred_reaper_unwind("direct-unwind", 1);
+    }
+
+    #[test]
+    fn stress_scenario_unwind_retains_fixture_until_pending_reaper_finishes() {
+        assert_deferred_reaper_unwind("stress-unwind", 17);
+    }
+
+    fn assert_deferred_reaper_unwind(label: &str, process_count: usize) {
         let metrics = ScenarioMetrics::new();
-        let fixture =
-            ScenarioFixture::new("direct-unwind", metrics.clone()).expect("scenario fixture");
+        let fixture = ScenarioFixture::new(label, metrics.clone()).expect("scenario fixture");
         let root = fixture.root().to_owned();
-        let process = McpProcess::spawn(&fixture).expect("production MCP process");
-        metrics.process_started();
+        let mut processes = (0..process_count)
+            .map(|_| McpProcess::spawn(&fixture).expect("production MCP process"))
+            .collect::<Vec<_>>();
+        let release = processes
+            .first_mut()
+            .expect("at least one scenario process")
+            .defer_reaping_until_released();
         let resources = DirectScenarioResources {
-            _process: process,
+            _processes: processes,
             _fixture: fixture,
         };
 
         let unwind = std::panic::catch_unwind(AssertUnwindSafe(move || {
             let _resources = resources;
-            panic!("forced direct-scenario unwind");
+            panic!("forced {label} scenario unwind");
         }));
 
-        assert!(unwind.is_err(), "direct scenario did not unwind");
+        assert!(unwind.is_err(), "{label} scenario did not unwind");
         assert_eq!(
             metrics.snapshot().process_live,
             1,
-            "owned process should stop before fixture cleanup"
+            "{label} should leave only its deferred reaper pending"
         );
         assert!(
             root.exists(),
-            "direct scenario removed its fixture while reaping was pending"
+            "{label} removed its fixture while reaping was pending"
         );
-        metrics.process_stopped();
-        fs::remove_dir_all(root).expect("remove retained direct-scenario fixture");
+        release.send(()).expect("release background reaper");
+        assert!(
+            metrics.wait_until_no_processes(Duration::from_secs(3)),
+            "{label} background reaper did not confirm process exit"
+        );
+        fs::remove_dir_all(root).expect("remove retained scenario fixture");
     }
 }

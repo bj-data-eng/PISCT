@@ -3,6 +3,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -115,6 +116,24 @@ impl ScenarioMetrics {
             process_total: self.inner.process_total.load(Ordering::Relaxed),
             process_live: self.inner.process_live.load(Ordering::Relaxed),
             process_peak: self.inner.process_peak.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(super) fn wait_until_no_processes(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.snapshot().process_live == 0 {
+                return true;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            thread::park_timeout(
+                deadline
+                    .saturating_duration_since(now)
+                    .min(Duration::from_millis(5)),
+            );
         }
     }
 

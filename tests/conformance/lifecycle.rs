@@ -1018,7 +1018,7 @@ fn required_u64(value: &Value, pointer: &str) -> Result<u64, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, time::Duration};
 
     use serde_json::json;
 
@@ -1143,7 +1143,7 @@ mod tests {
 
     #[test]
     fn lifecycle_fixture_retains_while_process_reaping_is_pending() {
-        let scenario = LifecycleScenario::new(
+        let mut scenario = LifecycleScenario::new(
             "lifecycle-pending-reaper",
             "cargo test --test mcp_conformance \
 lifecycle_fixture_retains_while_process_reaping_is_pending -- --nocapture",
@@ -1151,7 +1151,11 @@ lifecycle_fixture_retains_while_process_reaping_is_pending -- --nocapture",
         .expect("scenario");
         let root = scenario.fixture.root().to_owned();
         let metrics = scenario.metrics.clone();
-        metrics.process_started();
+        let release = scenario
+            .process
+            .as_mut()
+            .expect("scenario process")
+            .defer_reaping_until_released();
         drop(scenario);
 
         assert_eq!(
@@ -1163,7 +1167,11 @@ lifecycle_fixture_retains_while_process_reaping_is_pending -- --nocapture",
             root.exists(),
             "lifecycle fixture was removed while a process was live"
         );
-        metrics.process_stopped();
+        release.send(()).expect("release background reaper");
+        assert!(
+            metrics.wait_until_no_processes(Duration::from_secs(3)),
+            "background reaper did not confirm process exit"
+        );
         fs::remove_dir_all(root).expect("remove retained lifecycle fixture");
     }
 }
