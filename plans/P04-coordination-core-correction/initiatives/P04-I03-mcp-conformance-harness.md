@@ -20,18 +20,43 @@ inventory. This initiative accepts:
 - deterministic deadlines, cleanup, diagnostics, and reproduction filters; and
 - retention of existing focused tests until parity.
 
-## 03. Deferred Mechanisms
+## 03. Reviewed Implementation Map
 
-Do not begin with a JSON scenario language, duplicate lifecycle oracle,
-compile-enforced operation or interruption catalogs, universal transaction
-wrapper, production-visible failpoints, property-test dependency, or removal of
-existing tests. Typed Rust cases are sufficient until measured duplication or
-coverage volume demonstrates otherwise.
+Independent review maps the accepted root-plan coverage into the existing task
+order without a split:
+
+1. `T01` owns the raw stdio driver, isolated runtime and Git fixtures, caller
+   metadata factory, protocol discovery, independent inventory, deadlines,
+   cleanup, and bounded diagnostics.
+2. `T02` owns typed initial-authoring, lifecycle, immediate-review, dependency,
+   correction, replanning, rejected-mutation, and restart cases.
+3. `T03` owns typed verification, Git evidence, topology, administration,
+   shared-runtime, transport-boundary, and representative lost-response cases.
+4. `T04` owns test tiers, exact commands, diagnostics, measured budgets,
+   documentation, and evidence-based parity decisions.
+
+`P04/I02` owns the completed agent-facing prerequisites in root-plan section
+04.1. Harness tasks verify those contracts through the production binary; they
+do not recreate or refactor the production API. The finalized router supersedes
+stale examples: no lifecycle publish operation or coordinator-authored Git SHA
+input returns through harness work.
+
+## 04. Deferred Mechanisms
+
+Do not begin with a JSON scenario or capture language, duplicate lifecycle
+oracle, generated or pairwise matrix, compile-enforced operation or interruption
+catalog, universal transaction wrapper, production-visible failpoint,
+property-test dependency, or removal of existing tests. Typed Rust cases are
+sufficient until measured duplication or coverage volume demonstrates
+otherwise.
 
 Any later mechanism must reduce observed complexity, remain test-only, and
 receive its own reviewed planning change and dependency authorization.
 
-## 04. Test Boundary
+The root plan's real-agent exercise remains separate usability evidence. It is
+not part of deterministic conformance or a correctness gate.
+
+## 05. Test Boundary
 
 The harness starts `surgeist-agent-mcp serve`, performs MCP initialization and
 discovery, calls tools through raw `tools/call`, and observes state only through
@@ -39,7 +64,7 @@ public MCP reads. It may create temporary repositories, commits, worktrees,
 files, and local fixture processes because Git and the operating system are
 external authorities. It never reads or mutates Turso directly.
 
-## 05. Tiers
+## 06. Tiers
 
 1. Fast conformance runs in the ordinary all-targets Rust gate and covers
    discovery plus the highest-risk lifecycle regressions.
@@ -50,7 +75,7 @@ external authorities. It never reads or mutates Turso directly.
 
 All tiers are offline, locked, deterministic, and leak-free.
 
-## 06. Acceptance
+## 07. Acceptance
 
 1. Every registered tool has discovery, schema, help, success where applicable,
    and rejection coverage.
