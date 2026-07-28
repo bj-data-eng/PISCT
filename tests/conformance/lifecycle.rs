@@ -53,14 +53,14 @@ impl LifecycleScenario {
         let process = McpProcess::spawn(fixture.root(), fixture.database())
             .map_err(|error| error.to_string())?;
         let client = process.client();
-        client.initialize().map_err(|error| error.to_string())?;
+        let initialized = client.initialize().map_err(|error| error.to_string())?;
         let metadata = fixture.caller_metadata();
         Ok(Self {
             fixture,
             process: Some(process),
             client,
             metadata,
-            trace: vec!["initialize".into()],
+            trace: vec![initialization_trace(&initialized)],
             rerun_filter,
         })
     }
@@ -149,16 +149,39 @@ impl LifecycleScenario {
         tool: &str,
         arguments: Value,
     ) -> Result<HarnessError, String> {
-        self.trace.push(trace_entry(tool, &arguments, None));
         match self
             .client
-            .call_tool(tool, arguments, Some(self.metadata.clone()))
+            .call_tool(tool, arguments.clone(), Some(self.metadata.clone()))
         {
-            Ok(result) => Err(self.decorate(format!("{tool} unexpectedly succeeded: {result}"))),
-            Err(error) if error.class == FailureClass::McpTool => Ok(error),
-            Err(error) => Err(self.decorate(format!(
-                "{tool} failed outside the MCP tool contract: {error}"
-            ))),
+            Ok(result) => {
+                self.trace.push(tool_trace_entry(
+                    tool,
+                    &arguments,
+                    &self.metadata,
+                    &result,
+                    None,
+                    "unexpected_success",
+                ));
+                Err(self.decorate(format!("{tool} unexpectedly succeeded: {result}")))
+            }
+            Err(error) => {
+                let response = error_trace_value(&error);
+                self.trace.push(tool_trace_entry(
+                    tool,
+                    &arguments,
+                    &self.metadata,
+                    &response,
+                    None,
+                    "rejected",
+                ));
+                if error.class == FailureClass::McpTool {
+                    Ok(error)
+                } else {
+                    Err(self.decorate(format!(
+                        "{tool} failed outside the MCP tool contract: {error}"
+                    )))
+                }
+            }
         }
     }
 
@@ -308,8 +331,18 @@ impl LifecycleScenario {
             .fixture
             .commit_file(relative_path, body, message)
             .map_err(|error| self.decorate(error))?;
-        self.trace
-            .push(format!("git commit {} {}", relative_path.display(), commit));
+        self.trace.push(step_trace(
+            "git/commit",
+            &relative_path.display().to_string(),
+            &json!({
+                "path": relative_path.to_string_lossy(),
+                "message": message,
+                "body_bytes": body.len()
+            }),
+            &json!({"commit": commit.clone()}),
+            None,
+            "success",
+        ));
         Ok(commit)
     }
 
@@ -322,12 +355,12 @@ impl LifecycleScenario {
         let process = McpProcess::spawn(self.fixture.root(), self.fixture.database())
             .map_err(|error| self.decorate(error.to_string()))?;
         let client = process.client();
-        client
+        let initialized = client
             .initialize()
             .map_err(|error| self.decorate(error.to_string()))?;
         self.process = Some(process);
         self.client = client;
-        self.trace.push("restart initialize".into());
+        self.trace.push(initialization_trace(&initialized));
         Ok(())
     }
 
@@ -356,15 +389,37 @@ impl LifecycleScenario {
     }
 
     fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, String> {
-        let result = self
-            .client
-            .call_tool(tool, arguments.clone(), Some(self.metadata.clone()))
-            .map_err(|error| self.decorate(format!("{tool}: {error}")))?;
+        let result =
+            match self
+                .client
+                .call_tool(tool, arguments.clone(), Some(self.metadata.clone()))
+            {
+                Ok(result) => result,
+                Err(error) => {
+                    let response = error_trace_value(&error);
+                    self.trace.push(tool_trace_entry(
+                        tool,
+                        &arguments,
+                        &self.metadata,
+                        &response,
+                        None,
+                        "failure",
+                    ));
+                    return Err(self.decorate(format!("{tool}: {error}")));
+                }
+            };
         let cursor = result
             .pointer("/structuredContent/workspace_cursor")
             .or_else(|| result.pointer("/structuredContent/workspace/cursor"))
             .and_then(Value::as_u64);
-        self.trace.push(trace_entry(tool, &arguments, cursor));
+        self.trace.push(tool_trace_entry(
+            tool,
+            &arguments,
+            &self.metadata,
+            &result,
+            cursor,
+            "success",
+        ));
         Ok(result)
     }
 
@@ -401,17 +456,96 @@ pub(crate) fn revision_paths(project: &str, task_count: usize, version: u64) -> 
         .collect()
 }
 
-fn trace_entry(tool: &str, arguments: &Value, cursor: Option<u64>) -> String {
+const TRACE_REQUEST_BYTES: usize = 768;
+const TRACE_RESPONSE_BYTES: usize = 1024;
+
+fn initialization_trace(response: &Value) -> String {
+    step_trace(
+        "initialize",
+        "-",
+        &json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {
+                "name": "surgeist-rust-conformance",
+                "version": "1.0.0"
+            }
+        }),
+        response,
+        None,
+        "success",
+    )
+}
+
+fn tool_trace_entry(
+    tool: &str,
+    arguments: &Value,
+    metadata: &Value,
+    response: &Value,
+    cursor: Option<u64>,
+    outcome: &str,
+) -> String {
     let path = arguments
         .pointer("/path")
         .or_else(|| arguments.pointer("/command/path"))
         .or_else(|| arguments.pointer("/correction/path"))
         .and_then(Value::as_str)
         .unwrap_or("-");
-    match cursor {
-        Some(cursor) => format!("{tool} {path} cursor={cursor}"),
-        None => format!("{tool} {path}"),
+    step_trace(
+        tool,
+        path,
+        &json!({
+            "name": tool,
+            "arguments": arguments,
+            "_meta": metadata
+        }),
+        response,
+        cursor,
+        outcome,
+    )
+}
+
+fn step_trace(
+    label: &str,
+    path: &str,
+    request: &Value,
+    response: &Value,
+    cursor: Option<u64>,
+    outcome: &str,
+) -> String {
+    let cursor = cursor.map_or_else(String::new, |cursor| format!(" cursor={cursor}"));
+    format!(
+        "{label} {path}{cursor} outcome={outcome}\n  request={}\n  response={}",
+        bounded_trace_json(request, TRACE_REQUEST_BYTES),
+        bounded_trace_json(response, TRACE_RESPONSE_BYTES)
+    )
+}
+
+fn error_trace_value(error: &HarnessError) -> Value {
+    json!({
+        "class": format!("{:?}", error.class),
+        "detail": error.detail.clone(),
+        "response": error.response.clone()
+    })
+}
+
+fn bounded_trace_json(value: &Value, limit: usize) -> String {
+    const TRUNCATED: &str = "<truncated>";
+
+    let encoded = value.to_string();
+    if encoded.len() <= limit {
+        return encoded;
     }
+    let content_limit = limit.saturating_sub(TRUNCATED.len());
+    let mut bounded = String::with_capacity(limit);
+    for character in encoded.chars() {
+        if bounded.len() + character.len_utf8() > content_limit {
+            break;
+        }
+        bounded.push(character);
+    }
+    bounded.push_str(TRUNCATED);
+    bounded
 }
 
 fn required_str<'a>(value: &'a Value, pointer: &str) -> Result<&'a str, String> {
@@ -426,4 +560,35 @@ fn required_u64(value: &Value, pointer: &str) -> Result<u64, String> {
         .pointer(pointer)
         .and_then(Value::as_u64)
         .ok_or_else(|| format!("missing integer at {pointer}: {value}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{TRACE_REQUEST_BYTES, TRACE_RESPONSE_BYTES, step_trace};
+
+    #[test]
+    fn trace_retains_bounded_request_and_response_payloads() {
+        let oversized = "é".repeat(2048);
+        let trace = step_trace(
+            "tool",
+            "P01",
+            &json!({"request": oversized}),
+            &json!({"response": oversized}),
+            Some(7),
+            "rejected",
+        );
+
+        assert!(trace.contains("cursor=7 outcome=rejected"));
+        assert!(trace.contains("\n  request="));
+        assert!(trace.contains("\n  response="));
+        assert_eq!(trace.matches("<truncated>").count(), 2);
+        assert!(
+            trace.len()
+                <= TRACE_REQUEST_BYTES
+                    + TRACE_RESPONSE_BYTES
+                    + "tool P01 cursor=7 outcome=rejected\n  request=\n  response=".len()
+        );
+    }
 }
