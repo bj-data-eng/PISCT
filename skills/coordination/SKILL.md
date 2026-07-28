@@ -58,9 +58,13 @@ The hierarchy is:
 Workspace -> Project -> Initiative -> Sequence -> Cycle -> Task
 ```
 
-Address every entity with its complete canonical path. Append `Vxx` only to
-address one immutable document revision. Internal UUIDs, section numbers,
-runtime record keys, and repository paths are not the addressing surface.
+Address every entity with its complete canonical path. P/I/S/C/T paths are
+**action paths** and are the only paths accepted by lifecycle, prompt,
+verification, and submission tools. Append `Vxx` only to form a **document
+revision path**, and use that address only with `document_read` or as immutable
+evidence returned by the plane. Never dispatch, infer, or call a role tool with
+a document revision path. Internal UUIDs, section numbers, runtime record keys,
+and repository paths are not the addressing surface.
 
 A workspace is a local coordination and concurrency partition. A project is a
 logical planning and review scope independent from repository, branch, worktree,
@@ -98,9 +102,11 @@ current decision requires fields omitted from the compact view.
 3. Call `coordinator_next` with the intended scope. It returns the existing
    assignment or atomically selects and reserves one deterministic next action.
    No caller chooses or transports an internal identity.
-4. For a coordinator action, call `coordinator_prompt` with the returned path and
-   obey its frozen envelope. For a child action, give a fresh required profile
-   only that canonical path; the child calls its own prompt tool.
+4. For a coordinator action, call `coordinator_prompt` with the returned action
+   path and obey its frozen envelope. For a child action, give a fresh required
+   profile only an explicitly labeled `Assignment path: <P/I/S/C/T path>`; the
+   child calls its own prompt tool. Finding locations and `Vxx` revision evidence
+   never replace that assignment path.
 5. Perform only the operation authorized by the envelope:
    `coordinator_edit` for one entity creation or typed document/dependency
    batch,

@@ -402,7 +402,7 @@ impl P02Service {
     }
 
     #[tool(
-        description = "Read the frozen coordinator-role prompt resolved solely from the canonical path.",
+        description = "Read the frozen coordinator-role prompt using its canonical P/I/S/C/T assignment path; never append a Vxx document revision.",
         output_schema = read_output_schema::<PromptEnvelope>(),
         annotations(
             read_only_hint = true,
@@ -596,7 +596,7 @@ impl P02Service {
     }
 
     #[tool(
-        description = "Read the frozen worker prompt resolved solely from the canonical assignment path.",
+        description = "Read the frozen worker prompt using its canonical P/I/S/C/T assignment path; never append a Vxx document revision.",
         output_schema = read_output_schema::<PromptEnvelope>(),
         annotations(
             read_only_hint = true,
@@ -640,7 +640,7 @@ impl P02Service {
     }
 
     #[tool(
-        description = "Read the frozen reviewer prompt resolved solely from the canonical assignment path.",
+        description = "Read the frozen reviewer prompt using its canonical P/I/S/C/T assignment path; never append a Vxx document revision.",
         output_schema = read_output_schema::<PromptEnvelope>(),
         annotations(
             read_only_hint = true,
@@ -1700,6 +1700,13 @@ fn canonical_project_folder(worktree_root: &Path, authored: &str) -> Result<Path
 }
 
 pub(super) fn parse_path(value: &str) -> Result<HierarchyPath, P02ToolError> {
+    if let Ok(revision) = RevisionPath::parse(value) {
+        return Err(invalid(format!(
+            "assignment and lifecycle paths omit document revisions: use '{}' with role tools; use '{}' only with document_read",
+            revision.document(),
+            revision
+        )));
+    }
     HierarchyPath::parse(value).map_err(invalid)
 }
 
@@ -1964,6 +1971,18 @@ mod tests {
         net::TcpStream,
         sync::Barrier,
     };
+
+    #[test]
+    fn role_path_rejects_document_revision_with_actionable_guidance() {
+        let error = parse_path("P02/I02/S01/C01/V01").expect_err("revision is not an action path");
+
+        assert_eq!(
+            error.into_failure().message,
+            "assignment and lifecycle paths omit document revisions: use \
+             'P02/I02/S01/C01' with role tools; use 'P02/I02/S01/C01/V01' only with \
+             document_read"
+        );
+    }
 
     fn caller_metadata(worktree_root: &Path) -> CallerMetadata {
         CallerMetadata::for_worktree(worktree_root)

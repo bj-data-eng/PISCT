@@ -25,6 +25,15 @@ section `10`; editorial-only instruction changes use deterministic validation.
 - Give reviewers only the canonical review-action path. `reviewer_prompt` supplies
   the frozen role, action, repository basis, immutable planning revisions and
   sections, derived Git evidence, checks, stop condition, and return contract.
+- A review-action path contains only P/I/S/C/T components. A `Vxx` suffix is a
+  document revision address for `document_read`, never an assignment path.
+  Finding locations and revision evidence do not override the explicitly
+  labeled assignment path.
+- The immutable snapshot and frozen prompt own selected revisions, applicable
+  sections, repository/worktree identity, Git basis, checks, and return guards.
+  PISCT documents own semantic planning decisions and must not duplicate these
+  dynamic assignment facts. Missing or contradictory envelope evidence blocks;
+  its deliberate absence from document prose does not.
 - Verify that every changed or proposed artifact belongs to the immutable coordinator envelope. A useful enforcement mechanism, mirror, script, policy edit, or cleanup is still out of scope when the user-defined/discussed goal did not authorize that artifact class.
 - Give every review assignment a fresh clean-context identity. A completed
   reviewer receives no follow-up and performs no later review; re-review and
@@ -128,9 +137,10 @@ revision, user objective, and upstream/root constraints.
 
 Return `CLEAN` only when all items pass:
 
-1. **Source integrity:** the selected revisions identify the exact relevant
+1. **Source integrity:** the frozen envelope identifies the exact relevant
    specification sections, sequence entry, owning repository, canonical cycle,
-   and Git basis; the cycle document neither contradicts nor expands them.
+   and Git basis; the cycle document neither contradicts nor expands them and
+   does not copy those assignment-owned facts.
 2. **Finite outcome:** success and non-goals bound exactly the next ready implementation cycle.
 3. **Sufficient context:** evidence, assumptions, constraints, ownership, and resolved decisions are only those needed for this cycle.
 4. **Executable tasks:** at most eight ordered tasks give each worker a bounded outcome, RED evidence, acceptance, commands, dependency, and intended commit without prescribing obvious keystrokes.

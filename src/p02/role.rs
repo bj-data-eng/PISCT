@@ -46,7 +46,7 @@ pub struct PathRequest {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PromptRequest {
-    /// Canonical path of the current assignment/action.
+    /// Canonical P/I/S/C/T assignment path. Never append a Vxx document revision.
     pub path: String,
     pub format: Option<ReadFormat>,
 }
@@ -209,6 +209,7 @@ impl SubmissionOutcome {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorSubmitRequest {
+    /// Canonical P/I/S/C/T assignment path. Never append a Vxx document revision.
     pub path: String,
     pub generation: u64,
     pub context_digest: String,
@@ -219,6 +220,7 @@ pub struct CoordinatorSubmitRequest {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VerifyRequest {
+    /// Canonical P/I/S/C/T assignment path. Never append a Vxx document revision.
     pub path: String,
     pub generation: u64,
     pub context_digest: String,
