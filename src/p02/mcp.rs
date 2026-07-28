@@ -36,7 +36,9 @@ use super::{
     git_publication::{PublicationTarget, RemoteName},
     git_span::AuthorizedWriteSet,
     git_store::{GitCheckoutRequest, ReservationRelease},
-    lifecycle::{ActionRecord, FrozenAssignmentContext, StoredAssignmentState, project_of},
+    lifecycle::{
+        ActionRecord, FrozenAssignmentContext, LifecycleError, StoredAssignmentState, project_of,
+    },
     mcp_support::{
         WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, inline_tool_router_schemas, read_output_schema,
         widget_meta,
@@ -404,7 +406,7 @@ impl P02Service {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(tool_error)?;
-        self.role_prompt(request, CoordinationRole::Coordinator, &caller)
+        self.role_prompt(request, CoordinationRole::Coordinator, Some(&caller))
             .await
     }
 
@@ -581,7 +583,7 @@ impl P02Service {
     }
 
     #[tool(
-        description = "Read the frozen worker prompt using its canonical P/I/S/C/T assignment path; never append a Vxx document revision.",
+        description = "Read the frozen worker prompt using its canonical P/I/S/C/T assignment path; a metadata-less subagent resolves only one unique active worker assignment, and Vxx document revisions are rejected.",
         output_schema = read_output_schema::<PromptEnvelope>(),
         annotations(
             read_only_hint = true,
@@ -595,15 +597,15 @@ impl P02Service {
         Parameters(request): Parameters<PromptRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
-        let caller = CallerWorkspace::resolve(&metadata)
+        let caller = CallerWorkspace::resolve_for_role(&metadata)
             .await
             .map_err(tool_error)?;
-        self.role_prompt(request, CoordinationRole::Worker, &caller)
+        self.role_prompt(request, CoordinationRole::Worker, caller.as_ref())
             .await
     }
 
     #[tool(
-        description = "Run accepted-tree checks for the worker assignment and return bounded evidence without persisting identity, evidence, or state.",
+        description = "Run accepted-tree checks for the exact worker assignment; a metadata-less subagent resolves it by path, generation, and context digest, and no identity, evidence, or state is persisted.",
         output_schema = read_output_schema::<VerificationBundle>(),
         annotations(
             read_only_hint = true,
@@ -617,15 +619,15 @@ impl P02Service {
         Parameters(request): Parameters<VerifyRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
-        let caller = CallerWorkspace::resolve(&metadata)
+        let caller = CallerWorkspace::resolve_for_role(&metadata)
             .await
             .map_err(tool_error)?;
-        self.role_verify(request, CoordinationRole::Worker, &caller)
+        self.role_verify(request, CoordinationRole::Worker, caller.as_ref())
             .await
     }
 
     #[tool(
-        description = "Read the frozen reviewer prompt using its canonical P/I/S/C/T assignment path; never append a Vxx document revision.",
+        description = "Read the frozen reviewer prompt using its canonical P/I/S/C/T assignment path; a metadata-less subagent resolves only one unique active reviewer assignment, and Vxx document revisions are rejected.",
         output_schema = read_output_schema::<PromptEnvelope>(),
         annotations(
             read_only_hint = true,
@@ -639,15 +641,15 @@ impl P02Service {
         Parameters(request): Parameters<PromptRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
-        let caller = CallerWorkspace::resolve(&metadata)
+        let caller = CallerWorkspace::resolve_for_role(&metadata)
             .await
             .map_err(tool_error)?;
-        self.role_prompt(request, CoordinationRole::Reviewer, &caller)
+        self.role_prompt(request, CoordinationRole::Reviewer, caller.as_ref())
             .await
     }
 
     #[tool(
-        description = "Run accepted-tree checks for the reviewer assignment and return bounded evidence without persisting identity, evidence, or state.",
+        description = "Run accepted-tree checks for the exact reviewer assignment; a metadata-less subagent resolves it by path, generation, and context digest, and no identity, evidence, or state is persisted.",
         output_schema = read_output_schema::<VerificationBundle>(),
         annotations(
             read_only_hint = true,
@@ -661,10 +663,10 @@ impl P02Service {
         Parameters(request): Parameters<VerifyRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, P02ToolError> {
-        let caller = CallerWorkspace::resolve(&metadata)
+        let caller = CallerWorkspace::resolve_for_role(&metadata)
             .await
             .map_err(tool_error)?;
-        self.role_verify(request, CoordinationRole::Reviewer, &caller)
+        self.role_verify(request, CoordinationRole::Reviewer, caller.as_ref())
             .await
     }
 
@@ -877,19 +879,29 @@ impl P02Service {
         &self,
         request: PromptRequest,
         role: CoordinationRole,
-        caller: &CallerWorkspace,
+        caller: Option<&CallerWorkspace>,
     ) -> Result<CallToolResult, P02ToolError> {
         let path = parse_path(&request.path)?;
-        let workspace_id = self.resolve_workspace(caller, &path).await?;
-        let (action, frozen) = self
-            .store
-            .current_action_for_role(&workspace_id, &path, role)
-            .await
-            .map_err(tool_error)?;
-        require_same_worktree(&frozen, caller)?;
+        let (action, frozen) = match caller {
+            Some(caller) => {
+                let workspace_id = self.resolve_workspace(caller, &path).await?;
+                let current = self
+                    .store
+                    .current_action_for_role(&workspace_id, &path, role)
+                    .await
+                    .map_err(tool_error)?;
+                require_same_worktree(&current.1, caller)?;
+                current
+            }
+            None => self
+                .store
+                .current_action_for_role_unscoped(&path, role)
+                .await
+                .map_err(tool_error)?,
+        };
         let validated = validate_frozen_assignment(
             &self.store,
-            &workspace_id,
+            &action.workspace_id,
             &path,
             Some(role),
             action.generation,
@@ -906,19 +918,38 @@ impl P02Service {
         &self,
         request: VerifyRequest,
         role: CoordinationRole,
-        caller: &CallerWorkspace,
+        caller: Option<&CallerWorkspace>,
     ) -> Result<CallToolResult, P02ToolError> {
         let path = parse_path(&request.path)?;
-        let workspace_id = self.resolve_workspace(caller, &path).await?;
         let context = parse_context(&request.context_digest)?;
-        self.require_assignment_worktree(
-            &workspace_id,
-            &path,
-            request.generation,
-            &context,
-            caller,
-        )
-        .await?;
+        let workspace_id = match caller {
+            Some(caller) => {
+                let workspace_id = self.resolve_workspace(caller, &path).await?;
+                self.require_assignment_worktree(
+                    &workspace_id,
+                    &path,
+                    request.generation,
+                    &context,
+                    caller,
+                )
+                .await?;
+                workspace_id
+            }
+            None => {
+                let (action, _) = self
+                    .store
+                    .current_action_for_request_unscoped(&path, request.generation, &context)
+                    .await
+                    .map_err(tool_error)?;
+                if action.role != role {
+                    return Err(tool_error(LifecycleError::WrongRole {
+                        expected: role,
+                        observed: action.role,
+                    }));
+                }
+                action.workspace_id
+            }
+        };
         let bundle = verify_assignment(
             &self.store,
             &workspace_id,
@@ -1947,7 +1978,6 @@ mod tests {
         sync::Arc,
     };
 
-    use super::super::lifecycle::LifecycleError;
     use super::*;
     use crate::p02::dashboard::P02DashboardServer;
     use crate::p02::role::CreateEntityInput;
@@ -1971,6 +2001,10 @@ mod tests {
 
     fn caller_metadata(worktree_root: &Path) -> CallerMetadata {
         CallerMetadata::for_worktree(worktree_root)
+    }
+
+    fn role_metadata_without_workspace() -> CallerMetadata {
+        CallerMetadata::without_turn_metadata()
     }
 
     async fn caller_workspace(worktree_root: &Path) -> CallerWorkspace {
@@ -3127,6 +3161,99 @@ mod tests {
             before
         );
         repository.remove_worktree(&linked);
+    }
+
+    #[tokio::test]
+    async fn metadata_less_role_calls_resolve_one_exact_active_assignment() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (_repository, service, _workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+
+        let prompt = service
+            .worker_prompt(
+                Parameters(PromptRequest {
+                    path: assignment.path.clone(),
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                role_metadata_without_workspace(),
+            )
+            .await
+            .expect("metadata-less worker prompt")
+            .structured_content
+            .expect("structured worker prompt");
+        assert_eq!(prompt["path"], assignment.path);
+
+        let verification = service
+            .worker_verify(
+                Parameters(VerifyRequest {
+                    path: assignment.path.clone(),
+                    generation: assignment.generation,
+                    context_digest: assignment.context_digest,
+                    check_ids: None,
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                role_metadata_without_workspace(),
+            )
+            .await
+            .expect("metadata-less worker verification")
+            .structured_content
+            .expect("structured worker verification");
+        assert_eq!(verification["required_gate"], "passed");
+    }
+
+    #[tokio::test]
+    async fn metadata_less_role_prompt_rejects_cross_workspace_path_ambiguity() {
+        let policy = required_git_policy(&["required-ancestry"], &["worker"], &["implementation"]);
+        let (_repository, service, workspace_id, _project, assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        let path = assignment.path;
+        let action = service
+            .store
+            .current_action_any_role(
+                &workspace_id,
+                &HierarchyPath::parse(&path).expect("assignment path"),
+            )
+            .await
+            .expect("active action")
+            .0;
+        let connection = service.store.database.connect().expect("connection");
+        connection
+            .execute(
+                "INSERT INTO p02_action_projection (
+                    action_id, workspace_id, project_path, target_path, generation, role,
+                    action_kind, lifecycle_stage, state, precedence, assignment_id,
+                    planning_snapshot_id, planning_snapshot_digest, invalidated_sequence,
+                    last_sequence
+                 )
+                 SELECT ?, ?, project_path, target_path, generation, role, action_kind,
+                    lifecycle_stage, state, precedence, assignment_id, planning_snapshot_id,
+                    planning_snapshot_digest, invalidated_sequence, last_sequence
+                 FROM p02_action_projection WHERE action_id = ?",
+                vec![
+                    Value::Text(uuid::Uuid::now_v7().to_string()),
+                    Value::Text(WorkspaceId::generate().to_string()),
+                    Value::Text(action.action_id),
+                ],
+            )
+            .await
+            .expect("duplicate active path fixture");
+
+        let error = service
+            .worker_prompt(
+                Parameters(PromptRequest {
+                    path: path.clone(),
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                role_metadata_without_workspace(),
+            )
+            .await
+            .expect_err("ambiguous metadata-less role prompt");
+        assert_eq!(
+            error.into_failure().message,
+            format!(
+                "assignment path '{path}' is active for role Worker in more than one workspace"
+            )
+        );
     }
 
     #[tokio::test]

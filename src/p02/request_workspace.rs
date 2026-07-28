@@ -39,6 +39,11 @@ impl CallerMetadata {
         Self(meta)
     }
 
+    #[cfg(test)]
+    pub(super) fn without_turn_metadata() -> Self {
+        Self(Meta::new())
+    }
+
     pub(super) const fn meta(&self) -> &Meta {
         &self.0
     }
@@ -73,6 +78,18 @@ impl CallerWorkspace {
             workspace_key,
             workspace_title,
         })
+    }
+
+    pub(super) async fn resolve_for_role(
+        metadata: &CallerMetadata,
+    ) -> Result<Option<Self>, CallerWorkspaceError> {
+        match Self::resolve(metadata).await {
+            Ok(caller) => Ok(Some(caller)),
+            Err(
+                CallerWorkspaceError::MissingTurnMetadata | CallerWorkspaceError::MissingWorkspaces,
+            ) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) const fn observation(&self) -> &RepositoryObservation {
@@ -228,6 +245,31 @@ mod tests {
         assert_eq!(caller.worktree_root(), root);
         assert!(caller.workspace_key().starts_with("surgeist-agent-"));
         assert_eq!(caller.workspace_title(), "surgeist-agent");
+    }
+
+    #[tokio::test]
+    async fn role_resolution_allows_absent_but_not_ambiguous_workspace_metadata() {
+        assert!(
+            CallerWorkspace::resolve_for_role(&CallerMetadata::without_turn_metadata())
+                .await
+                .expect("missing role metadata")
+                .is_none()
+        );
+
+        let mut ambiguous_meta = Meta::new();
+        ambiguous_meta.0.insert(
+            TURN_METADATA_KEY.into(),
+            serde_json::json!({
+                WORKSPACES_KEY: {
+                    "/tmp/one": {},
+                    "/tmp/two": {}
+                }
+            }),
+        );
+        assert!(matches!(
+            CallerWorkspace::resolve_for_role(&CallerMetadata(ambiguous_meta)).await,
+            Err(CallerWorkspaceError::AmbiguousWorkspaces)
+        ));
     }
 
     #[tokio::test]

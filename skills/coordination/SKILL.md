@@ -69,11 +69,15 @@ and repository paths are not the addressing surface.
 A workspace is a local coordination and concurrency partition. A project is a
 logical planning and review scope independent from repository, branch, worktree,
 task, thread, or Codex-project identity. The installed MCP process runs from the
-plugin cache; its process directory is never the target repository. Normal
-path-only operations resolve the caller's current canonical Git worktree from
-per-request Codex workspace context. Multiple projects may target one Git
-repository. One canonical worktree may have only one active assignment;
-concurrent assignments in one repository require distinct registered worktrees.
+plugin cache; its process directory is never the target repository. Coordinator,
+document, dashboard, and administrative operations resolve the caller's current
+canonical Git worktree from per-request Codex workspace context. A worker or
+reviewer call without that context resolves only one exact active assignment
+matching its path and role across the shared plane; zero or multiple matches fail
+closed. Its frozen assignment supplies the canonical worktree and Git basis.
+Multiple projects may target one Git repository. One canonical worktree may have
+only one active assignment; concurrent assignments in one repository require
+distinct registered worktrees.
 
 ## Exact Tool Surface
 
@@ -133,11 +137,15 @@ administrative recovery for an ordinary worker or reviewer return.
 Workers receive one canonical task/action path, call `worker_prompt`, obey the
 frozen envelope, implement and commit only its write scope, then call
 `worker_verify` for non-persisting bounded evidence. They never mutate the plane,
-publish, or choose another action.
+publish, or choose another action. They do not need coordinator workspace
+metadata: the exact active path and worker role resolve the assignment or return
+an ambiguity blocker.
 
 Reviewers receive one canonical review-action path, call `reviewer_prompt`, obey
 the frozen envelope, inspect read-only, then call `reviewer_verify` for
 non-persisting bounded evidence. They never mutate the plane, source, or Git.
+They do not need coordinator workspace metadata: the exact active path and
+reviewer role resolve the assignment or return an ambiguity blocker.
 
 The coordinator dispatches every child with the exact checked-in custom profile
 required by the prompt and uses a fresh context. A role result is evidence for

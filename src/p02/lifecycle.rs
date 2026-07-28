@@ -31,6 +31,11 @@ pub(super) enum LifecycleError {
     UnknownScope(HierarchyPath),
     NotStarted(HierarchyPath),
     NoEligibleAction(HierarchyPath),
+    AmbiguousAssignment(HierarchyPath),
+    AmbiguousRoleAssignment {
+        path: HierarchyPath,
+        role: CoordinationRole,
+    },
     WrongRole {
         expected: CoordinationRole,
         observed: CoordinationRole,
@@ -68,6 +73,14 @@ impl fmt::Display for LifecycleError {
                     "scope '{path}' has no dependency-eligible action"
                 )
             }
+            Self::AmbiguousAssignment(path) => write!(
+                formatter,
+                "assignment path '{path}' is active in more than one workspace"
+            ),
+            Self::AmbiguousRoleAssignment { path, role } => write!(
+                formatter,
+                "assignment path '{path}' is active for role {role:?} in more than one workspace"
+            ),
             Self::WrongRole { expected, observed } => write!(
                 formatter,
                 "assignment role is {observed:?}; {expected:?} was required"
@@ -709,6 +722,46 @@ impl P02Store {
         Ok((action, context))
     }
 
+    pub(super) async fn current_action_for_role_unscoped(
+        &self,
+        path: &HierarchyPath,
+        role: CoordinationRole,
+    ) -> Result<(ActionRecord, FrozenAssignmentContext), LifecycleError> {
+        let connection = self.database.connect()?;
+        let actions = current_actions_for_path(&connection, path).await?;
+        let mut matching = actions.iter().filter(|action| action.role == role);
+        let action = matching.next().cloned();
+        if matching.next().is_some() {
+            return Err(LifecycleError::AmbiguousRoleAssignment {
+                path: path.clone(),
+                role,
+            });
+        }
+        let action = match action {
+            Some(action) => action,
+            None => match actions.as_slice() {
+                [action] => {
+                    return Err(LifecycleError::WrongRole {
+                        expected: role,
+                        observed: action.role,
+                    });
+                }
+                [] => return Err(LifecycleError::UnknownScope(path.clone())),
+                _ => {
+                    return Err(LifecycleError::AmbiguousRoleAssignment {
+                        path: path.clone(),
+                        role,
+                    });
+                }
+            },
+        };
+        let assignment_id = action.assignment_id.as_ref().ok_or_else(|| {
+            LifecycleError::Corrupt("checked-out action has no assignment".into())
+        })?;
+        let context = read_frozen_context(&connection, assignment_id).await?;
+        Ok((action, context))
+    }
+
     pub(super) async fn current_action_any_role(
         &self,
         workspace_id: &WorkspaceId,
@@ -753,6 +806,23 @@ impl P02Store {
         let connection = self.database.connect()?;
         let action =
             action_for_request(&connection, workspace_id, path, generation, context_digest).await?;
+        let assignment_id = action
+            .assignment_id
+            .as_ref()
+            .ok_or_else(|| LifecycleError::Corrupt("current action has no assignment".into()))?;
+        let context = read_frozen_context(&connection, assignment_id).await?;
+        Ok((action, context))
+    }
+
+    pub(super) async fn current_action_for_request_unscoped(
+        &self,
+        path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
+    ) -> Result<(ActionRecord, FrozenAssignmentContext), LifecycleError> {
+        let connection = self.database.connect()?;
+        let action =
+            action_for_request_unscoped(&connection, path, generation, context_digest).await?;
         let assignment_id = action
             .assignment_id
             .as_ref()
@@ -2330,6 +2400,27 @@ async fn current_action(
     read_action(connection, &row.get::<String>(0)?).await
 }
 
+async fn current_actions_for_path(
+    connection: &Connection,
+    path: &HierarchyPath,
+) -> Result<Vec<ActionRecord>, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT DISTINCT workspace_id FROM p02_action_projection
+             WHERE target_path = ? AND invalidated_sequence IS NULL
+               AND state IN ('checked_out', 'blocked', 'completed')
+             ORDER BY workspace_id",
+            vec![Value::Text(path.to_string())],
+        )
+        .await?;
+    let mut actions = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let workspace_id = WorkspaceId::parse(row.get::<String>(0)?)?;
+        actions.push(current_action(connection, &workspace_id, path).await?);
+    }
+    Ok(actions)
+}
+
 async fn action_for_request(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -2359,6 +2450,43 @@ async fn action_for_request(
         .await?;
     let row = rows.next().await?.ok_or(LifecycleError::StaleContext)?;
     read_action(connection, &row.get::<String>(0)?).await
+}
+
+async fn action_for_request_unscoped(
+    connection: &Connection,
+    path: &HierarchyPath,
+    generation: u64,
+    context_digest: &ContextDigest,
+) -> Result<ActionRecord, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT action.action_id
+             FROM p02_action_projection action
+             JOIN p02_role_assignment_context context
+               ON context.assignment_id = action.assignment_id
+             WHERE action.target_path = ? AND action.generation = ?
+               AND context.context_digest = ?
+               AND action.invalidated_sequence IS NULL
+               AND action.state IN ('checked_out', 'blocked', 'completed')
+             ORDER BY action.workspace_id, action.precedence, action.action_id
+             LIMIT 2",
+            vec![
+                Value::Text(path.to_string()),
+                Value::Integer(to_i64(generation)?),
+                Value::Text(context_digest.as_str().to_owned()),
+            ],
+        )
+        .await?;
+    let action_id = rows
+        .next()
+        .await?
+        .map(|row| row.get::<String>(0))
+        .transpose()?
+        .ok_or(LifecycleError::StaleContext)?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::AmbiguousAssignment(path.clone()));
+    }
+    read_action(connection, &action_id).await
 }
 
 async fn action_for_recovery(
