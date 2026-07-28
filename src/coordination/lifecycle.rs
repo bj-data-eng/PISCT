@@ -43,6 +43,8 @@ const OBSERVABILITY_ACTION_LIMIT: usize = 256;
 const OBSERVABILITY_ACTION_PROBE_LIMIT: i64 = 257;
 const OBSERVABILITY_DEPENDENCY_LIMIT: usize = 1_024;
 const OBSERVABILITY_DEPENDENCY_PROBE_LIMIT: i64 = 1_025;
+const OBSERVABILITY_PROJECT_LIMIT: usize = 99;
+const OBSERVABILITY_PROJECT_PROBE_LIMIT: i64 = 100;
 
 #[derive(Debug)]
 pub(super) enum LifecycleError {
@@ -5476,13 +5478,22 @@ async fn workspace_status_by_id(
         .query(
             "SELECT canonical_path FROM coordination_entity_projection
              WHERE workspace_id = ? AND kind = 'project' AND archived = 0
-             ORDER BY numeric_code",
-            vec![Value::Text(workspace_id.to_string())],
+             ORDER BY numeric_code
+             LIMIT ?",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Integer(OBSERVABILITY_PROJECT_PROBE_LIMIT),
+            ],
         )
         .await?;
     let mut project_paths = Vec::new();
     while let Some(project) = project_rows.next().await? {
         project_paths.push(project.get::<String>(0)?);
+    }
+    if project_paths.len() > OBSERVABILITY_PROJECT_LIMIT {
+        return Err(LifecycleError::Corrupt(format!(
+            "workspace exceeds the {OBSERVABILITY_PROJECT_LIMIT}-project observability bound"
+        )));
     }
     Ok(WorkspaceStatusView {
         registered: true,

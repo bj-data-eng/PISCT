@@ -6055,6 +6055,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_and_scoped_status_reject_project_overflow_before_building_views() {
+        let fixture = accepted_recovery_fixture().await;
+        let connection = fixture
+            .service
+            .store
+            .database
+            .connect()
+            .expect("connection");
+        seed_project_overflow(&connection, &fixture.workspace_id).await;
+        let expected = "coordination lifecycle projection is corrupt: workspace exceeds the \
+                        99-project observability bound";
+
+        for path in [None, Some(fixture.assignment.path.clone())] {
+            let error = fixture
+                .service
+                .coordinator_status(
+                    Parameters(StatusRequest {
+                        path,
+                        format: Some(ReadFormat::Json),
+                    }),
+                    caller_metadata(&fixture.repository.canonical_path()),
+                )
+                .await
+                .expect_err("project overflow must fail before status construction");
+            assert_eq!(error.into_failure().message, expected);
+        }
+    }
+
+    #[tokio::test]
     async fn scoped_status_maps_generation_and_publication_recovery_states() {
         let fixture = accepted_recovery_fixture().await;
         let generated_operation = insert_status_operation(
@@ -6419,6 +6448,33 @@ mod tests {
                 .await
                 .expect("seed dependency overflow");
         }
+    }
+
+    async fn seed_project_overflow(connection: &turso::Connection, workspace_id: &WorkspaceId) {
+        let rows = (1..=99)
+            .map(|value| {
+                format!(
+                    "('observability-overflow-project-{value}', ?, 'project', NULL, \
+                     'overflow-project-{value}', {}, 'Overflow Project', 0, 1)",
+                    1_000 + value
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        connection
+            .execute(
+                &format!(
+                    "INSERT INTO coordination_entity_projection (
+                         entity_id, workspace_id, kind, parent_entity_id, canonical_path,
+                         numeric_code, title, archived, last_sequence
+                     ) VALUES {rows}"
+                ),
+                (1..=99)
+                    .map(|_| Value::Text(workspace_id.to_string()))
+                    .collect::<Vec<_>>(),
+            )
+            .await
+            .expect("seed project overflow");
     }
 
     async fn insert_status_operation(
