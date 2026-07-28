@@ -24,6 +24,8 @@ pub struct DashboardInfo {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OpenDashboardRequest {
+    /// Optional canonical project or descendant P/I/S/C/T focus.
+    pub path: Option<String>,
     pub format: Option<ReadFormat>,
 }
 
@@ -145,6 +147,11 @@ pub enum CoordinatorPublishOperation {
         next_stage: LifecycleStageInput,
         context_digest: String,
     },
+    PublicationPrepare {
+        path: String,
+        target: PublicationTargetInput,
+        snapshot_digest: String,
+    },
     PublicationAttestation {
         path: String,
         target: PublicationTargetInput,
@@ -171,7 +178,7 @@ pub enum LifecycleStageInput {
     Complete,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "target", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PublicationTargetInput {
     Push { remote: String, destination: String },
@@ -232,6 +239,15 @@ pub struct VerifyRequest {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StatusRequest {
+    /// Optional canonical P/I/S/C/T scope. Omit for non-creating workspace discovery.
+    pub path: Option<String>,
+    pub format: Option<ReadFormat>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GitEvidenceRequest {
+    /// Canonical P/I/S/C/T evidence scope.
     pub path: String,
     pub format: Option<ReadFormat>,
 }
@@ -316,6 +332,14 @@ pub struct OperationResult {
     pub workspace_cursor: u64,
     pub context_digest: Option<String>,
     pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publication_preparation: Option<PublicationPreparationView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PublicationPreparationView {
+    pub prepared_operation_digest: String,
+    pub expected_head: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -374,6 +398,43 @@ pub struct RepositoryBasisView {
     pub status_digest: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitEvidenceAggregation {
+    Direct,
+    Recursive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitCommitView {
+    pub commit_id: String,
+    pub tree_id: String,
+    pub parents: Vec<String>,
+    pub changed_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitSpanView {
+    pub path: String,
+    pub repository_basis: RepositoryBasisView,
+    pub head_commit: String,
+    pub commit_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitEvidenceSetView {
+    pub aggregation: GitEvidenceAggregation,
+    pub spans: Vec<GitSpanView>,
+    pub commits: Vec<GitCommitView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitEvidenceView {
+    pub path: String,
+    pub direct: GitEvidenceSetView,
+    pub recursive: GitEvidenceSetView,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PromptSection {
     pub document_path: String,
@@ -420,7 +481,7 @@ pub struct PromptEnvelope {
     pub relevant_sections: Vec<PromptSection>,
     pub dependencies: Vec<String>,
     pub repository_basis: RepositoryBasisView,
-    pub git_evidence: Vec<String>,
+    pub git_evidence: Option<GitEvidenceSetView>,
     pub checks: Vec<PromptCheck>,
     pub required_skills: Vec<String>,
     pub profile: String,
@@ -508,6 +569,7 @@ pub struct DocumentView {
     pub generation: Option<u64>,
     pub total_sections: u32,
     pub sections: Vec<DocumentSectionView>,
+    pub planning: Option<PlanningReadbackView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -537,12 +599,173 @@ pub struct DocumentSearchMatchView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
-pub struct StatusView {
+pub struct SnapshotBasisView {
+    pub snapshot_id: String,
+    pub snapshot_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PlanningStatusView {
+    pub accepted: Option<SnapshotBasisView>,
+    pub candidate: Option<SnapshotBasisView>,
+    pub interrupted_stage: Option<LifecycleStageInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct DependencyEdgeView {
+    pub path: String,
+    pub depends_on: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PlanningReadbackView {
+    pub selected_snapshot: Option<SnapshotBasisView>,
+    pub planning: PlanningStatusView,
+    pub dependencies: Vec<DependencyEdgeView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct WorkspaceStatusView {
+    pub registered: bool,
+    pub workspace_key: String,
+    pub workspace_id: Option<String>,
+    pub incarnation: Option<String>,
+    pub cursor: Option<u64>,
+    pub project_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ReservationStatusView {
+    pub active: bool,
+    pub worktree_root: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PersistedGateView {
+    pub bundle_digest: String,
+    pub required_gate: RequiredGateOutcome,
+    pub git_observation_digest: String,
+    pub recorded_sequence: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ActionStatusView {
+    pub path: String,
+    pub generation: u64,
+    pub role: RoleInput,
+    pub action: ActionInput,
+    pub stage: LifecycleStageInput,
+    pub state: AssignmentStateInput,
+    pub selected_snapshot: Option<SnapshotBasisView>,
+    pub dependencies: Vec<String>,
+    pub assignment: Option<AssignmentView>,
+    pub reservation: Option<ReservationStatusView>,
+    pub persisted_gate: Option<PersistedGateView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingKindInput {
+    Planning,
+    Implementation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingSeverityInput {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingDispositionInput {
+    Open,
+    Resolved,
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct FindingStatusView {
+    pub finding_id: String,
+    pub path: String,
+    pub kind: FindingKindInput,
+    pub severity: FindingSeverityInput,
+    pub summary: String,
+    pub disposition: FindingDispositionInput,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitOperationKindInput {
+    GeneratedPlans,
+    Publication,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitOperationStateInput {
+    Prepared,
+    GitCommitted,
+    ExternalApplied,
+    FailedNoMutation,
+    Recorded,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicationAttestationStateInput {
+    Available,
+    Consuming,
+    Retryable,
+    Consumed,
+    Cancelled,
+    Superseded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryStateInput {
+    Complete,
+    Resume,
+    Retry,
+    AwaitAttestation,
+    InspectExternal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct GitOperationStatusView {
+    pub kind: GitOperationKindInput,
+    pub state: GitOperationStateInput,
+    pub recovery: RecoveryStateInput,
+    pub prepared_digest: String,
+    pub expected_head: String,
+    pub resulting_commit: Option<String>,
+    pub snapshot_digest: String,
+    pub target: Option<PublicationTargetInput>,
+    pub failure: Option<String>,
+    pub attestation_state: Option<PublicationAttestationStateInput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ScopedStatusView {
     pub scope: String,
     pub lifecycle_stage: LifecycleStageInput,
-    pub workspace_cursor: u64,
-    pub assignments: Vec<AssignmentView>,
-    pub open_findings: u32,
+    pub planning: PlanningStatusView,
+    pub actions: Vec<ActionStatusView>,
+    pub findings: Vec<FindingStatusView>,
+    pub git_evidence: GitEvidenceView,
+    pub generated_operation: Option<GitOperationStatusView>,
+    pub publication: Option<GitOperationStatusView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct StatusView {
+    pub workspace: WorkspaceStatusView,
+    pub scope: Option<ScopedStatusView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]

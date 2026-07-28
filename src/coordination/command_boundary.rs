@@ -18,8 +18,8 @@ use super::{
     path::HierarchyPath,
     role::{
         CoordinatorEditRequest, DependencyEditInput, DocumentReadRequest, DocumentSearchInput,
-        DocumentSearchMatchView, DocumentSearchView, DocumentView, OperationResult, StatusRequest,
-        StatusView,
+        DocumentSearchMatchView, DocumentSearchView, DocumentView, GitEvidenceRequest,
+        GitEvidenceView, OperationResult, StatusRequest, StatusView,
     },
     search::DocumentSearchRequest,
     store::{CoordinationStore, CoordinationStoreError},
@@ -177,6 +177,7 @@ impl CoordinationCommandBoundary {
                 workspace_cursor: result.event().workspace_sequence(),
                 context_digest: None,
                 detail: "entity created".into(),
+                publication_preparation: None,
             });
         }
         if !request.document_operations.is_empty() {
@@ -215,16 +216,16 @@ impl CoordinationCommandBoundary {
         }
         let cursor = self
             .store
-            .lifecycle_status(&workspace_id, &project_of(&path))
+            .workspace_cursor(&workspace_id)
             .await
-            .map_err(tool_error)?
-            .workspace_cursor;
+            .map_err(tool_error)?;
         Ok(OperationResult {
             path: path.to_string(),
             operation: "coordinator_edit".into(),
             workspace_cursor: cursor,
             context_digest: None,
             detail: "typed edit applied".into(),
+            publication_preparation: None,
         })
     }
 
@@ -256,7 +257,14 @@ impl CoordinationCommandBoundary {
             }
         }
         .map_err(tool_error)?;
-        document_view(&read)
+        let mut view = document_view(&read)?;
+        view.planning = Some(
+            self.store
+                .planning_readback(&workspace_id, &document_path)
+                .await
+                .map_err(tool_error)?,
+        );
+        Ok(view)
     }
 
     pub(super) async fn publish_revision(
@@ -289,6 +297,7 @@ impl CoordinationCommandBoundary {
             workspace_cursor: result.event().workspace_sequence(),
             context_digest: None,
             detail: "accepted".into(),
+            publication_preparation: None,
         })
     }
 
@@ -334,12 +343,50 @@ impl CoordinationCommandBoundary {
     pub(super) async fn status(
         &self,
         workspace_key: &str,
+        canonical_repository: Option<&str>,
         request: StatusRequest,
     ) -> Result<StatusView, ToolError> {
+        let Some(path) = request.path else {
+            let canonical_repository = canonical_repository.ok_or_else(|| {
+                invalid("workspace discovery requires canonical caller repository metadata")
+            })?;
+            return self
+                .store
+                .caller_workspace_status(workspace_key, canonical_repository)
+                .await
+                .map_err(tool_error);
+        };
+        let path = parse_path(&path)?;
+        let runtime = match canonical_repository {
+            Some(repository) => self
+                .store
+                .workspace_for_repository(repository)
+                .await
+                .map_err(tool_error)?,
+            None => self
+                .store
+                .workspace_for_key(workspace_key)
+                .await
+                .map_err(tool_error)?,
+        }
+        .ok_or_else(|| invalid("workspace is not registered"))?;
+        let workspace_id = runtime.workspace_id();
+        self.require_project_registered(workspace_id, &path).await?;
+        self.store
+            .lifecycle_status(workspace_id, &path)
+            .await
+            .map_err(tool_error)
+    }
+
+    pub(super) async fn git_evidence(
+        &self,
+        workspace_key: &str,
+        request: GitEvidenceRequest,
+    ) -> Result<GitEvidenceView, ToolError> {
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(workspace_key, &path).await?;
         self.store
-            .lifecycle_status(&workspace_id, &path)
+            .git_evidence(&workspace_id, &path)
             .await
             .map_err(tool_error)
     }
@@ -360,6 +407,15 @@ impl CoordinationCommandBoundary {
             .map_err(tool_error)?
             .ok_or_else(|| invalid("workspace is not registered"))?;
         let workspace_id = runtime.workspace_id();
+        self.require_project_registered(workspace_id, path).await?;
+        Ok(workspace_id.clone())
+    }
+
+    async fn require_project_registered(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+    ) -> Result<(), ToolError> {
         let connection = self.store.database.connect().map_err(tool_error)?;
         let mut rows = connection
             .query(
@@ -375,7 +431,7 @@ impl CoordinationCommandBoundary {
         if rows.next().await.map_err(tool_error)?.is_none() {
             return Err(invalid("canonical project path is not registered"));
         }
-        Ok(workspace_id.clone())
+        Ok(())
     }
 
     async fn edit_dependencies(

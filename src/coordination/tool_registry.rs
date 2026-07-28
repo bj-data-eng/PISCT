@@ -26,6 +26,7 @@ pub enum ToolName {
     ReviewerVerify,
     DocumentRead,
     DocumentSearch,
+    GitEvidence,
     CommitValidate,
     DashboardOpen,
     ToolHelp,
@@ -35,7 +36,7 @@ pub enum ToolName {
 }
 
 impl ToolName {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::CoordinatorStart,
         Self::CoordinatorNext,
         Self::CoordinatorPrompt,
@@ -51,6 +52,7 @@ impl ToolName {
         Self::ReviewerVerify,
         Self::DocumentRead,
         Self::DocumentSearch,
+        Self::GitEvidence,
         Self::CommitValidate,
         Self::DashboardOpen,
         Self::ToolHelp,
@@ -77,6 +79,7 @@ impl ToolName {
             Self::ReviewerVerify => "reviewer_verify",
             Self::DocumentRead => "document_read",
             Self::DocumentSearch => "document_search",
+            Self::GitEvidence => "git_evidence",
             Self::CommitValidate => "commit_validate",
             Self::DashboardOpen => "dashboard_open",
             Self::ToolHelp => "tool_help",

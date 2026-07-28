@@ -164,13 +164,11 @@ impl PreparedGeneratedOperation {
     }
 }
 
-#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReconciledGeneratedOperation {
     commit: GitObjectId,
 }
 
-#[cfg(test)]
 impl ReconciledGeneratedOperation {
     pub(super) const fn commit(&self) -> &GitObjectId {
         &self.commit
@@ -208,6 +206,7 @@ struct StoredGeneratedOperation {
     state: String,
     prepared_digest: ContentDigest,
     expected_head: GitObjectId,
+    snapshot_digest: ContentDigest,
     resulting_commit: Option<GitObjectId>,
     worktree_root: PathBuf,
     git_directory: PathBuf,
@@ -218,6 +217,34 @@ struct StoredGeneratedOperation {
 }
 
 impl CoordinationStore {
+    pub(super) async fn require_recorded_generated_operation(
+        &self,
+        assignment_id: &AssignmentId,
+    ) -> Result<(), GitOperationError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT state FROM coordination_git_operations
+                 WHERE assignment_id = ? AND operation_kind = 'generated_plans'
+                 ORDER BY rowid DESC LIMIT 2",
+                vec![Value::Text(assignment_id.to_string())],
+            )
+            .await?;
+        let row = rows.next().await?.ok_or_else(|| {
+            GitOperationError::InvalidState("generated plans were not applied".into())
+        })?;
+        if rows.next().await?.is_some() {
+            return Err(GitOperationError::InvalidState(
+                "multiple generated-plan operations exist for one assignment".into(),
+            ));
+        }
+        let state = row.get::<String>(0)?;
+        if state != "recorded" {
+            return Err(GitOperationError::InvalidState(state));
+        }
+        Ok(())
+    }
+
     pub(super) async fn prepare_generated_operation(
         &self,
         assignment_id: &AssignmentId,
@@ -229,6 +256,15 @@ impl CoordinationStore {
             .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
             .await?;
         let basis = operation_basis(&transaction, assignment_id).await?;
+        if let Some(existing) =
+            matching_generated_operation(&transaction, assignment_id, candidate).await?
+        {
+            return Ok(PreparedGeneratedOperation {
+                id: existing.id,
+                #[cfg(test)]
+                digest: existing.prepared_digest,
+            });
+        }
         if basis.active_assignment.as_ref() != Some(assignment_id) {
             return Err(GitOperationError::AssignmentNotReserved);
         }
@@ -394,7 +430,6 @@ impl CoordinationStore {
         Ok(commit)
     }
 
-    #[cfg(test)]
     pub(super) async fn reconcile_generated_operation(
         &self,
         operation_id: &GitOperationId,
@@ -447,16 +482,6 @@ impl CoordinationStore {
             .await?;
             transaction.commit().await?;
         }
-        let _writer = self.writer.lock().await;
-        let connection = self.database.connect()?;
-        append_checkpoint(
-            &connection,
-            operation_id.as_str(),
-            &state.workspace_id,
-            &state.project_path,
-            "generated_reconciled",
-        )
-        .await?;
         Ok(ReconciledGeneratedOperation { commit })
     }
 
@@ -506,6 +531,43 @@ async fn checkpoint_generated_prepared(
     )
     .await?;
     Ok(())
+}
+
+async fn matching_generated_operation(
+    connection: &Connection,
+    assignment_id: &AssignmentId,
+    candidate: &GeneratedProjectCandidate,
+) -> Result<Option<StoredGeneratedOperation>, GitOperationError> {
+    let mut rows = connection
+        .query(
+            "SELECT operation_id FROM coordination_git_operations
+             WHERE assignment_id = ? AND operation_kind = 'generated_plans'
+               AND state IN ('prepared', 'git_committed', 'recorded')
+             ORDER BY rowid DESC LIMIT 2",
+            vec![Value::Text(assignment_id.to_string())],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let operation_id =
+        GitOperationId::parse(row.get::<String>(0)?).map_err(GitOperationError::Model)?;
+    if rows.next().await?.is_some() {
+        return Err(GitOperationError::InvalidState(
+            "multiple resumable generated-plan operations".into(),
+        ));
+    }
+    let operation = read_generated_operation(connection, &operation_id).await?;
+    if operation.project_path != *candidate.project_path()
+        || operation.snapshot_digest != *candidate.snapshot_digest()
+        || operation.metadata.candidate_digest != *candidate.digest()
+        || operation.project_folder.as_str() != candidate.project_folder()
+    {
+        return Err(GitOperationError::InvalidState(
+            "active generated-plan operation has a different candidate".into(),
+        ));
+    }
+    Ok(Some(operation))
 }
 
 async fn operation_basis(
@@ -595,6 +657,8 @@ async fn read_generated_operation(
         worktree_root: PathBuf::from(row.get::<String>(7)?),
         git_directory: PathBuf::from(row.get::<String>(8)?),
         head_reference: row.get::<String>(9)?,
+        snapshot_digest: ContentDigest::parse(row.get::<String>(10)?)
+            .map_err(GitOperationError::Model)?,
         project_folder: RepositoryRelativePath::normalize(row.get::<Option<String>>(11)?.ok_or(
             GitOperationError::InvalidCandidate("missing project folder"),
         )?)

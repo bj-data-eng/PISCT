@@ -17,7 +17,7 @@ use super::{
     },
     mcp::CoordinationService,
     path::HierarchyPath,
-    role::{LifecycleStageInput, RepositoryBasisView, SubmissionOutcome},
+    role::{LifecycleStageInput, RepositoryBasisView, StatusView, SubmissionOutcome},
     store::CoordinationStore,
     tool_registry::ToolName,
     verification::mapped_process,
@@ -42,6 +42,7 @@ fn role_router_exposes_only_the_final_inventory() {
         "dashboard_open",
         "document_read",
         "document_search",
+        "git_evidence",
         "reviewer_prompt",
         "reviewer_verify",
         "tool_help",
@@ -64,6 +65,14 @@ fn role_router_exposes_only_the_final_inventory() {
             .collect::<BTreeSet<_>>(),
         expected
     );
+}
+
+fn status_stage(status: &StatusView) -> LifecycleStageInput {
+    status
+        .scope
+        .as_ref()
+        .expect("scoped lifecycle status")
+        .lifecycle_stage
 }
 
 #[test]
@@ -552,7 +561,7 @@ async fn lifecycle_stage_table_blocks_skips_advances_once_and_replays_identicall
             .await
             .expect("status before step");
         assert_eq!(
-            status.lifecycle_stage,
+            status_stage(&status),
             step.project_stage.into(),
             "step {index}"
         );
@@ -578,11 +587,12 @@ async fn lifecycle_stage_table_blocks_skips_advances_once_and_replays_identicall
             Err(LifecycleError::InvalidLifecycleTransition { .. })
         ));
         assert_eq!(
-            store
-                .lifecycle_status(&workspace_id, &project)
-                .await
-                .expect("status after rejected skip")
-                .lifecycle_stage,
+            status_stage(
+                &store
+                    .lifecycle_status(&workspace_id, &project)
+                    .await
+                    .expect("status after rejected skip"),
+            ),
             step.project_stage.into(),
             "rejected skip changed stage at step {index}"
         );
@@ -598,11 +608,12 @@ async fn lifecycle_stage_table_blocks_skips_advances_once_and_replays_identicall
             .expect("action completion");
         if step.accept {
             assert_eq!(
-                store
-                    .lifecycle_status(&workspace_id, &project)
-                    .await
-                    .expect("status before acceptance")
-                    .lifecycle_stage,
+                status_stage(
+                    &store
+                        .lifecycle_status(&workspace_id, &project)
+                        .await
+                        .expect("status before acceptance"),
+                ),
                 step.project_stage.into(),
                 "completion skipped acceptance at step {index}"
             );
@@ -618,11 +629,12 @@ async fn lifecycle_stage_table_blocks_skips_advances_once_and_replays_identicall
                 .expect("action acceptance");
         }
         assert_eq!(
-            store
-                .lifecycle_status(&workspace_id, &project)
-                .await
-                .expect("status after step")
-                .lifecycle_stage,
+            status_stage(
+                &store
+                    .lifecycle_status(&workspace_id, &project)
+                    .await
+                    .expect("status after step"),
+            ),
             step.next.into(),
             "step {index}"
         );
@@ -632,7 +644,7 @@ async fn lifecycle_stage_table_blocks_skips_advances_once_and_replays_identicall
         .lifecycle_status(&workspace_id, &project)
         .await
         .expect("complete status");
-    assert_eq!(before.lifecycle_stage, LifecycleStageInput::Complete);
+    assert_eq!(status_stage(&before), LifecycleStageInput::Complete);
     assert!(matches!(
         store.next_action(&workspace_id, &project).await,
         Err(LifecycleError::NoEligibleAction(_))
@@ -703,11 +715,12 @@ async fn lifecycle_reviews_each_task_before_unlocking_its_dependent() {
             .await
             .expect("implementation completion");
         assert_eq!(
-            store
-                .lifecycle_status(&workspace_id, &project)
-                .await
-                .expect("implementation status")
-                .lifecycle_stage,
+            status_stage(
+                &store
+                    .lifecycle_status(&workspace_id, &project)
+                    .await
+                    .expect("implementation status"),
+            ),
             LifecycleStageInput::Implementation
         );
 
@@ -747,11 +760,12 @@ async fn lifecycle_reviews_each_task_before_unlocking_its_dependent() {
             .await
             .expect("review acceptance");
         assert_eq!(
-            store
-                .lifecycle_status(&workspace_id, &project)
-                .await
-                .expect("review status")
-                .lifecycle_stage,
+            status_stage(
+                &store
+                    .lifecycle_status(&workspace_id, &project)
+                    .await
+                    .expect("review status"),
+            ),
             if index == 0 {
                 LifecycleStageInput::Implementation
             } else {
@@ -837,11 +851,12 @@ async fn reopening_accepted_task_rewinds_its_recursive_dependency_closure() {
             .expect("review acceptance");
     }
     assert_eq!(
-        store
-            .lifecycle_status(&workspace_id, &project)
-            .await
-            .expect("holistic stage")
-            .lifecycle_stage,
+        status_stage(
+            &store
+                .lifecycle_status(&workspace_id, &project)
+                .await
+                .expect("holistic stage"),
+        ),
         LifecycleStageInput::HolisticCycleReview
     );
 
@@ -856,11 +871,12 @@ async fn reopening_accepted_task_rewinds_its_recursive_dependency_closure() {
         .await
         .expect("reopen first task");
     assert_eq!(
-        store
-            .lifecycle_status(&workspace_id, &project)
-            .await
-            .expect("rewound stage")
-            .lifecycle_stage,
+        status_stage(
+            &store
+                .lifecycle_status(&workspace_id, &project)
+                .await
+                .expect("rewound stage"),
+        ),
         LifecycleStageInput::Implementation
     );
     let first_replacement = store

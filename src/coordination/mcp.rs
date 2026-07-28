@@ -33,12 +33,12 @@ use super::{
         ContentDigest, ContextDigest, CoordinationRole, LifecycleStage, NormalizedCommand,
         RepositoryRelativePath, SectionId, SectionKind, Title, WorkspaceId, WorkspaceIncarnationId,
     },
-    git_operation::GeneratedOperationStop,
     git_publication::{PublicationTarget, RemoteName},
     git_span::AuthorizedWriteSet,
     git_store::{GitCheckoutRequest, ReservationRelease},
     lifecycle::{
-        ActionRecord, FrozenAssignmentContext, LifecycleError, StoredAssignmentState, project_of,
+        ActionRecord, FrozenAssignmentContext, LifecycleError, StoredActionKind,
+        StoredAssignmentState, project_of,
     },
     mcp_support::{
         WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, inline_tool_router_schemas, read_output_schema,
@@ -54,11 +54,12 @@ use super::{
         CoordinatorGenerateRequest, CoordinatorPublishOperation, CoordinatorPublishRequest,
         CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
         DocumentEditInput, DocumentReadRequest, DocumentSearchInput, DocumentSearchView,
-        DocumentSectionView, DocumentView, GenerationMode, GenerationResult, ImportResult,
-        LifecycleStageInput, OpenDashboardRequest, OperationResult, PathRequest, PromptEnvelope,
-        PromptRequest, PublicationTargetInput, PurgePreview, RequiredGateOutcome, SectionKindInput,
-        StatusRequest, StatusView, SubmissionOutcome, ValidateCommitMessageRequest,
-        VerificationBundle, VerifyRequest,
+        DocumentSectionView, DocumentView, GenerationMode, GenerationResult, GitEvidenceRequest,
+        GitEvidenceView, ImportResult, LifecycleStageInput, OpenDashboardRequest, OperationResult,
+        PathRequest, PromptEnvelope, PromptRequest, PublicationPreparationView,
+        PublicationTargetInput, PurgePreview, RequiredGateOutcome, SectionKindInput, StatusRequest,
+        StatusView, SubmissionOutcome, ValidateCommitMessageRequest, VerificationBundle,
+        VerifyRequest,
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
@@ -158,12 +159,14 @@ fn scoped_dashboard_info(
     dashboard: &DashboardInfo,
     workspace_key: &str,
     project_path: &str,
+    focus_path: &str,
 ) -> DashboardInfo {
     let workspace = encode_query_value(workspace_key);
     let project = encode_query_value(project_path);
+    let focus = encode_query_value(focus_path);
     DashboardInfo {
         dashboard_url: format!(
-            "{}?workspace={workspace}&project={project}&path={project}",
+            "{}?workspace={workspace}&project={project}&path={focus}",
             dashboard.dashboard_url
         ),
         binding: dashboard.binding.clone(),
@@ -343,6 +346,7 @@ impl CoordinationService {
                 policy.blob_id().as_str(),
                 observation.head_commit().as_str()
             ),
+            publication_preparation: None,
         }))
     }
 
@@ -557,7 +561,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read the smallest current lifecycle, assignment, finding, policy, and Git-basis status for a canonical scope.",
+        description = "Read non-creating caller-workspace discovery when path is omitted, or bounded lifecycle, planning, assignment, finding, verification, Git, and recovery state for one canonical scope.",
         output_schema = read_output_schema::<StatusView>(),
         annotations(
             read_only_hint = true,
@@ -576,7 +580,11 @@ impl CoordinationService {
             .map_err(tool_error)?;
         let format = request.format;
         let status = CoordinationCommandBoundary::new(self.store.clone())
-            .status(caller.workspace_key(), request)
+            .status(
+                caller.workspace_key(),
+                Some(caller.repository_directory().as_str()),
+                request,
+            )
             .await?;
         read_response(format, &status).map_err(ToolError::Protocol)
     }
@@ -740,6 +748,31 @@ impl CoordinationService {
     }
 
     #[tool(
+        description = "Read bounded current Git evidence for one canonical P/I/S/C/T path, with direct and recursive producer spans distinguished explicitly.",
+        output_schema = read_output_schema::<GitEvidenceView>(),
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn git_evidence(
+        &self,
+        Parameters(request): Parameters<GitEvidenceRequest>,
+        metadata: CallerMetadata,
+    ) -> Result<CallToolResult, ToolError> {
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(tool_error)?;
+        let format = request.format;
+        let view = CoordinationCommandBoundary::new(self.store.clone())
+            .git_evidence(caller.workspace_key(), request)
+            .await?;
+        read_response(format, &view).map_err(ToolError::Protocol)
+    }
+
+    #[tool(
         description = "Validate a Surgeist commit message statelessly under the final coordination API.",
         output_schema = read_output_schema::<CommitMessageValidationResult>(),
         annotations(
@@ -772,6 +805,7 @@ impl CoordinationService {
         Parameters(request): Parameters<OpenDashboardRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
+        let format = request.format;
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(tool_error)?;
@@ -781,30 +815,84 @@ impl CoordinationService {
             .workspace_for_repository(caller.repository_directory().as_str())
             .await
             .map_err(tool_error)?;
-        let project_path = runtime.as_ref().and_then(|runtime| {
+        let workspace = runtime.as_ref().and_then(|runtime| {
             snapshot
                 .workspaces()
                 .iter()
                 .find(|workspace| workspace.workspace_id() == runtime.workspace_id())
-                .and_then(|workspace| workspace.projects().first())
-                .map(|project| project.path().to_string())
         });
+        let focus = match request.path {
+            Some(path) => {
+                let path = parse_path(&path)?;
+                let runtime = runtime
+                    .as_ref()
+                    .ok_or_else(|| invalid("workspace is not registered"))?;
+                let workspace = workspace.ok_or_else(|| {
+                    tool_error(LifecycleError::Corrupt(
+                        "registered workspace is absent from the current projection".into(),
+                    ))
+                })?;
+                let project_path = project_of(&path);
+                if !workspace
+                    .projects()
+                    .iter()
+                    .any(|project| project.path() == &project_path)
+                {
+                    return Err(invalid("canonical project path is not registered"));
+                }
+                if path != project_path {
+                    let connection = self.store.database.connect().map_err(tool_error)?;
+                    let mut rows = connection
+                        .query(
+                            "SELECT 1 FROM coordination_entity_projection
+                             WHERE workspace_id = ? AND canonical_path = ? LIMIT 1",
+                            vec![
+                                Value::Text(runtime.workspace_id().to_string()),
+                                Value::Text(path.to_string()),
+                            ],
+                        )
+                        .await
+                        .map_err(tool_error)?;
+                    if rows.next().await.map_err(tool_error)?.is_none() {
+                        return Err(invalid("dashboard focus path is not registered"));
+                    }
+                }
+                Some((
+                    runtime.workspace_key().to_owned(),
+                    project_path.to_string(),
+                    path.to_string(),
+                ))
+            }
+            None => match workspace.map(|workspace| workspace.projects()) {
+                None | Some([]) => None,
+                Some([project]) => Some((
+                    runtime
+                        .as_ref()
+                        .map_or(caller.workspace_key(), |runtime| runtime.workspace_key())
+                        .to_owned(),
+                    project.path().to_string(),
+                    project.path().to_string(),
+                )),
+                Some(_) => {
+                    return Err(invalid(
+                        "dashboard path is required when the caller workspace has multiple projects",
+                    ));
+                }
+            },
+        };
+        let project_path = focus
+            .as_ref()
+            .map(|(_, project_path, _)| project_path.clone());
         let result = DashboardOpenResult {
-            dashboard: project_path.as_deref().map_or_else(
+            dashboard: focus.as_ref().map_or_else(
                 || self.dashboard.clone(),
-                |project_path| {
-                    scoped_dashboard_info(
-                        &self.dashboard,
-                        runtime
-                            .as_ref()
-                            .map_or(caller.workspace_key(), |runtime| runtime.workspace_key()),
-                        project_path,
-                    )
+                |(workspace_key, project_path, focus_path)| {
+                    scoped_dashboard_info(&self.dashboard, workspace_key, project_path, focus_path)
                 },
             ),
             project_path,
         };
-        read_response(request.format, &result).map_err(ToolError::Protocol)
+        read_response(format, &result).map_err(ToolError::Protocol)
     }
 
     #[tool(
@@ -1245,13 +1333,24 @@ impl CoordinationService {
             let assignment_id = action
                 .assignment_id
                 .as_ref()
-                .ok_or_else(|| invalid("assignment has no T05 reservation"))?;
+                .ok_or_else(|| invalid("assignment has no reservation"))?;
             if action.role == CoordinationRole::Worker {
                 self.store
                     .submit_git_assignment(assignment_id, verification_observation.as_ref())
                     .await
                     .map_err(tool_error)?;
+            } else if action.stage == LifecycleStage::GeneratedPlanningSnapshot {
+                self.store
+                    .require_recorded_generated_operation(assignment_id)
+                    .await
+                    .map_err(tool_error)?;
             } else {
+                if action.stage == LifecycleStage::AuthorizedPublication {
+                    self.store
+                        .require_recorded_publication_operation(assignment_id)
+                        .await
+                        .map_err(tool_error)?;
+                }
                 self.store
                     .release_git_reservation(assignment_id, ReservationRelease::Completion)
                     .await
@@ -1263,7 +1362,7 @@ impl CoordinationService {
             let assignment_id = action
                 .assignment_id
                 .as_ref()
-                .ok_or_else(|| invalid("assignment has no T05 reservation"))?;
+                .ok_or_else(|| invalid("assignment has no reservation"))?;
             self.store
                 .release_git_reservation(assignment_id, ReservationRelease::CheckIn)
                 .await
@@ -1288,6 +1387,7 @@ impl CoordinationService {
             detail: request
                 .summary
                 .unwrap_or_else(|| format!("{:?}", request.outcome)),
+            publication_preparation: None,
         })
     }
 
@@ -1335,9 +1435,10 @@ impl CoordinationService {
                 .map_err(tool_error)?;
             resulting_commit = Some(
                 self.store
-                    .advance_generated_operation(operation.id(), GeneratedOperationStop::Continue)
+                    .reconcile_generated_operation(operation.id())
                     .await
                     .map_err(tool_error)?
+                    .commit()
                     .as_str()
                     .to_owned(),
             );
@@ -1436,6 +1537,63 @@ impl CoordinationService {
                     workspace_cursor: cursor,
                     context_digest: Some(context.as_str().to_owned()),
                     detail: format!("{expected_stage:?} -> {next_stage:?}"),
+                    publication_preparation: None,
+                })
+            }
+            CoordinatorPublishOperation::PublicationPrepare {
+                path,
+                target,
+                snapshot_digest,
+            } => {
+                let project = parse_project(&path)?;
+                let workspace_id = self.resolve_workspace(caller, &project).await?;
+                let (action, frozen) = self
+                    .store
+                    .current_action_for_role(&workspace_id, &project, CoordinationRole::Coordinator)
+                    .await
+                    .map_err(tool_error)?;
+                require_same_worktree(&frozen, caller)?;
+                if action.stage != LifecycleStage::AuthorizedPublication
+                    || action.action != StoredActionKind::Publish
+                {
+                    return Err(invalid(
+                        "publication prepare requires the checked-out authorized-publication action",
+                    ));
+                }
+                let assignment_id = action
+                    .assignment_id
+                    .as_ref()
+                    .ok_or_else(|| invalid("publication assignment is not checked out"))?;
+                let snapshot_digest = ContentDigest::parse(snapshot_digest).map_err(tool_error)?;
+                if snapshot_digest.as_str() != frozen.snapshot_digest.as_str() {
+                    return Err(invalid(
+                        "publication snapshot digest does not match the frozen assignment",
+                    ));
+                }
+                let prepared = self
+                    .store
+                    .prepare_publication_operation(
+                        assignment_id,
+                        &project,
+                        snapshot_digest,
+                        publication_target(target)?,
+                    )
+                    .await
+                    .map_err(tool_error)?;
+                Ok(OperationResult {
+                    path: project.to_string(),
+                    operation: "publication_prepare".into(),
+                    workspace_cursor: self
+                        .store
+                        .workspace_cursor(&workspace_id)
+                        .await
+                        .map_err(tool_error)?,
+                    context_digest: Some(frozen.context_digest.as_str().to_owned()),
+                    detail: "publication operation prepared".into(),
+                    publication_preparation: Some(PublicationPreparationView {
+                        prepared_operation_digest: prepared.prepared_digest().as_str().to_owned(),
+                        expected_head: prepared.expected_head().as_str().to_owned(),
+                    }),
                 })
             }
             CoordinatorPublishOperation::PublicationAttestation {
@@ -1454,6 +1612,13 @@ impl CoordinationService {
                     .await
                     .map_err(tool_error)?;
                 require_same_worktree(&frozen, caller)?;
+                if action.stage != LifecycleStage::AuthorizedPublication
+                    || action.action != StoredActionKind::Publish
+                {
+                    return Err(invalid(
+                        "publication attestation requires the checked-out authorized-publication action",
+                    ));
+                }
                 let assignment_id = action
                     .assignment_id
                     .as_ref()
@@ -1482,7 +1647,18 @@ impl CoordinationService {
                     .execute_publication(prepared.operation_id(), Some(&attestation))
                     .await
                     .map_err(tool_error)?;
-                Ok(operation_result(&project, "authorized_publication", 0))
+                Ok(OperationResult {
+                    path: project.to_string(),
+                    operation: "authorized_publication".into(),
+                    workspace_cursor: self
+                        .store
+                        .workspace_cursor(&workspace_id)
+                        .await
+                        .map_err(tool_error)?,
+                    context_digest: Some(frozen.context_digest.as_str().to_owned()),
+                    detail: "publication recorded".into(),
+                    publication_preparation: None,
+                })
             }
         }
     }
@@ -1900,6 +2076,7 @@ pub(super) fn document_view(
                 archived: section.archived(),
             })
             .collect(),
+        planning: None,
     })
 }
 
@@ -1958,6 +2135,7 @@ fn operation_result(path: &HierarchyPath, operation: &str, cursor: u64) -> Opera
         workspace_cursor: cursor,
         context_digest: None,
         detail: "accepted".into(),
+        publication_preparation: None,
     }
 }
 
@@ -2012,8 +2190,7 @@ pub(super) fn invalid(error: impl ToString) -> ToolError {
 impl CompactRead for DashboardOpenResult {
     fn compact(&self) -> String {
         format!(
-            "[Open coordination dashboard]({})\nURL\t{}\nlocal_only={} project={}\n",
-            self.dashboard.dashboard_url,
+            "[Open coordination dashboard]({})\nlocal_only={} project={}\n",
             self.dashboard.dashboard_url,
             self.dashboard.local_only,
             self.project_path.as_deref().unwrap_or("-")
@@ -2033,7 +2210,7 @@ mod tests {
 
     use super::*;
     use crate::coordination::dashboard::DashboardServer;
-    use crate::coordination::document::NormalizedRecordFinding;
+    use crate::coordination::document::{NormalizedCreateEntity, NormalizedRecordFinding};
     use crate::coordination::domain::FindingSeverity;
     use crate::coordination::lifecycle::StoredActionKind;
     use crate::coordination::role::{
@@ -2166,6 +2343,33 @@ mod tests {
         workspace_id
     }
 
+    async fn register_dashboard_project(
+        store: &CoordinationStore,
+        workspace_id: &WorkspaceId,
+        project_path: &str,
+        worktree_root: &Path,
+    ) {
+        let cursor = store
+            .core_workspace_cursor(workspace_id)
+            .await
+            .expect("workspace cursor");
+        store
+            .execute(&NormalizedCommand::RegisterProject(
+                AuthoredRegisterProject {
+                    command_id: CommandId::generate().to_string(),
+                    workspace_id: workspace_id.to_string(),
+                    expected_workspace_sequence: cursor,
+                    path: project_path.into(),
+                    title: format!("Project {project_path}"),
+                    repository_root: worktree_root.to_string_lossy().into_owned(),
+                }
+                .normalize()
+                .expect("project command"),
+            ))
+            .await
+            .expect("project");
+    }
+
     fn create_entity_request(
         path: &str,
         expected_generation: u64,
@@ -2280,6 +2484,7 @@ mod tests {
         let structured = service
             .dashboard_open(
                 Parameters(OpenDashboardRequest {
+                    path: None,
                     format: Some(crate::ReadFormat::Json),
                 }),
                 caller_metadata(&worktree_root),
@@ -2302,6 +2507,7 @@ mod tests {
         let summary = service
             .dashboard_open(
                 Parameters(OpenDashboardRequest {
+                    path: None,
                     format: Some(crate::ReadFormat::Summary),
                 }),
                 caller_metadata(&worktree_root),
@@ -2310,9 +2516,7 @@ mod tests {
             .expect("summary dashboard output");
         assert_eq!(
             summary.content[0].as_text().expect("summary text").text,
-            format!(
-                "[Open coordination dashboard]({expected_url})\nURL\t{expected_url}\nlocal_only=true project=P02\n"
-            )
+            format!("[Open coordination dashboard]({expected_url})\nlocal_only=true project=P02\n")
         );
 
         let snapshot = CoordinationCommandBoundary::new(store)
@@ -2329,6 +2533,114 @@ mod tests {
         assert_eq!(
             expected_url.rsplit_once("path=").map(|(_, path)| path),
             Some("P02")
+        );
+    }
+
+    #[tokio::test]
+    async fn dashboard_open_requires_unambiguous_exact_focus() {
+        let store = CoordinationStore::open_memory().await.expect("store");
+        let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .expect("canonical worktree");
+        let caller = caller_workspace(&worktree_root).await;
+        let workspace_id = register_dashboard_workspace(
+            &store,
+            "multi-project",
+            "P02",
+            Path::new(caller.repository_directory().as_str()),
+        )
+        .await;
+        register_dashboard_project(
+            &store,
+            &workspace_id,
+            "P07",
+            Path::new(caller.repository_directory().as_str()),
+        )
+        .await;
+        let cursor = store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("workspace cursor");
+        store
+            .execute(&NormalizedCommand::CreateEntity(
+                NormalizedCreateEntity::new(
+                    CommandId::generate(),
+                    workspace_id,
+                    cursor,
+                    HierarchyPath::parse("P02/I01").expect("initiative path"),
+                    Title::normalize("Initiative").expect("initiative title"),
+                )
+                .expect("initiative command"),
+            ))
+            .await
+            .expect("initiative");
+        let dashboard = DashboardInfo {
+            dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+            binding: "127.0.0.1:1".into(),
+            local_only: true,
+        };
+        let service = CoordinationService::from_store(
+            store,
+            CoordinationServiceConfig {
+                dashboard: dashboard.clone(),
+            },
+        )
+        .expect("coordination service");
+
+        let error = service
+            .dashboard_open(
+                Parameters(OpenDashboardRequest {
+                    path: None,
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&worktree_root),
+            )
+            .await
+            .expect_err("multiple projects require focus");
+        assert_eq!(
+            error.into_failure().message,
+            "dashboard path is required when the caller workspace has multiple projects"
+        );
+
+        let opened = service
+            .dashboard_open(
+                Parameters(OpenDashboardRequest {
+                    path: Some("P02/I01".into()),
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&worktree_root),
+            )
+            .await
+            .expect("focused dashboard");
+        let expected_url = format!(
+            "{}?workspace=multi-project&project=P02&path=P02%2FI01",
+            dashboard.dashboard_url
+        );
+        assert_eq!(
+            opened.structured_content,
+            Some(json!({
+                "dashboard": {
+                    "dashboard_url": expected_url,
+                    "binding": dashboard.binding,
+                    "local_only": true,
+                },
+                "project_path": "P02",
+            }))
+        );
+
+        let error = service
+            .dashboard_open(
+                Parameters(OpenDashboardRequest {
+                    path: Some("P99".into()),
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&worktree_root),
+            )
+            .await
+            .expect_err("unknown focus");
+        assert_eq!(
+            error.into_failure().message,
+            "canonical project path is not registered"
         );
     }
 
@@ -2353,6 +2665,7 @@ mod tests {
         let opened = service
             .dashboard_open(
                 Parameters(OpenDashboardRequest {
+                    path: None,
                     format: Some(crate::ReadFormat::Json),
                 }),
                 caller_metadata(Path::new(env!("CARGO_MANIFEST_DIR"))),
@@ -2365,6 +2678,52 @@ mod tests {
                 "dashboard": dashboard,
                 "project_path": null,
             }))
+        );
+    }
+
+    #[tokio::test]
+    async fn coordinator_status_without_path_never_registers_the_caller_workspace() {
+        let store = CoordinationStore::open_memory().await.expect("store");
+        let service = CoordinationService::from_store(
+            store.clone(),
+            CoordinationServiceConfig {
+                dashboard: DashboardInfo {
+                    dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                    binding: "127.0.0.1:1".into(),
+                    local_only: true,
+                },
+            },
+        )
+        .expect("coordination service");
+        let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .canonicalize()
+            .expect("canonical worktree");
+        let caller = caller_workspace(&worktree_root).await;
+        let before_events = store.event_count().await.expect("event count");
+
+        let result = service
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: None,
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&worktree_root),
+            )
+            .await
+            .expect("workspace discovery")
+            .structured_content
+            .expect("structured workspace discovery");
+        assert_eq!(result["workspace"]["registered"], false);
+        assert_eq!(result["workspace"]["workspace_key"], caller.workspace_key());
+        assert_eq!(result["workspace"]["project_paths"], json!([]));
+        assert!(result["scope"].is_null());
+        assert_eq!(
+            store.event_count().await.expect("event count after read"),
+            before_events
+        );
+        assert_eq!(
+            table_count(&store, "coordination_workspace_runtime").await,
+            0
         );
     }
 
@@ -2815,6 +3174,7 @@ mod tests {
                     | "reviewer_verify"
                     | "document_read"
                     | "document_search"
+                    | "git_evidence"
                     | "commit_validate"
                     | "dashboard_open"
                     | "tool_help"
@@ -3076,6 +3436,8 @@ mod tests {
                 .lifecycle_status(&workspace_id, &project)
                 .await
                 .expect("interrupted status")
+                .scope
+                .expect("scoped status")
                 .lifecycle_stage,
             LifecycleStageInput::PlanningReview
         );
@@ -4199,6 +4561,8 @@ mod tests {
                 .lifecycle_status(&workspace_id, &project)
                 .await
                 .expect("resumed lifecycle")
+                .scope
+                .expect("scoped status")
                 .lifecycle_stage,
             LifecycleStageInput::Implementation
         );
@@ -4711,6 +5075,8 @@ mod tests {
                 .lifecycle_status(&workspace_id, &project)
                 .await
                 .expect("planning review status")
+                .scope
+                .expect("scoped status")
                 .lifecycle_stage,
             LifecycleStageInput::PlanningReview
         );
@@ -4830,6 +5196,32 @@ mod tests {
             .latest_snapshot(&workspace_id, &project)
             .await
             .expect("planning snapshot");
+        let document = service
+            .document_read(
+                Parameters(DocumentReadRequest {
+                    path: "P02/I01/S01/C01/T02".into(),
+                    offset: None,
+                    limit: None,
+                    body_limit_bytes: None,
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("planning readback")
+            .structured_content
+            .expect("structured planning readback");
+        assert_eq!(
+            document["planning"]["selected_snapshot"]["snapshot_digest"],
+            snapshot.digest().as_str()
+        );
+        assert_eq!(
+            document["planning"]["dependencies"],
+            json!([{
+                "path": "P02/I01/S01/C01/T02",
+                "depends_on": "P02/I01/S01/C01/T01",
+            }])
+        );
         let connection = service.store.database.connect().expect("connection");
         let mut rows = connection
             .query(
@@ -5380,7 +5772,250 @@ mod tests {
                 .commits()
                 .is_empty()
         );
+        let current = fixture
+            .service
+            .store
+            .git_evidence(&fixture.workspace_id, &assignment_path)
+            .await
+            .expect("typed invalidated evidence");
+        assert!(current.direct.commits.is_empty());
+        assert_eq!(
+            table_count(&fixture.service.store, "coordination_git_spans").await,
+            1
+        );
         fixture.repository.remove_worktree(&linked);
+    }
+
+    #[tokio::test]
+    async fn task_reviewer_prompt_and_git_read_use_typed_direct_and_recursive_evidence() {
+        let policy = required_git_policy(
+            &["required-ancestry"],
+            &["worker", "reviewer"],
+            &["implementation", "task_review"],
+        );
+        let (repository, service, workspace_id, project, worker_assignment) =
+            stale_submit_fixture_with_policy(&policy).await;
+        repository.commit_source_change();
+        assert_eq!(
+            verify_outcome(&service, &worker_assignment, None).await["required_gate"],
+            "passed"
+        );
+        submit_outcome(&service, &worker_assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("worker completion");
+
+        let reviewer = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("task review action");
+        let reviewer_assignment = service
+            .checkout_action(
+                reviewer,
+                &caller_workspace(&repository.canonical_path()).await,
+            )
+            .await
+            .expect("task review checkout");
+        let prompt = service
+            .reviewer_prompt(
+                Parameters(PromptRequest {
+                    path: reviewer_assignment.path.clone(),
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("reviewer prompt")
+            .structured_content
+            .expect("structured reviewer prompt");
+        assert_eq!(prompt["git_evidence"]["aggregation"], "direct");
+        assert_eq!(
+            prompt["git_evidence"]["spans"][0]["path"],
+            reviewer_assignment.path
+        );
+        assert_eq!(
+            prompt["git_evidence"]["commits"]
+                .as_array()
+                .expect("review commits")
+                .len(),
+            1
+        );
+        assert_eq!(
+            prompt["git_evidence"]["commits"][0]["changed_paths"],
+            json!(["src/lib.rs"])
+        );
+        assert_eq!(
+            prompt["git_evidence"]["spans"][0]["repository_basis"]["worktree_root"],
+            repository
+                .canonical_path()
+                .to_str()
+                .expect("UTF-8 repository")
+        );
+
+        for scope in ["P02/I01/S01/C01", "P02/I01/S01", "P02/I01", "P02"] {
+            let evidence = service
+                .git_evidence(
+                    Parameters(GitEvidenceRequest {
+                        path: scope.into(),
+                        format: Some(ReadFormat::Json),
+                    }),
+                    caller_metadata(&repository.canonical_path()),
+                )
+                .await
+                .expect("aggregate evidence")
+                .structured_content
+                .expect("structured aggregate evidence");
+            assert_eq!(
+                evidence["direct"]["commits"]
+                    .as_array()
+                    .expect("aggregate direct commits")
+                    .len(),
+                0,
+                "{scope}"
+            );
+            assert_eq!(
+                evidence["recursive"]["commits"]
+                    .as_array()
+                    .expect("aggregate recursive commits")
+                    .len(),
+                1,
+                "{scope}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_status_exposes_recovery_state_without_full_hierarchy_reads() {
+        let fixture = accepted_recovery_fixture().await;
+        let read_status = || async {
+            fixture
+                .service
+                .coordinator_status(
+                    Parameters(StatusRequest {
+                        path: Some(fixture.assignment.path.clone()),
+                        format: Some(ReadFormat::Json),
+                    }),
+                    caller_metadata(&fixture.repository.canonical_path()),
+                )
+                .await
+                .expect("scoped status")
+                .structured_content
+                .expect("structured status")
+        };
+
+        let before = read_status().await;
+        let compact = fixture
+            .service
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: Some(fixture.assignment.path.clone()),
+                    format: None,
+                }),
+                caller_metadata(&fixture.repository.canonical_path()),
+            )
+            .await
+            .expect("compact status")
+            .content
+            .first()
+            .and_then(|content| content.as_text())
+            .expect("compact status text")
+            .text
+            .clone();
+        let complete_size = serde_json::to_vec(&before).expect("status JSON").len();
+        assert!(
+            compact.len().saturating_mul(2) < complete_size,
+            "compact status is {} bytes and complete JSON is {complete_size} bytes",
+            compact.len()
+        );
+        assert_eq!(before["workspace"]["registered"], true);
+        assert!(before["scope"]["planning"]["accepted"].is_object());
+        assert_eq!(
+            before["scope"]["findings"][0]["finding_id"],
+            fixture.finding_id
+        );
+        assert_eq!(before["scope"]["findings"][0]["disposition"], "open");
+        assert_eq!(
+            before["scope"]["git_evidence"]["direct"]["commits"]
+                .as_array()
+                .expect("direct commits")
+                .len(),
+            1
+        );
+        let actions = before["scope"]["actions"]
+            .as_array()
+            .expect("status actions");
+        assert!(actions.iter().all(|action| {
+            action["reservation"]["active"] == false
+                && action["persisted_gate"]["bundle_digest"].is_string()
+        }));
+
+        resolve_fixture_finding(&fixture, &fixture.finding_id)
+            .await
+            .expect("resolve finding");
+        let after = read_status().await;
+        assert_eq!(after["scope"]["findings"][0]["disposition"], "resolved");
+        assert_eq!(
+            after["scope"]["findings"][0]["finding_id"],
+            fixture.finding_id
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_status_maps_generation_and_publication_recovery_states() {
+        let fixture = accepted_recovery_fixture().await;
+        let generated_operation = insert_status_operation(
+            &fixture,
+            "generated_plans",
+            "git_committed",
+            Some(r#"{"candidate_digest":"internal"}"#),
+        )
+        .await;
+        let publication_operation = insert_status_operation(
+            &fixture,
+            "publication",
+            "prepared",
+            Some(r#"{"target":"fsck"}"#),
+        )
+        .await;
+
+        let status = status_json(&fixture).await;
+        assert_eq!(status["scope"]["generated_operation"]["recovery"], "resume");
+        assert!(status["scope"]["generated_operation"]["target"].is_null());
+        assert_eq!(
+            status["scope"]["publication"]["recovery"],
+            "await_attestation"
+        );
+        assert_eq!(
+            status["scope"]["publication"]["target"],
+            json!({"target": "fsck"})
+        );
+
+        insert_status_attestation(&fixture, &publication_operation, "available").await;
+        let status = status_json(&fixture).await;
+        assert_eq!(status["scope"]["publication"]["recovery"], "resume");
+        assert_eq!(
+            status["scope"]["publication"]["attestation_state"],
+            "available"
+        );
+
+        update_status_operation(&fixture, &generated_operation, "recorded", None).await;
+        update_status_operation(
+            &fixture,
+            &publication_operation,
+            "recorded",
+            Some("consumed"),
+        )
+        .await;
+        let status = status_json(&fixture).await;
+        assert_eq!(
+            status["scope"]["generated_operation"]["recovery"],
+            "complete"
+        );
+        assert_eq!(status["scope"]["publication"]["recovery"], "complete");
+        assert_eq!(
+            status["scope"]["publication"]["attestation_state"],
+            "consumed"
+        );
     }
 
     #[tokio::test]
@@ -5441,6 +6076,7 @@ mod tests {
         repository: SubmitRepository,
         service: CoordinationService,
         workspace_id: WorkspaceId,
+        assignment_id: AssignmentId,
         assignment: AssignmentView,
         finding_id: String,
     }
@@ -5507,8 +6143,154 @@ mod tests {
             repository,
             service,
             workspace_id,
+            assignment_id: frozen.assignment_id,
             assignment,
             finding_id,
+        }
+    }
+
+    async fn status_json(fixture: &AcceptedRecoveryFixture) -> serde_json::Value {
+        fixture
+            .service
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: Some(fixture.assignment.path.clone()),
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&fixture.repository.canonical_path()),
+            )
+            .await
+            .expect("scoped operation status")
+            .structured_content
+            .expect("structured operation status")
+    }
+
+    async fn insert_status_operation(
+        fixture: &AcceptedRecoveryFixture,
+        kind: &str,
+        state: &str,
+        target_json: Option<&str>,
+    ) -> String {
+        let operation_id = format!("operation-{}", uuid::Uuid::now_v7());
+        let project = HierarchyPath::parse(&fixture.assignment.path)
+            .expect("assignment path")
+            .parent()
+            .and_then(|path| path.parent())
+            .and_then(|path| path.parent())
+            .and_then(|path| path.parent())
+            .expect("project path");
+        let connection = fixture
+            .service
+            .store
+            .database
+            .connect()
+            .expect("connection");
+        connection
+            .execute(
+                "INSERT INTO coordination_git_operations (
+                    operation_id, workspace_id, assignment_id, project_path, operation_kind,
+                    state, prepared_digest, expected_head, resulting_commit, worktree_root,
+                    git_directory, head_reference, snapshot_digest, project_folder,
+                    target_json, failure
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'refs/heads/main', ?, NULL, ?, NULL)",
+                vec![
+                    Value::Text(operation_id.clone()),
+                    Value::Text(fixture.workspace_id.to_string()),
+                    Value::Text(fixture.assignment_id.to_string()),
+                    Value::Text(project.to_string()),
+                    Value::Text(kind.to_owned()),
+                    Value::Text(state.to_owned()),
+                    Value::Text(format!("sha256:{}", "a".repeat(64))),
+                    Value::Text(fixture.repository.head()),
+                    Value::Null,
+                    Value::Text(
+                        fixture
+                            .repository
+                            .canonical_path()
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                    Value::Text(
+                        fixture
+                            .repository
+                            .canonical_path()
+                            .join(".git")
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                    Value::Text(fixture.assignment.planning_snapshot_digest.clone()),
+                    target_json.map_or(Value::Null, |target| Value::Text(target.to_owned())),
+                ],
+            )
+            .await
+            .expect("status operation");
+        operation_id
+    }
+
+    async fn insert_status_attestation(
+        fixture: &AcceptedRecoveryFixture,
+        operation_id: &str,
+        state: &str,
+    ) {
+        let connection = fixture
+            .service
+            .store
+            .database
+            .connect()
+            .expect("connection");
+        connection
+            .execute(
+                "INSERT INTO coordination_publication_attestations (
+                    attestation_digest, operation_id, project_path, publication_kind,
+                    target_json, snapshot_digest, expected_head, prepared_operation_digest, state
+                 ) VALUES (?, ?, 'P02', 'fsck', '{\"target\":\"fsck\"}', ?, ?, ?, ?)",
+                vec![
+                    Value::Text(format!("sha256:{}", "b".repeat(64))),
+                    Value::Text(operation_id.to_owned()),
+                    Value::Text(fixture.assignment.planning_snapshot_digest.clone()),
+                    Value::Text(fixture.repository.head()),
+                    Value::Text(format!("sha256:{}", "a".repeat(64))),
+                    Value::Text(state.to_owned()),
+                ],
+            )
+            .await
+            .expect("status attestation");
+    }
+
+    async fn update_status_operation(
+        fixture: &AcceptedRecoveryFixture,
+        operation_id: &str,
+        state: &str,
+        attestation_state: Option<&str>,
+    ) {
+        let connection = fixture
+            .service
+            .store
+            .database
+            .connect()
+            .expect("connection");
+        connection
+            .execute(
+                "UPDATE coordination_git_operations SET state = ? WHERE operation_id = ?",
+                vec![
+                    Value::Text(state.to_owned()),
+                    Value::Text(operation_id.to_owned()),
+                ],
+            )
+            .await
+            .expect("update status operation");
+        if let Some(attestation_state) = attestation_state {
+            connection
+                .execute(
+                    "UPDATE coordination_publication_attestations
+                     SET state = ? WHERE operation_id = ?",
+                    vec![
+                        Value::Text(attestation_state.to_owned()),
+                        Value::Text(operation_id.to_owned()),
+                    ],
+                )
+                .await
+                .expect("update status attestation");
         }
     }
 
@@ -5798,6 +6580,8 @@ mod tests {
                 .lifecycle_status(&fixture.workspace_id, &project)
                 .await
                 .expect("reopened lifecycle")
+                .scope
+                .expect("scoped status")
                 .lifecycle_stage,
             LifecycleStageInput::Implementation
         );
@@ -6230,6 +7014,8 @@ mod tests {
                 .lifecycle_status(&workspace_id, &project)
                 .await
                 .expect("planning-review status")
+                .scope
+                .expect("scoped status")
                 .lifecycle_stage,
             LifecycleStageInput::PlanningReview
         );
@@ -7498,7 +8284,10 @@ mod tests {
     async fn table_count(store: &CoordinationStore, table: &str) -> u64 {
         assert!(matches!(
             table,
-            "coordination_git_events" | "coordination_git_spans" | "coordination_verification_runs"
+            "coordination_git_events"
+                | "coordination_git_spans"
+                | "coordination_verification_runs"
+                | "coordination_workspace_runtime"
         ));
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
@@ -7728,6 +8517,10 @@ mod tests {
 
         fn canonical_path(&self) -> PathBuf {
             self.root.canonicalize().expect("canonical repository")
+        }
+
+        fn head(&self) -> String {
+            git(&self.root, &["rev-parse", "HEAD"])
         }
 
         fn write_policy(&self, bytes: &[u8]) {

@@ -393,6 +393,42 @@ async fn duplicate_commit_ownership_is_rejected_across_isolated_worktrees() {
 }
 
 #[tokio::test]
+async fn identical_commit_ids_are_independent_across_repositories() {
+    let primary = TestRepository::with_base();
+    let replica = TestRepository::independent_clone(&primary);
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let primary_workspace = register_repository(&store, &primary).await;
+    let replica_workspace = register_repository(&store, &replica).await;
+    let primary_request = checkout_request(&primary_workspace, primary.canonical_path(), "T01");
+    let replica_request = checkout_request(&replica_workspace, replica.canonical_path(), "T01");
+    let primary_assignment = primary_request.assignment_id.clone();
+    let replica_assignment = replica_request.assignment_id.clone();
+    store
+        .checkout_git_assignment(primary_request)
+        .await
+        .expect("primary checkout");
+    store
+        .checkout_git_assignment(replica_request)
+        .await
+        .expect("replica checkout");
+
+    primary.write("owned.txt", "shared commit\n");
+    let commit = primary.commit_all("shared");
+    replica.git(&["fetch", "origin", "main"]);
+    replica.git(&["reset", "--hard", &commit]);
+    assert_eq!(replica.head(), commit);
+
+    store
+        .submit_git_assignment(&primary_assignment, None)
+        .await
+        .expect("primary attribution");
+    store
+        .submit_git_assignment(&replica_assignment, None)
+        .await
+        .expect("independent repository attribution");
+}
+
+#[tokio::test]
 async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() {
     let repository = generated_repository();
     repository.write("plans/P02-generated/removed.md", "remove me\n");
@@ -488,6 +524,11 @@ async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() 
             .commit(),
         recorded.commit()
     );
+    let retried = store
+        .prepare_generated_operation(assignment.assignment_id(), &candidate)
+        .await
+        .expect("lost prepare response retry");
+    assert_eq!(retried.id(), prepared.id());
 }
 
 #[tokio::test]
@@ -631,6 +672,17 @@ async fn publication_attestation_is_exact_one_use_and_fail_closed() {
         )
         .await
         .expect("prepare publication");
+    let retried = store
+        .prepare_publication_operation(
+            assignment.assignment_id(),
+            &path("P02"),
+            snapshot.clone(),
+            target.clone(),
+        )
+        .await
+        .expect("lost prepare response retry");
+    assert_eq!(retried.operation_id(), prepared.operation_id());
+    assert_eq!(retried.prepared_digest(), prepared.prepared_digest());
     let attestation = prepared
         .attest("caller-one-use-proof-0001")
         .expect("attestation");
@@ -671,7 +723,7 @@ async fn publication_attestation_is_exact_one_use_and_fail_closed() {
     ));
 
     assert_cancelled_and_fsck(&store, assignment.assignment_id(), &snapshot).await;
-    assert_stale_and_superseded(&store, &repository, assignment.assignment_id(), snapshot).await;
+    assert_stale_and_superseded(&store, &repository, assignment.assignment_id()).await;
 }
 
 #[tokio::test]
@@ -895,7 +947,6 @@ async fn complete_git_journal_rebuilds_byte_identical_without_git_or_filesystem(
         "generated_git_committed",
         "generated_recorded",
         "generated_cancelled",
-        "generated_reconciled",
         "publication_prepared",
         "attestation_registered",
         "attestation_consuming",
@@ -1151,19 +1202,22 @@ async fn assert_cancelled_and_fsck(
         .execute_publication(fsck.operation_id(), Some(&fsck_attestation))
         .await
         .expect("fixed fsck publication");
+    store
+        .require_recorded_publication_operation(assignment_id)
+        .await
+        .expect("latest applicable publication is recorded");
 }
 
 async fn assert_stale_and_superseded(
     store: &CoordinationStore,
     repository: &TestRepository,
     assignment_id: &AssignmentId,
-    snapshot: ContentDigest,
 ) {
     let superseded = store
         .prepare_publication_operation(
             assignment_id,
             &path("P02"),
-            snapshot.clone(),
+            digest('d'),
             PublicationTarget::Fsck,
         )
         .await
@@ -1180,7 +1234,7 @@ async fn assert_stale_and_superseded(
         .prepare_publication_operation(
             assignment_id,
             &path("P02"),
-            snapshot,
+            digest('e'),
             PublicationTarget::Fsck,
         )
         .await
@@ -1242,6 +1296,14 @@ fn generated_candidate(contents: &str) -> super::renderer::GeneratedProjectCandi
 
 async fn registered_store(repository: &TestRepository) -> (CoordinationStore, WorkspaceId) {
     let store = CoordinationStore::open_memory().await.expect("store");
+    let workspace_id = register_repository(&store, repository).await;
+    (store, workspace_id)
+}
+
+async fn register_repository(
+    store: &CoordinationStore,
+    repository: &TestRepository,
+) -> WorkspaceId {
     let workspace_id = WorkspaceId::generate();
     store
         .execute(&NormalizedCommand::CreateWorkspace(
@@ -1274,7 +1336,7 @@ async fn registered_store(repository: &TestRepository) -> (CoordinationStore, Wo
         .register_git_worktree(&workspace_id, &path("P02"), repository.canonical_path())
         .await
         .expect("register main worktree");
-    (store, workspace_id)
+    workspace_id
 }
 
 fn checkout_request(
@@ -1364,6 +1426,32 @@ impl TestRepository {
         let repository = Self::new();
         repository.write("owned.txt", "base\n");
         repository.commit_all("base");
+        repository
+    }
+
+    fn independent_clone(source: &Self) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("surgeist-agent-t05-clone-{}", Uuid::now_v7()));
+        let output = Command::new("git")
+            .args([
+                "clone",
+                "--no-hardlinks",
+                source.path().to_str().expect("UTF-8 source repository"),
+                root.to_str().expect("UTF-8 clone repository"),
+            ])
+            .output()
+            .expect("start git clone");
+        assert!(
+            output.status.success(),
+            "git clone failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let repository = Self {
+            root,
+            linked: Vec::new(),
+        };
+        repository.git(&["config", "user.name", "T05 Test"]);
+        repository.git(&["config", "user.email", "t05@example.invalid"]);
         repository
     }
 

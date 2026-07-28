@@ -317,9 +317,12 @@
 
       function renderHeader() {
         if (!state.project) {
-          refs.crumbs.textContent = "Coordination / empty";
-          refs.title.textContent = "Coordination operations";
-          refs.subtitle.textContent = "No project is registered in this local plane.";
+          const hasProjects = state.snapshot.workspaces.some((workspace) => workspace.projects.length);
+          refs.crumbs.textContent = hasProjects ? "Coordination / select project" : "Coordination / empty";
+          refs.title.textContent = hasProjects ? "No project selected" : "Empty coordination plane";
+          refs.subtitle.textContent = hasProjects
+            ? "Choose a project from its workspace."
+            : "No project is registered in this local plane.";
           refs.badges.replaceChildren();
           return;
         }
@@ -645,7 +648,11 @@
 
       function renderContent() {
         refs.content.replaceChildren();
-        if (!state.project) { refs.content.append(stateView("Empty coordination plane", "Register or import a project through the coordinator boundary.")); return; }
+        if (!state.project) {
+          const hasProjects = state.snapshot.workspaces.some((workspace) => workspace.projects.length);
+          refs.content.append(stateView(hasProjects ? "No project selected" : "Empty coordination plane", ""));
+          return;
+        }
         const views = {
           Document: renderDocument, Search: renderSearch, Review: renderReview,
           Assignment: renderAssignments, Verification: renderVerification, "Git & Generation": renderGit
@@ -657,14 +664,24 @@
 
       function restoreScope() {
         const url = new URL(location.href);
+        const exactRoute = ["workspace", "project", "path"]
+          .every((name) => url.searchParams.getAll(name).length === 1);
+        if (!exactRoute) {
+          state.workspace = null; state.project = null; state.entityPath = null;
+          return;
+        }
         const workspaceKey = url.searchParams.get("workspace");
         const projectPath = url.searchParams.get("project");
-        const workspace = state.snapshot.workspaces.find((item) => item.workspace_key === workspaceKey) || state.snapshot.workspaces[0] || null;
-        const project = workspace ? workspace.projects.find((item) => item.path === projectPath) || workspace.projects[0] || null : null;
-        state.workspace = workspace; state.project = project;
         const requestedPath = url.searchParams.get("path");
-        state.entityPath = project && project.entities.some((item) => item.path === requestedPath) ? requestedPath : project?.path || null;
-        replaceRoute();
+        const workspace = state.snapshot.workspaces.find((item) => item.workspace_key === workspaceKey) || null;
+        const project = workspace ? workspace.projects.find((item) => item.path === projectPath) || null : null;
+        const validPath = project && (
+          requestedPath === project.path
+          || project.entities.some((item) => item.path === requestedPath)
+        );
+        state.workspace = validPath ? workspace : null;
+        state.project = validPath ? project : null;
+        state.entityPath = validPath ? requestedPath : null;
       }
 
       async function loadDocument(path) {

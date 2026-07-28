@@ -334,19 +334,16 @@ test("all dashboard letter spacing is explicitly zero", () => {
   assert.deepEqual([...new Set(declarations)], ["0"]);
 });
 
-test("initial and invalid routes are rewritten to explicit selected scope", async () => {
+test("only exact routes select scope and invalid routes remain untouched", async () => {
   const bare = await runDashboard("http://127.0.0.1:4100/dashboard");
-  assert.equal(
-    bare.location.href,
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&project=P07&path=P07"
-  );
+  assert.equal(bare.location.href, "http://127.0.0.1:4100/dashboard");
 
   const invalid = await runDashboard(
     "http://127.0.0.1:4100/dashboard?workspace=missing&project=P99&path=P99"
   );
   assert.equal(
     invalid.location.href,
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&project=P07&path=P07"
+    "http://127.0.0.1:4100/dashboard?workspace=missing&project=P99&path=P99"
   );
 
   const invalidProject = await runDashboard(
@@ -354,7 +351,7 @@ test("initial and invalid routes are rewritten to explicit selected scope", asyn
   );
   assert.equal(
     invalidProject.location.href,
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-b&project=P02&path=P02"
+    "http://127.0.0.1:4100/dashboard?workspace=workspace-b&project=P99&path=P99"
   );
 
   const invalidPath = await runDashboard(
@@ -362,7 +359,15 @@ test("initial and invalid routes are rewritten to explicit selected scope", asyn
   );
   assert.equal(
     invalidPath.location.href,
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&project=P02&path=P02"
+    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&project=P02&path=P02%2Fmissing"
+  );
+
+  const duplicate = await runDashboard(
+    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&workspace=workspace-b&project=P02&path=P02"
+  );
+  assert.equal(
+    duplicate.location.href,
+    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&workspace=workspace-b&project=P02&path=P02"
   );
 
   const explicit = await runDashboard(

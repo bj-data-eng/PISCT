@@ -266,8 +266,9 @@ async fn status_route(
         boundary
             .status(
                 &scope.workspace,
+                None,
                 StatusRequest {
-                    path: scope.project,
+                    path: Some(scope.project),
                     format: None,
                 },
             )

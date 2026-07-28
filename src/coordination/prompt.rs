@@ -15,8 +15,8 @@ use super::{
     lifecycle::{ActionRecord, StoredActionKind, dependency_edges_from_body},
     path::{EntityKind, HierarchyPath},
     role::{
-        CheckDispositionInput, PromptCheck, PromptEnvelope, PromptSection, RepositoryBasisView,
-        ReturnContract, SectionKindInput,
+        CheckDispositionInput, GitEvidenceSetView, PromptCheck, PromptEnvelope, PromptSection,
+        RepositoryBasisView, ReturnContract, SectionKindInput,
     },
     store::CoordinationStore,
 };
@@ -29,6 +29,7 @@ pub(super) enum PromptError {
     MissingSnapshot,
     MissingDependencyRevision(String),
     InvalidSectionGraph,
+    Git(super::git_store::GitStoreError),
 }
 
 impl fmt::Display for PromptError {
@@ -49,6 +50,7 @@ impl fmt::Display for PromptError {
             Self::InvalidSectionGraph => {
                 formatter.write_str("selected prompt section graph is invalid")
             }
+            Self::Git(error) => error.fmt(formatter),
         }
     }
 }
@@ -73,6 +75,12 @@ impl From<super::domain::ModelError> for PromptError {
     }
 }
 
+impl From<super::git_store::GitStoreError> for PromptError {
+    fn from(error: super::git_store::GitStoreError) -> Self {
+        Self::Git(error)
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct ContextInputs<'a> {
     frame: &'static str,
@@ -83,6 +91,7 @@ struct ContextInputs<'a> {
     policy_digest: &'a str,
     sections: &'a [PromptSection],
     dependencies: &'a [String],
+    git_evidence: &'a Option<GitEvidenceSetView>,
     checks: &'a [PromptCheck],
 }
 
@@ -185,8 +194,20 @@ pub(super) async fn compile_prompt(
         })
         .collect::<Vec<_>>();
     let repository_basis = repository_basis(basis);
+    let git_evidence = if action.role == CoordinationRole::Reviewer {
+        let evidence = store
+            .git_evidence(workspace_id, &action.target_path)
+            .await?;
+        Some(if action.stage == LifecycleStage::TaskReview {
+            evidence.direct
+        } else {
+            evidence.recursive
+        })
+    } else {
+        None
+    };
     let inputs = ContextInputs {
-        frame: "surgeist-agent:coordination:assignment-context:v1",
+        frame: "surgeist-agent:coordination:assignment-context:v2",
         action,
         summary: &summary,
         repository_basis: &repository_basis,
@@ -194,6 +215,7 @@ pub(super) async fn compile_prompt(
         policy_digest: policy.digest().as_str(),
         sections: &sections,
         dependencies: &dependencies,
+        git_evidence: &git_evidence,
         checks: &checks,
     };
     let context_digest = ContextDigest::parse(sha256::digest_hex(&serde_json::to_vec(&inputs)?))?;
@@ -223,11 +245,7 @@ pub(super) async fn compile_prompt(
             relevant_sections: sections,
             dependencies,
             repository_basis,
-            git_evidence: vec![
-                format!("base={}", basis.base_commit().as_str()),
-                format!("tree={}", basis.base_tree().as_str()),
-                format!("status={}", basis.preexisting_status().digest().as_str()),
-            ],
+            git_evidence,
             checks,
             required_skills,
             profile,

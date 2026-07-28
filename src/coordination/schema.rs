@@ -477,6 +477,7 @@ CREATE TABLE coordination_git_spans (
 );
 CREATE TABLE coordination_git_span_commits (
     git_span_id TEXT NOT NULL,
+    repository_id TEXT NOT NULL,
     ordinal INTEGER NOT NULL CHECK (ordinal > 0),
     commit_id TEXT NOT NULL,
     tree_id TEXT NOT NULL,
@@ -484,7 +485,7 @@ CREATE TABLE coordination_git_span_commits (
     changed_paths_json TEXT NOT NULL,
     PRIMARY KEY (git_span_id, ordinal),
     UNIQUE (git_span_id, commit_id),
-    UNIQUE (commit_id)
+    UNIQUE (repository_id, commit_id)
 );
 CREATE TABLE coordination_git_operations (
     operation_id TEXT PRIMARY KEY,
@@ -537,7 +538,7 @@ CREATE TABLE coordination_git_events (
         'repository_registered', 'worktree_registered', 'reservation_acquired',
         'reservation_released', 'basis_checked_out', 'span_recorded',
         'attribution_recorded', 'generated_prepared', 'generated_git_committed',
-        'generated_recorded', 'generated_cancelled', 'generated_reconciled',
+        'generated_recorded', 'generated_cancelled',
         'publication_prepared', 'attestation_registered', 'attestation_consuming',
         'publication_external_applied', 'publication_failed_no_mutation',
         'publication_recorded', 'attestation_cancelled', 'attestation_superseded'

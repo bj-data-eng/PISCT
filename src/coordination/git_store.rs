@@ -1,10 +1,8 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fmt,
     path::{Path, PathBuf},
 };
-
-#[cfg(test)]
-use std::collections::{BTreeMap, BTreeSet};
 
 use turso::{Connection, Error as TursoError, Value};
 
@@ -19,8 +17,12 @@ use super::{
         AssignmentGitBasis, AuthorizedWriteSet, DerivedCommit, DerivedGitSpan, SpanError,
         derive_generated_submission_span, derive_stable_submission_span,
     },
+    lifecycle::project_of,
     path::HierarchyPath,
-    role::RepositoryBasisView,
+    role::{
+        GitCommitView, GitEvidenceAggregation, GitEvidenceSetView, GitEvidenceView, GitSpanView,
+        RepositoryBasisView,
+    },
     store::CoordinationStore,
 };
 
@@ -39,6 +41,7 @@ pub(super) enum GitStoreError {
     WorktreeIdentityMismatch(&'static str),
     AssignmentNotReserved,
     DuplicateCommitOwnership(GitObjectId),
+    EvidenceLimitExceeded { spans: usize, commits: usize },
     Corrupt(String),
     Journal(GitJournalError),
 }
@@ -78,6 +81,12 @@ impl fmt::Display for GitStoreError {
                     commit.as_str()
                 )
             }
+            Self::EvidenceLimitExceeded { spans, commits } => {
+                write!(
+                    formatter,
+                    "Git evidence exceeds the bounded review contract ({spans} spans, {commits} commits)"
+                )
+            }
             Self::Corrupt(reason) => {
                 write!(formatter, "coordination Git state is corrupt: {reason}")
             }
@@ -85,6 +94,11 @@ impl fmt::Display for GitStoreError {
         }
     }
 }
+
+const MAX_GIT_EVIDENCE_SPANS: usize = 128;
+const MAX_GIT_EVIDENCE_COMMITS: usize = 512;
+const GIT_EVIDENCE_SPAN_QUERY_LIMIT: i64 = 129;
+const GIT_EVIDENCE_COMMIT_QUERY_LIMIT: i64 = 513;
 
 impl std::error::Error for GitStoreError {}
 
@@ -169,6 +183,14 @@ pub(super) enum ReservationRelease {
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReviewGitEvidence {
+    commits: Vec<DerivedCommit>,
+}
+
+#[derive(Debug, Clone)]
+struct EvidenceSpan {
+    path: HierarchyPath,
+    basis: AssignmentGitBasis,
+    head_commit: GitObjectId,
     commits: Vec<DerivedCommit>,
 }
 
@@ -406,7 +428,6 @@ impl CoordinationStore {
         .await
     }
 
-    #[cfg(test)]
     pub(super) async fn submit_generated_git_assignment(
         &self,
         assignment_id: &AssignmentId,
@@ -468,6 +489,30 @@ impl CoordinationStore {
         Ok(span)
     }
 
+    pub(super) async fn git_evidence(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+    ) -> Result<GitEvidenceView, GitStoreError> {
+        let connection = self.database.connect()?;
+        let spans = read_current_evidence_spans(&connection, workspace_id, scope).await?;
+        let direct = evidence_set(
+            GitEvidenceAggregation::Direct,
+            spans.iter().filter(|span| span.path == *scope),
+        )?;
+        let recursive = evidence_set(
+            GitEvidenceAggregation::Recursive,
+            spans
+                .iter()
+                .filter(|span| span.path == *scope || span.path.is_descendant_of(scope)),
+        )?;
+        Ok(GitEvidenceView {
+            path: scope.to_string(),
+            direct,
+            recursive,
+        })
+    }
+
     #[cfg(test)]
     pub(super) async fn review_git_evidence(
         &self,
@@ -516,6 +561,150 @@ impl CoordinationStore {
     pub(super) async fn validate_git_event_replay(&self) -> Result<(), GitStoreError> {
         let _ = reduce_events(&self.database).await?;
         Ok(())
+    }
+}
+
+async fn read_current_evidence_spans(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+) -> Result<Vec<EvidenceSpan>, GitStoreError> {
+    let descendant_pattern = format!("{scope}/%");
+    let mut rows = connection
+        .query(
+            "SELECT span.target_path, span.head_commit, span.git_span_id, basis.basis_json
+             FROM coordination_git_spans span
+             JOIN coordination_assignments assignment
+               ON assignment.assignment_id = span.assignment_id
+              AND assignment.workspace_id = span.workspace_id
+             JOIN coordination_action_projection action
+               ON action.assignment_id = assignment.assignment_id
+              AND action.workspace_id = assignment.workspace_id
+             JOIN coordination_git_bases basis
+               ON basis.git_basis_id = span.git_basis_id
+              AND basis.assignment_id = span.assignment_id
+              AND basis.workspace_id = span.workspace_id
+             WHERE span.workspace_id = ?
+               AND action.project_path = ?
+               AND (span.target_path = ? OR span.target_path LIKE ?)
+               AND action.target_path = span.target_path
+               AND assignment.state = 'completed'
+               AND action.state IN ('completed', 'accepted')
+               AND action.invalidated_sequence IS NULL
+             ORDER BY span.target_path, action.generation, span.git_span_id
+             LIMIT ?",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_of(scope).to_string()),
+                Value::Text(scope.to_string()),
+                Value::Text(descendant_pattern),
+                Value::Integer(GIT_EVIDENCE_SPAN_QUERY_LIMIT),
+            ],
+        )
+        .await?;
+    let mut stored_spans = Vec::new();
+    while let Some(row) = rows.next().await? {
+        let path = HierarchyPath::parse(&row.get::<String>(0)?)
+            .map_err(|error| GitStoreError::Corrupt(error.to_string()))?;
+        stored_spans.push((
+            path,
+            GitObjectId::parse(row.get::<String>(1)?)
+                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+            row.get::<String>(2)?,
+            serde_json::from_str(&row.get::<String>(3)?)?,
+        ));
+    }
+    if stored_spans.len() > MAX_GIT_EVIDENCE_SPANS {
+        return Err(GitStoreError::EvidenceLimitExceeded {
+            spans: stored_spans.len(),
+            commits: 0,
+        });
+    }
+    let mut spans = Vec::with_capacity(stored_spans.len());
+    let mut commit_count = 0_usize;
+    for (path, head_commit, span_id, basis) in stored_spans {
+        let commits = read_bounded_span_commits(connection, &span_id).await?;
+        commit_count = commit_count.saturating_add(commits.len());
+        if commit_count > MAX_GIT_EVIDENCE_COMMITS {
+            return Err(GitStoreError::EvidenceLimitExceeded {
+                spans: spans.len() + 1,
+                commits: commit_count,
+            });
+        }
+        spans.push(EvidenceSpan {
+            path,
+            basis,
+            head_commit,
+            commits,
+        });
+    }
+    Ok(spans)
+}
+
+fn evidence_set<'a>(
+    aggregation: GitEvidenceAggregation,
+    spans: impl Iterator<Item = &'a EvidenceSpan>,
+) -> Result<GitEvidenceSetView, GitStoreError> {
+    let spans = spans.collect::<Vec<_>>();
+    let mut commits = BTreeMap::new();
+    for span in &spans {
+        for commit in &span.commits {
+            commits
+                .entry(commit.object_id().clone())
+                .or_insert_with(|| commit.clone());
+        }
+    }
+    if spans.len() > MAX_GIT_EVIDENCE_SPANS || commits.len() > MAX_GIT_EVIDENCE_COMMITS {
+        return Err(GitStoreError::EvidenceLimitExceeded {
+            spans: spans.len(),
+            commits: commits.len(),
+        });
+    }
+    let commits = topology_order(commits)?;
+    Ok(GitEvidenceSetView {
+        aggregation,
+        spans: spans
+            .into_iter()
+            .map(|span| GitSpanView {
+                path: span.path.to_string(),
+                repository_basis: repository_basis_view(&span.basis),
+                head_commit: span.head_commit.as_str().to_owned(),
+                commit_ids: span
+                    .commits
+                    .iter()
+                    .map(|commit| commit.object_id().as_str().to_owned())
+                    .collect(),
+            })
+            .collect(),
+        commits: commits.iter().map(git_commit_view).collect(),
+    })
+}
+
+fn git_commit_view(commit: &DerivedCommit) -> GitCommitView {
+    GitCommitView {
+        commit_id: commit.object_id().as_str().to_owned(),
+        tree_id: commit.tree_id().as_str().to_owned(),
+        parents: commit
+            .parents()
+            .iter()
+            .map(|parent| parent.as_str().to_owned())
+            .collect(),
+        changed_paths: commit
+            .changed_paths()
+            .iter()
+            .map(|path| path.as_str().to_owned())
+            .collect(),
+    }
+}
+
+fn repository_basis_view(basis: &AssignmentGitBasis) -> RepositoryBasisView {
+    RepositoryBasisView {
+        repository_root: basis.repository_directory().as_str().to_owned(),
+        worktree_root: basis.worktree_root().as_str().to_owned(),
+        branch: basis.head_reference().as_str().to_owned(),
+        base_commit: basis.base_commit().as_str().to_owned(),
+        base_tree: basis.base_tree().as_str().to_owned(),
+        status_digest: basis.preexisting_status().digest().as_str().to_owned(),
     }
 }
 
@@ -596,7 +785,7 @@ async fn persist_submission_span(
             ],
         )
         .await?;
-    persist_span_commits(connection, &span_id, span).await?;
+    persist_span_commits(connection, &span_id, &stored.repository_id, span).await?;
     connection
         .execute(
             "UPDATE coordination_assignments SET state = 'completed' WHERE assignment_id = ?",
@@ -626,6 +815,7 @@ async fn persist_submission_span(
 async fn persist_span_commits(
     connection: &Connection,
     span_id: &GitSpanId,
+    repository_id: &RepositoryId,
     span: &DerivedGitSpan,
 ) -> Result<(), GitStoreError> {
     for (index, commit) in span.commits().iter().enumerate() {
@@ -634,10 +824,12 @@ async fn persist_span_commits(
         let result = connection
             .execute(
                 "INSERT INTO coordination_git_span_commits (
-                    git_span_id, ordinal, commit_id, tree_id, parents_json, changed_paths_json
-                 ) VALUES (?, ?, ?, ?, ?, ?)",
+                    git_span_id, repository_id, ordinal, commit_id, tree_id,
+                    parents_json, changed_paths_json
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 vec![
                     Value::Text(span_id.to_string()),
+                    Value::Text(repository_id.to_string()),
                     Value::Integer(to_i64(ordinal)?),
                     Value::Text(commit.object_id().as_str().to_owned()),
                     Value::Text(commit.tree_id().as_str().to_owned()),
@@ -852,6 +1044,7 @@ async fn validate_or_record_repository(
 
 struct StoredBasis {
     workspace_id: WorkspaceId,
+    repository_id: RepositoryId,
     basis_id: GitBasisId,
     target_path: HierarchyPath,
     active_assignment: Option<AssignmentId>,
@@ -864,7 +1057,7 @@ async fn read_assignment_basis(
 ) -> Result<StoredBasis, GitStoreError> {
     let mut rows = connection
         .query(
-            "SELECT assignment.workspace_id, assignment.git_basis_id,
+            "SELECT assignment.workspace_id, basis.repository_id, assignment.git_basis_id,
                     assignment.target_path, worktree.active_assignment_id, basis.basis_json
              FROM coordination_assignments assignment
              JOIN coordination_git_bases basis ON basis.git_basis_id = assignment.git_basis_id
@@ -881,16 +1074,18 @@ async fn read_assignment_basis(
     Ok(StoredBasis {
         workspace_id: WorkspaceId::parse(row.get::<String>(0)?)
             .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
-        basis_id: GitBasisId::parse(row.get::<String>(1)?)
+        repository_id: RepositoryId::parse(row.get::<String>(1)?)
             .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
-        target_path: HierarchyPath::parse(&row.get::<String>(2)?)
+        basis_id: GitBasisId::parse(row.get::<String>(2)?)
+            .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+        target_path: HierarchyPath::parse(&row.get::<String>(3)?)
             .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
         active_assignment: row
-            .get::<Option<String>>(3)?
+            .get::<Option<String>>(4)?
             .map(AssignmentId::parse)
             .transpose()
             .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
-        basis: serde_json::from_str(&row.get::<String>(4)?)?,
+        basis: serde_json::from_str(&row.get::<String>(5)?)?,
     })
 }
 
@@ -940,7 +1135,35 @@ async fn read_span_commits(
     Ok(commits)
 }
 
-#[cfg(test)]
+async fn read_bounded_span_commits(
+    connection: &Connection,
+    span_id: &str,
+) -> Result<Vec<DerivedCommit>, GitStoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT commit_id, tree_id, parents_json, changed_paths_json
+             FROM coordination_git_span_commits
+             WHERE git_span_id = ? ORDER BY ordinal LIMIT ?",
+            vec![
+                Value::Text(span_id.to_owned()),
+                Value::Integer(GIT_EVIDENCE_COMMIT_QUERY_LIMIT),
+            ],
+        )
+        .await?;
+    let mut commits = Vec::new();
+    while let Some(row) = rows.next().await? {
+        commits.push(DerivedCommit::from_parts(
+            GitObjectId::parse(row.get::<String>(0)?)
+                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+            GitObjectId::parse(row.get::<String>(1)?)
+                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+            serde_json::from_str(&row.get::<String>(2)?)?,
+            serde_json::from_str(&row.get::<String>(3)?)?,
+        ));
+    }
+    Ok(commits)
+}
+
 fn topology_order(
     mut commits: BTreeMap<GitObjectId, DerivedCommit>,
 ) -> Result<Vec<DerivedCommit>, GitStoreError> {

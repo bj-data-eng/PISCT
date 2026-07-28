@@ -172,10 +172,10 @@ const TABLES: &[TableSpec] = &[
     },
     TableSpec {
         name: "coordination_git_span_commits",
-        columns: "git_span_id, ordinal, commit_id, tree_id, parents_json, changed_paths_json",
+        columns: "git_span_id, repository_id, ordinal, commit_id, tree_id, parents_json, changed_paths_json",
         order: "git_span_id, ordinal",
         #[cfg(test)]
-        placeholders: "?, ?, ?, ?, ?, ?",
+        placeholders: "?, ?, ?, ?, ?, ?, ?",
     },
     TableSpec {
         name: "coordination_git_operations",
@@ -394,7 +394,6 @@ fn valid_transition(value: &str) -> bool {
             | "generated_git_committed"
             | "generated_recorded"
             | "generated_cancelled"
-            | "generated_reconciled"
             | "publication_prepared"
             | "attestation_registered"
             | "attestation_consuming"
@@ -495,7 +494,7 @@ fn validate_transition(sequence: u64, checkpoint: &GitCheckpoint) -> Result<(), 
         }
         "generated_prepared" | "publication_prepared" => operation_state() == Some("prepared"),
         "generated_git_committed" => operation_state() == Some("git_committed"),
-        "generated_recorded" | "generated_reconciled" => operation_state() == Some("recorded"),
+        "generated_recorded" => operation_state() == Some("recorded"),
         "generated_cancelled" => operation_state() == Some("cancelled"),
         "attestation_registered" => attestation_state() == Some("available"),
         "attestation_consuming" => attestation_state() == Some("consuming"),

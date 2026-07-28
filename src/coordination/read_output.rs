@@ -6,7 +6,8 @@ use serde::Serialize;
 
 use super::role::{
     AssignmentView, CommitMessageValidationResult, DocumentSearchView, DocumentView,
-    PromptEnvelope, ReadFormat, StatusView, VerificationBundle,
+    GitEvidenceSetView, GitEvidenceView, PromptEnvelope, ReadFormat, StatusView,
+    VerificationBundle,
 };
 use super::tool_registry::ToolHelpView;
 
@@ -73,6 +74,10 @@ impl CompactRead for PromptEnvelope {
             self.repository_basis.base_tree,
             self.repository_basis.status_digest
         );
+        if let Some(evidence) = &self.git_evidence {
+            output.push_str("\nReview Git evidence\n");
+            append_git_evidence_set(&mut output, evidence);
+        }
         output.push_str("\nChecks\n");
         for check in &self.checks {
             let _ = writeln!(
@@ -96,6 +101,16 @@ impl CompactRead for PromptEnvelope {
             self.return_contract.exact_context_digest,
             self.return_contract.required_fields.join(", ")
         );
+        output
+    }
+}
+
+impl CompactRead for GitEvidenceView {
+    fn compact(&self) -> String {
+        let mut output = format!("Git evidence: {}\n\nDirect\n", self.path);
+        append_git_evidence_set(&mut output, &self.direct);
+        output.push_str("\nRecursive\n");
+        append_git_evidence_set(&mut output, &self.recursive);
         output
     }
 }
@@ -175,6 +190,23 @@ impl CompactRead for DocumentView {
                 one_line(&section.body)
             );
         }
+        if let Some(planning) = &self.planning {
+            output.push_str("Planning\n");
+            append_snapshot(&mut output, "selected", planning.selected_snapshot.as_ref());
+            append_snapshot(&mut output, "accepted", planning.planning.accepted.as_ref());
+            append_snapshot(
+                &mut output,
+                "candidate",
+                planning.planning.candidate.as_ref(),
+            );
+            for dependency in &planning.dependencies {
+                let _ = writeln!(
+                    output,
+                    "- dependency: {} -> {}",
+                    dependency.depends_on, dependency.path
+                );
+            }
+        }
         output
     }
 }
@@ -207,21 +239,76 @@ impl CompactRead for DocumentSearchView {
 impl CompactRead for StatusView {
     fn compact(&self) -> String {
         let mut output = format!(
-            "{} stage={:?} cursor={} open_findings={}\n",
-            self.scope, self.lifecycle_stage, self.workspace_cursor, self.open_findings
+            "workspace={} registered={} cursor={}\nprojects={}\n",
+            self.workspace.workspace_key,
+            self.workspace.registered,
+            self.workspace
+                .cursor
+                .map_or_else(|| "-".into(), |cursor| cursor.to_string()),
+            self.workspace.project_paths.join(",")
         );
-        for assignment in &self.assignments {
+        let Some(scope) = &self.scope else {
+            return output;
+        };
+        let _ = writeln!(
+            output,
+            "\n{} stage={:?}",
+            scope.scope, scope.lifecycle_stage
+        );
+        append_snapshot(&mut output, "accepted", scope.planning.accepted.as_ref());
+        append_snapshot(&mut output, "candidate", scope.planning.candidate.as_ref());
+        for action in &scope.actions {
             let _ = writeln!(
                 output,
-                "- {} g{} {:?}/{:?} {:?} {}\n",
-                assignment.path,
-                assignment.generation,
-                assignment.role,
-                assignment.action,
-                assignment.state,
-                assignment.context_digest
+                "- {} g{} {:?}/{:?}/{:?} {:?}",
+                action.path,
+                action.generation,
+                action.role,
+                action.action,
+                action.stage,
+                action.state
+            );
+            if let Some(gate) = &action.persisted_gate {
+                let _ = writeln!(
+                    output,
+                    "  gate={:?} bundle={}",
+                    gate.required_gate, gate.bundle_digest
+                );
+            }
+            if let Some(reservation) = &action.reservation {
+                let _ = writeln!(
+                    output,
+                    "  reservation={} worktree={}",
+                    if reservation.active {
+                        "active"
+                    } else {
+                        "released"
+                    },
+                    reservation.worktree_root
+                );
+            }
+        }
+        for finding in &scope.findings {
+            let _ = writeln!(
+                output,
+                "- finding={} {} {:?}/{:?} {}",
+                finding.finding_id,
+                finding.path,
+                finding.kind,
+                finding.disposition,
+                one_line(&finding.summary)
             );
         }
+        let _ = writeln!(
+            output,
+            "git direct={}/{} recursive={}/{}",
+            scope.git_evidence.direct.spans.len(),
+            scope.git_evidence.direct.commits.len(),
+            scope.git_evidence.recursive.spans.len(),
+            scope.git_evidence.recursive.commits.len()
+        );
+        append_operation(&mut output, scope.generated_operation.as_ref());
+        append_operation(&mut output, scope.publication.as_ref());
         output
     }
 }
@@ -295,6 +382,60 @@ fn append_list(output: &mut String, heading: &str, values: &[String]) {
     let _ = writeln!(output, "\n{heading}");
     for value in values {
         let _ = writeln!(output, "- {}", one_line(value));
+    }
+}
+
+fn append_git_evidence_set(output: &mut String, evidence: &GitEvidenceSetView) {
+    let _ = writeln!(
+        output,
+        "aggregation={:?} spans={} commits={}",
+        evidence.aggregation,
+        evidence.spans.len(),
+        evidence.commits.len()
+    );
+    for span in &evidence.spans {
+        let _ = writeln!(
+            output,
+            "- {} {}..{} commits={}",
+            span.path,
+            span.repository_basis.base_commit,
+            span.head_commit,
+            span.commit_ids.join(",")
+        );
+    }
+    for commit in &evidence.commits {
+        let _ = writeln!(
+            output,
+            "  {} tree={} paths={}",
+            commit.commit_id,
+            commit.tree_id,
+            commit.changed_paths.join(",")
+        );
+    }
+}
+
+fn append_snapshot(
+    output: &mut String,
+    label: &str,
+    snapshot: Option<&super::role::SnapshotBasisView>,
+) {
+    let _ = match snapshot {
+        Some(snapshot) => writeln!(
+            output,
+            "{label}={} {}",
+            snapshot.snapshot_id, snapshot.snapshot_digest
+        ),
+        None => writeln!(output, "{label}=-"),
+    };
+}
+
+fn append_operation(output: &mut String, operation: Option<&super::role::GitOperationStatusView>) {
+    if let Some(operation) = operation {
+        let _ = writeln!(
+            output,
+            "operation={:?} state={:?} recovery={:?} prepared={}",
+            operation.kind, operation.state, operation.recovery, operation.prepared_digest
+        );
     }
 }
 

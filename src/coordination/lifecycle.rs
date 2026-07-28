@@ -21,8 +21,13 @@ use super::{
     path::{EntityKind, HierarchyPath},
     prompt::{PromptError, planning_context_digest_with_connection},
     role::{
-        ActionInput, AssignmentStateInput, AssignmentView, LifecycleStageInput,
-        RepositoryBasisView, RoleInput, StatusView, SubmissionOutcome,
+        ActionInput, ActionStatusView, AssignmentStateInput, AssignmentView, DependencyEdgeView,
+        FindingDispositionInput, FindingKindInput, FindingSeverityInput, FindingStatusView,
+        GitOperationKindInput, GitOperationStateInput, GitOperationStatusView, LifecycleStageInput,
+        PersistedGateView, PlanningReadbackView, PlanningStatusView,
+        PublicationAttestationStateInput, RecoveryStateInput, RepositoryBasisView,
+        ReservationStatusView, RoleInput, ScopedStatusView, SnapshotBasisView, StatusView,
+        SubmissionOutcome, WorkspaceStatusView,
     },
     store::{
         CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction,
@@ -1589,30 +1594,128 @@ impl CoordinationStore {
     ) -> Result<StatusView, LifecycleError> {
         let connection = self.database.connect()?;
         let project = project_of(scope);
+        require_entity_exists(&connection, workspace_id, scope).await?;
         let stage = project_stage(&connection, workspace_id, &project)
             .await?
             .ok_or_else(|| LifecycleError::NotStarted(project.clone()))?;
         let actions = read_actions(&connection, workspace_id, scope).await?;
-        let mut assignments = Vec::new();
+        if actions.len() > 256 {
+            return Err(LifecycleError::Corrupt(
+                "status scope exceeds the 256-action read bound".into(),
+            ));
+        }
+        let mut action_views = Vec::with_capacity(actions.len());
+        for action in &actions {
+            action_views.push(action_status_view(&connection, action).await?);
+        }
+        let planning_state = planning_projection_state(&connection, workspace_id, &project).await?;
+        let planning = planning_status_view(&planning_state);
+        let findings = scoped_findings(&connection, workspace_id, scope).await?;
+        let generated_operation =
+            current_git_operation(&connection, workspace_id, &project, "generated_plans").await?;
+        let publication =
+            current_git_operation(&connection, workspace_id, &project, "publication").await?;
+        let workspace = workspace_status_by_id(&connection, workspace_id).await?;
+        let git_evidence = self.git_evidence(workspace_id, scope).await?;
+        Ok(StatusView {
+            workspace,
+            scope: Some(ScopedStatusView {
+                scope: scope.to_string(),
+                lifecycle_stage: stage.into(),
+                planning,
+                actions: action_views,
+                findings,
+                git_evidence,
+                generated_operation,
+                publication,
+            }),
+        })
+    }
+
+    pub(super) async fn caller_workspace_status(
+        &self,
+        fallback_workspace_key: &str,
+        canonical_repository: &str,
+    ) -> Result<StatusView, LifecycleError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT workspace_id FROM coordination_workspace_runtime
+                 WHERE canonical_repository = ? LIMIT 1",
+                vec![Value::Text(canonical_repository.to_owned())],
+            )
+            .await?;
+        let workspace = match rows.next().await? {
+            Some(row) => {
+                let workspace_id = WorkspaceId::parse(row.get::<String>(0)?)?;
+                workspace_status_by_id(&connection, &workspace_id).await?
+            }
+            None => WorkspaceStatusView {
+                registered: false,
+                workspace_key: fallback_workspace_key.to_owned(),
+                workspace_id: None,
+                incarnation: None,
+                cursor: None,
+                project_paths: Vec::new(),
+            },
+        };
+        Ok(StatusView {
+            workspace,
+            scope: None,
+        })
+    }
+
+    pub(super) async fn planning_readback(
+        &self,
+        workspace_id: &WorkspaceId,
+        scope: &HierarchyPath,
+    ) -> Result<PlanningReadbackView, LifecycleError> {
+        let connection = self.database.connect()?;
+        let project = project_of(scope);
+        let planning_state = if project_stage(&connection, workspace_id, &project)
+            .await?
+            .is_some()
+        {
+            planning_projection_state(&connection, workspace_id, &project).await?
+        } else {
+            PlanningProjectionState {
+                accepted: None,
+                candidate: None,
+                interrupted_stage: None,
+            }
+        };
+        let actions = read_actions(&connection, workspace_id, scope).await?;
+        let selected_action = actions
+            .iter()
+            .filter(|action| action.target_path == *scope)
+            .max_by_key(|action| (action.generation, action.precedence));
+        let selected_snapshot = match selected_action {
+            Some(action) => action_snapshot_view(action)?,
+            None => None,
+        }
+        .or_else(|| {
+            planning_state
+                .candidate
+                .as_ref()
+                .or(planning_state.accepted.as_ref())
+                .map(snapshot_basis_view)
+        });
+        let mut dependencies = BTreeSet::new();
         for action in actions {
-            if action.assignment_id.is_some() {
-                assignments.push(assignment_view(&connection, &action).await?);
+            for dependency in action.dependencies {
+                dependencies.insert((action.target_path.clone(), dependency));
             }
         }
-        let open_findings = scalar_u64(
-            &connection,
-            "SELECT COUNT(*) FROM coordination_findings
-             WHERE workspace_id = ? AND disposition = 'open' AND invalidated_sequence IS NULL",
-            vec![Value::Text(workspace_id.to_string())],
-        )
-        .await?;
-        Ok(StatusView {
-            scope: scope.to_string(),
-            lifecycle_stage: stage.into(),
-            workspace_cursor: combined_cursor(&connection, workspace_id).await?,
-            assignments,
-            open_findings: u32::try_from(open_findings)
-                .map_err(|_| LifecycleError::Corrupt("finding count overflow".into()))?,
+        Ok(PlanningReadbackView {
+            selected_snapshot,
+            planning: planning_status_view(&planning_state),
+            dependencies: dependencies
+                .into_iter()
+                .map(|(path, depends_on)| DependencyEdgeView {
+                    path: path.to_string(),
+                    depends_on: depends_on.to_string(),
+                })
+                .collect(),
         })
     }
 
@@ -5243,6 +5346,313 @@ async fn assignment_view(
     })
 }
 
+async fn require_entity_exists(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+) -> Result<(), LifecycleError> {
+    let count = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_entity_projection
+         WHERE workspace_id = ? AND canonical_path = ? AND archived = 0",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(scope.to_string()),
+        ],
+    )
+    .await?;
+    if count == 1 {
+        Ok(())
+    } else {
+        Err(LifecycleError::UnknownScope(scope.clone()))
+    }
+}
+
+async fn workspace_status_by_id(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<WorkspaceStatusView, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT workspace_key, incarnation FROM coordination_workspace_runtime
+             WHERE workspace_id = ? LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("workspace runtime is missing".into()))?;
+    let mut project_rows = connection
+        .query(
+            "SELECT canonical_path FROM coordination_entity_projection
+             WHERE workspace_id = ? AND kind = 'project' AND archived = 0
+             ORDER BY numeric_code",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let mut project_paths = Vec::new();
+    while let Some(project) = project_rows.next().await? {
+        project_paths.push(project.get::<String>(0)?);
+    }
+    Ok(WorkspaceStatusView {
+        registered: true,
+        workspace_key: row.get::<String>(0)?,
+        workspace_id: Some(workspace_id.to_string()),
+        incarnation: Some(row.get::<String>(1)?),
+        cursor: Some(combined_cursor(connection, workspace_id).await?),
+        project_paths,
+    })
+}
+
+async fn action_status_view(
+    connection: &Connection,
+    action: &ActionRecord,
+) -> Result<ActionStatusView, LifecycleError> {
+    let assignment = match action.assignment_id.as_ref() {
+        Some(_) => Some(assignment_view(connection, action).await?),
+        None => None,
+    };
+    let reservation = match action.assignment_id.as_ref() {
+        Some(assignment_id) => reservation_status(connection, assignment_id).await?,
+        None => None,
+    };
+    let persisted_gate = match action.assignment_id.as_ref() {
+        Some(assignment_id) => persisted_gate(connection, assignment_id).await?,
+        None => None,
+    };
+    Ok(ActionStatusView {
+        path: action.target_path.to_string(),
+        generation: action.generation,
+        role: action.role.into(),
+        action: action.action.into(),
+        stage: action.stage.into(),
+        state: action.state.into(),
+        selected_snapshot: action_snapshot_view(action)?,
+        dependencies: action
+            .dependencies
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        assignment,
+        reservation,
+        persisted_gate,
+    })
+}
+
+async fn reservation_status(
+    connection: &Connection,
+    assignment_id: &AssignmentId,
+) -> Result<Option<ReservationStatusView>, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT worktree.canonical_root, worktree.active_assignment_id
+             FROM coordination_git_bases basis
+             JOIN coordination_git_worktrees worktree
+               ON worktree.worktree_id = basis.worktree_id
+              AND worktree.workspace_id = basis.workspace_id
+             WHERE basis.assignment_id = ? LIMIT 1",
+            vec![Value::Text(assignment_id.to_string())],
+        )
+        .await?;
+    rows.next().await?.map_or(Ok(None), |row| {
+        Ok(Some(ReservationStatusView {
+            active: row.get::<Option<String>>(1)?.as_deref() == Some(assignment_id.as_str()),
+            worktree_root: row.get::<String>(0)?,
+        }))
+    })
+}
+
+async fn persisted_gate(
+    connection: &Connection,
+    assignment_id: &AssignmentId,
+) -> Result<Option<PersistedGateView>, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT bundle_digest, bundle_json, git_observation_digest, recorded_sequence
+             FROM coordination_verification_runs
+             WHERE assignment_id = ? ORDER BY recorded_sequence DESC LIMIT 1",
+            vec![Value::Text(assignment_id.to_string())],
+        )
+        .await?;
+    rows.next().await?.map_or(Ok(None), |row| {
+        let bundle =
+            serde_json::from_str::<super::role::VerificationBundle>(&row.get::<String>(1)?)?;
+        Ok(Some(PersistedGateView {
+            bundle_digest: row.get::<String>(0)?,
+            required_gate: bundle.required_gate,
+            git_observation_digest: row.get::<String>(2)?,
+            recorded_sequence: from_i64(row.get::<i64>(3)?)?,
+        }))
+    })
+}
+
+fn action_snapshot_view(
+    action: &ActionRecord,
+) -> Result<Option<SnapshotBasisView>, LifecycleError> {
+    match (
+        action.planning_snapshot_id.as_ref(),
+        action.planning_snapshot_digest.as_ref(),
+    ) {
+        (Some(id), Some(digest)) => Ok(Some(SnapshotBasisView {
+            snapshot_id: id.to_string(),
+            snapshot_digest: digest.as_str().to_owned(),
+        })),
+        (None, None) => Ok(None),
+        _ => Err(LifecycleError::Corrupt(
+            "action snapshot identity and digest disagree".into(),
+        )),
+    }
+}
+
+fn snapshot_basis_view(snapshot: &SnapshotBasis) -> SnapshotBasisView {
+    SnapshotBasisView {
+        snapshot_id: snapshot.id.to_string(),
+        snapshot_digest: snapshot.digest.as_str().to_owned(),
+    }
+}
+
+fn planning_status_view(state: &PlanningProjectionState) -> PlanningStatusView {
+    PlanningStatusView {
+        accepted: state.accepted.as_ref().map(snapshot_basis_view),
+        candidate: state.candidate.as_ref().map(snapshot_basis_view),
+        interrupted_stage: state.interrupted_stage.map(Into::into),
+    }
+}
+
+async fn scoped_findings(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    scope: &HierarchyPath,
+) -> Result<Vec<FindingStatusView>, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT finding.finding_id,
+                    COALESCE(revision.entity_path, assignment.target_path),
+                    finding.finding_kind, finding.severity, finding.summary,
+                    finding.disposition
+             FROM coordination_findings finding
+             LEFT JOIN coordination_document_revisions revision
+               ON revision.workspace_id = finding.workspace_id
+              AND revision.revision_id = finding.revision_id
+             LEFT JOIN coordination_assignments assignment
+               ON assignment.workspace_id = finding.workspace_id
+              AND assignment.assignment_id = finding.assignment_id
+             WHERE finding.workspace_id = ?
+               AND finding.invalidated_sequence IS NULL
+               AND (
+                   COALESCE(revision.entity_path, assignment.target_path) = ?
+                   OR COALESCE(revision.entity_path, assignment.target_path) LIKE ?
+               )
+             ORDER BY finding.recorded_sequence, finding.finding_id
+             LIMIT 129",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(scope.to_string()),
+                Value::Text(format!("{scope}/%")),
+            ],
+        )
+        .await?;
+    let mut findings = Vec::new();
+    while let Some(row) = rows.next().await? {
+        findings.push(FindingStatusView {
+            finding_id: row.get::<String>(0)?,
+            path: row.get::<String>(1)?,
+            kind: parse_finding_kind(&row.get::<String>(2)?)?,
+            severity: parse_finding_severity(&row.get::<String>(3)?)?,
+            summary: row.get::<String>(4)?,
+            disposition: parse_finding_disposition(&row.get::<String>(5)?)?,
+        });
+    }
+    if findings.len() > 128 {
+        return Err(LifecycleError::Corrupt(
+            "status scope exceeds the 128-finding read bound".into(),
+        ));
+    }
+    Ok(findings)
+}
+
+async fn current_git_operation(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+    kind: &str,
+) -> Result<Option<GitOperationStatusView>, LifecycleError> {
+    let active = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_git_operations operation
+         WHERE operation.workspace_id = ? AND operation.project_path = ?
+           AND operation.operation_kind = ?
+           AND operation.state IN ('prepared', 'git_committed', 'external_applied')
+           AND (
+               operation.operation_kind != 'publication'
+               OR NOT EXISTS (
+                   SELECT 1 FROM coordination_publication_attestations attestation
+                   WHERE attestation.operation_id = operation.operation_id
+                     AND attestation.state IN ('cancelled', 'superseded')
+               )
+           )",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(project.to_string()),
+            Value::Text(kind.to_owned()),
+        ],
+    )
+    .await?;
+    if active > 1 {
+        return Err(LifecycleError::Corrupt(format!(
+            "project has competing active {kind} operations"
+        )));
+    }
+    let mut rows = connection
+        .query(
+            "SELECT operation.operation_id, operation.state, operation.prepared_digest,
+                    operation.expected_head, operation.resulting_commit,
+                    operation.snapshot_digest, operation.target_json, operation.failure,
+                    attestation.state
+             FROM coordination_git_operations operation
+             LEFT JOIN coordination_publication_attestations attestation
+               ON attestation.operation_id = operation.operation_id
+             WHERE operation.workspace_id = ? AND operation.project_path = ?
+               AND operation.operation_kind = ?
+             ORDER BY operation.rowid DESC LIMIT 1",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project.to_string()),
+                Value::Text(kind.to_owned()),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let operation_kind = parse_git_operation_kind(kind)?;
+    let state = parse_git_operation_state(&row.get::<String>(1)?)?;
+    let target = match operation_kind {
+        GitOperationKindInput::GeneratedPlans => None,
+        GitOperationKindInput::Publication => row
+            .get::<Option<String>>(6)?
+            .map(|value| serde_json::from_str(&value))
+            .transpose()?,
+    };
+    let attestation_state = row
+        .get::<Option<String>>(8)?
+        .map(|value| parse_attestation_state(&value))
+        .transpose()?;
+    Ok(Some(GitOperationStatusView {
+        kind: operation_kind,
+        state,
+        recovery: recovery_state(operation_kind, state, attestation_state),
+        prepared_digest: row.get::<String>(2)?,
+        expected_head: row.get::<String>(3)?,
+        resulting_commit: row.get::<Option<String>>(4)?,
+        snapshot_digest: row.get::<String>(5)?,
+        target,
+        failure: row.get::<Option<String>>(7)?,
+        attestation_state,
+    }))
+}
+
 async fn project_stage(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -5379,6 +5789,113 @@ fn parse_state(value: &str) -> Result<StoredAssignmentState, LifecycleError> {
         "accepted" => Ok(StoredAssignmentState::Accepted),
         "returned" => Ok(StoredAssignmentState::Returned),
         _ => Err(LifecycleError::Corrupt(format!("unknown state '{value}'"))),
+    }
+}
+
+fn parse_finding_kind(value: &str) -> Result<FindingKindInput, LifecycleError> {
+    match value {
+        "planning" => Ok(FindingKindInput::Planning),
+        "implementation" => Ok(FindingKindInput::Implementation),
+        _ => Err(LifecycleError::Corrupt(format!(
+            "unknown finding kind '{value}'"
+        ))),
+    }
+}
+
+fn parse_finding_severity(value: &str) -> Result<FindingSeverityInput, LifecycleError> {
+    match value {
+        "low" => Ok(FindingSeverityInput::Low),
+        "medium" => Ok(FindingSeverityInput::Medium),
+        "high" => Ok(FindingSeverityInput::High),
+        "critical" => Ok(FindingSeverityInput::Critical),
+        _ => Err(LifecycleError::Corrupt(format!(
+            "unknown finding severity '{value}'"
+        ))),
+    }
+}
+
+fn parse_finding_disposition(value: &str) -> Result<FindingDispositionInput, LifecycleError> {
+    match value {
+        "open" => Ok(FindingDispositionInput::Open),
+        "resolved" => Ok(FindingDispositionInput::Resolved),
+        "rejected" => Ok(FindingDispositionInput::Rejected),
+        _ => Err(LifecycleError::Corrupt(format!(
+            "unknown finding disposition '{value}'"
+        ))),
+    }
+}
+
+fn parse_git_operation_kind(value: &str) -> Result<GitOperationKindInput, LifecycleError> {
+    match value {
+        "generated_plans" => Ok(GitOperationKindInput::GeneratedPlans),
+        "publication" => Ok(GitOperationKindInput::Publication),
+        _ => Err(LifecycleError::Corrupt(format!(
+            "unknown Git operation kind '{value}'"
+        ))),
+    }
+}
+
+fn parse_git_operation_state(value: &str) -> Result<GitOperationStateInput, LifecycleError> {
+    match value {
+        "prepared" => Ok(GitOperationStateInput::Prepared),
+        "git_committed" => Ok(GitOperationStateInput::GitCommitted),
+        "external_applied" => Ok(GitOperationStateInput::ExternalApplied),
+        "failed_no_mutation" => Ok(GitOperationStateInput::FailedNoMutation),
+        "recorded" => Ok(GitOperationStateInput::Recorded),
+        "cancelled" => Ok(GitOperationStateInput::Cancelled),
+        _ => Err(LifecycleError::Corrupt(format!(
+            "unknown Git operation state '{value}'"
+        ))),
+    }
+}
+
+fn parse_attestation_state(
+    value: &str,
+) -> Result<PublicationAttestationStateInput, LifecycleError> {
+    match value {
+        "available" => Ok(PublicationAttestationStateInput::Available),
+        "consuming" => Ok(PublicationAttestationStateInput::Consuming),
+        "retryable" => Ok(PublicationAttestationStateInput::Retryable),
+        "consumed" => Ok(PublicationAttestationStateInput::Consumed),
+        "cancelled" => Ok(PublicationAttestationStateInput::Cancelled),
+        "superseded" => Ok(PublicationAttestationStateInput::Superseded),
+        _ => Err(LifecycleError::Corrupt(format!(
+            "unknown publication attestation state '{value}'"
+        ))),
+    }
+}
+
+const fn recovery_state(
+    kind: GitOperationKindInput,
+    state: GitOperationStateInput,
+    attestation: Option<PublicationAttestationStateInput>,
+) -> RecoveryStateInput {
+    match state {
+        GitOperationStateInput::Recorded | GitOperationStateInput::Cancelled => {
+            RecoveryStateInput::Complete
+        }
+        GitOperationStateInput::FailedNoMutation => RecoveryStateInput::Retry,
+        GitOperationStateInput::GitCommitted | GitOperationStateInput::ExternalApplied => {
+            RecoveryStateInput::Resume
+        }
+        GitOperationStateInput::Prepared => match kind {
+            GitOperationKindInput::GeneratedPlans => RecoveryStateInput::Resume,
+            GitOperationKindInput::Publication => match attestation {
+                None
+                | Some(
+                    PublicationAttestationStateInput::Cancelled
+                    | PublicationAttestationStateInput::Superseded,
+                ) => RecoveryStateInput::AwaitAttestation,
+                Some(
+                    PublicationAttestationStateInput::Available
+                    | PublicationAttestationStateInput::Consuming
+                    | PublicationAttestationStateInput::Retryable,
+                ) => RecoveryStateInput::Resume,
+                Some(PublicationAttestationStateInput::Consumed) => {
+                    RecoveryStateInput::InspectExternal
+                }
+            },
+        },
     }
 }
 

@@ -294,6 +294,44 @@ pub(super) enum PublicationStop {
 }
 
 impl CoordinationStore {
+    pub(super) async fn require_recorded_publication_operation(
+        &self,
+        assignment_id: &AssignmentId,
+    ) -> Result<(), PublicationError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT operation.state, attestation.state
+                 FROM coordination_git_operations operation
+                 LEFT JOIN coordination_publication_attestations attestation
+                   ON attestation.operation_id = operation.operation_id
+                 WHERE operation.assignment_id = ?
+                   AND operation.operation_kind = 'publication'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM coordination_publication_attestations unavailable
+                       WHERE unavailable.operation_id = operation.operation_id
+                         AND unavailable.state IN ('cancelled', 'superseded')
+                   )
+                 ORDER BY operation.rowid DESC LIMIT 1",
+                vec![Value::Text(assignment_id.to_string())],
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or(PublicationError::MissingAttestation)?;
+        let state = row.get::<String>(0)?;
+        let attestation_state = row.get::<Option<String>>(1)?;
+        if state != "recorded" {
+            return Err(PublicationError::AttestationUnavailable(state));
+        }
+        match attestation_state.as_deref() {
+            Some("consumed") => Ok(()),
+            Some(state) => Err(PublicationError::AttestationUnavailable(state.to_owned())),
+            None => Err(PublicationError::MissingAttestation),
+        }
+    }
+
     pub(super) async fn prepare_publication_operation(
         &self,
         assignment_id: &AssignmentId,
@@ -310,6 +348,17 @@ impl CoordinationStore {
             .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
             .await?;
         let basis = publication_basis(&transaction, assignment_id).await?;
+        if let Some(existing) = matching_publication_operation(
+            &transaction,
+            assignment_id,
+            project_path,
+            &snapshot_digest,
+            &target,
+        )
+        .await?
+        {
+            return Ok(existing);
+        }
         if basis.active_assignment.as_ref() != Some(assignment_id) {
             return Err(PublicationError::AssignmentNotReserved);
         }
@@ -390,11 +439,27 @@ impl CoordinationStore {
             .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
             .await?;
         let operation = read_publication(&transaction, operation_id).await?;
+        validate_attestation_scope(&operation, attestation)?;
+        let digest = attestation.digest()?;
+        let mut existing = transaction
+            .query(
+                "SELECT attestation_digest FROM coordination_publication_attestations
+                 WHERE operation_id = ? LIMIT 1",
+                vec![Value::Text(operation_id.to_string())],
+            )
+            .await?;
+        if let Some(row) = existing.next().await? {
+            if row.get::<String>(0)? != digest.as_str() {
+                return Err(PublicationError::AttestationMismatch);
+            }
+            drop(existing);
+            validate_stored_attestation(&transaction, &operation, &digest).await?;
+            return Ok(());
+        }
+        drop(existing);
         if operation.state != "prepared" {
             return Err(PublicationError::AttestationMismatch);
         }
-        validate_attestation_scope(&operation, attestation)?;
-        let digest = attestation.digest()?;
         transaction
             .execute(
                 "INSERT INTO coordination_publication_attestations (
@@ -719,6 +784,55 @@ struct PublicationBasis {
     git_directory: PathBuf,
     repository_directory: PathBuf,
     head_reference: String,
+}
+
+async fn matching_publication_operation(
+    connection: &Connection,
+    assignment_id: &AssignmentId,
+    project_path: &HierarchyPath,
+    snapshot_digest: &ContentDigest,
+    target: &PublicationTarget,
+) -> Result<Option<PreparedPublication>, PublicationError> {
+    let target_json = serde_json::to_string(target)?;
+    let mut rows = connection
+        .query(
+            "SELECT operation_id FROM coordination_git_operations
+             WHERE assignment_id = ? AND operation_kind = 'publication'
+               AND project_path = ? AND snapshot_digest = ? AND target_json = ?
+               AND state IN (
+                   'prepared', 'external_applied', 'failed_no_mutation', 'recorded'
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM coordination_publication_attestations attestation
+                   WHERE attestation.operation_id = coordination_git_operations.operation_id
+                     AND attestation.state IN ('cancelled', 'superseded')
+                 )
+             ORDER BY rowid DESC LIMIT 2",
+            vec![
+                Value::Text(assignment_id.to_string()),
+                Value::Text(project_path.to_string()),
+                Value::Text(snapshot_digest.as_str().to_owned()),
+                Value::Text(target_json),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let operation_id =
+        GitOperationId::parse(row.get::<String>(0)?).map_err(PublicationError::Model)?;
+    if rows.next().await?.is_some() {
+        return Err(PublicationError::AttestationMismatch);
+    }
+    let operation = read_publication(connection, &operation_id).await?;
+    Ok(Some(PreparedPublication {
+        operation_id: operation.operation_id,
+        prepared_digest: operation.prepared_digest,
+        project_path: operation.project_path,
+        target: operation.target,
+        snapshot_digest: operation.snapshot_digest,
+        expected_head: operation.expected_head,
+    }))
 }
 
 async fn publication_basis(
