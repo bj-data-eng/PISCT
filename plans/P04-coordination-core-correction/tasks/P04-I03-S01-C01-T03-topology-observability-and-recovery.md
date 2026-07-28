@@ -17,6 +17,9 @@ shared runtime, and representative lost-response recovery.
 - Withhold a committed response behind a second-client public observation
   barrier, terminate the leader, restart, and prove one semantic effect.
 - Characterize and then enforce documented frame and session limits.
+- Compare compact and JSON forms of every bounded read in this task for semantic
+  parity, deterministic ordering, bounded output, and materially smaller compact
+  responses at representative scale.
 
 ## 03. Acceptance
 
@@ -27,6 +30,8 @@ shared runtime, and representative lost-response recovery.
 4. Multiple projects never select a dashboard project implicitly.
 5. Admitted sessions survive an over-limit peer.
 6. Recovery never repeats an already observed external effect.
+7. Compact and JSON reads describe the same state without returning unrelated
+   hierarchy data.
 
 ## 04. Evidence
 
