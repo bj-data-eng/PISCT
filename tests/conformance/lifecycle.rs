@@ -86,9 +86,17 @@ impl LifecycleScenario {
         let envelope = result
             .get("structuredContent")
             .ok_or_else(|| self.decorate("prompt has no structuredContent"))?;
-        if required_str(envelope, "/path")? != action.path
-            || required_u64(envelope, "/return_contract/exact_generation")? != action.generation
-            || required_str(envelope, "/context_digest")? != action.context_digest
+        let prompt_path = required_str(envelope, "/path").map_err(|error| self.decorate(error))?;
+        let return_generation = required_u64(envelope, "/return_contract/exact_generation")
+            .map_err(|error| self.decorate(error))?;
+        let context_digest =
+            required_str(envelope, "/context_digest").map_err(|error| self.decorate(error))?;
+        let return_context_digest = required_str(envelope, "/return_contract/exact_context_digest")
+            .map_err(|error| self.decorate(error))?;
+        if prompt_path != action.path
+            || return_generation != action.generation
+            || context_digest != action.context_digest
+            || return_context_digest != action.context_digest
         {
             return Err(self.decorate(format!(
                 "prompt envelope does not match checkout: {envelope}"
@@ -352,7 +360,7 @@ impl LifecycleScenario {
         Ok(result)
     }
 
-    fn decorate(&self, detail: impl AsRef<str>) -> String {
+    pub(crate) fn decorate(&self, detail: impl AsRef<str>) -> String {
         format!(
             "{}\ntrace:\n{}\nrerun: {}",
             detail.as_ref(),

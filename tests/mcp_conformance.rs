@@ -13,6 +13,32 @@ use conformance::{
 };
 use serde_json::{Value, json};
 
+macro_rules! scenario_assert {
+    ($scenario:expr, $condition:expr $(,)?) => {
+        assert!(
+            $condition,
+            "{}",
+            $scenario.decorate(concat!("assertion failed: ", stringify!($condition)))
+        );
+    };
+}
+
+macro_rules! scenario_assert_eq {
+    ($scenario:expr, $actual:expr, $expected:expr $(,)?) => {
+        assert_eq!(
+            $actual,
+            $expected,
+            "{}",
+            $scenario.decorate(concat!(
+                "assertion failed: ",
+                stringify!($actual),
+                " == ",
+                stringify!($expected)
+            ))
+        );
+    };
+}
+
 #[test]
 fn fast_contract_baseline() {
     let fixture = ScenarioFixture::new("fast-baseline").expect("scenario fixture");
@@ -276,7 +302,14 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
     let author = scenario
         .start("P01", "Immediate Review Fixture")
         .expect("initial author checkout");
-    assert_action(&author, "P01", "coordinator", "author", "authored_planning");
+    assert_action(
+        &scenario,
+        &author,
+        "P01",
+        "coordinator",
+        "author",
+        "authored_planning",
+    );
     author_project(&mut scenario, "P01", 2).expect("author two-task project");
     scenario
         .submit(&author, "completed")
@@ -288,6 +321,7 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
     let first_worker =
         accept_initial_planning(&mut scenario, "P01").expect("accepted initial planning");
     assert_action(
+        &scenario,
         &first_worker,
         "P01/I01/S01/C01/T01",
         "worker",
@@ -295,7 +329,8 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
         "implementation",
     );
     let first_prompt = scenario.prompt(&first_worker).expect("first worker prompt");
-    let first_write_path = authorized_fixture_path(&first_prompt, "T01.txt");
+    let first_write_path =
+        authorized_fixture_path(&scenario, &first_prompt, "T01.txt").expect("first write path");
     let first_commit = scenario
         .commit_implementation(
             &first_write_path,
@@ -303,7 +338,7 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
             "implement first task",
         )
         .expect("first task commit");
-    assert_ne!(first_commit, first_worker.base_commit);
+    scenario_assert!(scenario, first_commit != first_worker.base_commit);
     scenario.verify(&first_worker).expect("first worker gate");
     scenario
         .submit(&first_worker, "completed")
@@ -311,6 +346,7 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
 
     let first_review = scenario.next("P01").expect("immediate first review");
     assert_action(
+        &scenario,
         &first_review,
         "P01/I01/S01/C01/T01",
         "reviewer",
@@ -337,6 +373,7 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
 
     let returned_worker = scenario.next("P01").expect("second worker checkout");
     assert_action(
+        &scenario,
         &returned_worker,
         "P01/I01/S01/C01/T02",
         "worker",
@@ -351,8 +388,11 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
         .expect("worker return");
     scenario.restart().expect("restart after worker return");
     let second_worker = scenario.next("P01").expect("replayed second worker");
-    assert_eq!(second_worker.path, returned_worker.path);
-    assert!(second_worker.generation > returned_worker.generation);
+    scenario_assert_eq!(scenario, second_worker.path, returned_worker.path);
+    scenario_assert!(
+        scenario,
+        second_worker.generation > returned_worker.generation
+    );
     assert_rejected_without_cursor_change(
         &mut scenario,
         "P01",
@@ -369,7 +409,8 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
     let second_prompt = scenario
         .prompt(&second_worker)
         .expect("second worker prompt");
-    let second_write_path = authorized_fixture_path(&second_prompt, "T02.txt");
+    let second_write_path =
+        authorized_fixture_path(&scenario, &second_prompt, "T02.txt").expect("second write path");
     scenario
         .commit_implementation(
             &second_write_path,
@@ -384,6 +425,7 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
 
     let returned_review = scenario.next("P01").expect("second review checkout");
     assert_action(
+        &scenario,
         &returned_review,
         "P01/I01/S01/C01/T02",
         "reviewer",
@@ -400,8 +442,11 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
         .submit(&returned_review, "returned")
         .expect("reviewer return");
     let second_review = scenario.next("P01").expect("second reviewer replay");
-    assert_eq!(second_review.path, returned_review.path);
-    assert!(second_review.generation > returned_review.generation);
+    scenario_assert_eq!(scenario, second_review.path, returned_review.path);
+    scenario_assert!(
+        scenario,
+        second_review.generation > returned_review.generation
+    );
     assert_rejected_without_cursor_change(
         &mut scenario,
         "P01",
@@ -465,31 +510,72 @@ comprehensive_replanning_and_correction_preserve_only_unaffected_work \
         .expect("second accepted task");
 
     let before_correction = scenario.status("P01").expect("status before correction");
-    let first_before = current_action(&before_correction, "P01/I01/S01/C01/T01", "implement");
-    let second_before = current_action(&before_correction, "P01/I01/S01/C01/T02", "implement");
-    let third_before = current_action(&before_correction, "P01/I01/S01/C01/T03", "implement");
-    assert_eq!(first_before.state, "accepted");
-    assert_eq!(second_before.state, "accepted");
-    assert_eq!(third_before.state, "pending");
+    let first_before = current_action(
+        &scenario,
+        &before_correction,
+        "P01/I01/S01/C01/T01",
+        "implement",
+    )
+    .expect("first action before correction");
+    let second_before = current_action(
+        &scenario,
+        &before_correction,
+        "P01/I01/S01/C01/T02",
+        "implement",
+    )
+    .expect("second action before correction");
+    let third_before = current_action(
+        &scenario,
+        &before_correction,
+        "P01/I01/S01/C01/T03",
+        "implement",
+    )
+    .expect("third action before correction");
+    scenario_assert_eq!(scenario, first_before.state, "accepted");
+    scenario_assert_eq!(scenario, second_before.state, "accepted");
+    scenario_assert_eq!(scenario, third_before.state, "pending");
 
     scenario
         .reopen(&first_review, "recheck accepted dependency")
         .expect("reopen first accepted task");
     let after_correction = scenario.status("P01").expect("status after correction");
-    let first_reopened = current_action(&after_correction, "P01/I01/S01/C01/T01", "implement");
-    let second_reopened = current_action(&after_correction, "P01/I01/S01/C01/T02", "implement");
-    let third_after_correction =
-        current_action(&after_correction, "P01/I01/S01/C01/T03", "implement");
-    assert!(first_reopened.generation > first_before.generation);
-    assert!(second_reopened.generation > second_before.generation);
-    assert_eq!(third_after_correction, third_before);
+    let first_reopened = current_action(
+        &scenario,
+        &after_correction,
+        "P01/I01/S01/C01/T01",
+        "implement",
+    )
+    .expect("first reopened action");
+    let second_reopened = current_action(
+        &scenario,
+        &after_correction,
+        "P01/I01/S01/C01/T02",
+        "implement",
+    )
+    .expect("second reopened action");
+    let third_after_correction = current_action(
+        &scenario,
+        &after_correction,
+        "P01/I01/S01/C01/T03",
+        "implement",
+    )
+    .expect("third action after correction");
+    scenario_assert!(
+        scenario,
+        first_reopened.generation > first_before.generation,
+    );
+    scenario_assert!(
+        scenario,
+        second_reopened.generation > second_before.generation,
+    );
+    scenario_assert_eq!(scenario, third_after_correction, third_before,);
 
     let repaired_first = scenario.next("P01").expect("repaired first worker");
-    assert_eq!(repaired_first.path, "P01/I01/S01/C01/T01");
+    scenario_assert_eq!(scenario, repaired_first.path, "P01/I01/S01/C01/T01");
     implement_and_accept_review(&mut scenario, repaired_first, "corrected")
         .expect("corrected first task");
     let repaired_second = scenario.next("P01").expect("repaired second worker");
-    assert_eq!(repaired_second.path, "P01/I01/S01/C01/T02");
+    scenario_assert_eq!(scenario, repaired_second.path, "P01/I01/S01/C01/T02");
     implement_and_accept_review(&mut scenario, repaired_second, "corrected")
         .expect("corrected second task");
 
@@ -497,23 +583,29 @@ comprehensive_replanning_and_correction_preserve_only_unaffected_work \
         .status("P01")
         .expect("accepted status before candidate");
     let accepted_first = current_action(
+        &scenario,
         &accepted_before_candidate,
         "P01/I01/S01/C01/T01",
         "implement",
-    );
+    )
+    .expect("accepted first action");
     let accepted_second = current_action(
+        &scenario,
         &accepted_before_candidate,
         "P01/I01/S01/C01/T02",
         "implement",
-    );
+    )
+    .expect("accepted second action");
     let unaffected_third = current_action(
+        &scenario,
         &accepted_before_candidate,
         "P01/I01/S01/C01/T03",
         "implement",
-    );
-    assert_eq!(accepted_first.state, "accepted");
-    assert_eq!(accepted_second.state, "accepted");
-    assert_eq!(unaffected_third.state, "pending");
+    )
+    .expect("unaffected third action");
+    scenario_assert_eq!(scenario, accepted_first.state, "accepted");
+    scenario_assert_eq!(scenario, accepted_second.state, "accepted");
+    scenario_assert_eq!(scenario, unaffected_third.state, "pending");
 
     scenario
         .create_document("P01/I01/S01/C01/T04", "Candidate Task")
@@ -577,6 +669,7 @@ comprehensive_replanning_and_correction_preserve_only_unaffected_work \
 
     let returned_review = scenario.next("P01").expect("returned candidate review");
     assert_action(
+        &scenario,
         &returned_review,
         "P01",
         "reviewer",
@@ -590,23 +683,22 @@ comprehensive_replanning_and_correction_preserve_only_unaffected_work \
         .submit(&returned_review, "returned")
         .expect("candidate return");
     let after_return = scenario.status("P01").expect("status after return");
-    assert_eq!(
-        current_action(&after_return, "P01/I01/S01/C01/T01", "implement"),
-        accepted_first
+    let returned_first =
+        current_action(&scenario, &after_return, "P01/I01/S01/C01/T01", "implement")
+            .expect("first action after candidate return");
+    let returned_second =
+        current_action(&scenario, &after_return, "P01/I01/S01/C01/T02", "implement")
+            .expect("second action after candidate return");
+    let returned_third =
+        current_action(&scenario, &after_return, "P01/I01/S01/C01/T03", "implement")
+            .expect("third action after candidate return");
+    scenario_assert_eq!(scenario, returned_first, accepted_first);
+    scenario_assert_eq!(scenario, returned_second, accepted_second);
+    scenario_assert_eq!(scenario, returned_third, unaffected_third);
+    scenario_assert!(
+        scenario,
+        !has_action(&after_return, "P01/I01/S01/C01/T04", "implement"),
     );
-    assert_eq!(
-        current_action(&after_return, "P01/I01/S01/C01/T02", "implement"),
-        accepted_second
-    );
-    assert_eq!(
-        current_action(&after_return, "P01/I01/S01/C01/T03", "implement"),
-        unaffected_third
-    );
-    assert!(!has_action(
-        &after_return,
-        "P01/I01/S01/C01/T04",
-        "implement"
-    ));
     assert_rejected_without_cursor_change(
         &mut scenario,
         "P01",
@@ -627,6 +719,7 @@ comprehensive_replanning_and_correction_preserve_only_unaffected_work \
     scenario.restart().expect("candidate restart");
     let accepted_review = scenario.next("P01").expect("accepted candidate review");
     assert_action(
+        &scenario,
         &accepted_review,
         "P01",
         "reviewer",
@@ -644,19 +737,49 @@ comprehensive_replanning_and_correction_preserve_only_unaffected_work \
         .expect("candidate acceptance");
 
     let after_acceptance = scenario.status("P01").expect("status after acceptance");
-    let invalidated_first = current_action(&after_acceptance, "P01/I01/S01/C01/T01", "implement");
-    let invalidated_second = current_action(&after_acceptance, "P01/I01/S01/C01/T02", "implement");
-    let preserved_third = current_action(&after_acceptance, "P01/I01/S01/C01/T03", "implement");
-    let seeded_fourth = current_action(&after_acceptance, "P01/I01/S01/C01/T04", "implement");
-    assert!(invalidated_first.generation > accepted_first.generation);
-    assert!(invalidated_second.generation > accepted_second.generation);
-    assert_eq!(invalidated_first.state, "pending");
-    assert_eq!(invalidated_second.state, "pending");
-    assert_eq!(preserved_third, unaffected_third);
-    assert_eq!(seeded_fourth.state, "pending");
+    let invalidated_first = current_action(
+        &scenario,
+        &after_acceptance,
+        "P01/I01/S01/C01/T01",
+        "implement",
+    )
+    .expect("invalidated first action");
+    let invalidated_second = current_action(
+        &scenario,
+        &after_acceptance,
+        "P01/I01/S01/C01/T02",
+        "implement",
+    )
+    .expect("invalidated second action");
+    let preserved_third = current_action(
+        &scenario,
+        &after_acceptance,
+        "P01/I01/S01/C01/T03",
+        "implement",
+    )
+    .expect("preserved third action");
+    let seeded_fourth = current_action(
+        &scenario,
+        &after_acceptance,
+        "P01/I01/S01/C01/T04",
+        "implement",
+    )
+    .expect("seeded fourth action");
+    scenario_assert!(
+        scenario,
+        invalidated_first.generation > accepted_first.generation,
+    );
+    scenario_assert!(
+        scenario,
+        invalidated_second.generation > accepted_second.generation,
+    );
+    scenario_assert_eq!(scenario, invalidated_first.state, "pending");
+    scenario_assert_eq!(scenario, invalidated_second.state, "pending");
+    scenario_assert_eq!(scenario, preserved_third, unaffected_third);
+    scenario_assert_eq!(scenario, seeded_fourth.state, "pending");
     let resumed = scenario.next("P01").expect("resumed affected work");
-    assert_eq!(resumed.path, "P01/I01/S01/C01/T01");
-    assert_eq!(resumed.generation, invalidated_first.generation);
+    scenario_assert_eq!(scenario, resumed.path, "P01/I01/S01/C01/T01");
+    scenario_assert_eq!(scenario, resumed.generation, invalidated_first.generation);
     scenario.finish().expect("comprehensive scenario cleanup");
 }
 
@@ -703,20 +826,29 @@ fn accept_initial_planning(
             return Ok(action);
         }
         if action.stage != "planning_review" || action.role != "reviewer" {
-            return Err(format!("unexpected pre-implementation action: {action:?}"));
+            return Err(
+                scenario.decorate(format!("unexpected pre-implementation action: {action:?}"))
+            );
         }
         scenario.prompt(&action)?;
         scenario.submit(&action, "completed")?;
         scenario.submit(&action, "accepted")?;
     }
-    Err("initial planning did not reach implementation within 16 actions".into())
+    Err(scenario.decorate("initial planning did not reach implementation within 16 actions"))
 }
 
-fn assert_action(action: &Action, path: &str, role: &str, kind: &str, stage: &str) {
-    assert_eq!(action.path, path);
-    assert_eq!(action.role, role);
-    assert_eq!(action.action, kind);
-    assert_eq!(action.stage, stage);
+fn assert_action(
+    scenario: &LifecycleScenario,
+    action: &Action,
+    path: &str,
+    role: &str,
+    kind: &str,
+    stage: &str,
+) {
+    scenario_assert_eq!(scenario, action.path, path);
+    scenario_assert_eq!(scenario, action.role, role);
+    scenario_assert_eq!(scenario, action.action, kind);
+    scenario_assert_eq!(scenario, action.stage, stage);
 }
 
 fn assert_rejected_without_cursor_change(
@@ -726,41 +858,45 @@ fn assert_rejected_without_cursor_change(
     arguments: Value,
 ) -> Result<(), String> {
     let before_status = scenario.status(scope)?;
-    let before = status_cursor(&before_status)?;
+    let before = status_cursor(scenario, &before_status)?;
     scenario.call_rejected(tool, arguments)?;
     let after_status = scenario.status(scope)?;
-    let after = status_cursor(&after_status)?;
+    let after = status_cursor(scenario, &after_status)?;
     if after != before {
-        return Err(format!(
+        return Err(scenario.decorate(format!(
             "{tool} rejection advanced cursor from {before} to {after}"
-        ));
+        )));
     }
     if after_status != before_status {
-        return Err(format!(
+        return Err(scenario.decorate(format!(
             "{tool} rejection changed the public status projection"
-        ));
+        )));
     }
     Ok(())
 }
 
-fn status_cursor(status: &Value) -> Result<u64, String> {
+fn status_cursor(scenario: &LifecycleScenario, status: &Value) -> Result<u64, String> {
     status
         .pointer("/structuredContent/workspace/cursor")
         .and_then(Value::as_u64)
-        .ok_or_else(|| format!("status has no workspace cursor: {status}"))
+        .ok_or_else(|| scenario.decorate(format!("status has no workspace cursor: {status}")))
 }
 
-fn authorized_fixture_path(prompt: &Value, file_name: &str) -> PathBuf {
+fn authorized_fixture_path(
+    scenario: &LifecycleScenario,
+    prompt: &Value,
+    file_name: &str,
+) -> Result<PathBuf, String> {
     let paths = prompt
         .pointer("/structuredContent/repository_basis/authorized_write_paths")
         .and_then(Value::as_array)
-        .expect("prompt authorized write paths");
+        .ok_or_else(|| scenario.decorate("prompt omitted authorized write paths"))?;
     let root = paths
         .iter()
         .filter_map(Value::as_str)
         .find(|path| *path == "tests")
-        .expect("fixture prompt authorizes tests");
-    Path::new(root).join("conformance-fixture").join(file_name)
+        .ok_or_else(|| scenario.decorate("fixture prompt does not authorize tests"))?;
+    Ok(Path::new(root).join("conformance-fixture").join(file_name))
 }
 
 fn implement_and_accept_review(
@@ -769,15 +905,14 @@ fn implement_and_accept_review(
     attempt: &str,
 ) -> Result<Action, String> {
     if worker.role != "worker" || worker.action != "implement" || worker.stage != "implementation" {
-        return Err(format!("unexpected worker action: {worker:?}"));
+        return Err(scenario.decorate(format!("unexpected worker action: {worker:?}")));
     }
     let prompt = scenario.prompt(&worker)?;
-    let task = worker
-        .path
-        .rsplit('/')
-        .next()
-        .ok_or_else(|| format!("worker path has no task: {}", worker.path))?;
-    let path = authorized_fixture_path(&prompt, &format!("{task}-{attempt}.txt"));
+    let task =
+        worker.path.rsplit('/').next().ok_or_else(|| {
+            scenario.decorate(format!("worker path has no task: {}", worker.path))
+        })?;
+    let path = authorized_fixture_path(scenario, &prompt, &format!("{task}-{attempt}.txt"))?;
     scenario.commit_implementation(
         &path,
         &format!("{} {attempt}\n", worker.path),
@@ -785,16 +920,15 @@ fn implement_and_accept_review(
     )?;
     scenario.verify(&worker)?;
     scenario.submit(&worker, "completed")?;
-    let project = worker
-        .path
-        .split('/')
-        .next()
-        .ok_or_else(|| format!("worker path has no project: {}", worker.path))?;
+    let project =
+        worker.path.split('/').next().ok_or_else(|| {
+            scenario.decorate(format!("worker path has no project: {}", worker.path))
+        })?;
     let review = scenario.next(project)?;
     if review.path != worker.path || review.role != "reviewer" || review.stage != "task_review" {
-        return Err(format!(
+        return Err(scenario.decorate(format!(
             "worker was not followed by its task review: {review:?}"
-        ));
+        )));
     }
     scenario.prompt(&review)?;
     scenario.verify(&review)?;
@@ -822,11 +956,16 @@ fn has_action(status: &Value, path: &str, action: &str) -> bool {
         })
 }
 
-fn current_action(status: &Value, path: &str, action: &str) -> CurrentAction {
+fn current_action(
+    scenario: &LifecycleScenario,
+    status: &Value,
+    path: &str,
+    action: &str,
+) -> Result<CurrentAction, String> {
     let actions = status
         .pointer("/structuredContent/scope/actions")
         .and_then(Value::as_array)
-        .expect("status action list");
+        .ok_or_else(|| scenario.decorate("status omitted the action list"))?;
     let current = actions
         .iter()
         .filter(|entry| {
@@ -834,22 +973,26 @@ fn current_action(status: &Value, path: &str, action: &str) -> CurrentAction {
                 && entry.get("action").and_then(Value::as_str) == Some(action)
         })
         .max_by_key(|entry| entry.get("generation").and_then(Value::as_u64))
-        .unwrap_or_else(|| panic!("status has no {action} action for {path}: {status}"));
-    CurrentAction {
+        .ok_or_else(|| {
+            scenario.decorate(format!(
+                "status has no {action} action for {path}: {status}"
+            ))
+        })?;
+    Ok(CurrentAction {
         generation: current
             .get("generation")
             .and_then(Value::as_u64)
-            .expect("action generation"),
+            .ok_or_else(|| scenario.decorate("status action omitted its generation"))?,
         state: current
             .get("state")
             .and_then(Value::as_str)
-            .expect("action state")
+            .ok_or_else(|| scenario.decorate("status action omitted its state"))?
             .to_owned(),
         snapshot_digest: current
             .pointer("/selected_snapshot/snapshot_digest")
             .and_then(Value::as_str)
             .map(str::to_owned),
-    }
+    })
 }
 
 fn revise_objective(
@@ -859,13 +1002,13 @@ fn revise_objective(
     expected_revision: u64,
 ) -> Result<(), String> {
     let document = scenario.document(path)?;
-    let content = document
-        .get("structuredContent")
-        .ok_or_else(|| format!("document has no structuredContent: {document}"))?;
+    let content = document.get("structuredContent").ok_or_else(|| {
+        scenario.decorate(format!("document has no structuredContent: {document}"))
+    })?;
     let generation = content
         .get("generation")
         .and_then(Value::as_u64)
-        .ok_or_else(|| format!("document has no generation: {content}"))?;
+        .ok_or_else(|| scenario.decorate(format!("document has no generation: {content}")))?;
     let section_id = content
         .get("sections")
         .and_then(Value::as_array)
@@ -876,15 +1019,15 @@ fn revise_objective(
         })
         .and_then(|section| section.get("section_id"))
         .and_then(Value::as_str)
-        .ok_or_else(|| format!("document has no objective section: {content}"))?
+        .ok_or_else(|| scenario.decorate(format!("document has no objective section: {content}")))?
         .to_owned();
     scenario.replace_objective(path, generation, &section_id, body)?;
     scenario.publish_revision(path, generation + 1)?;
     if generation + 1 != expected_revision {
-        return Err(format!(
+        return Err(scenario.decorate(format!(
             "expected revision V{expected_revision:02}, document reached V{:02}",
             generation + 1
-        ));
+        )));
     }
     Ok(())
 }
