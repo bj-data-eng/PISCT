@@ -45,9 +45,9 @@ input returns through harness work.
 
 Do not begin with a JSON scenario or capture language, duplicate lifecycle
 oracle, generated or pairwise matrix, compile-enforced operation or interruption
-catalog, universal transaction wrapper, production-visible failpoint,
-property-test dependency, or removal of existing tests. Typed Rust cases are
-sufficient until measured duplication or coverage volume demonstrates
+catalog, universal transaction wrapper, failpoint or private interruption
+framework, property-test dependency, or removal of existing tests. Typed Rust
+cases are sufficient until measured duplication or coverage volume demonstrates
 otherwise.
 
 Any later mechanism must reduce observed complexity, remain test-only, and
