@@ -76,12 +76,7 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn prompt(&mut self, action: &Action) -> Result<Value, String> {
-        let tool = match action.role.as_str() {
-            "coordinator" => "coordinator_prompt",
-            "worker" => "worker_prompt",
-            "reviewer" => "reviewer_prompt",
-            role => return Err(self.decorate(format!("unknown assignment role {role}"))),
-        };
+        let tool = self.prompt_tool(action)?;
         let result = self.call(tool, json!({"path": action.path, "format": "json"}))?;
         let envelope = result
             .get("structuredContent")
@@ -103,6 +98,19 @@ impl LifecycleScenario {
             )));
         }
         Ok(result)
+    }
+
+    pub(crate) fn compact_prompt(&mut self, action: &Action) -> Result<String, String> {
+        let tool = self.prompt_tool(action)?;
+        let result = self.call(tool, json!({"path": action.path}))?;
+        if result.get("structuredContent").is_some() {
+            return Err(self.decorate("compact prompt unexpectedly returned structured content"));
+        }
+        result
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| self.decorate(format!("compact prompt has no text content: {result}")))
     }
 
     pub(crate) fn verify(&mut self, action: &Action) -> Result<Value, String> {
@@ -367,6 +375,15 @@ impl LifecycleScenario {
             self.trace.join("\n"),
             self.rerun_filter
         )
+    }
+
+    fn prompt_tool(&self, action: &Action) -> Result<&'static str, String> {
+        match action.role.as_str() {
+            "coordinator" => Ok("coordinator_prompt"),
+            "worker" => Ok("worker_prompt"),
+            "reviewer" => Ok("reviewer_prompt"),
+            role => Err(self.decorate(format!("unknown assignment role {role}"))),
+        }
     }
 }
 

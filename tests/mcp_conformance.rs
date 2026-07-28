@@ -380,18 +380,58 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
         "implement",
         "implementation",
     );
-    scenario
+    let returned_prompt = scenario
         .prompt(&returned_worker)
         .expect("returned worker prompt");
+    let returned_write_paths =
+        prompt_write_paths(&scenario, &returned_prompt).expect("returned JSON write paths");
+    let returned_compact = scenario
+        .compact_prompt(&returned_worker)
+        .expect("returned compact worker prompt");
+    let returned_compact_paths =
+        compact_write_paths(&scenario, &returned_compact).expect("returned compact write paths");
+    scenario_assert_eq!(scenario, returned_compact_paths, returned_write_paths);
+    let unauthorized_path = Path::new("outside-authorized-write-scope.txt");
+    scenario_assert!(
+        scenario,
+        !is_authorized_path(&returned_write_paths, unauthorized_path)
+    );
+    scenario
+        .commit_implementation(
+            unauthorized_path,
+            "must not be attributed\n",
+            "commit outside assignment scope",
+        )
+        .expect("out-of-scope commit");
+    scenario
+        .verify(&returned_worker)
+        .expect("out-of-scope worker gate");
+    assert_rejected_without_cursor_change(
+        &mut scenario,
+        "P01",
+        "coordinator_submit",
+        json!({
+            "path": returned_worker.path,
+            "generation": returned_worker.generation,
+            "context_digest": returned_worker.context_digest,
+            "outcome": "completed"
+        }),
+    )
+    .expect("out-of-scope terminal submission is atomic");
     scenario
         .submit(&returned_worker, "returned")
         .expect("worker return");
     scenario.restart().expect("restart after worker return");
     let second_worker = scenario.next("P01").expect("replayed second worker");
     scenario_assert_eq!(scenario, second_worker.path, returned_worker.path);
+    scenario_assert_eq!(
+        scenario,
+        second_worker.generation,
+        returned_worker.generation + 1
+    );
     scenario_assert!(
         scenario,
-        second_worker.generation > returned_worker.generation
+        second_worker.context_digest != returned_worker.context_digest
     );
     assert_rejected_without_cursor_change(
         &mut scenario,
@@ -409,6 +449,15 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
     let second_prompt = scenario
         .prompt(&second_worker)
         .expect("second worker prompt");
+    let second_write_paths =
+        prompt_write_paths(&scenario, &second_prompt).expect("replayed JSON write paths");
+    let second_compact = scenario
+        .compact_prompt(&second_worker)
+        .expect("replayed compact worker prompt");
+    let second_compact_paths =
+        compact_write_paths(&scenario, &second_compact).expect("replayed compact write paths");
+    scenario_assert_eq!(scenario, second_compact_paths, second_write_paths);
+    scenario_assert_eq!(scenario, second_write_paths, returned_write_paths);
     let second_write_path =
         authorized_fixture_path(&scenario, &second_prompt, "T02.txt").expect("second write path");
     scenario
@@ -443,9 +492,14 @@ fast_two_task_lifecycle_reviews_before_unlocking_dependencies -- --exact --nocap
         .expect("reviewer return");
     let second_review = scenario.next("P01").expect("second reviewer replay");
     scenario_assert_eq!(scenario, second_review.path, returned_review.path);
+    scenario_assert_eq!(
+        scenario,
+        second_review.generation,
+        returned_review.generation + 1
+    );
     scenario_assert!(
         scenario,
-        second_review.generation > returned_review.generation
+        second_review.context_digest != returned_review.context_digest
     );
     assert_rejected_without_cursor_change(
         &mut scenario,
@@ -887,16 +941,55 @@ fn authorized_fixture_path(
     prompt: &Value,
     file_name: &str,
 ) -> Result<PathBuf, String> {
+    let paths = prompt_write_paths(scenario, prompt)?;
+    let root = paths
+        .iter()
+        .find(|path| path.as_str() == "tests")
+        .ok_or_else(|| scenario.decorate("fixture prompt does not authorize tests"))?;
+    Ok(Path::new(root).join("conformance-fixture").join(file_name))
+}
+
+fn prompt_write_paths(scenario: &LifecycleScenario, prompt: &Value) -> Result<Vec<String>, String> {
     let paths = prompt
         .pointer("/structuredContent/repository_basis/authorized_write_paths")
         .and_then(Value::as_array)
         .ok_or_else(|| scenario.decorate("prompt omitted authorized write paths"))?;
-    let root = paths
+    let paths = paths
         .iter()
-        .filter_map(Value::as_str)
-        .find(|path| *path == "tests")
-        .ok_or_else(|| scenario.decorate("fixture prompt does not authorize tests"))?;
-    Ok(Path::new(root).join("conformance-fixture").join(file_name))
+        .map(|path| {
+            path.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| scenario.decorate("prompt write path is not text"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if paths.is_empty() {
+        return Err(scenario.decorate("prompt authorized write path list is empty"));
+    }
+    Ok(paths)
+}
+
+fn compact_write_paths(scenario: &LifecycleScenario, prompt: &str) -> Result<Vec<String>, String> {
+    let mut lines = prompt.lines();
+    lines
+        .find(|line| *line == "Authorized write paths")
+        .ok_or_else(|| scenario.decorate("compact prompt omitted authorized write paths"))?;
+    let paths = lines
+        .map_while(|line| line.strip_prefix("- ").map(str::to_owned))
+        .collect::<Vec<_>>();
+    if paths.is_empty() {
+        return Err(scenario.decorate("compact prompt authorized write path list is empty"));
+    }
+    Ok(paths)
+}
+
+fn is_authorized_path(roots: &[String], path: &Path) -> bool {
+    let candidate = path.to_string_lossy();
+    roots.iter().any(|root| {
+        candidate == root.as_str()
+            || candidate
+                .strip_prefix(root)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+    })
 }
 
 fn implement_and_accept_review(
