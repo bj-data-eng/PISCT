@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -9,7 +10,8 @@ use turso::{Connection, Error as TursoError, Value};
 use super::{
     domain::{
         ActionKind, AssignmentId, ContentDigest, ContextDigest, CoordinationRole, GitBasisId,
-        GitObjectId, GitSpanId, PlanningSnapshotId, RepositoryId, WorkspaceId, WorktreeId,
+        GitObjectId, GitSpanId, PlanningSnapshotId, RepositoryId, RepositoryRelativePath,
+        WorkspaceId, WorktreeId,
     },
     git_adapter::{GitAdapterError, RepositoryObservation, inspect_worktree},
     git_journal::{GitJournalError, append_checkpoint},
@@ -41,7 +43,15 @@ pub(super) enum GitStoreError {
     WorktreeIdentityMismatch(&'static str),
     AssignmentNotReserved,
     DuplicateCommitOwnership(GitObjectId),
-    EvidenceLimitExceeded { spans: usize, commits: usize },
+    EvidenceLimitExceeded {
+        spans: usize,
+        commits: usize,
+    },
+    EvidencePayloadLimitExceeded {
+        component: &'static str,
+        observed: usize,
+        limit: usize,
+    },
     Corrupt(String),
     Journal(GitJournalError),
 }
@@ -87,6 +97,17 @@ impl fmt::Display for GitStoreError {
                     "Git evidence exceeds the bounded review contract ({spans} spans, {commits} commits)"
                 )
             }
+            Self::EvidencePayloadLimitExceeded {
+                component,
+                observed,
+                limit,
+            } => {
+                write!(
+                    formatter,
+                    "Git evidence {component} exceeds its bounded review contract \
+                     ({observed} bytes or items, limit {limit})"
+                )
+            }
             Self::Corrupt(reason) => {
                 write!(formatter, "coordination Git state is corrupt: {reason}")
             }
@@ -97,8 +118,66 @@ impl fmt::Display for GitStoreError {
 
 const MAX_GIT_EVIDENCE_SPANS: usize = 128;
 const MAX_GIT_EVIDENCE_COMMITS: usize = 512;
+const MAX_GIT_COMMIT_PARENTS: usize = 64;
+const MAX_GIT_COMMIT_CHANGED_PATHS: usize = 1_024;
+const MAX_GIT_COMMIT_PARENTS_JSON_BYTES: usize = 8 * 1_024;
+const MAX_GIT_COMMIT_CHANGED_PATHS_JSON_BYTES: usize = 128 * 1_024;
+const MAX_GIT_BASIS_JSON_BYTES: usize = 512 * 1_024;
+const MAX_GIT_EVIDENCE_INPUT_JSON_BYTES: usize = 1_024 * 1_024;
+const MAX_GIT_EVIDENCE_OUTPUT_JSON_BYTES: usize = 1_024 * 1_024;
 const GIT_EVIDENCE_SPAN_QUERY_LIMIT: i64 = 129;
 const GIT_EVIDENCE_COMMIT_QUERY_LIMIT: i64 = 513;
+const MAX_GIT_BASIS_JSON_BYTES_I64: i64 = 512 * 1_024;
+
+#[derive(Debug, Default)]
+struct EvidencePayloadBudget {
+    input_json_bytes: usize,
+}
+
+impl EvidencePayloadBudget {
+    fn consume(&mut self, bytes: usize) -> Result<(), GitStoreError> {
+        self.input_json_bytes = self.input_json_bytes.saturating_add(bytes);
+        require_payload_limit(
+            "aggregate input JSON",
+            self.input_json_bytes,
+            MAX_GIT_EVIDENCE_INPUT_JSON_BYTES,
+        )
+    }
+}
+
+#[derive(Debug)]
+struct BoundedJsonWriter {
+    bytes: usize,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl BoundedJsonWriter {
+    const fn new(limit: usize) -> Self {
+        Self {
+            bytes: 0,
+            limit,
+            exceeded: false,
+        }
+    }
+}
+
+impl Write for BoundedJsonWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let observed = self.bytes.saturating_add(buffer.len());
+        if observed > self.limit {
+            self.bytes = observed;
+            self.exceeded = true;
+            return Err(io::Error::other("bounded JSON output exceeded"));
+        }
+        self.bytes = observed;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 impl std::error::Error for GitStoreError {}
 
@@ -129,6 +208,22 @@ impl From<SpanError> for GitStoreError {
 impl From<GitJournalError> for GitStoreError {
     fn from(error: GitJournalError) -> Self {
         Self::Journal(error)
+    }
+}
+
+fn require_payload_limit(
+    component: &'static str,
+    observed: usize,
+    limit: usize,
+) -> Result<(), GitStoreError> {
+    if observed <= limit {
+        Ok(())
+    } else {
+        Err(GitStoreError::EvidencePayloadLimitExceeded {
+            component,
+            observed,
+            limit,
+        })
     }
 }
 
@@ -506,11 +601,13 @@ impl CoordinationStore {
                 .iter()
                 .filter(|span| span.path == *scope || span.path.is_descendant_of(scope)),
         )?;
-        Ok(GitEvidenceView {
+        let view = GitEvidenceView {
             path: scope.to_string(),
             direct,
             recursive,
-        })
+        };
+        require_evidence_output_bound(&view)?;
+        Ok(view)
     }
 
     #[cfg(test)]
@@ -572,7 +669,12 @@ async fn read_current_evidence_spans(
     let descendant_pattern = format!("{scope}/%");
     let mut rows = connection
         .query(
-            "SELECT span.target_path, span.head_commit, span.git_span_id, basis.basis_json
+            "SELECT span.target_path, span.head_commit, span.git_span_id,
+                    length(CAST(basis.basis_json AS BLOB)),
+                    CASE WHEN length(CAST(basis.basis_json AS BLOB)) <= ?
+                         THEN basis.basis_json
+                         ELSE NULL
+                    END
              FROM coordination_git_spans span
              JOIN coordination_assignments assignment
                ON assignment.assignment_id = span.assignment_id
@@ -592,8 +694,9 @@ async fn read_current_evidence_spans(
                AND action.state IN ('completed', 'accepted')
                AND action.invalidated_sequence IS NULL
              ORDER BY span.target_path, action.generation, span.git_span_id
-             LIMIT ?",
+            LIMIT ?",
             vec![
+                Value::Integer(MAX_GIT_BASIS_JSON_BYTES_I64),
                 Value::Text(workspace_id.to_string()),
                 Value::Text(project_of(scope).to_string()),
                 Value::Text(scope.to_string()),
@@ -603,15 +706,27 @@ async fn read_current_evidence_spans(
         )
         .await?;
     let mut stored_spans = Vec::new();
+    let mut payload_budget = EvidencePayloadBudget::default();
     while let Some(row) = rows.next().await? {
         let path = HierarchyPath::parse(&row.get::<String>(0)?)
             .map_err(|error| GitStoreError::Corrupt(error.to_string()))?;
+        let basis_bytes = usize::try_from(row.get::<i64>(3)?)
+            .map_err(|_| GitStoreError::Corrupt("negative Git basis length".to_owned()))?;
+        require_payload_limit(
+            "assignment basis JSON",
+            basis_bytes,
+            MAX_GIT_BASIS_JSON_BYTES,
+        )?;
+        payload_budget.consume(basis_bytes)?;
+        let basis_json = row.get::<Option<String>>(4)?.ok_or_else(|| {
+            GitStoreError::Corrupt("bounded Git basis payload is missing".to_owned())
+        })?;
         stored_spans.push((
             path,
             GitObjectId::parse(row.get::<String>(1)?)
                 .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
             row.get::<String>(2)?,
-            serde_json::from_str(&row.get::<String>(3)?)?,
+            serde_json::from_str(&basis_json)?,
         ));
     }
     if stored_spans.len() > MAX_GIT_EVIDENCE_SPANS {
@@ -623,7 +738,7 @@ async fn read_current_evidence_spans(
     let mut spans = Vec::with_capacity(stored_spans.len());
     let mut commit_count = 0_usize;
     for (path, head_commit, span_id, basis) in stored_spans {
-        let commits = read_bounded_span_commits(connection, &span_id).await?;
+        let commits = read_bounded_span_commits(connection, &span_id, &mut payload_budget).await?;
         commit_count = commit_count.saturating_add(commits.len());
         if commit_count > MAX_GIT_EVIDENCE_COMMITS {
             return Err(GitStoreError::EvidenceLimitExceeded {
@@ -678,6 +793,19 @@ fn evidence_set<'a>(
             .collect(),
         commits: commits.iter().map(git_commit_view).collect(),
     })
+}
+
+fn require_evidence_output_bound(view: &GitEvidenceView) -> Result<(), GitStoreError> {
+    let mut writer = BoundedJsonWriter::new(MAX_GIT_EVIDENCE_OUTPUT_JSON_BYTES);
+    match serde_json::to_writer(&mut writer, view) {
+        Ok(()) => Ok(()),
+        Err(_) if writer.exceeded => Err(GitStoreError::EvidencePayloadLimitExceeded {
+            component: "serialized output JSON",
+            observed: writer.bytes,
+            limit: writer.limit,
+        }),
+        Err(error) => Err(GitStoreError::Serialize(error)),
+    }
 }
 
 fn git_commit_view(commit: &DerivedCommit) -> GitCommitView {
@@ -768,6 +896,7 @@ async fn persist_submission_span(
     stored: &StoredBasis,
     span: &DerivedGitSpan,
 ) -> Result<(), GitStoreError> {
+    let commit_payloads = encode_span_commit_payloads(span)?;
     let span_id = GitSpanId::generate();
     connection
         .execute(
@@ -785,7 +914,14 @@ async fn persist_submission_span(
             ],
         )
         .await?;
-    persist_span_commits(connection, &span_id, &stored.repository_id, span).await?;
+    persist_span_commits(
+        connection,
+        &span_id,
+        &stored.repository_id,
+        span,
+        commit_payloads,
+    )
+    .await?;
     connection
         .execute(
             "UPDATE coordination_assignments SET state = 'completed' WHERE assignment_id = ?",
@@ -817,8 +953,14 @@ async fn persist_span_commits(
     span_id: &GitSpanId,
     repository_id: &RepositoryId,
     span: &DerivedGitSpan,
+    payloads: Vec<EncodedCommitPayload>,
 ) -> Result<(), GitStoreError> {
-    for (index, commit) in span.commits().iter().enumerate() {
+    if payloads.len() != span.commits().len() {
+        return Err(GitStoreError::Corrupt(
+            "encoded commit payload count changed".to_owned(),
+        ));
+    }
+    for (index, (commit, payload)) in span.commits().iter().zip(payloads).enumerate() {
         let ordinal = u64::try_from(index + 1)
             .map_err(|_| GitStoreError::Corrupt("span ordinal overflow".to_owned()))?;
         let result = connection
@@ -833,8 +975,8 @@ async fn persist_span_commits(
                     Value::Integer(to_i64(ordinal)?),
                     Value::Text(commit.object_id().as_str().to_owned()),
                     Value::Text(commit.tree_id().as_str().to_owned()),
-                    Value::Text(serde_json::to_string(commit.parents())?),
-                    Value::Text(serde_json::to_string(commit.changed_paths())?),
+                    Value::Text(payload.parents_json),
+                    Value::Text(payload.changed_paths_json),
                 ],
             )
             .await;
@@ -850,6 +992,54 @@ async fn persist_span_commits(
     Ok(())
 }
 
+#[derive(Debug)]
+struct EncodedCommitPayload {
+    parents_json: String,
+    changed_paths_json: String,
+}
+
+fn encode_span_commit_payloads(
+    span: &DerivedGitSpan,
+) -> Result<Vec<EncodedCommitPayload>, GitStoreError> {
+    require_payload_limit(
+        "commit count",
+        span.commits().len(),
+        MAX_GIT_EVIDENCE_COMMITS,
+    )?;
+    let mut budget = EvidencePayloadBudget::default();
+    let mut payloads = Vec::with_capacity(span.commits().len());
+    for commit in span.commits() {
+        require_payload_limit(
+            "commit parent count",
+            commit.parents().len(),
+            MAX_GIT_COMMIT_PARENTS,
+        )?;
+        require_payload_limit(
+            "commit changed-path count",
+            commit.changed_paths().len(),
+            MAX_GIT_COMMIT_CHANGED_PATHS,
+        )?;
+        let parents_json = serde_json::to_string(commit.parents())?;
+        let changed_paths_json = serde_json::to_string(commit.changed_paths())?;
+        require_payload_limit(
+            "commit parents JSON",
+            parents_json.len(),
+            MAX_GIT_COMMIT_PARENTS_JSON_BYTES,
+        )?;
+        require_payload_limit(
+            "commit changed paths JSON",
+            changed_paths_json.len(),
+            MAX_GIT_COMMIT_CHANGED_PATHS_JSON_BYTES,
+        )?;
+        budget.consume(parents_json.len().saturating_add(changed_paths_json.len()))?;
+        payloads.push(EncodedCommitPayload {
+            parents_json,
+            changed_paths_json,
+        });
+    }
+    Ok(payloads)
+}
+
 async fn persist_checkout(
     connection: &Connection,
     request: &GitCheckoutRequest,
@@ -857,6 +1047,15 @@ async fn persist_checkout(
     basis_id: &GitBasisId,
     basis: &AssignmentGitBasis,
 ) -> Result<(), GitStoreError> {
+    let status_json = serde_json::to_string(basis.preexisting_status())?;
+    let authorized_paths_json =
+        serde_json::to_string(&basis.authorized_write_set().paths().collect::<Vec<_>>())?;
+    let basis_json = serde_json::to_string(basis)?;
+    require_payload_limit(
+        "assignment basis JSON",
+        basis_json.len(),
+        MAX_GIT_BASIS_JSON_BYTES,
+    )?;
     connection
         .execute(
             "INSERT INTO coordination_git_bases (
@@ -874,12 +1073,10 @@ async fn persist_checkout(
                 Value::Text(basis.base_commit().as_str().to_owned()),
                 Value::Text(basis.base_tree().as_str().to_owned()),
                 Value::Text(basis.preexisting_status().digest().as_str().to_owned()),
-                Value::Text(serde_json::to_string(basis.preexisting_status())?),
+                Value::Text(status_json),
                 Value::Text(basis.check_policy_digest().as_str().to_owned()),
-                Value::Text(serde_json::to_string(
-                    &basis.authorized_write_set().paths().collect::<Vec<_>>(),
-                )?),
-                Value::Text(serde_json::to_string(basis)?),
+                Value::Text(authorized_paths_json),
+                Value::Text(basis_json),
             ],
         )
         .await?;
@@ -1114,31 +1311,16 @@ async fn read_span_commits(
     connection: &Connection,
     span_id: &str,
 ) -> Result<Vec<DerivedCommit>, GitStoreError> {
-    let mut rows = connection
-        .query(
-            "SELECT commit_id, tree_id, parents_json, changed_paths_json
-             FROM coordination_git_span_commits WHERE git_span_id = ? ORDER BY ordinal",
-            vec![Value::Text(span_id.to_owned())],
-        )
-        .await?;
-    let mut commits = Vec::new();
-    while let Some(row) = rows.next().await? {
-        commits.push(DerivedCommit::from_parts(
-            GitObjectId::parse(row.get::<String>(0)?)
-                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
-            GitObjectId::parse(row.get::<String>(1)?)
-                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
-            serde_json::from_str(&row.get::<String>(2)?)?,
-            serde_json::from_str(&row.get::<String>(3)?)?,
-        ));
-    }
-    Ok(commits)
+    let mut payload_budget = EvidencePayloadBudget::default();
+    read_bounded_span_commits(connection, span_id, &mut payload_budget).await
 }
 
 async fn read_bounded_span_commits(
     connection: &Connection,
     span_id: &str,
+    payload_budget: &mut EvidencePayloadBudget,
 ) -> Result<Vec<DerivedCommit>, GitStoreError> {
+    inspect_span_commit_payload(connection, span_id, payload_budget).await?;
     let mut rows = connection
         .query(
             "SELECT commit_id, tree_id, parents_json, changed_paths_json
@@ -1152,16 +1334,106 @@ async fn read_bounded_span_commits(
         .await?;
     let mut commits = Vec::new();
     while let Some(row) = rows.next().await? {
-        commits.push(DerivedCommit::from_parts(
-            GitObjectId::parse(row.get::<String>(0)?)
-                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
-            GitObjectId::parse(row.get::<String>(1)?)
-                .map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
-            serde_json::from_str(&row.get::<String>(2)?)?,
-            serde_json::from_str(&row.get::<String>(3)?)?,
-        ));
+        commits.push(decode_stored_commit(
+            row.get::<String>(0)?,
+            row.get::<String>(1)?,
+            row.get::<String>(2)?,
+            row.get::<String>(3)?,
+        )?);
+    }
+    if commits.len() > MAX_GIT_EVIDENCE_COMMITS {
+        return Err(GitStoreError::EvidenceLimitExceeded {
+            spans: 1,
+            commits: commits.len(),
+        });
     }
     Ok(commits)
+}
+
+async fn inspect_span_commit_payload(
+    connection: &Connection,
+    span_id: &str,
+    payload_budget: &mut EvidencePayloadBudget,
+) -> Result<(), GitStoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT COUNT(*),
+                    COALESCE(MAX(length(CAST(parents_json AS BLOB))), 0),
+                    COALESCE(MAX(length(CAST(changed_paths_json AS BLOB))), 0),
+                    COALESCE(SUM(
+                        length(CAST(parents_json AS BLOB))
+                        + length(CAST(changed_paths_json AS BLOB))
+                    ), 0)
+             FROM (
+                 SELECT parents_json, changed_paths_json
+                 FROM coordination_git_span_commits
+                 WHERE git_span_id = ?
+                 ORDER BY ordinal
+                 LIMIT ?
+             )",
+            vec![
+                Value::Text(span_id.to_owned()),
+                Value::Integer(GIT_EVIDENCE_COMMIT_QUERY_LIMIT),
+            ],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| GitStoreError::Corrupt("commit payload preflight is missing".to_owned()))?;
+    let commit_count = nonnegative_usize(row.get::<i64>(0)?, "commit count")?;
+    let parent_bytes = nonnegative_usize(row.get::<i64>(1)?, "parent JSON length")?;
+    let changed_path_bytes = nonnegative_usize(row.get::<i64>(2)?, "changed-path JSON length")?;
+    let total_bytes = nonnegative_usize(row.get::<i64>(3)?, "commit payload length")?;
+    require_payload_limit("commit count", commit_count, MAX_GIT_EVIDENCE_COMMITS)?;
+    require_payload_limit(
+        "commit parents JSON",
+        parent_bytes,
+        MAX_GIT_COMMIT_PARENTS_JSON_BYTES,
+    )?;
+    require_payload_limit(
+        "commit changed paths JSON",
+        changed_path_bytes,
+        MAX_GIT_COMMIT_CHANGED_PATHS_JSON_BYTES,
+    )?;
+    payload_budget.consume(total_bytes)
+}
+
+fn decode_stored_commit(
+    commit_id: String,
+    tree_id: String,
+    parents_json: String,
+    changed_paths_json: String,
+) -> Result<DerivedCommit, GitStoreError> {
+    require_payload_limit(
+        "commit parents JSON",
+        parents_json.len(),
+        MAX_GIT_COMMIT_PARENTS_JSON_BYTES,
+    )?;
+    require_payload_limit(
+        "commit changed paths JSON",
+        changed_paths_json.len(),
+        MAX_GIT_COMMIT_CHANGED_PATHS_JSON_BYTES,
+    )?;
+    let parents = serde_json::from_str::<Vec<GitObjectId>>(&parents_json)?;
+    let changed_paths = serde_json::from_str::<Vec<RepositoryRelativePath>>(&changed_paths_json)?;
+    require_payload_limit("commit parent count", parents.len(), MAX_GIT_COMMIT_PARENTS)?;
+    require_payload_limit(
+        "commit changed-path count",
+        changed_paths.len(),
+        MAX_GIT_COMMIT_CHANGED_PATHS,
+    )?;
+    Ok(DerivedCommit::from_parts(
+        GitObjectId::parse(commit_id).map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+        GitObjectId::parse(tree_id).map_err(|error| GitStoreError::Corrupt(error.to_string()))?,
+        parents,
+        changed_paths,
+    ))
+}
+
+fn nonnegative_usize(value: i64, field: &'static str) -> Result<usize, GitStoreError> {
+    usize::try_from(value)
+        .map_err(|_| GitStoreError::Corrupt(format!("{field} is negative or too large")))
 }
 
 fn topology_order(
@@ -1246,4 +1518,192 @@ fn is_unique_violation(error: &TursoError) -> bool {
 fn to_i64(value: u64) -> Result<i64, GitStoreError> {
     i64::try_from(value)
         .map_err(|_| GitStoreError::Corrupt("value exceeds SQLite integer range".to_owned()))
+}
+
+#[cfg(test)]
+mod evidence_bound_tests {
+    use super::*;
+
+    fn object_id(character: char) -> GitObjectId {
+        GitObjectId::parse(character.to_string().repeat(40)).expect("valid Git object ID")
+    }
+
+    fn changed_paths(count: usize) -> Vec<RepositoryRelativePath> {
+        (0..count)
+            .map(|index| {
+                RepositoryRelativePath::normalize(format!("src/path-{index}.rs"))
+                    .expect("valid repository-relative path")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn capture_rejects_commit_with_too_many_changed_paths() {
+        let commit = DerivedCommit::from_parts(
+            object_id('a'),
+            object_id('b'),
+            Vec::new(),
+            changed_paths(MAX_GIT_COMMIT_CHANGED_PATHS + 1),
+        );
+        let span = DerivedGitSpan::from_parts(object_id('a'), vec![commit]);
+
+        let error = encode_span_commit_payloads(&span).expect_err("changed paths must be bounded");
+
+        assert!(
+            matches!(
+                error,
+                GitStoreError::EvidencePayloadLimitExceeded {
+                    component: "commit changed-path count",
+                    observed,
+                    limit: MAX_GIT_COMMIT_CHANGED_PATHS,
+                } if observed == MAX_GIT_COMMIT_CHANGED_PATHS + 1
+            ),
+            "capture should reject an oversized changed-path collection"
+        );
+    }
+
+    #[test]
+    fn stored_payload_byte_limit_is_checked_before_json_decode() {
+        let error = decode_stored_commit(
+            "a".repeat(40),
+            "b".repeat(40),
+            "x".repeat(MAX_GIT_COMMIT_PARENTS_JSON_BYTES + 1),
+            "[]".to_owned(),
+        )
+        .expect_err("oversized parent JSON must fail before decoding");
+
+        assert!(
+            matches!(
+                error,
+                GitStoreError::EvidencePayloadLimitExceeded {
+                    component: "commit parents JSON",
+                    observed,
+                    limit: MAX_GIT_COMMIT_PARENTS_JSON_BYTES,
+                } if observed == MAX_GIT_COMMIT_PARENTS_JSON_BYTES + 1
+            ),
+            "byte preflight should win over malformed JSON"
+        );
+    }
+
+    #[test]
+    fn stored_payload_rejects_decoded_changed_path_overflow() {
+        let paths_json = serde_json::to_string(&changed_paths(MAX_GIT_COMMIT_CHANGED_PATHS + 1))
+            .expect("changed paths serialize");
+        let error =
+            decode_stored_commit("a".repeat(40), "b".repeat(40), "[]".to_owned(), paths_json)
+                .expect_err("decoded changed paths must be bounded");
+
+        assert!(
+            matches!(
+                error,
+                GitStoreError::EvidencePayloadLimitExceeded {
+                    component: "commit changed-path count",
+                    observed,
+                    limit: MAX_GIT_COMMIT_CHANGED_PATHS,
+                } if observed == MAX_GIT_COMMIT_CHANGED_PATHS + 1
+            ),
+            "read should reject an oversized changed-path collection"
+        );
+    }
+
+    #[test]
+    fn aggregate_input_budget_rejects_cumulative_payloads() {
+        let mut budget = EvidencePayloadBudget::default();
+        budget
+            .consume(MAX_GIT_EVIDENCE_INPUT_JSON_BYTES)
+            .expect("exact aggregate limit is valid");
+
+        let error = budget
+            .consume(1)
+            .expect_err("aggregate payload beyond the limit must fail");
+
+        assert!(
+            matches!(
+                error,
+                GitStoreError::EvidencePayloadLimitExceeded {
+                    component: "aggregate input JSON",
+                    observed,
+                    limit: MAX_GIT_EVIDENCE_INPUT_JSON_BYTES,
+                } if observed == MAX_GIT_EVIDENCE_INPUT_JSON_BYTES + 1
+            ),
+            "aggregate payload should fail at its first excess byte"
+        );
+    }
+
+    #[test]
+    fn serialized_evidence_output_is_written_through_a_hard_limit() {
+        let oversized_path = "x".repeat(MAX_GIT_EVIDENCE_OUTPUT_JSON_BYTES);
+        let view = GitEvidenceView {
+            path: "P01".to_owned(),
+            direct: GitEvidenceSetView {
+                aggregation: GitEvidenceAggregation::Direct,
+                spans: Vec::new(),
+                commits: vec![GitCommitView {
+                    commit_id: "a".repeat(40),
+                    tree_id: "b".repeat(40),
+                    parents: Vec::new(),
+                    changed_paths: vec![oversized_path],
+                }],
+            },
+            recursive: GitEvidenceSetView {
+                aggregation: GitEvidenceAggregation::Recursive,
+                spans: Vec::new(),
+                commits: Vec::new(),
+            },
+        };
+
+        let error =
+            require_evidence_output_bound(&view).expect_err("oversized output must fail closed");
+
+        assert!(
+            matches!(
+                error,
+                GitStoreError::EvidencePayloadLimitExceeded {
+                    component: "serialized output JSON",
+                    limit: MAX_GIT_EVIDENCE_OUTPUT_JSON_BYTES,
+                    ..
+                }
+            ),
+            "serialized output should be bounded without allocating a second copy"
+        );
+    }
+
+    #[tokio::test]
+    async fn fresh_schema_enforces_basis_payload_bytes() {
+        let store = CoordinationStore::open_memory()
+            .await
+            .expect("in-memory store opens");
+        let connection = store.database.connect().expect("database connects");
+        let oversized_unicode = "\u{00e9}".repeat(MAX_GIT_BASIS_JSON_BYTES / 2 + 1);
+
+        let result = connection
+            .execute(
+                "INSERT INTO coordination_git_bases (
+                    git_basis_id, workspace_id, assignment_id, repository_id, worktree_id,
+                    head_reference, base_commit, base_tree, status_digest, status_json,
+                    check_set_digest, authorized_paths_json, basis_json
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                vec![
+                    Value::Text("basis".to_owned()),
+                    Value::Text("workspace".to_owned()),
+                    Value::Text("assignment".to_owned()),
+                    Value::Text("repository".to_owned()),
+                    Value::Text("worktree".to_owned()),
+                    Value::Text("refs/heads/main".to_owned()),
+                    Value::Text("a".repeat(40)),
+                    Value::Text("b".repeat(40)),
+                    Value::Text("digest".to_owned()),
+                    Value::Text("{}".to_owned()),
+                    Value::Text("checks".to_owned()),
+                    Value::Text("[]".to_owned()),
+                    Value::Text(oversized_unicode),
+                ],
+            )
+            .await;
+
+        assert!(
+            result.is_err(),
+            "fresh schema should enforce UTF-8 payload limits in bytes"
+        );
+    }
 }

@@ -465,7 +465,7 @@ CREATE TABLE coordination_git_bases (
     status_json TEXT NOT NULL,
     check_set_digest TEXT NOT NULL,
     authorized_paths_json TEXT NOT NULL,
-    basis_json TEXT NOT NULL
+    basis_json TEXT NOT NULL CHECK (length(CAST(basis_json AS BLOB)) <= 524288)
 );
 CREATE TABLE coordination_git_spans (
     git_span_id TEXT PRIMARY KEY,
@@ -481,8 +481,10 @@ CREATE TABLE coordination_git_span_commits (
     ordinal INTEGER NOT NULL CHECK (ordinal > 0),
     commit_id TEXT NOT NULL,
     tree_id TEXT NOT NULL,
-    parents_json TEXT NOT NULL,
-    changed_paths_json TEXT NOT NULL,
+    parents_json TEXT NOT NULL CHECK (length(CAST(parents_json AS BLOB)) <= 8192),
+    changed_paths_json TEXT NOT NULL CHECK (
+        length(CAST(changed_paths_json AS BLOB)) <= 131072
+    ),
     PRIMARY KEY (git_span_id, ordinal),
     UNIQUE (git_span_id, commit_id),
     UNIQUE (repository_id, commit_id)
