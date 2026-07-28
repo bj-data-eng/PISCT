@@ -365,6 +365,7 @@ impl CoordinationService {
             .map_err(tool_error)?;
         let scope = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(&caller, &scope).await?;
+        let _planning_transition = self.store.planning_transition_guard().await;
         let action = self
             .store
             .next_action(&workspace_id, &scope)
@@ -493,15 +494,18 @@ impl CoordinationService {
             .map_err(tool_error)?;
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(&caller, &path).await?;
+        let _planning_transition = self.store.planning_transition_guard().await;
         let context = parse_context(&request.context_digest)?;
-        self.require_assignment_worktree(
-            &workspace_id,
-            &path,
-            request.generation,
-            &context,
-            &caller,
-        )
-        .await?;
+        let (action, frozen) = self
+            .store
+            .current_action_for_request(&workspace_id, &path, request.generation, &context)
+            .await
+            .map_err(tool_error)?;
+        require_same_worktree(&frozen, &caller)?;
+        self.store
+            .require_action_mutation_allowed(&action)
+            .await
+            .map_err(tool_error)?;
         let bundle = verify_assignment(
             &self.store,
             &workspace_id,
@@ -518,11 +522,6 @@ impl CoordinationService {
             RequiredGateOutcome::Passed | RequiredGateOutcome::Failed
         ) {
             let git_observation = caller.observation();
-            let (action, frozen) = self
-                .store
-                .current_action_for_request(&workspace_id, &path, request.generation, &context)
-                .await
-                .map_err(tool_error)?;
             self.store
                 .record_verification_bundle(
                     &workspace_id,
@@ -1216,6 +1215,7 @@ impl CoordinationService {
     ) -> Result<OperationResult, ToolError> {
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(caller, &path).await?;
+        let _planning_transition = self.store.planning_transition_guard().await;
         let context = parse_context(&request.context_digest)?;
         let validated = validate_frozen_assignment(
             &self.store,
@@ -1229,6 +1229,10 @@ impl CoordinationService {
         .map_err(tool_error)?;
         require_same_worktree(&validated.frozen, caller)?;
         let action = validated.action;
+        self.store
+            .require_action_mutation_allowed(&action)
+            .await
+            .map_err(tool_error)?;
         let verification_observation = if request.outcome.terminally_advances() {
             self.store
                 .require_terminal_verification_gate(&action, &validated.frozen)
@@ -3703,6 +3707,69 @@ mod tests {
                 .await
                 .expect("candidate review after rebuild"),
             review_before_rebuild
+        );
+        let frozen_role = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before frozen worker submissions");
+        let verification_count =
+            table_count(&service.store, "coordination_verification_runs").await;
+        for outcome in [SubmissionOutcome::Returned, SubmissionOutcome::Completed] {
+            let failure = submit_outcome(&service, &worker_assignment, outcome)
+                .await
+                .expect_err("accepted-basis submission must freeze during candidate review")
+                .into_failure();
+            assert!(
+                failure.message.contains("planning candidate under review"),
+                "unexpected frozen-submission failure: {}",
+                failure.message
+            );
+        }
+        let verification_failure = service
+            .coordinator_verify(
+                Parameters(VerifyRequest {
+                    path: worker_assignment.path.clone(),
+                    generation: worker_assignment.generation,
+                    context_digest: worker_assignment.context_digest.clone(),
+                    check_ids: None,
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect_err("persisted worker verification must freeze during candidate review")
+            .into_failure();
+        assert!(
+            verification_failure
+                .message
+                .contains("planning candidate under review"),
+            "unexpected frozen-verification failure: {}",
+            verification_failure.message
+        );
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after frozen worker submissions"),
+            frozen_role
+        );
+        assert_eq!(
+            table_count(&service.store, "coordination_verification_runs").await,
+            verification_count
+        );
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("worker reservation after frozen submissions"),
+            Some(worker_reservation.clone())
+        );
+        assert_eq!(
+            protected_evidence_bytes(&service.store, &workspace_id).await,
+            protected_evidence_before
         );
 
         let nested_revisions = prepare_revised_document_snapshot(

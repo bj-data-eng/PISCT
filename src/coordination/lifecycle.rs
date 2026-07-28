@@ -677,6 +677,7 @@ impl CoordinationStore {
         let workspace_id = command.workspace_id().clone();
         let project_path = command.scope().clone();
         let normalized = NormalizedCommand::PublishSnapshot(command);
+        let _planning_transition = self.planning_transition_guard().await;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = connection
@@ -843,6 +844,8 @@ impl CoordinationStore {
         mut action: ActionRecord,
         context: FrozenAssignmentContext,
     ) -> Result<u64, LifecycleError> {
+        let connection = self.database.connect()?;
+        require_action_mutation_allowed(&connection, &action).await?;
         action.state = StoredAssignmentState::CheckedOut;
         action.assignment_id = Some(context.assignment_id.clone());
         let payload = RoleEventPayload::AssignmentCheckedOut {
@@ -1121,6 +1124,7 @@ impl CoordinationStore {
         let mut action =
             action_for_request(&connection, workspace_id, path, generation, context_digest).await?;
         validate_assignment_identity(&connection, &action, generation, context_digest).await?;
+        require_action_mutation_allowed(&connection, &action).await?;
         let from: AssignmentStateInput = action.state.into();
         let next_state = transition_state(action.state, outcome)
             .ok_or(LifecycleError::InvalidTransition { from, to: outcome })?;
@@ -1696,6 +1700,14 @@ impl CoordinationStore {
     ) -> Result<AssignmentView, LifecycleError> {
         let connection = self.database.connect()?;
         assignment_view(&connection, action).await
+    }
+
+    pub(super) async fn require_action_mutation_allowed(
+        &self,
+        action: &ActionRecord,
+    ) -> Result<(), LifecycleError> {
+        let connection = self.database.connect()?;
+        require_action_mutation_allowed(&connection, action).await
     }
 
     pub(super) async fn core_workspace_cursor(
@@ -4582,6 +4594,27 @@ async fn validate_assignment_identity(
     Ok(())
 }
 
+async fn require_action_mutation_allowed(
+    connection: &Connection,
+    action: &ActionRecord,
+) -> Result<(), LifecycleError> {
+    let stage = project_stage(connection, &action.workspace_id, &action.project_path)
+        .await?
+        .ok_or_else(|| LifecycleError::NotStarted(action.project_path.clone()))?;
+    if action.stage != LifecycleStage::PlanningReview
+        && stage == LifecycleStage::PlanningReview
+        && planning_projection_state(connection, &action.workspace_id, &action.project_path)
+            .await?
+            .candidate
+            .is_some()
+    {
+        return Err(LifecycleError::PlanningCandidateActive(
+            action.project_path.clone(),
+        ));
+    }
+    Ok(())
+}
+
 fn transition_state(
     from: StoredAssignmentState,
     outcome: SubmissionOutcome,
@@ -4646,14 +4679,6 @@ async fn lifecycle_advance_after(
     let observed = project_stage(connection, &action.workspace_id, &action.project_path)
         .await?
         .ok_or_else(|| LifecycleError::NotStarted(action.project_path.clone()))?;
-    if observed == LifecycleStage::PlanningReview
-        && matches!(
-            action.stage,
-            LifecycleStage::Implementation | LifecycleStage::TaskReview
-        )
-    {
-        return Ok(None);
-    }
     if !action_is_current_for_project_stage(observed, action.stage) {
         return Err(LifecycleError::InvalidLifecycleTransition {
             from: observed,

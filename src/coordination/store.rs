@@ -477,6 +477,7 @@ impl ProjectionSnapshot {
 pub(super) struct CoordinationStore {
     pub(super) database: Database,
     pub(super) writer: Arc<Mutex<()>>,
+    planning_transitions: Arc<Mutex<()>>,
     repository_mutations: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
 }
 
@@ -536,8 +537,13 @@ impl CoordinationStore {
         Ok(Self {
             database,
             writer: Arc::new(Mutex::new(())),
+            planning_transitions: Arc::new(Mutex::new(())),
             repository_mutations: Arc::new(Mutex::new(BTreeMap::new())),
         })
+    }
+
+    pub(super) async fn planning_transition_guard(&self) -> OwnedMutexGuard<()> {
+        Arc::clone(&self.planning_transitions).lock_owned().await
     }
 
     pub(super) async fn repository_mutation_guard(
