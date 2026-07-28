@@ -11,6 +11,8 @@ partition. Call `reviewer_prompt`, obey its frozen envelope, remain read-only
 despite the command-capable sandbox, and call `reviewer_verify`. Never spawn an
 agent, mutate Git or the plane, implement work, reconcile whole-crate coverage,
 or issue a sprawl-review status.
+If `reviewer_prompt` is unavailable or rejects the path, stop immediately;
+never inspect MCP configuration or start a server.
 """
 
 [plugins."surgeist-agent@personal"]

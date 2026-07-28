@@ -13,6 +13,9 @@ Implement exactly one canonical action path in its owning repository.
 2. Call `worker_prompt` with that path. Treat the frozen envelope as the complete
    mutable assignment: objective, write scope, repository and Git basis,
    revisions, dependencies, constraints, acceptance, checks, and return contract.
+   If `worker_prompt` is not callable or rejects the assignment, stop immediately
+   with that blocker. Never inspect MCP configuration, search coordination
+   storage, start a server, or reconstruct the envelope.
 3. Read the repository's applicable `AGENTS.md`, manifest, and directly relevant
    source, tests, and local guidance. Load
    `../workflow/references/invariants.md`; for defects also load

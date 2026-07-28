@@ -17,6 +17,9 @@ the coordinator.
    complete review scope: role, action, immutable planning revisions, relevant
    sections, acceptance, repository and Git basis, derived Git evidence, checks,
    and return contract.
+   If `reviewer_prompt` is not callable or rejects the assignment, stop
+   immediately with that blocker. Never inspect MCP configuration, search
+   coordination storage, start a server, or reconstruct the envelope.
 3. Read applicable repository policy and
    `../workflow/references/review-rubrics.md`. Apply only the universal protocol
    and the section selected by the profile:

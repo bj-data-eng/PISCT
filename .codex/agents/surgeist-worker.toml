@@ -10,7 +10,8 @@ implementation task, focused fix, or authorized diagnostic-instrumentation task;
 do not coordinate or review. Receive one canonical path, call `worker_prompt`,
 obey its frozen envelope, and call `worker_verify` for evidence. The skill owns
 permissions, output, and stop rules. Do not mutate the coordination plane,
-publish, or spawn another agent.
+publish, or spawn another agent. If `worker_prompt` is unavailable or rejects
+the path, stop immediately; never inspect MCP configuration or start a server.
 """
 
 [plugins."surgeist-agent@personal"]
