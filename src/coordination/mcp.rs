@@ -2706,6 +2706,24 @@ mod tests {
         let caller = caller_workspace(&worktree_root).await;
         let before_events = store.event_count().await.expect("event count");
 
+        let compact = service
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: None,
+                    format: None,
+                }),
+                caller_metadata(&worktree_root),
+            )
+            .await
+            .expect("compact workspace discovery")
+            .content
+            .first()
+            .and_then(|content| content.as_text())
+            .expect("compact workspace discovery text")
+            .text
+            .clone();
+        assert!(compact.contains("registered=false incarnation=- cursor=-"));
+
         let result = service
             .coordinator_status(
                 Parameters(StatusRequest {
@@ -5969,6 +5987,10 @@ mod tests {
             "compact status is {} bytes and complete JSON is {complete_size} bytes",
             compact.len()
         );
+        let incarnation = before["workspace"]["incarnation"]
+            .as_str()
+            .expect("registered workspace incarnation");
+        assert!(compact.contains(&format!("incarnation={incarnation}")));
         assert_eq!(before["workspace"]["registered"], true);
         assert!(before["scope"]["planning"]["accepted"].is_object());
         assert_eq!(

@@ -239,9 +239,10 @@ impl CompactRead for DocumentSearchView {
 impl CompactRead for StatusView {
     fn compact(&self) -> String {
         let mut output = format!(
-            "workspace={} registered={} cursor={}\nprojects={}\n",
+            "workspace={} registered={} incarnation={} cursor={}\nprojects={}\n",
             self.workspace.workspace_key,
             self.workspace.registered,
+            self.workspace.incarnation.as_deref().unwrap_or("-"),
             self.workspace
                 .cursor
                 .map_or_else(|| "-".into(), |cursor| cursor.to_string()),
