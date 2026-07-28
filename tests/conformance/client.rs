@@ -30,6 +30,7 @@ struct ClientState {
     next_id: AtomicU64,
     diagnostics: Arc<Mutex<Diagnostics>>,
     terminal_error: Mutex<Option<HarnessError>>,
+    request_timeout: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -77,26 +78,22 @@ impl McpClient {
                 .remove(&id);
             return Err(error);
         }
-        let response = match receiver.recv_timeout(REQUEST_TIMEOUT) {
-            Ok(response) => response?,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
+        let response = match self.await_response(
+            &receiver,
+            format!(
+                "{method} request {id} exceeded {:?}",
+                self.state.request_timeout
+            ),
+            format!("{method} request {id} lost its response channel"),
+        ) {
+            Ok(response) => response,
+            Err(error) => {
                 self.state
                     .pending
                     .lock()
                     .expect("pending requests lock")
                     .remove(&id);
-                return Err(self.error(
-                    FailureClass::Timeout,
-                    format!("{method} request {id} exceeded {REQUEST_TIMEOUT:?}"),
-                ));
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(self.terminal_error().unwrap_or_else(|| {
-                    self.error(
-                        FailureClass::Process,
-                        format!("{method} request {id} lost its response channel"),
-                    )
-                }));
+                return Err(error);
             }
         };
         if let Some(error) = response.get("error") {
@@ -158,28 +155,16 @@ impl McpClient {
 
     pub(crate) fn send_raw_for_response(&self, line: &str) -> Result<Value, HarnessError> {
         self.write_line(line)?;
-        match self
+        let receiver = self
             .state
             .unsolicited
             .lock()
-            .expect("unsolicited response lock")
-            .recv_timeout(REQUEST_TIMEOUT)
-        {
-            Ok(response) => response,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                Err(self.terminal_error().unwrap_or_else(|| {
-                    self.error(
-                        FailureClass::Timeout,
-                        format!("raw request exceeded {REQUEST_TIMEOUT:?}"),
-                    )
-                }))
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err(self.terminal_error().unwrap_or_else(|| {
-                    self.error(FailureClass::Process, "raw response channel disconnected")
-                }))
-            }
-        }
+            .expect("unsolicited response lock");
+        self.await_response(
+            &receiver,
+            format!("raw request exceeded {:?}", self.state.request_timeout),
+            "raw response channel disconnected",
+        )
     }
 
     fn write_json(&self, value: &Value) -> Result<(), HarnessError> {
@@ -235,6 +220,23 @@ impl McpClient {
             .expect("terminal error lock")
             .clone()
     }
+
+    fn await_response(
+        &self,
+        receiver: &Receiver<Result<Value, HarnessError>>,
+        timeout_detail: impl Into<String>,
+        disconnected_detail: impl Into<String>,
+    ) -> Result<Value, HarnessError> {
+        match receiver.recv_timeout(self.state.request_timeout) {
+            Ok(response) => response,
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(self
+                .terminal_error()
+                .unwrap_or_else(|| self.error(FailureClass::Timeout, timeout_detail))),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(self
+                .terminal_error()
+                .unwrap_or_else(|| self.error(FailureClass::Process, disconnected_detail))),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -258,6 +260,7 @@ pub(super) fn start_client_transport(
         next_id: AtomicU64::new(1),
         diagnostics: Arc::clone(&diagnostics),
         terminal_error: Mutex::new(None),
+        request_timeout: REQUEST_TIMEOUT,
     });
     let stdout_thread = spawn_stdout_reader(
         stdout,
@@ -449,5 +452,46 @@ mod tests {
             route_response(&pending, &unsolicited, response).expect_err("bounded queue overflow");
         assert_eq!(error.class, FailureClass::Protocol);
         assert!(error.detail.contains("queue exceeded"));
+    }
+
+    #[test]
+    fn nonresponsive_request_times_out_with_bounded_diagnostics() {
+        let mut stderr = String::new();
+        append_bounded(&mut stderr, &"s".repeat(128 * 1024));
+        let diagnostics = Arc::new(Mutex::new(Diagnostics {
+            stderr,
+            last_message: Some(bounded_json(&json!({"body": "m".repeat(128 * 1024)}))),
+        }));
+        let (unsolicited_sender, unsolicited) = mpsc::sync_channel(1);
+        let client = McpClient {
+            state: Arc::new(ClientState {
+                stdin: Mutex::new(None),
+                pending: Mutex::new(BTreeMap::new()),
+                unsolicited: Mutex::new(unsolicited),
+                next_id: AtomicU64::new(1),
+                diagnostics,
+                terminal_error: Mutex::new(None),
+                request_timeout: Duration::from_millis(5),
+            }),
+        };
+        let (held_sender, receiver) = mpsc::sync_channel(1);
+
+        let error = client
+            .await_response(
+                &receiver,
+                "nonresponsive request exceeded its deadline",
+                "response channel disconnected",
+            )
+            .expect_err("nonresponsive request timeout");
+
+        assert_eq!(error.class, FailureClass::Timeout);
+        assert!(error.detail.contains("exceeded its deadline"));
+        let rendered = format!("{error}");
+        assert!(rendered.contains("last MCP message"));
+        assert!(rendered.contains("<truncated>"));
+        assert!(rendered.contains("server stderr"));
+        assert!(rendered.len() <= 2 * 64 * 1024 + 512);
+        drop(held_sender);
+        drop(unsolicited_sender);
     }
 }

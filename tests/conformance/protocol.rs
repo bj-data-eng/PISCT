@@ -31,10 +31,13 @@ pub(crate) fn parse_protocol_line(line: &str) -> Result<Value, HarnessError> {
             || object.contains_key("id")
             || object.contains_key("result")
             || object.contains_key("error")
+            || object
+                .get("params")
+                .is_some_and(|params| !params.is_object() && !params.is_array())
         {
             return Err(HarnessError::new(
                 FailureClass::Protocol,
-                "stdout notification has an invalid method or response field",
+                "stdout notification has an invalid method, params, or response field",
             ));
         }
         return Ok(value);
@@ -48,18 +51,7 @@ pub(crate) fn parse_protocol_line(line: &str) -> Result<Value, HarnessError> {
             "stdout response must contain exactly one of result or error",
         ));
     }
-    match object.get("id") {
-        Some(Value::Number(id)) if id.as_u64().is_some() => {}
-        Some(Value::Null) if has_error => {}
-        None if has_error => {}
-        _ => {
-            return Err(HarnessError::new(
-                FailureClass::Protocol,
-                "stdout response ID is not an unsigned request ID",
-            ));
-        }
-    }
-    if has_error {
+    let error_code = if has_error {
         let error = object
             .get("error")
             .and_then(Value::as_object)
@@ -69,15 +61,34 @@ pub(crate) fn parse_protocol_line(line: &str) -> Result<Value, HarnessError> {
                     "stdout protocol error is not an object",
                 )
             })?;
-        if error.get("code").and_then(Value::as_i64).is_none()
-            || error
-                .get("message")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
+        let code = error.get("code").and_then(Value::as_i64).ok_or_else(|| {
+            HarnessError::new(
+                FailureClass::Protocol,
+                "stdout protocol error lacks a numeric code or message",
+            )
+        })?;
+        if error
+            .get("message")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
         {
             return Err(HarnessError::new(
                 FailureClass::Protocol,
                 "stdout protocol error lacks a numeric code or message",
+            ));
+        }
+        Some(code)
+    } else {
+        None
+    };
+    match object.get("id") {
+        Some(Value::Number(id)) if id.as_u64().is_some() => {}
+        Some(Value::Null) | None
+            if error_code.is_some_and(|code| matches!(code, -32700 | -32600)) => {}
+        _ => {
+            return Err(HarnessError::new(
+                FailureClass::Protocol,
+                "stdout response ID is not an unsigned request ID",
             ));
         }
     }
@@ -185,5 +196,26 @@ mod tests {
         let diagnostic = bounded_json(&value);
         assert!(diagnostic.len() <= MAX_DIAGNOSTIC_BYTES);
         assert!(diagnostic.ends_with("<truncated>"));
+    }
+
+    #[test]
+    fn parser_confines_idless_errors_and_rejects_scalar_notification_params() {
+        parse_protocol_line(
+            r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"invalid request"}}"#,
+        )
+        .expect("invalid request may omit an unrecoverable ID");
+
+        let missing_id = parse_protocol_line(
+            r#"{"jsonrpc":"2.0","error":{"code":-32601,"message":"unknown method"}}"#,
+        )
+        .expect_err("method error without an ID");
+        assert_eq!(missing_id.class, FailureClass::Protocol);
+        assert!(missing_id.detail.contains("unsigned request ID"));
+
+        let scalar_params =
+            parse_protocol_line(r#"{"jsonrpc":"2.0","method":"notice","params":"invalid"}"#)
+                .expect_err("notification with scalar params");
+        assert_eq!(scalar_params.class, FailureClass::Protocol);
+        assert!(scalar_params.detail.contains("invalid method, params"));
     }
 }
