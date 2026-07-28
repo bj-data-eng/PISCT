@@ -10,7 +10,6 @@ import { fileURLToPath } from "node:url";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const binary = path.join(repository, "target", "release", "surgeist-agent-mcp");
-const packet = path.join(repository, "plans", "P02-coordination-plane");
 const deadlineMs = 30_000;
 
 function withTimeout(promise, message) {
@@ -22,12 +21,12 @@ function withTimeout(promise, message) {
 }
 
 class Client {
-  constructor(root, database) {
+  constructor(root, database, dashboardAddress = "127.0.0.1:0") {
     this.child = spawn(binary, ["serve"], {
       cwd: root,
       env: {
         ...process.env,
-        SURGEIST_DASHBOARD_ADDR: "127.0.0.1:0",
+        SURGEIST_DASHBOARD_ADDR: dashboardAddress,
         SURGEIST_P02_DB: database
       },
       stdio: ["pipe", "pipe", "pipe"]
@@ -86,6 +85,14 @@ class Client {
 
   async tools() {
     return (await this.request("tools/list", {})).tools;
+  }
+
+  async resources() {
+    return (await this.request("resources/list", {})).resources;
+  }
+
+  async readResource(uri) {
+    return (await this.request("resources/read", { uri })).contents;
   }
 
   async tool(name, args) {
@@ -157,26 +164,38 @@ test("two stdio clients share one P02 service and recover after leader loss", as
   const leader = new Client(runtime.root, runtime.database);
   clients.push(leader);
   await leader.initialize();
-  const follower = new Client(runtime.root, runtime.database);
+  const follower = new Client(runtime.root, runtime.database, "0.0.0.0:0");
   clients.push(follower);
   await follower.initialize();
 
-  const [leaderTools, followerTools] = await Promise.all([
+  const [leaderTools, followerTools, leaderResources, followerResources] = await Promise.all([
     leader.tools(),
-    follower.tools()
+    follower.tools(),
+    leader.resources(),
+    follower.resources()
   ]);
   assert.equal(leaderTools.length, 20);
-  assert.deepEqual(
-    followerTools.map(({ name }) => name),
-    leaderTools.map(({ name }) => name)
-  );
+  assert.deepEqual(followerTools, leaderTools);
+  assert.equal(leaderResources.length, 1);
+  assert.deepEqual(followerResources, leaderResources);
+  const resourceUri = leaderResources[0].uri;
+  const [leaderResource, followerResource] = await Promise.all([
+    leader.readResource(resourceUri),
+    follower.readResource(resourceUri)
+  ]);
+  assert.deepEqual(followerResource, leaderResource);
 
-  await leader.tool("admin_import", { project_folder: packet });
-  const read = await follower.tool("document_read", {
-    path: "P02",
-    format: "summary"
+  const started = await leader.tool("coordinator_start", {
+    path: "P99",
+    title: "Shared runtime contract"
   });
-  assert.match(read.content[0].text, /P02/u);
+  const read = await follower.tool("coordinator_status", {
+    path: "P99",
+    format: "json"
+  });
+  assert.equal(started.structuredContent.path, "P99");
+  assert.equal(read.structuredContent.scope, "P99");
+  assert.equal(read.structuredContent.lifecycle_stage, "authored_planning");
 
   const [leaderDashboard, followerDashboard] = await Promise.all([
     leader.tool("dashboard_open", { format: "json" }),
@@ -186,6 +205,23 @@ test("two stdio clients share one P02 service and recover after leader loss", as
     followerDashboard.structuredContent.dashboard.dashboard_url,
     leaderDashboard.structuredContent.dashboard.dashboard_url
   );
+  assert.equal(
+    followerDashboard.structuredContent.dashboard.binding,
+    leaderDashboard.structuredContent.dashboard.binding
+  );
+  assert.equal(leaderDashboard.structuredContent.project_path, "P99");
+  const dashboardUrl = new URL(
+    leaderDashboard.structuredContent.dashboard.dashboard_url
+  );
+  assert.equal(dashboardUrl.hostname, "127.0.0.1");
+  assert.notEqual(dashboardUrl.searchParams.get("workspace"), "");
+  assert.equal(dashboardUrl.searchParams.get("project"), "P99");
+  assert.equal(dashboardUrl.searchParams.get("path"), "P99");
+
+  const record = JSON.parse(
+    await readFile(`${runtime.database}.runtime.json`, "utf8")
+  );
+  assert.equal(record.process_id, leader.pid);
 
   const followerExit = follower.waitForExit();
   await leader.kill();
@@ -197,11 +233,12 @@ test("two stdio clients share one P02 service and recover after leader loss", as
   const replacement = new Client(runtime.root, runtime.database);
   clients.push(replacement);
   await replacement.initialize();
-  const recovered = await replacement.tool("document_read", {
-    path: "P02",
-    format: "summary"
+  const recovered = await replacement.tool("coordinator_status", {
+    path: "P99",
+    format: "json"
   });
-  assert.match(recovered.content[0].text, /P02/u);
+  assert.equal(recovered.structuredContent.scope, "P99");
+  assert.equal(recovered.structuredContent.lifecycle_stage, "authored_planning");
   await replacement.close();
 });
 

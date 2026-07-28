@@ -1053,6 +1053,7 @@ mod tests {
 
         let wrong_generation = Uuid::now_v7();
         let requests = [
+            b"not-the-runtime-protocol\n".to_vec(),
             format!(
                 "{RUNTIME_PROTOCOL} {} {wrong_generation} {}\n",
                 RUNTIME_SCHEMA, record.token
