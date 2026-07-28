@@ -1001,6 +1001,7 @@ fn setup_failure(
     label: &str,
 ) -> String {
     fixture.retain_on_failure();
+    fixture.track_cleanup_processes(metrics.clone());
     decorate_trace(detail, trace, rerun_filter, &metrics.report(label))
 }
 

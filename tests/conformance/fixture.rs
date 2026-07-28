@@ -8,6 +8,8 @@ use std::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::metrics::ScenarioMetrics;
+
 const CHECK_POLICY: &str = r#"{
   "schema": 1,
   "checks": [
@@ -38,6 +40,7 @@ pub(crate) struct ScenarioFixture {
     cleaned: bool,
     retain_failures: bool,
     failed: bool,
+    cleanup_metrics: Option<ScenarioMetrics>,
 }
 
 impl ScenarioFixture {
@@ -85,6 +88,7 @@ impl ScenarioFixture {
             cleaned: false,
             retain_failures,
             failed: false,
+            cleanup_metrics: None,
         };
         fixture.initial_commit = match fixture.initialize_repository() {
             Ok(commit) => commit,
@@ -196,6 +200,10 @@ impl ScenarioFixture {
         self.failed = true;
     }
 
+    pub(super) fn track_cleanup_processes(&mut self, metrics: ScenarioMetrics) {
+        self.cleanup_metrics = Some(metrics);
+    }
+
     fn initialize_repository(&self) -> Result<String, String> {
         self.git(["init", "--initial-branch=main"])?;
         self.git(["config", "user.name", "Surgeist Conformance"])?;
@@ -249,12 +257,30 @@ impl Drop for ScenarioFixture {
         }
         if self.retain_failures && (self.failed || std::thread::panicking()) {
             eprintln!(
-                "SURGEIST_CONFORMANCE_RETAINED path={} regular_file_bytes={}",
+                "SURGEIST_CONFORMANCE_RETAINED path={} regular_file_bytes={} reason=failure",
                 self.root.display(),
                 regular_file_bytes(&self.root)
             );
-        } else {
-            let _ = self.remove_root();
+            return;
+        }
+        if self
+            .cleanup_metrics
+            .as_ref()
+            .is_some_and(|metrics| metrics.snapshot().process_live > 0)
+        {
+            eprintln!(
+                "SURGEIST_CONFORMANCE_RETAINED path={} regular_file_bytes={} \
+reason=process_reaper_pending",
+                self.root.display(),
+                regular_file_bytes(&self.root)
+            );
+            return;
+        }
+        if let Err(error) = self.remove_root() {
+            eprintln!(
+                "SURGEIST_CONFORMANCE_CLEANUP_FAILED path={} error={error}",
+                self.root.display()
+            );
         }
     }
 }
@@ -286,6 +312,7 @@ mod tests {
     use std::fs;
 
     use super::ScenarioFixture;
+    use crate::conformance::metrics::ScenarioMetrics;
 
     #[test]
     fn retention_keeps_only_a_marked_failed_fixture() {
@@ -306,5 +333,23 @@ mod tests {
         let root = fixture.cleanup().expect("successful cleanup");
 
         assert!(!root.exists(), "successful fixture was retained");
+    }
+
+    #[test]
+    fn pending_background_reaper_forces_reportable_retention() {
+        let mut fixture =
+            ScenarioFixture::new_with_retention("pending-reaper", false).expect("fixture");
+        let root = fixture.root().to_owned();
+        let metrics = ScenarioMetrics::new();
+        metrics.process_started();
+        fixture.track_cleanup_processes(metrics.clone());
+        drop(fixture);
+
+        assert!(
+            root.exists(),
+            "fixture was removed while a process was live"
+        );
+        metrics.process_stopped();
+        fs::remove_dir_all(root).expect("remove retained pending-reaper fixture");
     }
 }
