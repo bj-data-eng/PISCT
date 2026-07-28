@@ -49,18 +49,66 @@ pub(crate) struct LifecycleScenario {
 
 impl LifecycleScenario {
     pub(crate) fn new(label: &str, rerun_filter: &'static str) -> Result<Self, String> {
-        let fixture = ScenarioFixture::new(label)?;
-        let process = McpProcess::spawn(fixture.root(), fixture.database())
-            .map_err(|error| error.to_string())?;
+        let mut trace = Vec::new();
+        let fixture_request = json!({
+            "label": label,
+            "repository_steps": [
+                "git init --initial-branch=main",
+                "git config user.name",
+                "git config user.email",
+                "write accepted-tree fixture files",
+                "git add -- .",
+                "git commit -m test fixture"
+            ]
+        });
+        let fixture = match ScenarioFixture::new(label) {
+            Ok(fixture) => fixture,
+            Err(error) => {
+                trace.push(step_trace(
+                    "fixture/setup",
+                    label,
+                    &fixture_request,
+                    &json!({"error": error}),
+                    None,
+                    "failure",
+                ));
+                return Err(decorate_trace("fixture setup failed", &trace, rerun_filter));
+            }
+        };
+        trace.push(step_trace(
+            "fixture/setup",
+            label,
+            &fixture_request,
+            &json!({
+                "root": fixture.root().to_string_lossy(),
+                "database": fixture.database().to_string_lossy()
+            }),
+            None,
+            "success",
+        ));
+        trace.push(step_trace(
+            "git/commit",
+            "initial-basis",
+            &json!({
+                "message": "test fixture",
+                "files": [".surgeist/checks.json", "AGENTS.md", "fixture.txt"]
+            }),
+            &json!({"commit": fixture.initial_commit()}),
+            None,
+            "success",
+        ));
+        let process = spawn_process(&fixture, &mut trace, "process/spawn")
+            .map_err(|error| decorate_trace(error, &trace, rerun_filter))?;
         let client = process.client();
-        let initialized = client.initialize().map_err(|error| error.to_string())?;
+        initialize_client(&client, &mut trace)
+            .map_err(|error| decorate_trace(error.to_string(), &trace, rerun_filter))?;
         let metadata = fixture.caller_metadata();
         Ok(Self {
             fixture,
             process: Some(process),
             client,
             metadata,
-            trace: vec![initialization_trace(&initialized)],
+            trace,
             rerun_filter,
         })
     }
@@ -327,18 +375,29 @@ impl LifecycleScenario {
         body: &str,
         message: &str,
     ) -> Result<String, String> {
-        let commit = self
-            .fixture
-            .commit_file(relative_path, body, message)
-            .map_err(|error| self.decorate(error))?;
+        let request = json!({
+            "path": relative_path.to_string_lossy(),
+            "message": message,
+            "body_bytes": body.len()
+        });
+        let commit = match self.fixture.commit_file(relative_path, body, message) {
+            Ok(commit) => commit,
+            Err(error) => {
+                self.trace.push(step_trace(
+                    "git/commit",
+                    &relative_path.display().to_string(),
+                    &request,
+                    &json!({"error": error}),
+                    None,
+                    "failure",
+                ));
+                return Err(self.decorate("fixture implementation commit failed"));
+            }
+        };
         self.trace.push(step_trace(
             "git/commit",
             &relative_path.display().to_string(),
-            &json!({
-                "path": relative_path.to_string_lossy(),
-                "message": message,
-                "body_bytes": body.len()
-            }),
+            &request,
             &json!({"commit": commit.clone()}),
             None,
             "success",
@@ -347,29 +406,69 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn restart(&mut self) -> Result<(), String> {
-        self.process
+        let process = self
+            .process
             .take()
-            .ok_or_else(|| self.decorate("scenario process is absent"))?
-            .close()
-            .map_err(|error| self.decorate(error.to_string()))?;
-        let process = McpProcess::spawn(self.fixture.root(), self.fixture.database())
-            .map_err(|error| self.decorate(error.to_string()))?;
+            .ok_or_else(|| self.decorate("scenario process is absent"))?;
+        match process.close() {
+            Ok(status) => self.trace.push(step_trace(
+                "process/restart-close",
+                "-",
+                &json!({"operation": "close stdin and await exit"}),
+                &json!({"status": status.to_string()}),
+                None,
+                "success",
+            )),
+            Err(error) => {
+                let response = error_trace_value(&error);
+                self.trace.push(step_trace(
+                    "process/restart-close",
+                    "-",
+                    &json!({"operation": "close stdin and await exit"}),
+                    &response,
+                    None,
+                    "failure",
+                ));
+                return Err(self.decorate(error.to_string()));
+            }
+        }
+        let process = spawn_process(&self.fixture, &mut self.trace, "process/restart-spawn")
+            .map_err(|error| self.decorate(error))?;
         let client = process.client();
-        let initialized = client
-            .initialize()
+        initialize_client(&client, &mut self.trace)
             .map_err(|error| self.decorate(error.to_string()))?;
         self.process = Some(process);
         self.client = client;
-        self.trace.push(initialization_trace(&initialized));
         Ok(())
     }
 
     pub(crate) fn finish(mut self) -> Result<(), String> {
-        self.process
+        let process = self
+            .process
             .take()
-            .ok_or_else(|| self.decorate("scenario process is absent"))?
-            .close()
-            .map_err(|error| self.decorate(error.to_string()))?;
+            .ok_or_else(|| self.decorate("scenario process is absent"))?;
+        match process.close() {
+            Ok(status) => self.trace.push(step_trace(
+                "process/finish-close",
+                "-",
+                &json!({"operation": "close stdin and await exit"}),
+                &json!({"status": status.to_string()}),
+                None,
+                "success",
+            )),
+            Err(error) => {
+                let response = error_trace_value(&error);
+                self.trace.push(step_trace(
+                    "process/finish-close",
+                    "-",
+                    &json!({"operation": "close stdin and await exit"}),
+                    &response,
+                    None,
+                    "failure",
+                ));
+                return Err(self.decorate(error.to_string()));
+            }
+        }
         let cleanup_context = format!(
             "trace:\n{}\nrerun: {}",
             self.trace.join("\n"),
@@ -459,22 +558,98 @@ pub(crate) fn revision_paths(project: &str, task_count: usize, version: u64) -> 
 const TRACE_REQUEST_BYTES: usize = 768;
 const TRACE_RESPONSE_BYTES: usize = 1024;
 
-fn initialization_trace(response: &Value) -> String {
-    step_trace(
-        "initialize",
-        "-",
-        &json!({
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": {
-                "name": "surgeist-rust-conformance",
-                "version": "1.0.0"
-            }
-        }),
-        response,
-        None,
-        "success",
-    )
+fn spawn_process(
+    fixture: &ScenarioFixture,
+    trace: &mut Vec<String>,
+    label: &str,
+) -> Result<McpProcess, String> {
+    let request = json!({
+        "working_directory": fixture.root().to_string_lossy(),
+        "database": fixture.database().to_string_lossy(),
+        "dashboard": "127.0.0.1:0"
+    });
+    match McpProcess::spawn(fixture.root(), fixture.database()) {
+        Ok(process) => {
+            trace.push(step_trace(
+                label,
+                "-",
+                &request,
+                &json!({"status": "spawned"}),
+                None,
+                "success",
+            ));
+            Ok(process)
+        }
+        Err(error) => {
+            trace.push(step_trace(
+                label,
+                "-",
+                &request,
+                &error_trace_value(&error),
+                None,
+                "failure",
+            ));
+            Err(error.to_string())
+        }
+    }
+}
+
+fn initialize_client(client: &McpClient, trace: &mut Vec<String>) -> Result<Value, HarnessError> {
+    let request = json!({
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {
+            "name": "surgeist-rust-conformance",
+            "version": "1.0.0"
+        }
+    });
+    let initialized = match client.request("initialize", request.clone()) {
+        Ok(response) => {
+            trace.push(step_trace(
+                "initialize",
+                "-",
+                &request,
+                &response,
+                None,
+                "success",
+            ));
+            response
+        }
+        Err(error) => {
+            trace.push(step_trace(
+                "initialize",
+                "-",
+                &request,
+                &error_trace_value(&error),
+                None,
+                "failure",
+            ));
+            return Err(error);
+        }
+    };
+    let notification = json!({});
+    match client.notify("notifications/initialized", notification.clone()) {
+        Ok(()) => trace.push(step_trace(
+            "notifications/initialized",
+            "-",
+            &notification,
+            &json!({"status": "sent"}),
+            None,
+            "success",
+        )),
+        Err(error) => {
+            trace.push(step_trace(
+                "notifications/initialized",
+                "-",
+                &notification,
+                &error_trace_value(&error),
+                None,
+                "failure",
+            ));
+            return Err(error);
+        }
+    }
+    Ok(initialized)
 }
 
 fn tool_trace_entry(
@@ -548,6 +723,14 @@ fn bounded_trace_json(value: &Value, limit: usize) -> String {
     bounded
 }
 
+fn decorate_trace(detail: impl AsRef<str>, trace: &[String], rerun_filter: &str) -> String {
+    format!(
+        "{}\ntrace:\n{}\nrerun: {rerun_filter}",
+        detail.as_ref(),
+        trace.join("\n")
+    )
+}
+
 fn required_str<'a>(value: &'a Value, pointer: &str) -> Result<&'a str, String> {
     value
         .pointer(pointer)
@@ -566,7 +749,33 @@ fn required_u64(value: &Value, pointer: &str) -> Result<u64, String> {
 mod tests {
     use serde_json::json;
 
-    use super::{TRACE_REQUEST_BYTES, TRACE_RESPONSE_BYTES, step_trace};
+    use super::{LifecycleScenario, TRACE_REQUEST_BYTES, TRACE_RESPONSE_BYTES, step_trace};
+
+    #[test]
+    fn lifecycle_trace_covers_setup_handshake_and_restart_boundaries() {
+        let mut scenario = LifecycleScenario::new(
+            "trace-boundaries",
+            "cargo test --test mcp_conformance conformance::lifecycle::tests::lifecycle_trace_covers_setup_handshake_and_restart_boundaries -- --exact",
+        )
+        .expect("scenario starts");
+        scenario.restart().expect("scenario restarts");
+        let trace = scenario.trace.join("\n");
+
+        for required in [
+            "fixture/setup trace-boundaries",
+            "git/commit initial-basis",
+            "process/spawn -",
+            "initialize -",
+            "notifications/initialized -",
+            "process/restart-close -",
+            "process/restart-spawn -",
+        ] {
+            assert!(trace.contains(required), "missing {required}:\n{trace}");
+        }
+        assert_eq!(trace.matches("initialize -").count(), 2);
+        assert_eq!(trace.matches("notifications/initialized -").count(), 2);
+        scenario.finish().expect("scenario finishes");
+    }
 
     #[test]
     fn trace_retains_bounded_request_and_response_payloads() {

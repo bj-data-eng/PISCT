@@ -34,6 +34,7 @@ pub(crate) struct ScenarioFixture {
     root: PathBuf,
     database: PathBuf,
     repository: PathBuf,
+    initial_commit: String,
     cleaned: bool,
 }
 
@@ -60,12 +61,16 @@ impl ScenarioFixture {
             root,
             database,
             repository,
+            initial_commit: String::new(),
             cleaned: false,
         };
-        if let Err(error) = fixture.initialize_repository() {
-            let _ = fixture.remove_root();
-            return Err(error);
-        }
+        fixture.initial_commit = match fixture.initialize_repository() {
+            Ok(commit) => commit,
+            Err(error) => {
+                let _ = fixture.remove_root();
+                return Err(error);
+            }
+        };
         fixture.repository = fixture
             .repository
             .canonicalize()
@@ -79,6 +84,10 @@ impl ScenarioFixture {
 
     pub(crate) fn database(&self) -> &Path {
         &self.database
+    }
+
+    pub(crate) fn initial_commit(&self) -> &str {
+        &self.initial_commit
     }
 
     pub(crate) fn caller_metadata(&self) -> Value {
@@ -158,7 +167,7 @@ impl ScenarioFixture {
         Ok(root)
     }
 
-    fn initialize_repository(&self) -> Result<(), String> {
+    fn initialize_repository(&self) -> Result<String, String> {
         self.git(["init", "--initial-branch=main"])?;
         self.git(["config", "user.name", "Surgeist Conformance"])?;
         self.git(["config", "user.email", "conformance@example.invalid"])?;
@@ -175,7 +184,7 @@ impl ScenarioFixture {
             .map_err(|error| format!("failed to write fixture content: {error}"))?;
         self.git(["add", "--", "."])?;
         self.git(["commit", "-m", "test fixture"])?;
-        Ok(())
+        self.head()
     }
 
     fn git<I, S>(&self, arguments: I) -> Result<Vec<u8>, String>
