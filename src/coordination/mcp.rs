@@ -3993,6 +3993,44 @@ mod tests {
                 .expect("role projection after returned replay"),
             before_rebuild
         );
+        let assignments_before_corrupt_rebuild = service
+            .store
+            .assignment_projection_bytes()
+            .await
+            .expect("assignments before corrupt return replay");
+        let basis_before_corrupt_rebuild =
+            planning_basis(&service.store, &workspace_id, &project).await;
+        tamper_role_event_payload(&service.store, "planning_snapshot_returned", |payload| {
+            payload["discarded_action_ids"]
+                .as_array_mut()
+                .expect("discarded action array")
+                .push(serde_json::json!(worker_action_id));
+        })
+        .await;
+        let replay_error = service
+            .store
+            .rebuild_projections()
+            .await
+            .expect_err("tampered return closure must fail replay");
+        assert!(
+            replay_error
+                .to_string()
+                .contains("returned planning candidate discard set is invalid"),
+            "unexpected corrupt-return replay error: {replay_error}"
+        );
+        assert_eq!(
+            service
+                .store
+                .assignment_projection_bytes()
+                .await
+                .expect("assignments after corrupt return replay"),
+            assignments_before_corrupt_rebuild
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            basis_before_corrupt_rebuild
+        );
+        assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
         repository.remove_worktree(&review_worktree);
     }
 
@@ -4137,6 +4175,42 @@ mod tests {
         submit_outcome(&service, &review_assignment, SubmissionOutcome::Accepted)
             .await
             .expect("promotion retry");
+        assert!(action_is_invalidated(&service.store, &worker_action_id).await);
+        assert!(!finding_is_current(&service.store, &finding_id).await);
+        let assignments_before_corrupt_rebuild = service
+            .store
+            .assignment_projection_bytes()
+            .await
+            .expect("assignments before corrupt promotion replay");
+        let basis_before_corrupt_rebuild =
+            planning_basis(&service.store, &workspace_id, &project).await;
+        tamper_role_event_payload(&service.store, "planning_snapshot_accepted", |payload| {
+            payload["invalidated_action_ids"] = serde_json::Value::Array(Vec::new());
+        })
+        .await;
+        let replay_error = service
+            .store
+            .rebuild_projections()
+            .await
+            .expect_err("tampered promotion closure must fail replay");
+        assert!(
+            replay_error
+                .to_string()
+                .contains("planning promotion does not match its derived reconciliation"),
+            "unexpected corrupt-promotion replay error: {replay_error}"
+        );
+        assert_eq!(
+            service
+                .store
+                .assignment_projection_bytes()
+                .await
+                .expect("assignments after corrupt promotion replay"),
+            assignments_before_corrupt_rebuild
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            basis_before_corrupt_rebuild
+        );
         assert!(action_is_invalidated(&service.store, &worker_action_id).await);
         assert!(!finding_is_current(&service.store, &finding_id).await);
         repository.remove_worktree(&review_worktree);
@@ -6629,6 +6703,52 @@ mod tests {
             }
         }
         serde_json::to_vec(&evidence).expect("protected evidence serialization")
+    }
+
+    async fn tamper_role_event_payload(
+        store: &CoordinationStore,
+        command_kind: &str,
+        mutate: impl FnOnce(&mut serde_json::Value),
+    ) {
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT sequence, payload_json FROM coordination_role_events
+                 WHERE command_kind = ? ORDER BY sequence DESC LIMIT 1",
+                vec![Value::Text(command_kind.to_owned())],
+            )
+            .await
+            .expect("role event query");
+        let row = rows
+            .next()
+            .await
+            .expect("role event row")
+            .expect("role event exists");
+        let sequence = row.get::<i64>(0).expect("role event sequence");
+        let mut payload =
+            serde_json::from_str::<serde_json::Value>(&row.get::<String>(1).expect("role payload"))
+                .expect("role payload JSON");
+        mutate(&mut payload);
+        let payload_json = serde_json::to_string(&payload).expect("tampered role payload JSON");
+        let command_digest = super::super::sha256::digest_hex(payload_json.as_bytes());
+        connection
+            .execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+            .await
+            .expect("drop role event update guard");
+        connection
+            .execute(
+                "UPDATE coordination_role_events
+                 SET command_json = ?, payload_json = ?, command_digest = ?
+                 WHERE sequence = ?",
+                vec![
+                    Value::Text(payload_json.clone()),
+                    Value::Text(payload_json),
+                    Value::Text(command_digest),
+                    Value::Integer(sequence),
+                ],
+            )
+            .await
+            .expect("tamper role event");
     }
 
     async fn record_planning_finding(

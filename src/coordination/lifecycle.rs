@@ -478,11 +478,17 @@ pub(super) async fn read_role_events(
                 "role command digest mismatch at sequence {sequence}"
             )));
         }
+        let payload_json = row.get::<String>(5)?;
+        if command_json != payload_json {
+            return Err(LifecycleError::Corrupt(format!(
+                "role command and payload differ at sequence {sequence}"
+            )));
+        }
         events.push(RoleLedgerEvent {
             sequence,
             workspace_sequence,
             workspace_id,
-            payload: serde_json::from_str(&row.get::<String>(5)?)?,
+            payload: serde_json::from_str(&payload_json)?,
         });
     }
     Ok(events)
@@ -1263,40 +1269,21 @@ impl CoordinationStore {
                         ReservationRelease::CheckIn,
                     )
                     .await?;
-                    let discarded_action_ids = if planning_state.accepted.is_none() {
-                        read_actions(&transaction, workspace_id, &project_path)
-                            .await?
-                            .into_iter()
-                            .filter(|candidate| {
-                                candidate.planning_snapshot_id.as_ref()
-                                    == Some(&candidate_snapshot.id)
-                                    && !matches!(
-                                        candidate.stage,
-                                        LifecycleStage::AuthoredPlanning
-                                            | LifecycleStage::PlanningReview
-                                    )
-                            })
-                            .map(|candidate| candidate.action_id)
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    let replacement_author =
-                        if interrupted_stage == LifecycleStage::AuthoredPlanning {
-                            let generation = next_action_generation(
-                                &transaction,
-                                workspace_id,
-                                &project_path,
-                                StoredActionKind::Author,
-                            )
-                            .await?;
-                            let mut author =
-                                authored_planning_action(workspace_id, &project_path, None);
-                            author.generation = generation;
-                            Some(author)
-                        } else {
-                            None
-                        };
+                    let discarded_action_ids = candidate_return_discarded_action_ids(
+                        &transaction,
+                        workspace_id,
+                        &project_path,
+                        planning_state.accepted.as_ref(),
+                        &candidate_snapshot,
+                    )
+                    .await?;
+                    let replacement_author = candidate_return_replacement_author(
+                        &transaction,
+                        workspace_id,
+                        &project_path,
+                        interrupted_stage,
+                    )
+                    .await?;
                     let lifecycle_resume = LifecycleAdvance {
                         decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
                         from: LifecycleStage::PlanningReview,
@@ -1339,29 +1326,14 @@ impl CoordinationStore {
                             )
                             .await?
                         }
-                        None => PlanningReconciliation {
-                            invalidated_action_ids: Vec::new(),
-                            preserved_action_ids: read_actions(
+                        None => {
+                            initial_planning_reconciliation(
                                 &transaction,
                                 workspace_id,
                                 &project_path,
                             )
                             .await?
-                            .into_iter()
-                            .filter(|candidate| {
-                                !matches!(
-                                    candidate.stage,
-                                    LifecycleStage::AuthoredPlanning
-                                        | LifecycleStage::PlanningReview
-                                )
-                            })
-                            .map(|candidate| candidate.action_id)
-                            .collect(),
-                            released_assignment_ids: Vec::new(),
-                            invalidated_planning_finding_ids: Vec::new(),
-                            invalidated_planning_review_evidence_ids: Vec::new(),
-                            replacement_actions: Vec::new(),
-                        },
+                        }
                     };
                     for assignment_id in &reconciliation.released_assignment_ids {
                         release_git_reservation_in_transaction(
@@ -2377,13 +2349,45 @@ async fn apply_role_payload(
                 StoredAssignmentState::Returned,
             )
             .await?;
+            let expected_discarded = candidate_return_discarded_action_ids(
+                connection,
+                workspace_id,
+                &action.project_path,
+                accepted_snapshot.as_ref(),
+                candidate_snapshot,
+            )
+            .await?;
+            if *discarded_action_ids != expected_discarded {
+                return Err(LifecycleError::Corrupt(
+                    "returned planning candidate discard set is invalid".into(),
+                ));
+            }
             if lifecycle_resume.from != LifecycleStage::PlanningReview
                 || lifecycle_resume.to != *interrupted_stage
-                || (*interrupted_stage == LifecycleStage::AuthoredPlanning)
-                    != replacement_author.is_some()
+                || lifecycle_resume.basis_digest
+                    != candidate_review_basis_digest(
+                        accepted_snapshot.as_ref(),
+                        candidate_snapshot,
+                        "returned",
+                    )
             {
                 return Err(LifecycleError::Corrupt(
                     "returned planning candidate has an invalid resume contract".into(),
+                ));
+            }
+            let expected_author = candidate_return_replacement_author(
+                connection,
+                workspace_id,
+                &action.project_path,
+                *interrupted_stage,
+            )
+            .await?;
+            if !same_optional_candidate_return_author(
+                replacement_author.as_ref(),
+                expected_author.as_ref(),
+            ) {
+                return Err(LifecycleError::Corrupt(
+                    "returned planning candidate has an invalid author replacement".into(),
                 ));
             }
             upsert_action(connection, action, event_sequence).await?;
@@ -2392,16 +2396,8 @@ async fn apply_role_payload(
             invalidate_actions(connection, workspace_id, &closed_action_ids, event_sequence)
                 .await?;
             if let Some(author) = replacement_author {
-                if author.stage != LifecycleStage::AuthoredPlanning
-                    || author.action != StoredActionKind::Author
-                    || author.state != StoredAssignmentState::Pending
-                    || author.assignment_id.is_some()
-                {
-                    return Err(LifecycleError::Corrupt(
-                        "returned initial planning candidate has an invalid author replacement"
-                            .into(),
-                    ));
-                }
+                require_fresh_action_id(connection, workspace_id, author).await?;
+                require_fresh_unpublished_snapshot_id(connection, workspace_id, author).await?;
                 upsert_action(connection, author, event_sequence).await?;
             }
             write_planning_projection(
@@ -2452,6 +2448,7 @@ async fn apply_role_payload(
                 connection,
                 workspace_id,
                 &action.project_path,
+                prior_accepted_snapshot.as_ref(),
                 candidate_snapshot,
                 invalidated_action_ids,
                 preserved_action_ids,
@@ -2461,7 +2458,22 @@ async fn apply_role_payload(
                 replacement_actions,
             )
             .await?;
+            let expected_stage = planning_acceptance_stage(
+                connection,
+                workspace_id,
+                &action.project_path,
+                invalidated_action_ids,
+                replacement_actions,
+            )
+            .await?;
             if lifecycle_advance.from != LifecycleStage::PlanningReview
+                || lifecycle_advance.to != expected_stage
+                || lifecycle_advance.basis_digest
+                    != candidate_review_basis_digest(
+                        prior_accepted_snapshot.as_ref(),
+                        candidate_snapshot,
+                        "accepted",
+                    )
                 || !matches!(
                     lifecycle_advance.to,
                     LifecycleStage::Implementation | LifecycleStage::HolisticCycleReview
@@ -2812,6 +2824,18 @@ async fn validate_planning_review_action(
     expected_state: StoredAssignmentState,
 ) -> Result<(), LifecycleError> {
     let current = planning_projection_state(connection, workspace_id, &action.project_path).await?;
+    let prior = active_action_by_id(connection, workspace_id, &action.action_id).await?;
+    let outcome = match expected_state {
+        StoredAssignmentState::Returned => SubmissionOutcome::Returned,
+        StoredAssignmentState::Accepted => SubmissionOutcome::Accepted,
+        _ => {
+            return Err(LifecycleError::Corrupt(
+                "planning candidate review has an invalid replay outcome".into(),
+            ));
+        }
+    };
+    let mut expected_action = action.clone();
+    expected_action.state = prior.state;
     if current.accepted.as_ref() != accepted_snapshot
         || current.candidate.as_ref() != Some(candidate_snapshot)
         || current.interrupted_stage != Some(interrupted_stage)
@@ -2825,6 +2849,8 @@ async fn validate_planning_review_action(
         || action.state != expected_state
         || action.planning_snapshot_id.as_ref() != Some(&candidate_snapshot.id)
         || action.planning_snapshot_digest.as_ref() != Some(&candidate_snapshot.digest)
+        || prior != expected_action
+        || transition_state(prior.state, outcome) != Some(expected_state)
     {
         return Err(LifecycleError::Corrupt(
             "planning candidate review does not match its frozen basis".into(),
@@ -2841,6 +2867,7 @@ async fn validate_planning_reconciliation(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     project_path: &HierarchyPath,
+    prior_accepted_snapshot: Option<&SnapshotBasis>,
     candidate_snapshot: &SnapshotBasis,
     invalidated_action_ids: &[String],
     preserved_action_ids: &[String],
@@ -2849,6 +2876,34 @@ async fn validate_planning_reconciliation(
     invalidated_planning_review_evidence_ids: &[String],
     replacement_actions: &[ActionRecord],
 ) -> Result<(), LifecycleError> {
+    let expected = match prior_accepted_snapshot {
+        Some(prior_snapshot) => {
+            prepare_planning_reconciliation(
+                connection,
+                workspace_id,
+                project_path,
+                prior_snapshot,
+                candidate_snapshot,
+            )
+            .await?
+        }
+        None => initial_planning_reconciliation(connection, workspace_id, project_path).await?,
+    };
+    let expected_released =
+        expected_released_assignments(connection, workspace_id, &expected.invalidated_action_ids)
+            .await?;
+    if invalidated_action_ids != expected.invalidated_action_ids
+        || preserved_action_ids != expected.preserved_action_ids
+        || released_assignment_ids != expected_released
+        || invalidated_planning_finding_ids != expected.invalidated_planning_finding_ids
+        || invalidated_planning_review_evidence_ids
+            != expected.invalidated_planning_review_evidence_ids
+        || !same_replacement_action_set(replacement_actions, &expected.replacement_actions)
+    {
+        return Err(LifecycleError::Corrupt(
+            "planning promotion does not match its derived reconciliation".into(),
+        ));
+    }
     let invalidated = invalidated_action_ids
         .iter()
         .cloned()
@@ -2894,6 +2949,7 @@ async fn validate_planning_reconciliation(
                 "planning reconciliation replacement contract is invalid".into(),
             ));
         }
+        require_fresh_action_id(connection, workspace_id, replacement).await?;
     }
     for assignment_id in released_assignment_ids {
         let mut rows = connection
@@ -3381,6 +3437,82 @@ struct PlanningReconciliation {
     replacement_actions: Vec<ActionRecord>,
 }
 
+async fn candidate_return_discarded_action_ids(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    accepted_snapshot: Option<&SnapshotBasis>,
+    candidate_snapshot: &SnapshotBasis,
+) -> Result<Vec<String>, LifecycleError> {
+    if accepted_snapshot.is_some() {
+        return Ok(Vec::new());
+    }
+    let mut action_ids = read_actions(connection, workspace_id, project_path)
+        .await?
+        .into_iter()
+        .filter(|action| {
+            action.planning_snapshot_id.as_ref() == Some(&candidate_snapshot.id)
+                && !matches!(
+                    action.stage,
+                    LifecycleStage::AuthoredPlanning | LifecycleStage::PlanningReview
+                )
+        })
+        .map(|action| action.action_id)
+        .collect::<Vec<_>>();
+    action_ids.sort();
+    action_ids.dedup();
+    Ok(action_ids)
+}
+
+async fn candidate_return_replacement_author(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    interrupted_stage: LifecycleStage,
+) -> Result<Option<ActionRecord>, LifecycleError> {
+    if interrupted_stage != LifecycleStage::AuthoredPlanning {
+        return Ok(None);
+    }
+    let generation = next_action_generation(
+        connection,
+        workspace_id,
+        project_path,
+        StoredActionKind::Author,
+    )
+    .await?;
+    let mut author = authored_planning_action(workspace_id, project_path, None);
+    author.generation = generation;
+    Ok(Some(author))
+}
+
+async fn initial_planning_reconciliation(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<PlanningReconciliation, LifecycleError> {
+    let mut preserved_action_ids = read_actions(connection, workspace_id, project_path)
+        .await?
+        .into_iter()
+        .filter(|action| {
+            !matches!(
+                action.stage,
+                LifecycleStage::AuthoredPlanning | LifecycleStage::PlanningReview
+            )
+        })
+        .map(|action| action.action_id)
+        .collect::<Vec<_>>();
+    preserved_action_ids.sort();
+    preserved_action_ids.dedup();
+    Ok(PlanningReconciliation {
+        invalidated_action_ids: Vec::new(),
+        preserved_action_ids,
+        released_assignment_ids: Vec::new(),
+        invalidated_planning_finding_ids: Vec::new(),
+        invalidated_planning_review_evidence_ids: Vec::new(),
+        replacement_actions: Vec::new(),
+    })
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one reconciliation pass makes preservation, invalidation, reseeding, and release atomic"
@@ -3451,7 +3583,7 @@ async fn prepare_planning_reconciliation(
         }
     }
 
-    let preserved_action_ids = actions
+    let mut preserved_action_ids = actions
         .iter()
         .filter(|action| {
             !invalidated.contains(&action.action_id)
@@ -3462,6 +3594,8 @@ async fn prepare_planning_reconciliation(
         })
         .map(|action| action.action_id.clone())
         .collect::<Vec<_>>();
+    preserved_action_ids.sort();
+    preserved_action_ids.dedup();
     let mut replacement_actions = Vec::new();
     for candidate in desired
         .into_iter()
@@ -3663,6 +3797,144 @@ fn same_action_contract(left: &ActionRecord, right: &ActionRecord) -> bool {
         && left.role == right.role
         && left.action == right.action
         && left.stage == right.stage
+}
+
+fn same_optional_candidate_return_author(
+    actual: Option<&ActionRecord>,
+    expected: Option<&ActionRecord>,
+) -> bool {
+    match (actual, expected) {
+        (Some(actual), Some(expected)) => {
+            let mut normalized = actual.clone();
+            normalized.action_id.clone_from(&expected.action_id);
+            normalized
+                .planning_snapshot_id
+                .clone_from(&expected.planning_snapshot_id);
+            actual.planning_snapshot_id.is_some() && normalized == *expected
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn same_replacement_action_set(actual: &[ActionRecord], expected: &[ActionRecord]) -> bool {
+    if actual.len() != expected.len() {
+        return false;
+    }
+    let unique_ids = actual
+        .iter()
+        .map(|action| action.action_id.as_str())
+        .collect::<BTreeSet<_>>();
+    if unique_ids.len() != actual.len() {
+        return false;
+    }
+    let mut unmatched = expected.iter().collect::<Vec<_>>();
+    for action in actual {
+        let Some(index) = unmatched
+            .iter()
+            .position(|candidate| same_replacement_action(action, candidate))
+        else {
+            return false;
+        };
+        unmatched.swap_remove(index);
+    }
+    unmatched.is_empty()
+}
+
+fn same_replacement_action(left: &ActionRecord, right: &ActionRecord) -> bool {
+    left.workspace_id == right.workspace_id
+        && left.project_path == right.project_path
+        && left.target_path == right.target_path
+        && left.generation == right.generation
+        && left.role == right.role
+        && left.action == right.action
+        && left.stage == right.stage
+        && left.state == right.state
+        && left.precedence == right.precedence
+        && left.assignment_id == right.assignment_id
+        && left.planning_snapshot_id == right.planning_snapshot_id
+        && left.planning_snapshot_digest == right.planning_snapshot_digest
+        && left.dependencies == right.dependencies
+}
+
+async fn require_fresh_action_id(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+) -> Result<(), LifecycleError> {
+    let count = scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_action_projection
+         WHERE workspace_id = ? AND action_id = ?",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(action.action_id.clone()),
+        ],
+    )
+    .await?;
+    if count != 0 {
+        return Err(LifecycleError::Corrupt(
+            "planning reconciliation reused an action identity".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn require_fresh_unpublished_snapshot_id(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    action: &ActionRecord,
+) -> Result<(), LifecycleError> {
+    let snapshot_id = action.planning_snapshot_id.as_ref().ok_or_else(|| {
+        LifecycleError::Corrupt("replacement planning author has no unpublished basis".into())
+    })?;
+    let count = scalar_u64(
+        connection,
+        "SELECT (
+            SELECT COUNT(*) FROM coordination_planning_snapshots
+            WHERE workspace_id = ? AND snapshot_id = ?
+         ) + (
+            SELECT COUNT(*) FROM coordination_action_projection
+            WHERE workspace_id = ? AND planning_snapshot_id = ?
+         )",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(snapshot_id.to_string()),
+            Value::Text(workspace_id.to_string()),
+            Value::Text(snapshot_id.to_string()),
+        ],
+    )
+    .await?;
+    if count != 0 {
+        return Err(LifecycleError::Corrupt(
+            "replacement planning author reused a snapshot identity".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn expected_released_assignments(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    invalidated_action_ids: &[String],
+) -> Result<Vec<AssignmentId>, LifecycleError> {
+    let mut assignment_ids = Vec::new();
+    for action_id in invalidated_action_ids {
+        let action = active_action_by_id(connection, workspace_id, action_id).await?;
+        if matches!(
+            action.state,
+            StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked
+        ) {
+            assignment_ids.push(action.assignment_id.ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "active invalidated action has no assignment identity".into(),
+                )
+            })?);
+        }
+    }
+    assignment_ids.sort();
+    assignment_ids.dedup();
+    Ok(assignment_ids)
 }
 
 fn reseed_action(mut action: ActionRecord, generation: u64) -> ActionRecord {
