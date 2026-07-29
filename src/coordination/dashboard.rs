@@ -863,8 +863,8 @@ mod tests {
     use super::*;
     use crate::coordination::{
         domain::{
-            AuthoredCreateWorkspace, AuthoredRegisterProject, CommandId, NormalizedCommand,
-            WorkspaceId,
+            AuthoredCreateWorkspace, AuthoredRegisterProject, CanonicalRepositoryRoot, CommandId,
+            NormalizedCommand, WorkspaceId, WorkspaceProvenanceKey,
         },
         path::HierarchyPath,
         role::{DocumentEditInput, SectionKindInput},
@@ -959,13 +959,19 @@ mod tests {
         assert!(content_type.starts_with("HTTP/1.1 415 Unsupported Media Type\r\n"));
     }
 
-    async fn same_repository_fixture() -> CoordinationStore {
-        same_repository_projects(&["P02", "P03"]).await.0
+    async fn same_repository_fixture() -> (CoordinationStore, WorkspaceProvenanceKey) {
+        let (store, _, provenance_key) = same_repository_projects(&["P02", "P03"]).await;
+        (store, provenance_key)
     }
 
-    async fn same_repository_projects(paths: &[&str]) -> (CoordinationStore, WorkspaceId) {
+    async fn same_repository_projects(
+        paths: &[&str],
+    ) -> (CoordinationStore, WorkspaceId, WorkspaceProvenanceKey) {
         let store = CoordinationStore::open_memory().await.expect("store");
         let workspace_id = WorkspaceId::generate();
+        let canonical_repository =
+            CanonicalRepositoryRoot::normalize("/workspace/shared").expect("canonical repository");
+        let provenance_key = WorkspaceProvenanceKey::for_repository(&canonical_repository);
         store
             .execute(&NormalizedCommand::CreateWorkspace(
                 AuthoredCreateWorkspace::for_test_repository(
@@ -973,7 +979,7 @@ mod tests {
                     &workspace_id,
                     "Alpha workspace",
                     "alpha",
-                    "/workspace/shared",
+                    canonical_repository.as_str(),
                 )
                 .normalize()
                 .expect("workspace command"),
@@ -990,7 +996,7 @@ mod tests {
                             .expect("project sequence"),
                         path: (*path).into(),
                         title: format!("Project {path}"),
-                        repository_root: "/workspace/shared".into(),
+                        repository_root: canonical_repository.as_str().to_owned(),
                     }
                     .normalize()
                     .expect("project command"),
@@ -1003,24 +1009,27 @@ mod tests {
             .start_project_lifecycle(&workspace_id, &project)
             .await
             .expect("lifecycle");
-        (store, workspace_id)
+        (store, workspace_id, provenance_key)
     }
 
     async fn add_workspace_project(
         store: &CoordinationStore,
-        workspace_key: &str,
+        display_label: &str,
         title: &str,
-    ) -> WorkspaceId {
+    ) -> (WorkspaceId, WorkspaceProvenanceKey) {
         let workspace_id = WorkspaceId::generate();
-        let repository = format!("/workspace/{workspace_key}");
+        let canonical_repository =
+            CanonicalRepositoryRoot::normalize(format!("/workspace/{display_label}"))
+                .expect("canonical repository");
+        let provenance_key = WorkspaceProvenanceKey::for_repository(&canonical_repository);
         store
             .execute(&NormalizedCommand::CreateWorkspace(
                 AuthoredCreateWorkspace::for_test_repository(
                     &CommandId::generate(),
                     &workspace_id,
                     title,
-                    workspace_key,
-                    &repository,
+                    display_label,
+                    canonical_repository.as_str(),
                 )
                 .normalize()
                 .expect("workspace command"),
@@ -1035,7 +1044,7 @@ mod tests {
                     expected_workspace_sequence: 1,
                     path: "P02".into(),
                     title: format!("{title} project"),
-                    repository_root: repository,
+                    repository_root: canonical_repository.as_str().to_owned(),
                 }
                 .normalize()
                 .expect("project command"),
@@ -1047,7 +1056,7 @@ mod tests {
             .start_project_lifecycle(&workspace_id, &project)
             .await
             .expect("lifecycle");
-        workspace_id
+        (workspace_id, provenance_key)
     }
 
     async fn seed_dashboard_revision(
@@ -1356,8 +1365,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p04_c01_t03_dashboard_snapshot_and_edit_require_full_provenance_selector() {
+        let (store, provenance_key) = same_repository_fixture().await;
+        let boundary = CoordinationCommandBoundary::new(store);
+        let snapshot = boundary.snapshot().await.expect("dashboard snapshot");
+        let snapshot_workspace_key = snapshot
+            .workspaces
+            .first()
+            .expect("dashboard workspace")
+            .workspace_key
+            .clone();
+        let edit = CoordinatorEditRequest {
+            path: "P02".into(),
+            expected_generation: 0,
+            create: None,
+            document_operations: vec![DocumentEditInput::Insert {
+                parent_section_id: None,
+                ordinal: 1,
+                heading: "Purpose".into(),
+                body: "Provenance-selected boundary".into(),
+                section_kind: SectionKindInput::Purpose,
+            }],
+            dependency_operations: Vec::new(),
+        };
+
+        let display_label_edit = boundary.edit("alpha", edit.clone()).await;
+        let provenance_edit = boundary.edit(provenance_key.as_str(), edit).await;
+        assert!(
+            display_label_edit.is_err(),
+            "test mode exposed workspace_key={snapshot_workspace_key:?}, accepted the display \
+             label edit as {display_label_edit:?}, and then observed full-key behavior \
+             {provenance_edit:?}"
+        );
+        let display_label_failure = display_label_edit
+            .expect_err("display label selector must be rejected")
+            .into_failure();
+        assert_eq!(display_label_failure.code, "corrupt_ledger");
+        assert!(
+            display_label_failure
+                .message
+                .contains("repository provenance key")
+        );
+        assert_eq!(snapshot_workspace_key, provenance_key.as_str());
+        let suffix = snapshot_workspace_key
+            .strip_prefix("repo-sha256:")
+            .expect("full provenance prefix");
+        assert_eq!(suffix.len(), 64);
+        assert!(
+            suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
+        let live_edit = provenance_edit.expect("full provenance selector edit");
+        assert_eq!(live_edit.path, "P02");
+        assert_eq!(live_edit.operation, "coordinator_edit");
+        assert_eq!(live_edit.detail, "typed edit applied");
+    }
+
+    #[tokio::test]
     async fn multiple_same_repository_projects_and_stale_http_mcp_shapes_are_exact() {
-        let store = same_repository_fixture().await;
+        let (store, provenance_key) = same_repository_fixture().await;
         let boundary = CoordinationCommandBoundary::new(store.clone());
         let edit = CoordinatorEditRequest {
             path: "P02".into(),
@@ -1373,11 +1440,11 @@ mod tests {
             dependency_operations: Vec::new(),
         };
         boundary
-            .edit("alpha", edit.clone())
+            .edit(provenance_key.as_str(), edit.clone())
             .await
             .expect("first edit");
         let direct_failure = boundary
-            .edit("alpha", edit.clone())
+            .edit(provenance_key.as_str(), edit.clone())
             .await
             .expect_err("stale MCP-boundary edit")
             .into_failure();
@@ -1419,7 +1486,7 @@ mod tests {
         })
         .to_string();
         let raw = format!(
-            "POST /api/coordinator/edit?workspace=alpha&project=P02 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST /api/coordinator/edit?workspace={provenance_key}&project=P02 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
         let response = request(&server, raw.as_bytes()).await;
@@ -1433,7 +1500,7 @@ mod tests {
 
     #[tokio::test]
     async fn same_workspace_projects_never_share_findings_verification_or_git_evidence() {
-        let (store, workspace_id) = same_repository_projects(&["P07", "P10"]).await;
+        let (store, workspace_id, _) = same_repository_projects(&["P07", "P10"]).await;
         seed_project_evidence(&store, &workspace_id, "P07").await;
         seed_project_evidence(&store, &workspace_id, "P10").await;
 
@@ -1482,8 +1549,8 @@ mod tests {
     #[tokio::test]
     async fn same_project_path_in_distinct_workspaces_has_only_its_own_revision_labels() {
         let store = CoordinationStore::open_memory().await.expect("store");
-        let alpha = add_workspace_project(&store, "alpha-revisions", "Alpha").await;
-        let beta = add_workspace_project(&store, "beta-revisions", "Beta").await;
+        let (alpha, alpha_key) = add_workspace_project(&store, "alpha-revisions", "Alpha").await;
+        let (beta, beta_key) = add_workspace_project(&store, "beta-revisions", "Beta").await;
         let connection = store.database.connect().expect("connection");
         seed_dashboard_revision(&connection, &alpha, 1).await;
         seed_dashboard_revision(&connection, &beta, 2).await;
@@ -1494,13 +1561,13 @@ mod tests {
             .await
             .expect("dashboard snapshot");
         for (workspace_key, expected_revisions) in [
-            ("alpha-revisions", ["P02/V03", "P02/V01"].as_slice()),
-            ("beta-revisions", ["P02/V02"].as_slice()),
+            (alpha_key, ["P02/V03", "P02/V01"].as_slice()),
+            (beta_key, ["P02/V02"].as_slice()),
         ] {
             let workspace = snapshot
                 .workspaces
                 .iter()
-                .find(|workspace| workspace.workspace_key == workspace_key)
+                .find(|workspace| workspace.workspace_key == workspace_key.as_str())
                 .expect("workspace");
             let project = workspace
                 .projects
@@ -1518,7 +1585,7 @@ mod tests {
 
     #[tokio::test]
     async fn corrupt_dashboard_evidence_is_a_visible_store_failure() {
-        let (store, workspace_id) = same_repository_projects(&["P07"]).await;
+        let (store, workspace_id, _) = same_repository_projects(&["P07"]).await;
         seed_project_evidence(&store, &workspace_id, "P07").await;
         store
             .database
@@ -1543,7 +1610,7 @@ mod tests {
 
     #[tokio::test]
     async fn negative_dashboard_projection_numbers_are_a_visible_store_failure() {
-        let (store, workspace_id) = same_repository_projects(&["P07"]).await;
+        let (store, workspace_id, _) = same_repository_projects(&["P07"]).await;
         let connection = store.database.connect().expect("connection");
         connection
             .execute("PRAGMA ignore_check_constraints = ON", Vec::<Value>::new())

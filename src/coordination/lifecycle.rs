@@ -703,43 +703,8 @@ impl CoordinationStore {
         &self,
         workspace_key: &str,
     ) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
-        let provenance_key = match WorkspaceProvenanceKey::parse(workspace_key.to_owned()) {
-            Ok(provenance_key) => provenance_key,
-            Err(error) => {
-                #[cfg(test)]
-                if let Some(runtime) = self
-                    .synthetic_test_workspace_for_display_label(workspace_key)
-                    .await?
-                    && runtime
-                        .canonical_repository()
-                        .as_str()
-                        .starts_with("/workspace/")
-                {
-                    return Ok(Some(runtime));
-                }
-                return Err(LifecycleError::Model(error));
-            }
-        };
+        let provenance_key = WorkspaceProvenanceKey::parse(workspace_key.to_owned())?;
         self.workspace_for_provenance(&provenance_key).await
-    }
-
-    #[cfg(test)]
-    async fn synthetic_test_workspace_for_display_label(
-        &self,
-        display_label: &str,
-    ) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
-        let connection = self.database.connect()?;
-        query_workspace_runtime(
-            &connection,
-            "SELECT workspace_id, provenance_key, incarnation, canonical_repository,
-                    display_label
-             FROM coordination_workspace_runtime
-             WHERE display_label = ?
-             ORDER BY workspace_id
-             LIMIT 2",
-            vec![Value::Text(display_label.to_owned())],
-        )
-        .await
     }
 
     pub(super) async fn workspace_for_provenance(

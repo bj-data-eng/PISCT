@@ -497,7 +497,6 @@ async fn dashboard_snapshot(
         .query(
             "SELECT workspace.workspace_id,
                     runtime.provenance_key,
-                    runtime.display_label,
                     runtime.canonical_repository,
                     workspace.title,
                     MAX(COALESCE(core.last_workspace_sequence, 0),
@@ -506,7 +505,7 @@ async fn dashboard_snapshot(
              LEFT JOIN coordination_workspace_runtime runtime USING (workspace_id)
              LEFT JOIN coordination_projection_metadata core USING (workspace_id)
              LEFT JOIN coordination_role_projection_metadata role USING (workspace_id)
-             GROUP BY workspace.workspace_id, runtime.provenance_key, runtime.display_label,
+             GROUP BY workspace.workspace_id, runtime.provenance_key,
                       runtime.canonical_repository, workspace.title
              ORDER BY COALESCE(runtime.provenance_key, workspace.workspace_id)",
             Vec::<Value>::new(),
@@ -516,11 +515,9 @@ async fn dashboard_snapshot(
     while let Some(workspace_row) = workspace_rows.next().await? {
         let workspace_id = workspace_row.get::<String>(0)?;
         let provenance_key = workspace_row.get::<Option<String>>(1)?;
-        let display_label = workspace_row.get::<Option<String>>(2)?;
-        let canonical_repository = workspace_row.get::<Option<String>>(3)?;
+        let canonical_repository = workspace_row.get::<Option<String>>(2)?;
         let workspace_key = dashboard_workspace_key(
             provenance_key,
-            display_label,
             canonical_repository.as_deref(),
             &workspace_id,
         )?;
@@ -555,8 +552,8 @@ async fn dashboard_snapshot(
         workspaces.push(DashboardWorkspace {
             workspace_id,
             workspace_key,
-            title: workspace_row.get::<String>(4)?,
-            cursor: dashboard_u64(workspace_row.get::<i64>(5)?, "workspace cursor")?,
+            title: workspace_row.get::<String>(3)?,
+            cursor: dashboard_u64(workspace_row.get::<i64>(4)?, "workspace cursor")?,
             projects,
         });
     }
@@ -568,15 +565,9 @@ async fn dashboard_snapshot(
 
 fn dashboard_workspace_key(
     provenance_key: Option<String>,
-    display_label: Option<String>,
     canonical_repository: Option<&str>,
     workspace_id: &str,
 ) -> Result<String, CoordinationStoreError> {
-    #[cfg(test)]
-    if canonical_repository.is_some_and(|repository| repository.starts_with("/workspace/")) {
-        return Ok(display_label.unwrap_or_else(|| workspace_id.to_owned()));
-    }
-    let _ = display_label;
     let provenance_key = provenance_key.ok_or_else(|| CoordinationStoreError::CorruptLedger {
         sequence: 0,
         reason: format!("dashboard workspace '{workspace_id}' has no provenance key"),
