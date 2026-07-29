@@ -83,7 +83,7 @@ clean up, even when retention is enabled.
 
 ## Contract Coverage
 
-The fast tier independently fixes the 22-tool and one-resource inventory,
+The fast tier independently fixes the 23-tool and one-resource inventory,
 requires inlined input and output schemas, checks every finalized annotation,
 and compares `tool_help` for every operation with its discovered descriptor.
 The comprehensive tier exercises successful public operations and a rejection

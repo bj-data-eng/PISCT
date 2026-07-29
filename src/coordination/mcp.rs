@@ -2797,13 +2797,13 @@ fn import_packet_error(error: BootstrapError) -> ToolError {
 
 fn import_store_error(error: CoordinationStoreError) -> ToolError {
     match error {
-        error @ CoordinationStoreError::ImportWorkspaceMissing { expected, .. } => {
+        error @ CoordinationStoreError::ImportWorkspaceMissing { .. } => {
             ToolError::Domain(ToolFailure {
                 code: "stale_workspace",
                 message: error.to_string(),
                 retryable: true,
                 path: None,
-                expected_generation: Some(expected.get()),
+                expected_generation: None,
                 observed_generation: None,
             })
         }
@@ -3109,6 +3109,22 @@ mod tests {
         if documented != expected {
             failures.push(format!(
                 "documented tools differ: expected {expected:?}, observed {documented:?}"
+            ));
+        }
+
+        let conformance = include_str!("../../docs/conformance.md");
+        let expected_inventory = format!(
+            "The fast tier independently fixes the {}-tool and one-resource inventory,",
+            expected.len()
+        );
+        let observed_inventories = conformance
+            .lines()
+            .filter(|line| line.contains("-tool and one-resource inventory"))
+            .collect::<Vec<_>>();
+        if observed_inventories != [expected_inventory.as_str()] {
+            failures.push(format!(
+                "conformance inventory differs: expected {expected_inventory:?}, \
+                 observed {observed_inventories:?}"
             ));
         }
 
@@ -4171,6 +4187,30 @@ mod tests {
     }
 
     #[test]
+    fn p04_c01_t06_missing_workspace_import_error_omits_unpaired_generation_fields() {
+        let repository =
+            CanonicalRepositoryRoot::normalize("/tmp/import-error-contract").expect("repository");
+        let provenance = WorkspaceProvenanceKey::for_repository(&repository);
+        let missing = p04_c01_t06_failure_json(import_store_error(
+            CoordinationStoreError::ImportWorkspaceMissing {
+                provenance_key: provenance.clone(),
+                expected: WorkspaceAllocationCursor::new(1).expect("cursor one"),
+            },
+        ));
+
+        assert_eq!(
+            missing,
+            json!({
+                "code": "stale_workspace",
+                "message": format!(
+                    "workspace '{provenance}' is missing at expected allocation cursor 1"
+                ),
+                "retryable": true
+            })
+        );
+    }
+
+    #[test]
     fn p04_c01_t04_public_import_error_classes_are_exact_and_closed() {
         let repository =
             CanonicalRepositoryRoot::normalize("/tmp/import-error-contract").expect("repository");
@@ -4199,8 +4239,10 @@ mod tests {
         })
         .into_failure();
         assert_eq!((missing.code, missing.retryable), ("stale_workspace", true));
-        assert_eq!(missing.expected_generation, Some(1));
-        assert_eq!(missing.observed_generation, None);
+        assert_eq!(
+            (missing.expected_generation, missing.observed_generation),
+            (None, None)
+        );
 
         let stale = import_store_error(CoordinationStoreError::ImportCursorMismatch {
             provenance_key: provenance,
