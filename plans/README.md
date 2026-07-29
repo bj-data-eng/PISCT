@@ -8,11 +8,13 @@ The standalone P04 packet is the only active planning authority.
 | --- | --- | --- | --- |
 | `plans/specs/p04-server-owned-hierarchy.md` | reviewed | `07134f8ff0018957d63bfb96f7cfa9356b274f536f267faf58300d93b205e31e` | `c9a08d872e66841a2fba602e5a4266f86f2ad3df` |
 | `plans/sequences/p04-server-owned-hierarchy.md` | reviewed | `20f1edff1d1f5c3ec7436da002d3fe708dd0014d77bf2850aa28e5416f527fcc` | `ea74069588d5913d5abaff7018255d90e3b4ce7a` |
-| `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | in progress | `bf2a647c65b2af85967200902a5c563562756409241e9cff3beca77b6f00e6a7` | `917a65c47ad655f0dba811a37a7590f75a41ef36` |
+| `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | in progress | `ba339b8b54f79cadb864e10b7016c075f7b26b23f8b2ac7961680312200457e0` | `53035dc69145142d7c7a059352754bd9e8ae1fe8` |
 
 The current cycle is `C01 Atomic Hierarchy Cutover`, its recorded cycle base is
 `f63c8810082f34f41566e780d6f7c89bbb2cfcd1`, and its next action is
-`C01/T06 Canonical MCP Creation Cutover`. T05 is task-clean at
+the reopened `C01/T02 Fail-Closed V5 Database Family` correction for the
+shared-runtime initialization race, followed by T06 correction and re-review.
+T05 is task-clean at
 `727ed2c3de1a3a707026e9ac416d0442825ac944`; its overlapping-suite review
 observation was adjudicated non-actionable after the exact serial gate passed.
 T04's adjudicated legacy-creation observation remains owned by T06. No later
