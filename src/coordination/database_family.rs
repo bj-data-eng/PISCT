@@ -15,7 +15,10 @@ use turso::{
 
 use super::{
     schema::{SCHEMA_IDENTITY, SchemaContract, SchemaContractError},
-    store::{CoordinationStoreError, validate_core_ledger_read_only},
+    store::{
+        CoordinationStoreError, validate_core_ledger_read_only,
+        validate_specialized_receipts_read_only,
+    },
 };
 
 const INSPECT_RECOVERY: &str = "inspect_database_family";
@@ -392,7 +395,10 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
         }
     }
 
-    match validate_core_ledger_read_only(&connection).await {
+    if let Err(error) = validate_core_ledger_read_only(&connection).await {
+        return DatabaseFamilyClassification::from_validation_error(error);
+    }
+    match validate_specialized_receipts_read_only(&connection).await {
         Ok(()) => DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV5),
         Err(error) => DatabaseFamilyClassification::from_validation_error(error),
     }
@@ -715,10 +721,13 @@ mod tests {
     use uuid::Uuid;
 
     use super::super::{
+        bootstrap::NormalizedBootstrapImport,
+        bootstrap_tests::{project_entry, strict_packet},
         document::NormalizedCreateEntity,
         domain::{
-            AuthoredCreateWorkspace, AuthoredRegisterProject, CommandId, EntityId,
-            NormalizedCommand, Title, WorkspaceId,
+            AuthoredCreateWorkspace, AuthoredRegisterProject, CanonicalRepositoryRoot, CommandId,
+            EntityId, NormalizedCommand, Title, WorkspaceAllocationCursor, WorkspaceDisplayLabel,
+            WorkspaceId, WorkspaceProvenanceKey,
         },
         path::HierarchyPath,
         runtime::{CoordinationRuntimeConfig, DEFAULT_DASHBOARD_ADDRESS},
@@ -1349,6 +1358,96 @@ mod tests {
         store
     }
 
+    async fn create_import_receipt_ledger(path: &Path) -> CoordinationStore {
+        let store = CoordinationStore::open(path)
+            .await
+            .expect("file-backed exact-v5 store");
+        let repository = CanonicalRepositoryRoot::normalize("/workspace/import-receipt")
+            .expect("canonical import repository");
+        let title = Title::normalize("Import receipt workspace").expect("workspace title");
+        let display_label = WorkspaceDisplayLabel::for_repository(title.as_str(), &repository)
+            .expect("workspace display label");
+        let command = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::for_caller(
+            CommandId::generate(),
+            WorkspaceAllocationCursor::ZERO,
+            strict_packet("P01", vec![project_entry("P01")], Vec::new()),
+            title,
+            display_label,
+            WorkspaceProvenanceKey::for_repository(&repository),
+            repository,
+        ));
+        store
+            .execute(&command)
+            .await
+            .expect("file-backed strict import");
+        store
+    }
+
+    async fn import_receipt_result_json(store: &CoordinationStore) -> String {
+        let connection = store.database.connect().expect("receipt read connection");
+        let mut rows = connection
+            .query(
+                "SELECT result_json FROM coordination_import_receipts LIMIT 1",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("receipt value query");
+        let row = rows
+            .next()
+            .await
+            .expect("receipt value row")
+            .expect("import receipt");
+        row.get::<String>(0).expect("receipt result JSON")
+    }
+
+    async fn replace_import_receipt_value_preserving_schema(
+        store: &CoordinationStore,
+        column: &str,
+        value: Value,
+    ) {
+        let update = match column {
+            "request_key" => "UPDATE coordination_import_receipts SET request_key = ?",
+            "packet_digest" => "UPDATE coordination_import_receipts SET packet_digest = ?",
+            "expected_cursor" => "UPDATE coordination_import_receipts SET expected_cursor = ?",
+            "result_json" => "UPDATE coordination_import_receipts SET result_json = ?",
+            _ => panic!("unsupported import-receipt fixture column: {column}"),
+        };
+        let connection = store
+            .database
+            .connect()
+            .expect("receipt corruption connection");
+        let mut rows = connection
+            .query(
+                "SELECT sql
+                 FROM sqlite_schema
+                 WHERE type = 'trigger'
+                   AND name = 'coordination_import_receipts_no_update'
+                 LIMIT 1",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("receipt trigger query");
+        let trigger_sql = rows
+            .next()
+            .await
+            .expect("receipt trigger row")
+            .expect("receipt update trigger")
+            .get::<String>(0)
+            .expect("receipt trigger SQL");
+        connection
+            .execute_batch("DROP TRIGGER coordination_import_receipts_no_update;")
+            .await
+            .expect("drop immutable-receipt trigger");
+        connection
+            .execute(update, vec![value])
+            .await
+            .expect("replace import-receipt value");
+        connection
+            .execute_batch(&trigger_sql)
+            .await
+            .expect("restore exact immutable-receipt trigger");
+    }
+
     async fn replace_payload_preserving_schema(
         store: &CoordinationStore,
         sequence: u64,
@@ -1583,6 +1682,98 @@ mod tests {
             .await
             .expect("exact-v5 family opens");
         assert_exact_store(&store).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t04_import_receipt_request_key_corruption_rejects_startup_without_mutation() {
+        let root = TestRoot::new("p04-t04-corrupt-import-request-key");
+        let database = root.database();
+        let store = create_import_receipt_ledger(&database).await;
+        replace_import_receipt_value_preserving_schema(
+            &store,
+            "request_key",
+            Value::Text(format!("sha256:{}", "0".repeat(64))),
+        )
+        .await;
+        drop(store);
+
+        assert_corrupt_ledger_rejection(
+            &root,
+            &database,
+            1,
+            "import receipt does not preserve its exact request and result",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t04_import_receipt_packet_identity_corruption_rejects_startup_without_mutation()
+     {
+        let root = TestRoot::new("p04-t04-corrupt-import-packet");
+        let database = root.database();
+        let store = create_import_receipt_ledger(&database).await;
+        replace_import_receipt_value_preserving_schema(
+            &store,
+            "packet_digest",
+            Value::Text(format!("sha256:{}", "f".repeat(64))),
+        )
+        .await;
+        drop(store);
+
+        assert_corrupt_ledger_rejection(
+            &root,
+            &database,
+            1,
+            "import receipt does not preserve its exact request and result",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t04_import_receipt_cursor_identity_corruption_rejects_startup_without_mutation()
+     {
+        let root = TestRoot::new("p04-t04-corrupt-import-cursor");
+        let database = root.database();
+        let store = create_import_receipt_ledger(&database).await;
+        replace_import_receipt_value_preserving_schema(
+            &store,
+            "expected_cursor",
+            Value::Integer(1),
+        )
+        .await;
+        drop(store);
+
+        assert_corrupt_ledger_rejection(
+            &root,
+            &database,
+            1,
+            "import receipt does not preserve its exact request and result",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t04_import_receipt_noncanonical_result_bytes_reject_startup_without_mutation()
+    {
+        let root = TestRoot::new("p04-t04-corrupt-import-result-bytes");
+        let database = root.database();
+        let store = create_import_receipt_ledger(&database).await;
+        let result_json = import_receipt_result_json(&store).await;
+        replace_import_receipt_value_preserving_schema(
+            &store,
+            "result_json",
+            Value::Text(format!(" {result_json}")),
+        )
+        .await;
+        drop(store);
+
+        assert_corrupt_ledger_rejection(
+            &root,
+            &database,
+            1,
+            "import receipt does not preserve its exact request and result",
+        )
+        .await;
     }
 
     #[tokio::test]

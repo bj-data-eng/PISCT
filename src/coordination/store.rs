@@ -1275,7 +1275,7 @@ impl CoordinationStore {
             )
             .await?;
         apply_replay_events(&transaction, &events).await?;
-        validate_specialized_receipts(&transaction).await?;
+        validate_specialized_receipts_read_only(&transaction).await?;
         super::lifecycle::apply_role_events(&transaction, role_events)
             .await
             .map_err(|error| CoordinationStoreError::CorruptLedger {
@@ -2158,8 +2158,7 @@ async fn insert_create_receipt(
     Ok(())
 }
 
-#[cfg(test)]
-async fn validate_specialized_receipts(
+pub(super) async fn validate_specialized_receipts_read_only(
     connection: &Connection,
 ) -> Result<(), CoordinationStoreError> {
     let invalid_create_receipts = scalar_u64(

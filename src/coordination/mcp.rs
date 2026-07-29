@@ -2989,6 +2989,387 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn p04_c01_t04_projection_backend_failure_rolls_back_every_import_effect() {
+        let repository = SubmitRepository::new();
+        repository.write_project_entries(
+            "P01-strict-import",
+            super::super::bootstrap_tests::strict_entries(
+                "P01",
+                vec![super::super::bootstrap_tests::project_entry("P01")],
+                Vec::new(),
+            ),
+        );
+        repository.commit_all("strict import rollback packet");
+        let service = p04_c01_t03_service().await;
+        let connection = service.store.database.connect().expect("connection");
+        connection
+            .execute_batch(
+                "CREATE TRIGGER p04_c01_t04_force_import_projection_failure
+                 BEFORE INSERT ON coordination_entity_projection
+                 BEGIN
+                     SELECT RAISE(ABORT, 'forced import projection failure');
+                 END;",
+            )
+            .await
+            .expect("forced projection failure trigger");
+
+        let failure = match service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P01-strict-import".into(),
+                    expected_workspace_cursor: 0,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+        {
+            Err(error) => error.into_failure(),
+            Ok(_) => panic!("forced projection failure must reject the import"),
+        };
+        connection
+            .execute_batch("DROP TRIGGER p04_c01_t04_force_import_projection_failure;")
+            .await
+            .expect("remove forced projection failure trigger");
+        assert_eq!((failure.code, failure.retryable), ("backend_error", true));
+
+        let mut rows = connection
+            .query(
+                "SELECT
+                    (SELECT COUNT(*) FROM coordination_workspace_runtime),
+                    (SELECT COUNT(*) FROM coordination_workspace_cursor),
+                    (SELECT COUNT(*) FROM coordination_allocation_history),
+                    (SELECT COUNT(*) FROM coordination_workspace_projection),
+                    (SELECT COUNT(*) FROM coordination_repository_projection),
+                    (SELECT COUNT(*) FROM coordination_entity_projection),
+                    (SELECT COUNT(*) FROM coordination_document_projection),
+                    (SELECT COUNT(*) FROM coordination_document_revisions),
+                    (SELECT COUNT(*) FROM coordination_planning_snapshots),
+                    (SELECT COUNT(*) FROM coordination_bootstrap_packets),
+                    (SELECT COUNT(*) FROM coordination_events),
+                    (SELECT COUNT(*) FROM coordination_import_receipts)",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("forced rollback state query");
+        let row = rows
+            .next()
+            .await
+            .expect("forced rollback state row")
+            .expect("forced rollback state");
+        for index in 0..12 {
+            assert_eq!(
+                row.get::<i64>(index).expect("forced rollback count"),
+                0,
+                "forced import failure left state in count column {index}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t04_concurrent_identical_imports_share_one_receipt_event_and_result() {
+        let repository = SubmitRepository::new();
+        repository.write_project_entries(
+            "P01-strict-import",
+            super::super::bootstrap_tests::strict_entries(
+                "P01",
+                vec![super::super::bootstrap_tests::project_entry("P01")],
+                Vec::new(),
+            ),
+        );
+        repository.commit_all("concurrent strict import packet");
+        let service = p04_c01_t03_service().await;
+        let repository_path = repository.canonical_path();
+        let barrier = Arc::new(Barrier::new(2));
+        let first_service = service.clone();
+        let first_path = repository_path.clone();
+        let first_barrier = Arc::clone(&barrier);
+        let second_service = service.clone();
+        let second_path = repository_path;
+        let second_barrier = Arc::clone(&barrier);
+
+        let (first, second) = tokio::join!(
+            async move {
+                first_barrier.wait().await;
+                first_service
+                    .admin_import(
+                        Parameters(AdminImportRequest {
+                            project_folder: "plans/P01-strict-import".into(),
+                            expected_workspace_cursor: 0,
+                        }),
+                        caller_metadata(&first_path),
+                    )
+                    .await
+                    .map(|result| result.0)
+            },
+            async move {
+                second_barrier.wait().await;
+                second_service
+                    .admin_import(
+                        Parameters(AdminImportRequest {
+                            project_folder: "plans/P01-strict-import".into(),
+                            expected_workspace_cursor: 0,
+                        }),
+                        caller_metadata(&second_path),
+                    )
+                    .await
+                    .map(|result| result.0)
+            }
+        );
+        let first = first.expect("first identical import");
+        let second = second.expect("second identical import");
+        assert_eq!(
+            serde_json::to_vec(&first).expect("first result bytes"),
+            serde_json::to_vec(&second).expect("second result bytes")
+        );
+
+        let connection = service.store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT
+                    (SELECT COUNT(*) FROM coordination_events),
+                    (SELECT COUNT(*) FROM coordination_import_receipts),
+                    (SELECT COUNT(*) FROM coordination_workspace_runtime),
+                    (SELECT cursor FROM coordination_workspace_cursor LIMIT 1)",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("concurrent import state query");
+        let row = rows
+            .next()
+            .await
+            .expect("concurrent import state row")
+            .expect("concurrent import state");
+        assert_eq!(
+            (0..4)
+                .map(|index| row.get::<i64>(index).expect("concurrent state value"))
+                .collect::<Vec<_>>(),
+            [1, 1, 1, 1]
+        );
+    }
+
+    async fn import_receipt_identity(
+        store: &CoordinationStore,
+        provenance: &WorkspaceProvenanceKey,
+    ) -> Option<(String, String, String, String)> {
+        let connection = store.database.connect().expect("receipt connection");
+        let mut rows = connection
+            .query(
+                "SELECT workspace_id, incarnation, event_id, result_json
+                 FROM coordination_import_receipts
+                 WHERE provenance_key = ?
+                 LIMIT 1",
+                vec![Value::Text(provenance.as_str().to_owned())],
+            )
+            .await
+            .expect("receipt identity query");
+        rows.next().await.expect("receipt identity row").map(|row| {
+            (
+                row.get::<String>(0).expect("receipt workspace"),
+                row.get::<String>(1).expect("receipt incarnation"),
+                row.get::<String>(2).expect("receipt event"),
+                row.get::<String>(3).expect("receipt result"),
+            )
+        })
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t04_purge_invalidates_old_import_receipt_and_preserves_other_workspace() {
+        let first_repository = SubmitRepository::new();
+        first_repository.write_project_entries(
+            "P01-strict-import",
+            super::super::bootstrap_tests::strict_entries(
+                "P01",
+                vec![super::super::bootstrap_tests::project_entry("P01")],
+                Vec::new(),
+            ),
+        );
+        first_repository.commit_all("first isolated strict import packet");
+        let second_repository = SubmitRepository::new();
+        second_repository.write_project_entries(
+            "P01-strict-import",
+            super::super::bootstrap_tests::strict_entries(
+                "P01",
+                vec![super::super::bootstrap_tests::project_entry("P01")],
+                Vec::new(),
+            ),
+        );
+        second_repository.commit_all("second isolated strict import packet");
+        let service = p04_c01_t03_service().await;
+
+        let first_result = service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P01-strict-import".into(),
+                    expected_workspace_cursor: 0,
+                }),
+                caller_metadata(&first_repository.canonical_path()),
+            )
+            .await
+            .expect("first isolated import")
+            .0;
+        let second_result = service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P01-strict-import".into(),
+                    expected_workspace_cursor: 0,
+                }),
+                caller_metadata(&second_repository.canonical_path()),
+            )
+            .await
+            .expect("second isolated import")
+            .0;
+        let first_receipt_before = import_receipt_identity(&service.store, &first_result.workspace)
+            .await
+            .expect("first import receipt");
+        let second_receipt_before =
+            import_receipt_identity(&service.store, &second_result.workspace)
+                .await
+                .expect("second import receipt");
+        let second_runtime_before = service
+            .store
+            .workspace_for_repository(
+                caller_workspace(&second_repository.canonical_path())
+                    .await
+                    .repository_directory()
+                    .as_str(),
+            )
+            .await
+            .expect("second runtime lookup")
+            .expect("second runtime");
+
+        let preview = service
+            .admin_purge(
+                Parameters(AdminPurgeRequest {
+                    path: "P01".into(),
+                    confirmation: None,
+                }),
+                caller_metadata(&first_repository.canonical_path()),
+            )
+            .await
+            .expect("purge preview")
+            .0;
+        assert!(!preview.purged);
+        let purge = service
+            .admin_purge(
+                Parameters(AdminPurgeRequest {
+                    path: "P01".into(),
+                    confirmation: Some(preview.confirmation),
+                }),
+                caller_metadata(&first_repository.canonical_path()),
+            )
+            .await
+            .expect("confirmed purge")
+            .0;
+        assert!(purge.purged);
+        assert!(
+            import_receipt_identity(&service.store, &first_result.workspace)
+                .await
+                .is_none(),
+            "purge must invalidate the old incarnation's import receipt"
+        );
+        assert_eq!(
+            import_receipt_identity(&service.store, &second_result.workspace).await,
+            Some(second_receipt_before.clone()),
+            "purge must preserve the unrelated workspace receipt"
+        );
+        let second_runtime_after_purge = service
+            .store
+            .workspace_for_repository(
+                caller_workspace(&second_repository.canonical_path())
+                    .await
+                    .repository_directory()
+                    .as_str(),
+            )
+            .await
+            .expect("second runtime lookup after purge")
+            .expect("second runtime after purge");
+        assert_eq!(
+            (
+                second_runtime_after_purge.workspace_id(),
+                second_runtime_after_purge.incarnation()
+            ),
+            (
+                second_runtime_before.workspace_id(),
+                second_runtime_before.incarnation()
+            )
+        );
+
+        let first_retry = service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P01-strict-import".into(),
+                    expected_workspace_cursor: 0,
+                }),
+                caller_metadata(&first_repository.canonical_path()),
+            )
+            .await
+            .expect("import after purge")
+            .0;
+        assert_eq!(
+            serde_json::to_vec(&first_retry).expect("replacement result bytes"),
+            serde_json::to_vec(&first_result).expect("original result bytes")
+        );
+        let first_receipt_after = import_receipt_identity(&service.store, &first_retry.workspace)
+            .await
+            .expect("replacement import receipt");
+        assert_ne!(
+            first_receipt_after.0, first_receipt_before.0,
+            "replacement incarnation must own a new workspace identity"
+        );
+        assert_ne!(
+            first_receipt_after.1, first_receipt_before.1,
+            "replacement import must use a new incarnation"
+        );
+        assert_ne!(
+            first_receipt_after.2, first_receipt_before.2,
+            "replacement import must use a new event and receipt"
+        );
+
+        let second_retry = service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P01-strict-import".into(),
+                    expected_workspace_cursor: 0,
+                }),
+                caller_metadata(&second_repository.canonical_path()),
+            )
+            .await
+            .expect("unrelated workspace exact retry")
+            .0;
+        assert_eq!(
+            serde_json::to_vec(&second_retry).expect("second retry bytes"),
+            serde_json::to_vec(&second_result).expect("second original bytes")
+        );
+        assert_eq!(
+            import_receipt_identity(&service.store, &second_result.workspace).await,
+            Some(second_receipt_before)
+        );
+
+        let connection = service.store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT
+                    (SELECT COUNT(*) FROM coordination_workspace_runtime),
+                    (SELECT COUNT(*) FROM coordination_events),
+                    (SELECT COUNT(*) FROM coordination_import_receipts)",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("isolated purge state query");
+        let row = rows
+            .next()
+            .await
+            .expect("isolated purge state row")
+            .expect("isolated purge state");
+        assert_eq!(
+            (0..3)
+                .map(|index| row.get::<i64>(index).expect("isolated state count"))
+                .collect::<Vec<_>>(),
+            [2, 2, 2]
+        );
+    }
+
     async fn p04_c01_t03_prompt(
         service: &CoordinationService,
         repository: &SubmitRepository,
