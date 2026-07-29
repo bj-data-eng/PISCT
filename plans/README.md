@@ -1,0 +1,37 @@
+# Planning Status
+
+## 1. Active Packet
+
+The standalone P04 packet is the only active planning authority.
+
+| Artifact | Administrative status | Reviewed revision | Reviewed artifact commit |
+| --- | --- | --- | --- |
+| `plans/specs/p04-server-owned-hierarchy.md` | reviewed | `07134f8ff0018957d63bfb96f7cfa9356b274f536f267faf58300d93b205e31e` | `c9a08d872e66841a2fba602e5a4266f86f2ad3df` |
+| `plans/sequences/p04-server-owned-hierarchy.md` | reviewed | `20f1edff1d1f5c3ec7436da002d3fe708dd0014d77bf2850aa28e5416f527fcc` | `ea74069588d5913d5abaff7018255d90e3b4ce7a` |
+| `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | reviewed | `696dcac77db0b6540f5a3cf0d56a46cc5c18f81b61896cc9022d3e7f6b2590ae` | `ae76f8cf13ee668f0522eee09dea03edca89562c` |
+
+The current cycle is `C01 Atomic Hierarchy Cutover`, its recorded cycle base is
+`f63c8810082f34f41566e780d6f7c89bbb2cfcd1`, and its next action is
+`C01/T01 V5 Allocation Ledger And Valid Replay`. No later cycle plan exists.
+
+## 2. Historical Evidence
+
+The legacy trees are immutable evidence at
+`8e1851aa8c888ab4fcf08cdf250401f70bc3dcef`, not active instructions.
+
+| Legacy tree | Baseline and current tree object | Classification |
+| --- | --- | --- |
+| `plans/P03-coordination-core-correction/` | `07337501ee6d98fad4692253c34746c332773709` | completed immutable P03 baseline |
+| `plans/P04-server-owned-hierarchy/` | `93a66315b6cabf6a2c2c8eff95b2e6424a639e25` | immutable superseded P04 export snapshot |
+
+Former plugin-installation, installed-runtime, and Codex-restart language inside
+those trees is historical only. It is not a current gate, generator input, or
+downstream planning reference.
+
+## 3. Execution Boundary
+
+Development uses the installed standalone `surgeist-agent` skill and the active
+packet above. It does not install, start, or query the product plugin or a
+coordination database to reconstruct planning. Each later cycle plan is written
+only after its predecessor is reviewed, published, remotely verified, and
+handed off.
