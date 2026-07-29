@@ -245,23 +245,41 @@ This cycle does not:
 
 ### T06 Canonical MCP Creation Cutover
 
-- Files/area: `src/coordination/{command_boundary.rs,mcp.rs,mcp_support.rs,tool_registry.rs,role.rs,read_output.rs,mod.rs}`, `src/lib.rs`, and unit tests in those modules.
+- Files/area:
+  `src/coordination/{domain.rs,document.rs,planning_store.rs,store.rs,lifecycle.rs,command_boundary.rs,mcp.rs,mcp_support.rs,tool_registry.rs,role.rs,read_output.rs,mod.rs,dashboard.rs}`,
+  `src/lib.rs`, `tests/coordination_runtime_contract.rs`,
+  `tests/coordination-dashboard-fixture.mjs`,
+  `tests/conformance/{contract.rs,lifecycle.rs,scenarios.rs}`,
+  `docs/mcp-reference.md`, `skills/coordination/SKILL.md`, and unit tests in
+  those modules. Changes in `dashboard.rs` are limited to direct test consumers;
+  changes in the documentation, skill, and Node fixture are limited to the
+  no-alias creation cutover. T07 retains their broader dashboard and guidance
+  alignment.
 - Outcome: expose the exact closed `coordinator_create` request/result/error
   contract and 23-tool inventory; remove edit-create, start-title,
-  `ensure_project`, and every ordinary caller-authored path/code branch; align
-  compact/JSON help, inlined schemas, annotations, reads, and role permissions.
+  `ensure_project`, every ordinary caller-authored path/code branch, and every
+  test-only direct-creation model or replay escape; align compact/JSON help,
+  inlined schemas, annotations, reads, role permissions, checked documentation,
+  skill instructions, and direct Node/Rust contract consumers.
 - RED evidence: add focused tests with the common prefix `p04_c01_t06_` for the
   exact router, inventory, request/result schemas, stable errors, role access,
-  and complete absence of removed aliases. Run the prefix command below before
-  implementation and record the missing tool and surviving-alias failures.
+  complete absence of removed production and test-only aliases, symmetric error
+  fields, and exact checked documentation/fixture inventory. Run the prefix
+  command below before implementation and record the missing tool,
+  surviving-alias, stale-contract, and stale-guidance failures.
 - Acceptance: Sections 6-8 and 12 have one public interpretation; normal
   parentless and authorized child creation return the exact five-field result;
   malformed versus denied authorization is distinct; no removed input or alias
-  remains in source, help, schema, example, router, or role inventory. This task
-  consumes rather than postpones the already task-clean authority and import
-  public contracts from T03-T04.
+  remains in production source, test-only source, replay, receipts, help,
+  schema, example, checked documentation, skill instructions, Node fixture,
+  router, or role inventory; generation fields appear only as a complete pair;
+  and no lint suppression masks stale expectations. This task consumes rather
+  than postpones the already task-clean authority and import public contracts
+  from T03-T04.
 - Commands:
   `cargo test --offline --locked --all-targets p04_c01_t06_ -- --nocapture`;
+  `node --test tests/*.test.cjs tests/*.test.mjs`;
+  `checks/plugin-validation`;
   `cargo fmt --check`;
   `cargo test --offline --locked --all-targets`;
   `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
@@ -275,11 +293,13 @@ This cycle does not:
 
 - Files/area: `src/coordination/dashboard.rs`, `assets/`, dashboard/widget Node
   tests, `README.md`, `docs/`, `skills/`, `agent-profiles/`, `.mcp.json`, and
-  `.codex-plugin/plugin.json`.
+  `.codex-plugin/plugin.json`, excluding the exact no-alias consumers already
+  made canonical by T06.
 - Outcome: use full provenance in dashboard selectors and state, eliminate
   ambiguous workspace/project rendering, describe v5/import/create/cursor/task-
-  review behavior consistently, and keep MCP-facing profiles in
-  `agent-profiles/` without creating Codex-discovered local profiles.
+  review behavior consistently beyond T06's public creation cutover, and keep
+  MCP-facing profiles in `agent-profiles/` without creating Codex-discovered
+  local profiles.
 - RED evidence: add focused Rust/source-consistency tests with the common prefix
   `p04_c01_t07_` plus dashboard Node cases for equal project paths in distinct
   workspaces and current workspace/project selection. Run the prefix and full
