@@ -17,6 +17,7 @@ use super::schema::{SCHEMA_IDENTITY, SchemaContract, SchemaContractError};
 
 const INSPECT_RECOVERY: &str = "inspect_database_family";
 const DELETE_RECOVERY: &str = "stop_and_delete_database_family";
+const MAX_OBSERVED_SCHEMA_BYTES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DatabaseFamilyState {
@@ -318,18 +319,57 @@ async fn schema_identity(
     }) {
         return Ok(None);
     }
+    let prefix_characters = i64::try_from(MAX_OBSERVED_SCHEMA_BYTES)
+        .map_err(|_| TursoError::Error("observed schema bound is unsupported".into()))?;
     let mut rows = connection
         .query(
-            "SELECT value
+            "SELECT length(CAST(value AS BLOB)), substr(value, 1, ?)
              FROM coordination_schema_metadata
              WHERE key = 'schema_identity'
              LIMIT 1",
-            Vec::<Value>::new(),
+            vec![Value::Integer(prefix_characters)],
         )
         .await?;
-    rows.next()
-        .await?
-        .map_or(Ok(None), |row| row.get::<String>(0).map(Some))
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let original_bytes = row.get::<i64>(0)?;
+    let prefix = row.get::<String>(1)?;
+    bounded_observed_schema(prefix, original_bytes).map(Some)
+}
+
+fn bounded_observed_schema(mut prefix: String, original_bytes: i64) -> Result<String, TursoError> {
+    let original_bytes = u64::try_from(original_bytes)
+        .map_err(|_| TursoError::Error("stored schema identity has an invalid length".into()))?;
+    let byte_limit = u64::try_from(MAX_OBSERVED_SCHEMA_BYTES)
+        .map_err(|_| TursoError::Error("observed schema bound is unsupported".into()))?;
+    if original_bytes <= byte_limit {
+        let exact_bytes = usize::try_from(original_bytes).map_err(|_| {
+            TursoError::Error("stored schema identity length is unsupported".into())
+        })?;
+        if prefix.len() != exact_bytes {
+            return Err(TursoError::Error(
+                "stored schema identity extraction was incomplete".into(),
+            ));
+        }
+        return Ok(prefix);
+    }
+
+    let marker = format!("...[truncated; original_bytes={original_bytes}]");
+    let mut end = MAX_OBSERVED_SCHEMA_BYTES
+        .checked_sub(marker.len())
+        .ok_or_else(|| TursoError::Error("observed schema marker exceeds its bound".into()))?;
+    if prefix.len() < end {
+        return Err(TursoError::Error(
+            "stored schema identity prefix was incomplete".into(),
+        ));
+    }
+    while !prefix.is_char_boundary(end) {
+        end -= 1;
+    }
+    prefix.truncate(end);
+    prefix.push_str(&marker);
+    Ok(prefix)
 }
 
 async fn schema_metadata(connection: &Connection) -> Result<Vec<(String, String)>, TursoError> {
@@ -598,6 +638,7 @@ mod tests {
     const SCHEMA_MISMATCH: &str = "schema_mismatch";
     const INSPECT_RECOVERY: &str = "inspect_database_family";
     const DELETE_RECOVERY: &str = "stop_and_delete_database_family";
+    const TEST_MAX_OBSERVED_SCHEMA_BYTES: usize = 256;
 
     #[derive(Debug)]
     struct TestRoot {
@@ -713,6 +754,147 @@ mod tests {
         serde_json::from_str(rendered).unwrap_or_else(|error| {
             panic!("startup diagnostic is not structured: {error}: {rendered}")
         })
+    }
+
+    fn expected_oversized_observed_schema(identity: &str) -> String {
+        assert!(identity.len() > TEST_MAX_OBSERVED_SCHEMA_BYTES);
+        let marker = format!("...[truncated; original_bytes={}]", identity.len());
+        let mut end = TEST_MAX_OBSERVED_SCHEMA_BYTES - marker.len();
+        while !identity.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}{}", &identity[..end], marker)
+    }
+
+    fn assert_bounded_identity_diagnostic(
+        rendered: &str,
+        database: &Path,
+        identity: &str,
+        expected_observed: &str,
+    ) {
+        assert!(
+            !rendered.contains('\n'),
+            "startup diagnostic must remain one line"
+        );
+        let expected = expected_diagnostic("identity_mismatch", database, Some(expected_observed));
+        let expected_bytes = serde_json::to_string(&expected)
+            .expect("expected diagnostic serialization")
+            .len();
+        assert!(
+            rendered.len() <= expected_bytes,
+            "startup diagnostic was unbounded: observed {} bytes, expected at most {expected_bytes}",
+            rendered.len()
+        );
+
+        let diagnostic = parse_diagnostic(rendered);
+        assert_eq!(diagnostic, expected);
+        let observed = diagnostic["observed_schema"]
+            .as_str()
+            .expect("identity mismatch observed schema");
+        assert!(observed.len() <= TEST_MAX_OBSERVED_SCHEMA_BYTES);
+        assert_eq!(observed, expected_observed);
+
+        let marker = format!("...[truncated; original_bytes={}]", identity.len());
+        let prefix = observed
+            .strip_suffix(&marker)
+            .expect("oversized identity has an explicit truncation marker");
+        assert!(
+            identity.is_char_boundary(prefix.len()),
+            "observed identity prefix must end on a source UTF-8 boundary"
+        );
+        assert_eq!(prefix, &identity[..prefix.len()]);
+    }
+
+    fn unbound_loopback_address() -> SocketAddr {
+        let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .expect("temporary loopback listener");
+        listener.local_addr().expect("temporary loopback address")
+    }
+
+    async fn assert_oversized_identity_rejection(label: &str, identity: &str) {
+        let root = TestRoot::new(label);
+        let database = root.database();
+        create_identity_fixture(&database, Some(identity)).await;
+        let before = tree_snapshot(&root.path);
+        let expected_observed = expected_oversized_observed_schema(identity);
+
+        let classification = super::classify(&database).await;
+        assert_eq!(
+            classification.state(),
+            super::DatabaseFamilyState::IdentityMismatch
+        );
+        let diagnostic = classification
+            .diagnostic(&database)
+            .expect("identity mismatch diagnostic")
+            .to_string();
+        assert_bounded_identity_diagnostic(&diagnostic, &database, identity, &expected_observed);
+        assert_eq!(
+            classification
+                .diagnostic(&database)
+                .expect("repeat identity mismatch diagnostic")
+                .to_string(),
+            diagnostic,
+            "bounded representation must be deterministic"
+        );
+        assert_eq!(tree_snapshot(&root.path), before);
+
+        let store_error = CoordinationStore::open(&database)
+            .await
+            .expect_err("oversized identity must be rejected before opening");
+        assert_bounded_identity_diagnostic(
+            &store_error.to_string(),
+            &database,
+            identity,
+            &expected_observed,
+        );
+        assert_eq!(tree_snapshot(&root.path), before);
+
+        let runtime_address = unbound_loopback_address();
+        let runtime_error = shared_runtime::elect_for_test(CoordinationRuntimeConfig {
+            database_path: database.clone(),
+            dashboard_address: runtime_address,
+        })
+        .await
+        .expect_err("oversized identity must stop shared runtime election");
+        assert_bounded_identity_diagnostic(
+            &runtime_error.to_string(),
+            &database,
+            identity,
+            &expected_observed,
+        );
+        let runtime_probe =
+            TcpListener::bind(runtime_address).expect("runtime rejection leaked no listener");
+        drop(runtime_probe);
+        assert!(!runtime_sidecar(&database, ".runtime.lock").exists());
+        assert!(!runtime_sidecar(&database, ".runtime.json").exists());
+        assert_eq!(tree_snapshot(&root.path), before);
+
+        let cli_address = unbound_loopback_address();
+        let output = Command::new(binary_path())
+            .arg("serve")
+            .env("SURGEIST_COORDINATION_DB", &database)
+            .env("SURGEIST_DASHBOARD_ADDR", cli_address.to_string())
+            .stdin(Stdio::null())
+            .output()
+            .expect("rejected oversized-identity server process");
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty(), "rejection emitted an MCP frame");
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8 startup diagnostic");
+        let diagnostic = stderr
+            .strip_prefix("surgeist-agent: ")
+            .expect("single startup diagnostic prefix")
+            .strip_suffix('\n')
+            .expect("single startup diagnostic line");
+        assert_bounded_identity_diagnostic(diagnostic, &database, identity, &expected_observed);
+        let cli_probe = TcpListener::bind(cli_address).expect("CLI rejection leaked no listener");
+        drop(cli_probe);
+        assert!(!runtime_sidecar(&database, ".runtime.lock").exists());
+        assert!(!runtime_sidecar(&database, ".runtime.json").exists());
+        assert_eq!(
+            tree_snapshot(&root.path),
+            before,
+            "oversized identity rejection changed database-family bytes or leaked artifacts"
+        );
     }
 
     async fn assert_store_rejection(
@@ -1045,6 +1227,37 @@ mod tests {
         let database = root.database();
         create_identity_fixture(&database, Some(V4_IDENTITY)).await;
         assert_rejection(&root, &database, "identity_mismatch", Some(V4_IDENTITY)).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_identity_at_observed_schema_bound_is_reported_exactly() {
+        for (label, identity) in [
+            (
+                "p04-t02-bounded-ascii",
+                "a".repeat(TEST_MAX_OBSERVED_SCHEMA_BYTES),
+            ),
+            (
+                "p04-t02-bounded-multibyte",
+                "\u{00e9}".repeat(TEST_MAX_OBSERVED_SCHEMA_BYTES / 2),
+            ),
+        ] {
+            let root = TestRoot::new(label);
+            let database = root.database();
+            create_identity_fixture(&database, Some(&identity)).await;
+            assert_rejection(&root, &database, "identity_mismatch", Some(&identity)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_oversized_ascii_identity_has_bounded_startup_diagnostic() {
+        let identity = "x".repeat(1024 * 1024);
+        assert_oversized_identity_rejection("p04-t02-oversized-ascii", &identity).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_oversized_multibyte_identity_has_utf8_bounded_startup_diagnostic() {
+        let identity = "\u{00e9}".repeat(200_000);
+        assert_oversized_identity_rejection("p04-t02-oversized-multibyte", &identity).await;
     }
 
     #[tokio::test]
