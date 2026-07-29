@@ -337,14 +337,14 @@ impl StoredEventKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum StoredEventPayload {
-    WorkspaceCreated {
+    BootstrapImported {
         workspace_id: WorkspaceId,
         title: Title,
         workspace_key: Title,
         incarnation: WorkspaceIncarnationId,
         canonical_repository: CanonicalRepositoryRoot,
     },
-    ProjectRegistered {
+    EntityCreated {
         workspace_id: WorkspaceId,
         entity_id: EntityId,
         document_id: DocumentId,
@@ -359,8 +359,8 @@ enum StoredEventPayload {
 impl StoredEventPayload {
     const fn kind(&self) -> StoredEventKind {
         match self {
-            Self::WorkspaceCreated { .. } => StoredEventKind::BootstrapImported,
-            Self::ProjectRegistered { .. } => StoredEventKind::EntityCreated,
+            Self::BootstrapImported { .. } => StoredEventKind::BootstrapImported,
+            Self::EntityCreated { .. } => StoredEventKind::EntityCreated,
             Self::Planning(payload) => match payload {
                 PlanningEventPayload::EntityCreated(_) => StoredEventKind::EntityCreated,
                 PlanningEventPayload::DocumentEdited(_) => StoredEventKind::DocumentEdited,
@@ -374,16 +374,16 @@ impl StoredEventPayload {
 
     fn subject_path(&self) -> Option<&HierarchyPath> {
         match self {
-            Self::WorkspaceCreated { .. } => None,
-            Self::ProjectRegistered { path, .. } => Some(path),
+            Self::BootstrapImported { .. } => None,
+            Self::EntityCreated { path, .. } => Some(path),
             Self::Planning(payload) => Some(payload.subject_path()),
         }
     }
 
     const fn workspace_id(&self) -> &WorkspaceId {
         match self {
-            Self::WorkspaceCreated { workspace_id, .. }
-            | Self::ProjectRegistered { workspace_id, .. } => workspace_id,
+            Self::BootstrapImported { workspace_id, .. }
+            | Self::EntityCreated { workspace_id, .. } => workspace_id,
             Self::Planning(payload) => payload.workspace_id(),
         }
     }
@@ -1193,7 +1193,7 @@ async fn prepare_payload(
     anticipated_event_sequence: u64,
 ) -> Result<StoredEventPayload, CoordinationStoreError> {
     match command {
-        NormalizedCommand::CreateWorkspace(command) => Ok(StoredEventPayload::WorkspaceCreated {
+        NormalizedCommand::CreateWorkspace(command) => Ok(StoredEventPayload::BootstrapImported {
             workspace_id: command.workspace_id().clone(),
             title: command.title().clone(),
             workspace_key: command.workspace_key().clone(),
@@ -1219,7 +1219,7 @@ async fn prepare_payload(
             )
             .await?
             .unwrap_or_else(RepositoryId::generate);
-            Ok(StoredEventPayload::ProjectRegistered {
+            Ok(StoredEventPayload::EntityCreated {
                 workspace_id: command.workspace_id().clone(),
                 entity_id: EntityId::generate(),
                 document_id: DocumentId::generate(),
@@ -1248,14 +1248,14 @@ async fn apply_payload(
     application: &EventApplication<'_>,
 ) -> Result<(), CoordinationStoreError> {
     match payload {
-        StoredEventPayload::WorkspaceCreated {
+        StoredEventPayload::BootstrapImported {
             workspace_id,
             title,
             workspace_key,
             incarnation,
             canonical_repository,
         } => {
-            apply_workspace_created(
+            apply_workspace_bootstrap(
                 connection,
                 workspace_id,
                 title,
@@ -1265,7 +1265,7 @@ async fn apply_payload(
             )
             .await?;
         }
-        StoredEventPayload::ProjectRegistered {
+        StoredEventPayload::EntityCreated {
             workspace_id,
             entity_id,
             document_id,
@@ -1274,7 +1274,7 @@ async fn apply_payload(
             repository_id,
             repository_root,
         } => {
-            let project = ProjectEventData {
+            let project = ProjectEntityCreatedData {
                 workspace_id,
                 entity_id,
                 document_id,
@@ -1283,7 +1283,7 @@ async fn apply_payload(
                 repository_id,
                 repository_root,
             };
-            apply_project_registered(connection, project, event_sequence).await?;
+            apply_project_entity_created(connection, project, event_sequence).await?;
             insert_allocation_history(
                 connection,
                 &AllocationHistoryRecord {
@@ -1329,8 +1329,8 @@ async fn apply_payload(
                 last_event_sequence = excluded.last_event_sequence",
             vec![
                 Value::Text(match payload {
-                    StoredEventPayload::WorkspaceCreated { workspace_id, .. }
-                    | StoredEventPayload::ProjectRegistered { workspace_id, .. } => {
+                    StoredEventPayload::BootstrapImported { workspace_id, .. }
+                    | StoredEventPayload::EntityCreated { workspace_id, .. } => {
                         workspace_id.to_string()
                     }
                     StoredEventPayload::Planning(payload) => payload.workspace_id().to_string(),
@@ -1344,7 +1344,7 @@ async fn apply_payload(
     Ok(())
 }
 
-async fn apply_workspace_created(
+async fn apply_workspace_bootstrap(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     title: &Title,
@@ -1380,7 +1380,7 @@ async fn apply_workspace_created(
     Ok(())
 }
 
-struct ProjectEventData<'a> {
+struct ProjectEntityCreatedData<'a> {
     workspace_id: &'a WorkspaceId,
     entity_id: &'a EntityId,
     document_id: &'a DocumentId,
@@ -1390,9 +1390,9 @@ struct ProjectEventData<'a> {
     repository_root: &'a CanonicalRepositoryRoot,
 }
 
-async fn apply_project_registered(
+async fn apply_project_entity_created(
     connection: &Connection,
-    project: ProjectEventData<'_>,
+    project: ProjectEntityCreatedData<'_>,
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
     connection
@@ -1472,7 +1472,7 @@ async fn event_incarnation(
     connection: &Connection,
     payload: &StoredEventPayload,
 ) -> Result<WorkspaceIncarnationId, CoordinationStoreError> {
-    if let StoredEventPayload::WorkspaceCreated { incarnation, .. } = payload {
+    if let StoredEventPayload::BootstrapImported { incarnation, .. } = payload {
         return Ok(incarnation.clone());
     }
     let workspace_id = payload.workspace_id();
@@ -1508,7 +1508,7 @@ async fn allocation_cursor_before_event(
         )
         .await?;
     let Some(row) = rows.next().await? else {
-        if matches!(payload, StoredEventPayload::WorkspaceCreated { .. }) {
+        if matches!(payload, StoredEventPayload::BootstrapImported { .. }) {
             return Ok(WorkspaceAllocationCursor::ZERO);
         }
         return Err(CoordinationStoreError::CorruptLedger {
@@ -2030,7 +2030,7 @@ async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, Coordi
         validate_replay_event(&envelope, &command, &payload)?;
 
         match &payload {
-            StoredEventPayload::WorkspaceCreated { incarnation, .. } => {
+            StoredEventPayload::BootstrapImported { incarnation, .. } => {
                 if incarnation != &envelope.incarnation
                     || workspace_incarnations
                         .insert(envelope.workspace_id.clone(), incarnation.clone())
@@ -2042,7 +2042,7 @@ async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, Coordi
                     ));
                 }
             }
-            StoredEventPayload::ProjectRegistered { .. } | StoredEventPayload::Planning(_) => {
+            StoredEventPayload::EntityCreated { .. } | StoredEventPayload::Planning(_) => {
                 if workspace_incarnations.get(&envelope.workspace_id) != Some(&envelope.incarnation)
                 {
                     return Err(corrupt_ledger(
@@ -2172,7 +2172,7 @@ fn validate_replay_payload(
     match (command, payload) {
         (
             NormalizedCommand::CreateWorkspace(command),
-            StoredEventPayload::WorkspaceCreated {
+            StoredEventPayload::BootstrapImported {
                 title,
                 workspace_key,
                 incarnation,
@@ -2207,7 +2207,7 @@ fn validate_replay_payload(
         }
         (
             NormalizedCommand::RegisterProject(command),
-            StoredEventPayload::ProjectRegistered {
+            StoredEventPayload::EntityCreated {
                 path,
                 title,
                 repository_root,

@@ -761,6 +761,89 @@ async fn p04_c01_t01_exact_v5_catalog_and_storage_contract() {
 }
 
 #[tokio::test]
+async fn p04_c01_t01_canonical_v5_payloads_replay_without_legacy_variants() {
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let workspace_id = WorkspaceId::generate();
+    store
+        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
+        .await
+        .expect("workspace bootstrap");
+    store
+        .execute(&register_project(
+            &workspace_id,
+            &CommandId::generate(),
+            1,
+            "P02",
+            "Project",
+            "/workspace/project",
+        ))
+        .await
+        .expect("project creation");
+
+    let payloads = [
+        serde_json::from_str::<serde_json::Value>(
+            &store.event_payload(1).await.expect("bootstrap payload"),
+        )
+        .expect("bootstrap payload JSON"),
+        serde_json::from_str::<serde_json::Value>(
+            &store.event_payload(2).await.expect("entity payload"),
+        )
+        .expect("entity payload JSON"),
+    ];
+    let identities = payloads
+        .iter()
+        .map(|payload| payload["event"].as_str().expect("canonical event identity"))
+        .collect::<Vec<_>>();
+    assert_eq!(identities, ["bootstrap_imported", "entity_created"]);
+    assert!(
+        payloads.iter().all(|payload| {
+            let rendered = payload.to_string();
+            !rendered.contains("workspace_created") && !rendered.contains("project_registered")
+        }),
+        "canonical v5 payloads must not emit legacy event identities"
+    );
+
+    let before = projection_bytes(&store).await;
+    store
+        .rebuild_projections()
+        .await
+        .expect("canonical v5 ledger rebuild");
+    assert_eq!(projection_bytes(&store).await, before);
+    assert_eq!(allocation_cursor(&store, &workspace_id).await, 2);
+
+    for (sequence, legacy_identity) in [(1, "workspace_created"), (2, "project_registered")] {
+        let legacy_store = store_with_project().await;
+        let before = projection_bytes(&legacy_store).await;
+        let mut payload = serde_json::from_str::<serde_json::Value>(
+            &legacy_store
+                .event_payload(sequence)
+                .await
+                .expect("canonical event payload"),
+        )
+        .expect("canonical event payload JSON");
+        payload["event"] = serde_json::json!(legacy_identity);
+        legacy_store
+            .replace_event_payload(
+                sequence,
+                serde_json::to_string(&payload).expect("legacy payload JSON"),
+            )
+            .await
+            .expect("replace payload identity");
+        assert!(
+            matches!(
+                legacy_store.rebuild_projections().await,
+                Err(CoordinationStoreError::CorruptLedger {
+                    sequence: observed,
+                    ..
+                }) if observed == sequence
+            ),
+            "legacy payload identity {legacy_identity} was admitted during replay"
+        );
+        assert_eq!(projection_bytes(&legacy_store).await, before);
+    }
+}
+
+#[tokio::test]
 async fn p04_c01_t01_owner_scoped_allocation_history_never_reuses_codes() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let workspace_id = WorkspaceId::generate();
