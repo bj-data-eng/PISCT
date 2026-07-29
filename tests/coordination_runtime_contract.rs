@@ -273,17 +273,14 @@ fn storage_reference_matches_the_transport_bounds() {
 #[test]
 fn source_tree_has_no_removed_server_modules_or_symbols() {
     let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut top_level = fs::read_dir(&source_root)
-        .expect("read source root")
-        .map(|entry| {
-            entry
-                .expect("source entry")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
+    let owned_paths = repository_owned_source_paths();
+    let top_level = owned_paths
+        .iter()
+        .filter_map(|path| path.components().next())
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect::<Vec<_>>();
-    top_level.sort();
     assert_eq!(top_level, ["coordination", "lib.rs", "main.rs"]);
 
     let forbidden_files = [
@@ -304,14 +301,21 @@ fn source_tree_has_no_removed_server_modules_or_symbols() {
         "workflow.rs",
     ];
     for path in forbidden_files {
+        let forbidden_path = Path::new(path);
         assert!(
-            !source_root.join(path).exists(),
+            !owned_paths.iter().any(|owned_path| {
+                owned_path.as_path() == forbidden_path || owned_path.starts_with(forbidden_path)
+            }),
             "obsolete source remains: {path}"
         );
     }
 
     let forbidden_symbols = ["TelemetryService", "TelemetryStore"];
-    for path in rust_files(&source_root) {
+    for path in owned_paths
+        .iter()
+        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+    {
+        let path = source_root.join(path);
         let source = fs::read_to_string(&path).expect("read Rust source");
         let tokens = source
             .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
@@ -344,20 +348,42 @@ fn root_public_exports_are_exactly_the_coordination_contract() {
     assert_eq!(actual, expected);
 }
 
-fn rust_files(root: &Path) -> Vec<std::path::PathBuf> {
-    let mut pending = vec![root.to_path_buf()];
-    let mut files = Vec::new();
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory).expect("read source directory") {
-            let entry = entry.expect("source entry");
-            let path = entry.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
-    files
+fn repository_owned_source_paths() -> Vec<std::path::PathBuf> {
+    let repository_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = Command::new("git")
+        .current_dir(repository_root)
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            "src",
+        ])
+        .output()
+        .expect("run git source inventory");
+    assert!(
+        output.status.success(),
+        "git source inventory failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let source_prefix = Path::new("src");
+    let mut paths = String::from_utf8(output.stdout)
+        .expect("UTF-8 git source inventory")
+        .split_terminator('\0')
+        .map(|path| {
+            Path::new(path)
+                .strip_prefix(source_prefix)
+                .expect("repository-owned src path")
+                .to_path_buf()
+        })
+        .collect::<Vec<_>>();
+    paths.sort();
+    assert!(
+        !paths.is_empty(),
+        "repository-owned source inventory is empty"
+    );
+    paths
 }
