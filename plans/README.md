@@ -12,7 +12,10 @@ The standalone P04 packet is the only active planning authority.
 
 The current cycle is `C01 Atomic Hierarchy Cutover`, its recorded cycle base is
 `f63c8810082f34f41566e780d6f7c89bbb2cfcd1`, and its next action is
-`C01/T04 Strict Manifest V2 Import`. No later cycle plan exists.
+`C01/T05 Planning And Immediate Review Eligibility`. T04 is task-clean at
+`896347c6fcedfe0948d2f737f47615f50fe81be8`. Its adjudicated legacy-creation
+observation remains owned by T06's canonical MCP cutover. No later cycle plan
+exists.
 
 ## 2. Historical Evidence
 
