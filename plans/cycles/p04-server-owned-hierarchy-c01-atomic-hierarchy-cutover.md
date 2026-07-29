@@ -127,20 +127,27 @@ This cycle does not:
 - Outcome: classify the configured primary, WAL, and SHM family before any
   write-capable open; initialize only `family_absent`; open only `exact_v5`;
   reject every other Section 9.3 state with its exact bounded diagnostic,
-  status, and recovery; and retain `print-path` as a non-opening operation.
+  status, and recovery; require complete read-only typed ledger validation
+  before returning `exact_v5`; route invalid ledger content through the existing
+  `corrupt_ledger` startup error rather than a twelfth family state; and retain
+  `print-path` as a non-opening operation.
 - RED evidence: add focused tests with the common prefix `p04_c01_t02_` for all
   eleven classifier states, changed column/index/trigger and metadata
   mismatches, exact diagnostics, byte-preserving rejection with no service or
   shared-runtime artifact, and stopped-server v4-family deletion followed by
-  clean exact-v5 recreation. Run the prefix command below before implementation
-  and record every expected v4/open-first failure.
+  clean exact-v5 recreation. Add representative malformed event payload and
+  textual/internal parent mismatch cases proving typed validation precedes
+  `exact_v5`. Run the prefix command below before implementation and record
+  every expected v4/open-first or incomplete-replay failure.
 - Acceptance: the classifier, initialization, and startup boundary implement
   the v5 portion of Section 9.3 and acceptance 25 with focused source/store
   evidence; absent and exact families are the only successful states; all
   rejection families remain byte-for-byte unchanged and open no listener,
-  runtime record, or MCP service. This task establishes production behavior but
-  does not claim C04's declarative production-boundary, restart, interruption,
-  lost-response, retry, replay-failure, or contention matrix.
+  runtime record, or MCP service; ledger corruption also opens no service and is
+  not reclassified as a database-family mismatch. The two replay cases establish
+  only the typed `exact_v5` precondition. C04 retains the exhaustive declarative
+  production-boundary, restart, interruption, lost-response, retry,
+  replay-failure, and contention matrix.
 - Commands:
   `cargo test --offline --locked --all-targets p04_c01_t02_ -- --nocapture`;
   `cargo fmt --check`;
