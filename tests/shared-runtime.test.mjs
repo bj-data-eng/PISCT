@@ -174,7 +174,7 @@ test("two stdio clients share one coordination service and recover after leader 
     leader.resources(),
     follower.resources()
   ]);
-  assert.equal(leaderTools.length, 22);
+  assert.equal(leaderTools.length, 23);
   assert.deepEqual(followerTools, leaderTools);
   assert.equal(leaderResources.length, 1);
   assert.deepEqual(followerResources, leaderResources);
@@ -185,16 +185,18 @@ test("two stdio clients share one coordination service and recover after leader 
   ]);
   assert.deepEqual(followerResource, leaderResource);
 
-  const started = await leader.tool("coordinator_start", {
-    path: "P99",
-    title: "Shared runtime contract"
+  const created = await leader.tool("coordinator_create", {
+    title: "Shared runtime contract",
+    expected_workspace_cursor: 0
   });
+  assert.equal(created.structuredContent.path, "P01");
+  const started = await leader.tool("coordinator_start", { path: "P01" });
   const read = await follower.tool("coordinator_status", {
-    path: "P99",
+    path: "P01",
     format: "json"
   });
-  assert.equal(started.structuredContent.path, "P99");
-  assert.equal(read.structuredContent.scope.scope, "P99");
+  assert.equal(started.structuredContent.path, "P01");
+  assert.equal(read.structuredContent.scope.scope, "P01");
   assert.equal(read.structuredContent.scope.lifecycle_stage, "authored_planning");
 
   const [leaderDashboard, followerDashboard] = await Promise.all([
@@ -209,14 +211,14 @@ test("two stdio clients share one coordination service and recover after leader 
     followerDashboard.structuredContent.dashboard.binding,
     leaderDashboard.structuredContent.dashboard.binding
   );
-  assert.equal(leaderDashboard.structuredContent.project_path, "P99");
+  assert.equal(leaderDashboard.structuredContent.project_path, "P01");
   const dashboardUrl = new URL(
     leaderDashboard.structuredContent.dashboard.dashboard_url
   );
   assert.equal(dashboardUrl.hostname, "127.0.0.1");
   assert.notEqual(dashboardUrl.searchParams.get("workspace"), "");
-  assert.equal(dashboardUrl.searchParams.get("project"), "P99");
-  assert.equal(dashboardUrl.searchParams.get("path"), "P99");
+  assert.equal(dashboardUrl.searchParams.get("project"), "P01");
+  assert.equal(dashboardUrl.searchParams.get("path"), "P01");
 
   const record = JSON.parse(
     await readFile(`${runtime.database}.runtime.json`, "utf8")
@@ -234,10 +236,10 @@ test("two stdio clients share one coordination service and recover after leader 
   clients.push(replacement);
   await replacement.initialize();
   const recovered = await replacement.tool("coordinator_status", {
-    path: "P99",
+    path: "P01",
     format: "json"
   });
-  assert.equal(recovered.structuredContent.scope.scope, "P99");
+  assert.equal(recovered.structuredContent.scope.scope, "P01");
   assert.equal(recovered.structuredContent.scope.lifecycle_stage, "authored_planning");
   await replacement.close();
 });
@@ -258,14 +260,30 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
   await Promise.all(clients.map((client) => client.initialize()));
   const inventories = await Promise.all(clients.map((client) => client.tools()));
   for (const inventory of inventories) {
-    assert.equal(inventory.length, 22);
+    assert.equal(inventory.length, 23);
   }
 
-  const starts = await Promise.allSettled(
-    clients.map((client) => client.tool("coordinator_start", {
-      path: "P98",
-      title: "Maximum contention"
+  const creates = await Promise.allSettled(
+    clients.map((client) => client.tool("coordinator_create", {
+      title: "Maximum contention",
+      expected_workspace_cursor: 0
     }))
+  );
+  const acceptedCreates = creates
+    .filter((result) => result.status === "fulfilled")
+    .map((result) => result.value.structuredContent);
+  const rejectedCreates = creates.filter((result) => result.status === "rejected");
+  assert.notEqual(acceptedCreates.length, 0);
+  for (const result of rejectedCreates) {
+    assert.doesNotMatch(result.reason.message, /timed out|process exited/iu);
+  }
+  assert.equal(
+    new Set(acceptedCreates.map((result) => result.workspace_cursor)).size,
+    1,
+    "accepted retries advanced the workspace cursor more than once"
+  );
+  const starts = await Promise.allSettled(
+    clients.map((client) => client.tool("coordinator_start", { path: "P01" }))
   );
   const acceptedStarts = starts
     .filter((result) => result.status === "fulfilled")
@@ -275,18 +293,13 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
   for (const result of rejectedStarts) {
     assert.doesNotMatch(result.reason.message, /timed out|process exited/iu);
   }
-  assert.equal(
-    new Set(acceptedStarts.map((result) => result.workspace_cursor)).size,
-    1,
-    "accepted retries advanced the workspace cursor more than once"
-  );
 
   const statuses = await Promise.all(clients.map((client) => client.tool(
     "coordinator_status",
-    { path: "P98", format: "json" }
+    { path: "P01", format: "json" }
   )));
   for (const status of statuses) {
-    assert.equal(status.structuredContent.scope.scope, "P98");
+    assert.equal(status.structuredContent.scope.scope, "P01");
     assert.equal(status.structuredContent.scope.lifecycle_stage, "authored_planning");
   }
 
@@ -325,20 +338,21 @@ test("seventeen plugin processes converge on one recorded leader", async (t) => 
   assert.notEqual(replacementRecord.generation, record.generation);
 
   const recovered = await replacement.tool("coordinator_status", {
-    path: "P98",
+    path: "P01",
     format: "json"
   });
-  assert.equal(recovered.structuredContent.scope.scope, "P98");
+  assert.equal(recovered.structuredContent.scope.scope, "P01");
   assert.equal(recovered.structuredContent.scope.lifecycle_stage, "authored_planning");
 
-  const retried = await replacement.tool("coordinator_start", {
-    path: "P98",
-    title: "Maximum contention"
+  const retried = await replacement.tool("coordinator_create", {
+    title: "Maximum contention",
+    expected_workspace_cursor: 0
   });
   assert.equal(
     retried.structuredContent.workspace_cursor,
-    acceptedStarts[0].workspace_cursor,
+    acceptedCreates[0].workspace_cursor,
     "a recovered retry duplicated an accepted command"
   );
+  await replacement.tool("coordinator_start", { path: "P01" });
   await replacement.close();
 });

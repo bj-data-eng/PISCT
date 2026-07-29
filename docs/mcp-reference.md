@@ -12,7 +12,8 @@ inlined before discovery.
 | `coordinator_start` | Validate accepted-tree policy and initialize the project lifecycle. |
 | `coordinator_next` | Return or reserve the next dependency-eligible action. |
 | `coordinator_prompt` | Compile the frozen coordinator prompt for one path. |
-| `coordinator_edit` | Create one hierarchy entity or atomically edit structured sections and action dependencies. |
+| `coordinator_create` | Allocate one server-owned project or authorized child path. |
+| `coordinator_edit` | Atomically edit structured sections and action dependencies. |
 | `coordinator_publish` | Publish a revision or snapshot, or prepare and attest a publication operation. |
 | `coordinator_verify` | Run and persist coordinator-owned verification evidence. |
 | `coordinator_submit` | Apply a generation- and context-bound assignment outcome. |
@@ -32,7 +33,7 @@ inlined before discovery.
 | `admin_import` | Validate and atomically import the canonical bootstrap packet. |
 | `admin_purge` | Preview or execute one confirmation-bound whole-workspace purge selected by project path. |
 
-The inventory is fixed at twenty-two. This table is the sole human-maintained
+The inventory is fixed at twenty-three. This table is the sole human-maintained
 inventory and is checked against the compiled `ToolName::ALL` registry.
 
 ## Operation Help
@@ -49,27 +50,29 @@ operation name without `--help` is rejected.
 
 ## Structured Authoring
 
-`coordinator_edit` accepts either one standalone `create` object or one atomic
-batch of document and dependency operations. Creation targets the exact new
-initiative, sequence, cycle, or task path, requires `expected_generation: 0`,
-and accepts only its normalized title:
+`coordinator_create` allocates the next canonical path; callers never choose its
+numeric code. Omit `parent` and `authorization` only for project creation. Child
+creation uses the exact cursor and frozen reference from the current eligible
+coordinator prompt:
 
 ```json
 {
-  "path": "P01/I02/S01/C01/T01",
-  "expected_generation": 0,
-  "create": {
-    "title": "Incremental Authoring"
-  },
-  "document_operations": [],
-  "dependency_operations": []
+  "parent": "P01/I02/S01/C01",
+  "title": "Incremental Authoring",
+  "expected_workspace_cursor": 7,
+  "authorization": {
+    "path": "P01",
+    "generation": 1,
+    "context_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  }
 }
 ```
 
-Creation cannot be combined with other edits. A later edit authors the new
-document sections as one generation-guarded batch. An authored-planning
-assignment may publish a replacement snapshot and submit against that snapshot;
-all worker and reviewer assignments reject a changed planning snapshot.
+An exact retry returns the same five-field result. A later `coordinator_edit`
+authors the new document sections as one generation-guarded batch. An
+authored-planning assignment may publish a replacement snapshot and submit
+against that snapshot; all worker and reviewer assignments reject a changed
+planning snapshot.
 
 ## Request Repository Identity
 

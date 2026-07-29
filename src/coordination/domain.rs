@@ -16,9 +16,6 @@ use super::{
     path::{EntityKind, HierarchyPath, PathError},
 };
 
-#[cfg(test)]
-use super::document::NormalizedCreateEntity;
-
 #[derive(Debug)]
 pub enum ModelError {
     InvalidIdentity { kind: &'static str },
@@ -998,182 +995,10 @@ pub enum LifecycleStage {
     Complete,
 }
 
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthoredCreateWorkspace {
-    pub command_id: String,
-    pub workspace_id: String,
-    pub title: String,
-    pub workspace_key: String,
-    pub incarnation: String,
-    pub canonical_repository: String,
-    pub expected_workspace_sequence: u64,
-}
-
-#[cfg(test)]
-impl AuthoredCreateWorkspace {
-    pub fn normalize(self) -> Result<NormalizedCreateWorkspace, ModelError> {
-        Ok(NormalizedCreateWorkspace {
-            command_id: CommandId::parse(self.command_id)?,
-            workspace_id: WorkspaceId::parse(self.workspace_id)?,
-            title: Title::normalize(self.title)?,
-            workspace_key: WorkspaceDisplayLabel::parse(self.workspace_key)?,
-            incarnation: WorkspaceIncarnationId::parse(self.incarnation)?,
-            canonical_repository: CanonicalRepositoryRoot::normalize(self.canonical_repository)?,
-            expected_workspace_sequence: self.expected_workspace_sequence,
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test(
-        command_id: &CommandId,
-        workspace_id: &WorkspaceId,
-        title: impl Into<String>,
-    ) -> Self {
-        Self::for_test_repository(
-            command_id,
-            workspace_id,
-            title,
-            format!("test-{}", workspace_id.as_str()),
-            format!("/test/repositories/{}", workspace_id.as_str()),
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test_repository(
-        command_id: &CommandId,
-        workspace_id: &WorkspaceId,
-        title: impl Into<String>,
-        workspace_key: impl Into<String>,
-        canonical_repository: impl Into<String>,
-    ) -> Self {
-        Self {
-            command_id: command_id.to_string(),
-            workspace_id: workspace_id.to_string(),
-            title: title.into(),
-            workspace_key: workspace_key.into(),
-            incarnation: workspace_id.to_string(),
-            canonical_repository: canonical_repository.into(),
-            expected_workspace_sequence: 0,
-        }
-    }
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NormalizedCreateWorkspace {
-    command_id: CommandId,
-    workspace_id: WorkspaceId,
-    title: Title,
-    workspace_key: WorkspaceDisplayLabel,
-    incarnation: WorkspaceIncarnationId,
-    canonical_repository: CanonicalRepositoryRoot,
-    expected_workspace_sequence: u64,
-}
-
-#[cfg(test)]
-impl NormalizedCreateWorkspace {
-    #[must_use]
-    pub const fn workspace_id(&self) -> &WorkspaceId {
-        &self.workspace_id
-    }
-
-    #[must_use]
-    pub const fn title(&self) -> &Title {
-        &self.title
-    }
-
-    #[must_use]
-    pub const fn workspace_key(&self) -> &WorkspaceDisplayLabel {
-        &self.workspace_key
-    }
-
-    #[must_use]
-    pub const fn incarnation(&self) -> &WorkspaceIncarnationId {
-        &self.incarnation
-    }
-
-    #[must_use]
-    pub const fn canonical_repository(&self) -> &CanonicalRepositoryRoot {
-        &self.canonical_repository
-    }
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthoredRegisterProject {
-    pub command_id: String,
-    pub workspace_id: String,
-    pub expected_workspace_sequence: u64,
-    pub path: String,
-    pub title: String,
-    pub repository_root: String,
-}
-
-#[cfg(test)]
-impl AuthoredRegisterProject {
-    pub fn normalize(self) -> Result<NormalizedRegisterProject, ModelError> {
-        let path = HierarchyPath::parse(&self.path)?;
-        if path.kind() != EntityKind::Project {
-            return Err(ModelError::InvalidHierarchyParent { path });
-        }
-        Ok(NormalizedRegisterProject {
-            command_id: CommandId::parse(self.command_id)?,
-            workspace_id: WorkspaceId::parse(self.workspace_id)?,
-            expected_workspace_sequence: self.expected_workspace_sequence,
-            path,
-            title: Title::normalize(self.title)?,
-            repository_root: CanonicalRepositoryRoot::normalize(self.repository_root)?,
-        })
-    }
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NormalizedRegisterProject {
-    command_id: CommandId,
-    workspace_id: WorkspaceId,
-    expected_workspace_sequence: u64,
-    path: HierarchyPath,
-    title: Title,
-    repository_root: CanonicalRepositoryRoot,
-}
-
-#[cfg(test)]
-impl NormalizedRegisterProject {
-    #[must_use]
-    pub const fn workspace_id(&self) -> &WorkspaceId {
-        &self.workspace_id
-    }
-
-    #[must_use]
-    pub const fn path(&self) -> &HierarchyPath {
-        &self.path
-    }
-
-    #[must_use]
-    pub const fn title(&self) -> &Title {
-        &self.title
-    }
-
-    #[must_use]
-    pub const fn repository_root(&self) -> &CanonicalRepositoryRoot {
-        &self.repository_root
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NormalizedCommand {
     Create(Box<NormalizedCreateIntent>),
-    #[cfg(test)]
-    CreateWorkspace(NormalizedCreateWorkspace),
-    #[cfg(test)]
-    RegisterProject(NormalizedRegisterProject),
-    #[cfg(test)]
-    CreateEntity(NormalizedCreateEntity),
     EditDocument(NormalizedEditDocument),
     PublishRevision(NormalizedPublishRevision),
     PublishSnapshot(NormalizedPublishSnapshot),
@@ -1186,12 +1011,6 @@ impl NormalizedCommand {
     pub const fn command_id(&self) -> &CommandId {
         match self {
             Self::Create(command) => command.command_id(),
-            #[cfg(test)]
-            Self::CreateWorkspace(command) => &command.command_id,
-            #[cfg(test)]
-            Self::RegisterProject(command) => &command.command_id,
-            #[cfg(test)]
-            Self::CreateEntity(command) => command.command_id(),
             Self::EditDocument(command) => command.command_id(),
             Self::PublishRevision(command) => command.command_id(),
             Self::PublishSnapshot(command) => command.command_id(),
@@ -1204,12 +1023,6 @@ impl NormalizedCommand {
     pub const fn workspace_id(&self) -> &WorkspaceId {
         match self {
             Self::Create(command) => &command.target.workspace_id,
-            #[cfg(test)]
-            Self::CreateWorkspace(command) => &command.workspace_id,
-            #[cfg(test)]
-            Self::RegisterProject(command) => &command.workspace_id,
-            #[cfg(test)]
-            Self::CreateEntity(command) => command.workspace_id(),
             Self::EditDocument(command) => command.workspace_id(),
             Self::PublishRevision(command) => command.workspace_id(),
             Self::PublishSnapshot(command) => command.workspace_id(),
@@ -1222,12 +1035,6 @@ impl NormalizedCommand {
     pub const fn expected_workspace_sequence(&self) -> u64 {
         match self {
             Self::Create(command) => command.expected_workspace_sequence(),
-            #[cfg(test)]
-            Self::CreateWorkspace(command) => command.expected_workspace_sequence,
-            #[cfg(test)]
-            Self::RegisterProject(command) => command.expected_workspace_sequence,
-            #[cfg(test)]
-            Self::CreateEntity(command) => command.expected_workspace_sequence(),
             Self::EditDocument(command) => command.expected_workspace_sequence(),
             Self::PublishRevision(command) => command.expected_workspace_sequence(),
             Self::PublishSnapshot(command) => command.expected_workspace_sequence(),

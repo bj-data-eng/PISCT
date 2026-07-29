@@ -8,11 +8,12 @@ use turso::Value;
 
 use super::{
     bootstrap::{BootstrapError, BootstrapPacket, NormalizedBootstrapImport},
+    bootstrap_tests::canonical_projects,
     document::{
         DocumentEditBatch, DocumentEditOperation, DocumentError, NormalizedEditDocument,
         NormalizedPublishRevision, NormalizedPublishSnapshot,
     },
-    domain::{AuthoredCreateWorkspace, CommandId, NormalizedCommand, WorkspaceId},
+    domain::{CanonicalRepositoryRoot, CommandId, NormalizedCommand, WorkspaceId},
     drift::DriftError,
     path::{HierarchyPath, RevisionPath},
     renderer::{RenderError, candidate_rejects_paths},
@@ -532,26 +533,30 @@ fn committed_packet() -> BootstrapPacket {
 
 async fn imported_store(packet: BootstrapPacket) -> (CoordinationStore, WorkspaceId) {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&NormalizedCommand::CreateWorkspace(
-            AuthoredCreateWorkspace::for_test(
-                &CommandId::generate(),
-                &workspace_id,
-                "Renderer workspace",
-            )
-            .normalize()
-            .expect("workspace command"),
-        ))
-        .await
-        .expect("workspace");
+    let repository =
+        CanonicalRepositoryRoot::normalize("/test/repositories/renderer").expect("repository");
+    if packet.project_path() == &path("P01")
+        || packet
+            .retired_allocations()
+            .iter()
+            .any(|retired| retired.path() == &path("P01"))
+    {
+        let workspace_id = store
+            .import_test_packet(packet, repository)
+            .await
+            .expect("fresh P01 bootstrap import");
+        return (store, workspace_id);
+    }
+    let workspace_id =
+        canonical_projects(&store, repository.as_str(), &["Reserved renderer project"]).await;
     store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
+            NormalizedBootstrapImport::new(
                 CommandId::generate(),
                 workspace_id.clone(),
                 1,
                 packet,
+                repository,
             ),
         ))
         .await

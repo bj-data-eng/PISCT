@@ -1,11 +1,12 @@
+use super::bootstrap_tests::{canonical_projects, import_entry, strict_packet};
 use super::document::{
-    DocumentDraft, DocumentEditBatch, DocumentEditOperation, NormalizedCreateEntity,
-    NormalizedEditDocument, NormalizedPublishRevision, NormalizedPublishSnapshot,
-    NormalizedRecordFinding, SectionContent, SectionKind, SectionPlacement,
+    DocumentDraft, DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument,
+    NormalizedPublishRevision, NormalizedPublishSnapshot, NormalizedRecordFinding, SectionContent,
+    SectionKind, SectionPlacement,
 };
 use super::domain::{
-    AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CommandId, FindingSeverity,
-    NormalizedCommand, SectionId, Title, WorkspaceId,
+    Body, CanonicalRepositoryRoot, CommandId, FindingSeverity, NormalizedCommand, SectionId, Title,
+    WorkspaceId,
 };
 use super::path::{HierarchyPath, RevisionPath};
 use super::planning_store::load_revision_by_path;
@@ -254,48 +255,52 @@ async fn moving_section_preserves_identity_and_renumbers_active_tree() {
 }
 
 #[tokio::test]
-async fn hierarchy_commands_create_every_exact_parent_document_and_replay() {
-    let (store, workspace_id) = store_with_project().await;
-    for (sequence, entity_path, title) in [
-        (2, "P02/I01", "Initiative"),
-        (3, "P02/I01/S01", "Sequence"),
-        (4, "P02/I01/S01/C01", "Cycle"),
-        (5, "P02/I01/S01/C01/T01", "Task"),
-    ] {
-        store
-            .execute(&NormalizedCommand::CreateEntity(
-                NormalizedCreateEntity::new(
-                    CommandId::generate(),
-                    workspace_id.clone(),
-                    sequence,
-                    path(entity_path),
-                    Title::normalize(title).expect("title"),
-                )
-                .expect("entity command"),
-            ))
-            .await
-            .expect("entity");
+async fn admin_import_creates_every_exact_parent_document_and_replay() {
+    let hierarchy = [
+        ("P02/I01", "Initiative"),
+        ("P02/I01/S01", "Sequence"),
+        ("P02/I01/S01/C01", "Cycle"),
+        ("P02/I01/S01/C01/T01", "Task"),
+    ];
+    let (store, workspace_id) = store_with_imported_hierarchy(
+        hierarchy
+            .iter()
+            .map(|(entity, title)| (*entity, *title))
+            .collect(),
+    )
+    .await;
+    for (entity_path, _) in hierarchy {
         let document = store
             .read_document(&workspace_id, &path(entity_path), 0, 10, 1024)
             .await
             .expect("owned document");
-        assert!(document.sections().is_empty());
+        assert_eq!(document.sections().len(), 1);
     }
-    let invalid = NormalizedCommand::CreateEntity(
-        NormalizedCreateEntity::new(
-            CommandId::generate(),
-            workspace_id.clone(),
-            6,
-            path("P02/I02/S01"),
-            Title::normalize("Wrong parent").expect("title"),
+    let invalid_store = CoordinationStore::open_memory()
+        .await
+        .expect("invalid store");
+    let invalid = invalid_store
+        .import_test_packet(
+            strict_packet(
+                "P02",
+                vec![
+                    import_entry("P02", "Coordination Plane"),
+                    import_entry("P02/I02/S01", "Wrong Parent"),
+                ],
+                vec![("P01", "archived")],
+            ),
+            CanonicalRepositoryRoot::normalize("/workspace/invalid-project").expect("repository"),
         )
-        .expect("normalized exact path"),
+        .await;
+    assert!(matches!(invalid, Err(CoordinationStoreError::Bootstrap(_))));
+    assert_eq!(store.event_count().await.expect("event count"), 1);
+    assert_eq!(
+        invalid_store
+            .event_count()
+            .await
+            .expect("invalid event count"),
+        0
     );
-    assert!(matches!(
-        store.execute(&invalid).await,
-        Err(CoordinationStoreError::UnknownEntity(_))
-    ));
-    assert_eq!(store.event_count().await.expect("event count"), 6);
     let before = store.planning_state_bytes().await.expect("before replay");
     store.rebuild_projections().await.expect("replay");
     let after = store.planning_state_bytes().await.expect("after replay");
@@ -404,9 +409,9 @@ async fn snapshots_require_current_complete_scope() {
         NormalizedPublishSnapshot::new(
             retryable.clone(),
             workspace_id.clone(),
-            7,
+            5,
             path("P02"),
-            vec![RevisionPath::parse("P02/V01").expect("revision")],
+            vec![RevisionPath::parse("P02/V02").expect("revision")],
         )
         .expect("snapshot command"),
     );
@@ -414,16 +419,16 @@ async fn snapshots_require_current_complete_scope() {
         store.execute(&incomplete).await,
         Err(CoordinationStoreError::IncompleteSnapshot { .. })
     ));
-    assert_eq!(store.event_count().await.expect("event count"), 7);
+    assert_eq!(store.event_count().await.expect("event count"), 5);
     let complete = NormalizedCommand::PublishSnapshot(
         NormalizedPublishSnapshot::new(
             retryable,
             workspace_id.clone(),
-            7,
+            5,
             path("P02"),
             vec![
-                RevisionPath::parse("P02/I01/V01").expect("initiative revision"),
-                RevisionPath::parse("P02/V01").expect("project revision"),
+                RevisionPath::parse("P02/I01/V02").expect("initiative revision"),
+                RevisionPath::parse("P02/V02").expect("project revision"),
             ],
         )
         .expect("complete snapshot"),
@@ -466,9 +471,9 @@ async fn search_is_canonical_and_bounded_across_drafts_and_revisions() {
         keys,
         vec![
             ("P02".to_owned(), None),
-            ("P02".to_owned(), Some("P02/V01".to_owned())),
+            ("P02".to_owned(), Some("P02/V02".to_owned())),
             ("P02/I01".to_owned(), None),
-            ("P02/I01".to_owned(), Some("P02/I01/V01".to_owned())),
+            ("P02/I01".to_owned(), Some("P02/I01/V02".to_owned())),
         ]
     );
 }
@@ -479,9 +484,9 @@ async fn search_orders_the_complete_union_before_truncating_independent_of_inser
     let right = bounded_search_page(&[2, 3, 1]).await;
     let expected = vec![
         ("P02".to_owned(), None),
-        ("P02".to_owned(), Some("P02/V01".to_owned())),
+        ("P02".to_owned(), Some("P02/V02".to_owned())),
         ("P02/I01".to_owned(), None),
-        ("P02/I01".to_owned(), Some("P02/I01/V01".to_owned())),
+        ("P02/I01".to_owned(), Some("P02/I01/V02".to_owned())),
     ];
     assert_eq!(left.0, expected);
     assert_eq!(right.0, expected);
@@ -501,11 +506,11 @@ async fn unpublished_revision_preserves_findings_on_the_accepted_snapshot() {
             NormalizedPublishSnapshot::new(
                 CommandId::generate(),
                 workspace_id.clone(),
-                7,
+                5,
                 path("P02"),
                 vec![
-                    RevisionPath::parse("P02/V01").expect("project revision"),
-                    RevisionPath::parse("P02/I01/V01").expect("initiative revision"),
+                    RevisionPath::parse("P02/V02").expect("project revision"),
+                    RevisionPath::parse("P02/I01/V02").expect("initiative revision"),
                 ],
             )
             .expect("snapshot"),
@@ -520,9 +525,9 @@ async fn unpublished_revision_preserves_findings_on_the_accepted_snapshot() {
     let mismatched = NormalizedCommand::RecordFinding(NormalizedRecordFinding::new(
         retryable_finding.clone(),
         workspace_id.clone(),
-        8,
+        6,
         snapshot.snapshot_id().clone(),
-        RevisionPath::parse("P02/V01").expect("revision"),
+        RevisionPath::parse("P02/V02").expect("revision"),
         SectionId::generate(),
         FindingSeverity::Medium,
         Title::normalize("Mismatched").expect("summary"),
@@ -533,14 +538,14 @@ async fn unpublished_revision_preserves_findings_on_the_accepted_snapshot() {
         Err(CoordinationStoreError::FindingTargetMismatch)
     ));
     for (sequence, revision, section) in [
-        (8, "P02/V01", project_section.clone()),
-        (9, "P02/I01/V01", initiative_section.clone()),
+        (6, "P02/V02", project_section.clone()),
+        (7, "P02/I01/V02", initiative_section.clone()),
     ] {
         record_finding(
             &store,
             &workspace_id,
             snapshot.snapshot_id(),
-            if sequence == 8 {
+            if sequence == 6 {
                 retryable_finding.clone()
             } else {
                 CommandId::generate()
@@ -562,13 +567,13 @@ async fn unpublished_revision_preserves_findings_on_the_accepted_snapshot() {
     store
         .execute(&publish_revision(
             &workspace_id,
-            10,
+            8,
             "P02",
             1,
             CommandId::generate(),
         ))
         .await
-        .expect("project V02");
+        .expect("project V03");
 
     assert!(
         store
@@ -593,7 +598,7 @@ async fn assert_revision_section_read(
 ) {
     let request = SectionReadRequest::new(
         workspace_id.clone(),
-        SectionDocumentSelector::Revision(RevisionPath::parse("P02/V01").expect("V01")),
+        SectionDocumentSelector::Revision(RevisionPath::parse("P02/V02").expect("V02")),
         section_id,
         32,
     )
@@ -636,32 +641,20 @@ struct TwoDocumentScenario {
 }
 
 async fn two_document_revisions() -> TwoDocumentScenario {
-    let (store, workspace_id) = store_with_project().await;
-    store
-        .execute(&NormalizedCommand::CreateEntity(
-            NormalizedCreateEntity::new(
-                CommandId::generate(),
-                workspace_id.clone(),
-                2,
-                path("P02/I01"),
-                Title::normalize("Initiative").expect("title"),
-            )
-            .expect("initiative"),
-        ))
-        .await
-        .expect("initiative");
+    let (store, workspace_id) =
+        store_with_imported_hierarchy(vec![("P02/I01", "Initiative")]).await;
     let project_section = SectionId::generate();
     let initiative_section = SectionId::generate();
     for (sequence, entity, section, heading, body) in [
         (
-            3,
+            1,
             "P02",
             project_section.clone(),
             "Needle project",
             "Project body",
         ),
         (
-            4,
+            2,
             "P02/I01",
             initiative_section.clone(),
             "Initiative objective",
@@ -675,12 +668,12 @@ async fn two_document_revisions() -> TwoDocumentScenario {
                 sequence,
                 entity,
                 0,
-                vec![insert(section, None, 1, heading, body)],
+                vec![insert(section, None, 2, heading, body)],
             ))
             .await
             .expect("document edit");
     }
-    for (sequence, entity) in [(5, "P02"), (6, "P02/I01")] {
+    for (sequence, entity) in [(3, "P02"), (4, "P02/I01")] {
         store
             .execute(&publish_revision(
                 &workspace_id,
@@ -701,8 +694,18 @@ async fn two_document_revisions() -> TwoDocumentScenario {
 }
 
 async fn bounded_search_page(insertion_order: &[u32]) -> (Vec<(String, Option<String>)>, bool) {
-    let (store, workspace_id) = store_with_project().await;
-    let mut sequence = 2;
+    let initiatives = insertion_order
+        .iter()
+        .map(|code| (format!("P02/I{code:02}"), format!("Initiative {code:02}")))
+        .collect::<Vec<_>>();
+    let (store, workspace_id) = store_with_imported_hierarchy(
+        initiatives
+            .iter()
+            .map(|(path, title)| (path.as_str(), title.as_str()))
+            .collect(),
+    )
+    .await;
+    let mut sequence = 1;
     store
         .execute(&edit_command(
             CommandId::generate(),
@@ -713,7 +716,7 @@ async fn bounded_search_page(insertion_order: &[u32]) -> (Vec<(String, Option<St
             vec![insert(
                 SectionId::generate(),
                 None,
-                1,
+                2,
                 "Needle project",
                 "Project body",
             )],
@@ -736,20 +739,6 @@ async fn bounded_search_page(insertion_order: &[u32]) -> (Vec<(String, Option<St
     for code in insertion_order {
         let entity = format!("P02/I{code:02}");
         store
-            .execute(&NormalizedCommand::CreateEntity(
-                NormalizedCreateEntity::new(
-                    CommandId::generate(),
-                    workspace_id.clone(),
-                    sequence,
-                    path(&entity),
-                    Title::normalize(format!("Initiative {code:02}")).expect("initiative title"),
-                )
-                .expect("initiative command"),
-            ))
-            .await
-            .expect("initiative");
-        sequence += 1;
-        store
             .execute(&edit_command(
                 CommandId::generate(),
                 &workspace_id,
@@ -759,7 +748,7 @@ async fn bounded_search_page(insertion_order: &[u32]) -> (Vec<(String, Option<St
                 vec![insert(
                     SectionId::generate(),
                     None,
-                    1,
+                    2,
                     &format!("Needle initiative {code:02}"),
                     "Initiative body",
                 )],
@@ -877,29 +866,31 @@ fn number_for<'a>(read: &'a super::document::DocumentRead, section_id: &SectionI
 
 async fn store_with_project() -> (CoordinationStore, WorkspaceId) {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&NormalizedCommand::CreateWorkspace(
-            AuthoredCreateWorkspace::for_test(&CommandId::generate(), &workspace_id, "Workspace")
-                .normalize()
-                .expect("workspace command"),
-        ))
+    let workspace_id = canonical_projects(
+        &store,
+        "/workspace/project",
+        &["Reserved project", "Coordination plane"],
+    )
+    .await;
+    (store, workspace_id)
+}
+
+async fn store_with_imported_hierarchy(
+    children: Vec<(&str, &str)>,
+) -> (CoordinationStore, WorkspaceId) {
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let mut entries = vec![import_entry("P02", "Coordination Plane")];
+    entries.extend(
+        children
+            .into_iter()
+            .map(|(path, title)| import_entry(path, title)),
+    );
+    let workspace_id = store
+        .import_test_packet(
+            strict_packet("P02", entries, vec![("P01", "archived")]),
+            CanonicalRepositoryRoot::normalize("/workspace/imported-project").expect("repository"),
+        )
         .await
-        .expect("workspace");
-    store
-        .execute(&NormalizedCommand::RegisterProject(
-            AuthoredRegisterProject {
-                command_id: CommandId::generate().to_string(),
-                workspace_id: workspace_id.to_string(),
-                expected_workspace_sequence: 1,
-                path: "P02".to_owned(),
-                title: "Coordination plane".to_owned(),
-                repository_root: "/workspace/project".to_owned(),
-            }
-            .normalize()
-            .expect("project command"),
-        ))
-        .await
-        .expect("project");
+        .expect("historical hierarchy import");
     (store, workspace_id)
 }

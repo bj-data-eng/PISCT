@@ -7,10 +7,10 @@ use std::{
 use uuid::Uuid;
 
 use super::{
+    bootstrap_tests::canonical_projects,
     domain::{
-        ActionKind, AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, CommandId,
-        ContentDigest, ContextDigest, CoordinationRole, NormalizedCommand, PlanningSnapshotId,
-        RepositoryRelativePath, WorkspaceId,
+        ActionKind, AssignmentId, ContentDigest, ContextDigest, CoordinationRole,
+        PlanningSnapshotId, RepositoryRelativePath, WorkspaceId,
     },
     git_adapter::inspect_worktree,
     git_operation::{GeneratedOperationStop, GitOperationError},
@@ -1314,34 +1314,15 @@ async fn register_repository(
     store: &CoordinationStore,
     repository: &TestRepository,
 ) -> WorkspaceId {
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&NormalizedCommand::CreateWorkspace(
-            AuthoredCreateWorkspace::for_test(&CommandId::generate(), &workspace_id, "Git tests")
-                .normalize()
-                .expect("workspace command"),
-        ))
-        .await
-        .expect("workspace");
-    store
-        .execute(&NormalizedCommand::RegisterProject(
-            AuthoredRegisterProject {
-                command_id: CommandId::generate().to_string(),
-                workspace_id: workspace_id.to_string(),
-                expected_workspace_sequence: 1,
-                path: "P02".to_owned(),
-                title: "Git project".to_owned(),
-                repository_root: repository
-                    .canonical_path()
-                    .to_str()
-                    .expect("UTF-8 repository")
-                    .to_owned(),
-            }
-            .normalize()
-            .expect("project command"),
-        ))
-        .await
-        .expect("project");
+    let workspace_id = canonical_projects(
+        store,
+        repository
+            .canonical_path()
+            .to_str()
+            .expect("UTF-8 repository"),
+        &["Reserved project", "Git project"],
+    )
+    .await;
     store
         .register_git_worktree(&workspace_id, &path("P02"), repository.canonical_path())
         .await

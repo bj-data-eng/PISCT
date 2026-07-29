@@ -171,7 +171,7 @@ async function main() {
   try {
     await client.initialize();
     const tools = await client.request("tools/list", {});
-    assert.equal(tools.tools.length, 22);
+    assert.equal(tools.tools.length, 23);
     assert.equal(tools.tools.some((tool) => tool.name === "launch_dashboard"), false);
     const emptyDashboard = await client.tool("dashboard_open", { format: "json" });
     const emptyUrl = new URL(emptyDashboard.dashboard.dashboard_url);
@@ -198,7 +198,7 @@ async function main() {
     assert.deepEqual((await rejectedSnapshot.json()).workspaces, []);
 
     await client.tool("admin_import", { project_folder: packet });
-    await client.tool("coordinator_start", { path: "P02", title: null });
+    await client.tool("coordinator_start", { path: "P02" });
     const opened = await client.tool("dashboard_open", { format: "json" });
     const url = opened.dashboard.dashboard_url;
     const dashboardUrl = new URL(url);

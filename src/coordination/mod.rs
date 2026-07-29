@@ -14,13 +14,6 @@ mod git_publication;
 mod git_span;
 mod git_status;
 mod git_store;
-#[cfg_attr(
-    not(test),
-    allow(
-        unfulfilled_lint_expectations,
-        reason = "T06 consumes the T03 resolver whose task-local expectation remains in out-of-scope lifecycle.rs"
-    )
-)]
 mod lifecycle;
 mod mcp;
 mod mcp_support;

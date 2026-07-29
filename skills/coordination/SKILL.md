@@ -100,10 +100,11 @@ MCP contract.
 
 ## Normal Coordinator Flow
 
-1. Call `coordinator_start` with the project path when registering its accepted
-   Git basis and canonical worktree or initializing its lifecycle. It validates
-   the accepted-tree check declaration. It does not make repository identity the
-   project identity.
+1. For a new project, call `coordinator_create` with no parent or authorization
+   and the exact current workspace cursor; then call `coordinator_start` with
+   the allocated project path. For an existing or imported project, call
+   `coordinator_start` with only its path. Start validates the accepted-tree
+   check declaration and never creates a project.
 2. Call `coordinator_status` at the smallest sufficient canonical scope for a
    status-only decision.
 3. Call `coordinator_next` with the intended scope. It returns the existing
@@ -115,8 +116,8 @@ MCP contract.
    child calls its own prompt tool. Finding locations and `Vxx` revision evidence
    never replace that assignment path.
 5. Perform only the operation authorized by the envelope:
-   `coordinator_edit` for one entity creation or typed document/dependency
-   batch,
+   `coordinator_create` with the prompt's exact creation context for one child,
+   `coordinator_edit` for a typed document/dependency batch,
    `coordinator_publish` for an immutable revision, snapshot, or externally
    attested publication, `coordinator_verify` for persisted
    coordinator-gate evidence, or `coordinator_generate` for deterministic
@@ -171,13 +172,13 @@ Use `document_read` for one bounded draft or immutable revision and
 `document_search` for headings and bodies under the smallest canonical scope.
 Section IDs are stable review anchors; displayed ISO 2145 numbers are derived.
 
-Create one initiative, sequence, cycle, or task with a standalone
-`coordinator_edit.create` call at its exact new path, generation zero, and a
-normalized title. Do not combine creation with section or dependency edits.
-Author the new document with a subsequent atomic section batch. An authored
-planning assignment may publish and submit against the replacement snapshot it
-created itself; every worker and reviewer remains bound to its original frozen
-snapshot and fails closed when that snapshot becomes stale.
+Create one initiative, sequence, cycle, or task with `coordinator_create`, the
+existing parent path, a normalized title, and the exact cursor and frozen
+authorization returned by the current coordinator prompt. The server allocates
+the new path. Author its document with a subsequent atomic section batch. An
+authored planning assignment may publish and submit against the replacement
+snapshot it created itself; every worker and reviewer remains bound to its
+original frozen snapshot and fails closed when that snapshot becomes stale.
 
 Verification runs only typed providers from the accepted Git tree. Agents never
 supply shell strings, arbitrary executables, or replacement check definitions.

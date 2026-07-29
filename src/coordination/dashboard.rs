@@ -862,9 +862,10 @@ mod tests {
 
     use super::*;
     use crate::coordination::{
+        bootstrap::NormalizedBootstrapImport,
         domain::{
-            AuthoredCreateWorkspace, AuthoredRegisterProject, CanonicalRepositoryRoot, CommandId,
-            NormalizedCommand, WorkspaceId, WorkspaceProvenanceKey,
+            CanonicalRepositoryRoot, CommandId, NormalizedCommand, WorkspaceId,
+            WorkspaceProvenanceKey,
         },
         path::HierarchyPath,
         role::{DocumentEditInput, SectionKindInput},
@@ -968,42 +969,56 @@ mod tests {
         paths: &[&str],
     ) -> (CoordinationStore, WorkspaceId, WorkspaceProvenanceKey) {
         let store = CoordinationStore::open_memory().await.expect("store");
-        let workspace_id = WorkspaceId::generate();
         let canonical_repository =
             CanonicalRepositoryRoot::normalize("/workspace/shared").expect("canonical repository");
         let provenance_key = WorkspaceProvenanceKey::for_repository(&canonical_repository);
-        store
-            .execute(&NormalizedCommand::CreateWorkspace(
-                AuthoredCreateWorkspace::for_test_repository(
-                    &CommandId::generate(),
-                    &workspace_id,
-                    "Alpha workspace",
-                    "alpha",
-                    canonical_repository.as_str(),
-                )
-                .normalize()
-                .expect("workspace command"),
-            ))
-            .await
-            .expect("workspace");
-        for (index, path) in paths.iter().enumerate() {
-            store
-                .execute(&NormalizedCommand::RegisterProject(
-                    AuthoredRegisterProject {
-                        command_id: CommandId::generate().to_string(),
-                        workspace_id: workspace_id.to_string(),
-                        expected_workspace_sequence: u64::try_from(index + 1)
-                            .expect("project sequence"),
-                        path: (*path).into(),
-                        title: format!("Project {path}"),
-                        repository_root: canonical_repository.as_str().to_owned(),
-                    }
-                    .normalize()
-                    .expect("project command"),
-                ))
-                .await
-                .expect("project");
+        let mut workspace_id = None;
+        let mut prior_code = 0_u64;
+        for path in paths {
+            let code = path
+                .strip_prefix('P')
+                .and_then(|code| code.parse::<u64>().ok())
+                .expect("project code");
+            let retired_paths = ((prior_code + 1)..code)
+                .map(|retired| format!("P{retired:02}"))
+                .collect::<Vec<_>>();
+            let retired = retired_paths
+                .iter()
+                .map(|path| (path.as_str(), "archived"))
+                .collect::<Vec<_>>();
+            let packet = crate::coordination::bootstrap_tests::strict_packet(
+                path,
+                vec![crate::coordination::bootstrap_tests::project_entry(path)],
+                retired,
+            );
+            if let Some(workspace_id) = &workspace_id {
+                let cursor = store
+                    .core_workspace_cursor(workspace_id)
+                    .await
+                    .expect("workspace cursor");
+                store
+                    .execute(&NormalizedCommand::BootstrapImport(
+                        NormalizedBootstrapImport::new(
+                            CommandId::generate(),
+                            workspace_id.clone(),
+                            cursor,
+                            packet,
+                            canonical_repository.clone(),
+                        ),
+                    ))
+                    .await
+                    .expect("additional project import");
+            } else {
+                workspace_id = Some(
+                    store
+                        .import_test_packet(packet, canonical_repository.clone())
+                        .await
+                        .expect("workspace project import"),
+                );
+            }
+            prior_code = code;
         }
+        let workspace_id = workspace_id.expect("at least one project");
         let project = HierarchyPath::parse(paths[0]).expect("project path");
         store
             .start_project_lifecycle(&workspace_id, &project)
@@ -1017,40 +1032,23 @@ mod tests {
         display_label: &str,
         title: &str,
     ) -> (WorkspaceId, WorkspaceProvenanceKey) {
-        let workspace_id = WorkspaceId::generate();
         let canonical_repository =
             CanonicalRepositoryRoot::normalize(format!("/workspace/{display_label}"))
                 .expect("canonical repository");
         let provenance_key = WorkspaceProvenanceKey::for_repository(&canonical_repository);
-        store
-            .execute(&NormalizedCommand::CreateWorkspace(
-                AuthoredCreateWorkspace::for_test_repository(
-                    &CommandId::generate(),
-                    &workspace_id,
-                    title,
-                    display_label,
-                    canonical_repository.as_str(),
-                )
-                .normalize()
-                .expect("workspace command"),
-            ))
+        let workspace_id = store
+            .import_test_packet(
+                crate::coordination::bootstrap_tests::strict_packet(
+                    "P02",
+                    vec![crate::coordination::bootstrap_tests::project_entry("P02")],
+                    vec![("P01", "archived")],
+                ),
+                canonical_repository,
+            )
             .await
-            .expect("workspace");
-        store
-            .execute(&NormalizedCommand::RegisterProject(
-                AuthoredRegisterProject {
-                    command_id: CommandId::generate().to_string(),
-                    workspace_id: workspace_id.to_string(),
-                    expected_workspace_sequence: 1,
-                    path: "P02".into(),
-                    title: format!("{title} project"),
-                    repository_root: canonical_repository.as_str().to_owned(),
-                }
-                .normalize()
-                .expect("project command"),
-            ))
-            .await
-            .expect("project");
+            .unwrap_or_else(|error| {
+                panic!("dashboard project import for {title} ({display_label}): {error}")
+            });
         let project = HierarchyPath::parse("P02").expect("project path");
         store
             .start_project_lifecycle(&workspace_id, &project)
@@ -1146,12 +1144,12 @@ mod tests {
                 "INSERT INTO coordination_document_revisions (
                     revision_id, workspace_id, document_id, revision_number, revision_path,
                     entity_path, title, content_digest, published_sequence
-                 ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, 10)",
+                 ) VALUES (?, ?, ?, 2, ?, ?, ?, ?, 10)",
                 vec![
                     Value::Text(ids.revision.clone()),
                     Value::Text(workspace_id.to_string()),
                     Value::Text(ids.document.clone()),
-                    Value::Text(format!("{project}/V01")),
+                    Value::Text(format!("{project}/V02")),
                     Value::Text(project.to_owned()),
                     Value::Text(format!("Revision {project}")),
                     Value::Text(format!("revision-digest-{project}")),
@@ -1550,7 +1548,7 @@ mod tests {
         let (alpha, alpha_key) = add_workspace_project(&store, "alpha-revisions", "Alpha").await;
         let (beta, beta_key) = add_workspace_project(&store, "beta-revisions", "Beta").await;
         let connection = store.database.connect().expect("connection");
-        seed_dashboard_revision(&connection, &alpha, 1).await;
+        seed_dashboard_revision(&connection, &alpha, 2).await;
         seed_dashboard_revision(&connection, &beta, 2).await;
         seed_dashboard_revision(&connection, &alpha, 3).await;
 
@@ -1559,8 +1557,8 @@ mod tests {
             .await
             .expect("dashboard snapshot");
         for (workspace_key, expected_revisions) in [
-            (alpha_key, ["P02/V03", "P02/V01"].as_slice()),
-            (beta_key, ["P02/V02"].as_slice()),
+            (alpha_key, ["P02/V03", "P02/V02", "P02/V01"].as_slice()),
+            (beta_key, ["P02/V02", "P02/V01"].as_slice()),
         ] {
             let workspace = snapshot
                 .workspaces

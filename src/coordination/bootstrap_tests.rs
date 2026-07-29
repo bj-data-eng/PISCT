@@ -6,8 +6,9 @@ use super::{
     bootstrap::{BootstrapError, BootstrapPacket, NormalizedBootstrapImport},
     document::{DocumentDraft, SectionSnapshot, display_numbers},
     domain::{
-        AuthoredCreateWorkspace, CommandId, ContentDigest, NormalizedCommand, SectionId,
-        SectionKind, WorkspaceId,
+        AuthoredCreateIntent, CanonicalRepositoryRoot, CommandId, ContentDigest, CreateRequestKey,
+        NormalizedCommand, SectionId, SectionKind, Title, WorkspaceAllocationCursor,
+        WorkspaceDisplayLabel, WorkspaceId, WorkspaceProvenanceKey,
     },
     path::{HierarchyPath, RevisionPath},
     planning_store::load_revision_by_path,
@@ -86,14 +87,9 @@ fn p04_c01_t04_retired_allocations_are_required_sorted_and_closed() {
 
 #[tokio::test]
 async fn p04_c01_t04_fresh_p04_packet_rejects_unproven_workspace_prefix() {
-    let (store, workspace_id) = workspace_store().await;
+    let store = CoordinationStore::open_memory().await.expect("store");
     let packet = strict_packet("P04", vec![project_entry("P04")], vec![("P01", "archived")]);
-    let command = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::for_test(
-        CommandId::generate(),
-        workspace_id,
-        1,
-        packet,
-    ));
+    let (_, command) = initial_import_command(packet, "/test/repositories/fresh-p04");
 
     let error = store
         .execute(&command)
@@ -103,12 +99,12 @@ async fn p04_c01_t04_fresh_p04_packet_rejects_unproven_workspace_prefix() {
         error.to_string().contains("complete allocation prefix"),
         "unexpected gap diagnostic: {error}"
     );
-    assert_eq!(store.event_count().await.expect("event count"), 1);
+    assert_eq!(store.event_count().await.expect("event count"), 0);
 }
 
 #[tokio::test]
 async fn p04_c01_t04_retired_p01_through_p03_prove_fresh_p04_continuity() {
-    let (store, workspace_id) = workspace_store().await;
+    let store = CoordinationStore::open_memory().await.expect("store");
     let packet = strict_packet(
         "P04",
         vec![project_entry("P04")],
@@ -118,15 +114,12 @@ async fn p04_c01_t04_retired_p01_through_p03_prove_fresh_p04_continuity() {
             ("P03", "archived"),
         ],
     );
-    store
-        .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
-                CommandId::generate(),
-                workspace_id.clone(),
-                1,
-                packet,
-            ),
-        ))
+    let workspace_id = store
+        .import_test_packet(
+            packet,
+            CanonicalRepositoryRoot::normalize("/test/repositories/retired-p04")
+                .expect("repository"),
+        )
         .await
         .expect("retired project prefix");
 
@@ -143,37 +136,36 @@ async fn p04_c01_t04_retired_p01_through_p03_prove_fresh_p04_continuity() {
 
 #[tokio::test]
 async fn p04_c01_t04_existing_ancestors_are_valid_but_active_collisions_are_rejected() {
-    let (store, workspace_id) = workspace_store().await;
-    store
-        .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
-                CommandId::generate(),
-                workspace_id.clone(),
-                1,
-                strict_packet(
-                    "P01",
-                    vec![
-                        project_entry("P01"),
-                        child_entry("P01/I01", "Committed Ancestor"),
-                    ],
-                    Vec::new(),
-                ),
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let repository =
+        CanonicalRepositoryRoot::normalize("/test/repositories/ancestor").expect("repository");
+    let workspace_id = store
+        .import_test_packet(
+            strict_packet(
+                "P01",
+                vec![
+                    project_entry("P01"),
+                    child_entry("P01/I01", "Committed Ancestor"),
+                ],
+                Vec::new(),
             ),
-        ))
+            repository.clone(),
+        )
         .await
         .expect("existing immutable ancestor fixture");
 
     let collision = store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
+            NormalizedBootstrapImport::new(
                 CommandId::generate(),
                 workspace_id.clone(),
-                2,
+                1,
                 strict_packet(
                     "P02",
                     vec![project_entry("P02")],
                     vec![("P01/I01", "archived")],
                 ),
+                repository.clone(),
             ),
         ))
         .await
@@ -182,19 +174,20 @@ async fn p04_c01_t04_existing_ancestors_are_valid_but_active_collisions_are_reje
         collision,
         super::store::CoordinationStoreError::DuplicateEntityPath(_)
     ));
-    assert_eq!(store.event_count().await.expect("collision events"), 2);
+    assert_eq!(store.event_count().await.expect("collision events"), 1);
 
     store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
+            NormalizedBootstrapImport::new(
                 CommandId::generate(),
                 workspace_id.clone(),
-                2,
+                1,
                 strict_packet(
                     "P02",
                     vec![project_entry("P02")],
                     vec![("P01/I01/S01", "planning_rejected")],
                 ),
+                repository,
             ),
         ))
         .await
@@ -208,23 +201,20 @@ async fn p04_c01_t04_existing_ancestors_are_valid_but_active_collisions_are_reje
 
 #[tokio::test]
 async fn p04_c01_t04_retired_packet_ancestor_projects_before_an_active_descendant() {
-    let (store, workspace_id) = workspace_store().await;
-    store
-        .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
-                CommandId::generate(),
-                workspace_id.clone(),
-                1,
-                strict_packet(
-                    "P01",
-                    vec![
-                        project_entry("P01"),
-                        child_entry("P01/I01/S01", "Active Descendant"),
-                    ],
-                    vec![("P01/I01", "archived")],
-                ),
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let workspace_id = store
+        .import_test_packet(
+            strict_packet(
+                "P01",
+                vec![
+                    project_entry("P01"),
+                    child_entry("P01/I01/S01", "Active Descendant"),
+                ],
+                vec![("P01/I01", "archived")],
             ),
-        ))
+            CanonicalRepositoryRoot::normalize("/test/repositories/retired-ancestor")
+                .expect("repository"),
+        )
         .await
         .expect("retired ancestor and active descendant import");
 
@@ -257,7 +247,7 @@ async fn p04_c01_t04_retired_packet_ancestor_projects_before_an_active_descendan
 
 #[tokio::test]
 async fn p04_c01_t04_each_nested_parent_requires_its_own_complete_prefix() {
-    let (store, workspace_id) = workspace_store().await;
+    let store = CoordinationStore::open_memory().await.expect("store");
     let packet = strict_packet(
         "P01",
         vec![
@@ -267,10 +257,9 @@ async fn p04_c01_t04_each_nested_parent_requires_its_own_complete_prefix() {
         ],
         Vec::new(),
     );
+    let (_, command) = initial_import_command(packet, "/test/repositories/nested-gap");
     let error = store
-        .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(CommandId::generate(), workspace_id, 1, packet),
-        ))
+        .execute(&command)
         .await
         .expect_err("I02 cannot be inferred independently beneath P01");
     assert!(
@@ -299,7 +288,7 @@ async fn p04_c01_t04_duplicate_retired_packet_collision_and_missing_ancestor_are
         "one path cannot be both active and retired"
     );
 
-    let (store, workspace_id) = workspace_store().await;
+    let store = CoordinationStore::open_memory().await.expect("store");
     let missing_ancestor = strict_packet(
         "P01",
         vec![
@@ -308,64 +297,46 @@ async fn p04_c01_t04_duplicate_retired_packet_collision_and_missing_ancestor_are
         ],
         Vec::new(),
     );
+    let (_, command) =
+        initial_import_command(missing_ancestor, "/test/repositories/missing-ancestor");
     let error = store
-        .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
-                CommandId::generate(),
-                workspace_id,
-                1,
-                missing_ancestor,
-            ),
-        ))
+        .execute(&command)
         .await
         .expect_err("every imported path must have represented ancestors");
     assert!(matches!(
         error,
         super::store::CoordinationStoreError::Bootstrap(_)
     ));
-    assert_eq!(store.event_count().await.expect("event count"), 1);
+    assert_eq!(store.event_count().await.expect("event count"), 0);
 }
 
 #[tokio::test]
 async fn p04_c01_t04_exact_retry_precedes_later_state_and_changed_packets_are_new_intents() {
-    let (store, workspace_id) = workspace_store().await;
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let repository =
+        CanonicalRepositoryRoot::normalize("/test/repositories/retry").expect("repository");
     let first_packet = strict_packet("P01", vec![project_entry("P01")], Vec::new());
-    let first = store
+    let (workspace_id, first_command) = initial_import_command(first_packet, repository.as_str());
+    let first = store.execute(&first_command).await.expect("first import");
+    store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
+            NormalizedBootstrapImport::new(
                 CommandId::generate(),
                 workspace_id.clone(),
                 1,
-                first_packet.clone(),
-            ),
-        ))
-        .await
-        .expect("first import");
-    store
-        .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
-                CommandId::generate(),
-                workspace_id.clone(),
-                2,
                 strict_packet("P02", vec![project_entry("P02")], Vec::new()),
+                repository.clone(),
             ),
         ))
         .await
         .expect("later import");
 
     let retry = store
-        .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
-                CommandId::generate(),
-                workspace_id.clone(),
-                1,
-                first_packet,
-            ),
-        ))
+        .execute(&first_command)
         .await
         .expect("semantic exact retry after later state");
     assert_eq!(retry, first);
-    assert_eq!(store.event_count().await.expect("event count"), 3);
+    assert_eq!(store.event_count().await.expect("event count"), 2);
 
     let changed = strict_packet(
         "P01",
@@ -378,11 +349,12 @@ async fn p04_c01_t04_exact_retry_precedes_later_state_and_changed_packets_are_ne
     assert!(
         store
             .execute(&NormalizedCommand::BootstrapImport(
-                NormalizedBootstrapImport::for_test(
+                NormalizedBootstrapImport::new(
                     CommandId::generate(),
                     workspace_id,
-                    1,
+                    0,
                     changed,
+                    repository,
                 ),
             ))
             .await
@@ -395,20 +367,23 @@ async fn p04_c01_t04_exact_retry_precedes_later_state_and_changed_packets_are_ne
 async fn p04_c01_t04_active_import_advances_once_writes_v01_candidate_without_actions() {
     let (store, workspace_id) = workspace_store().await;
     let before_cursor = allocation_cursor(&store, &workspace_id).await;
+    let repository =
+        CanonicalRepositoryRoot::normalize("/test/repositories/bootstrap").expect("repository");
     store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
+            NormalizedBootstrapImport::new(
                 CommandId::generate(),
                 workspace_id.clone(),
                 before_cursor,
                 strict_packet(
-                    "P01",
+                    "P02",
                     vec![
-                        project_entry("P01"),
-                        child_entry("P01/I01", "Imported Initiative"),
+                        project_entry("P02"),
+                        child_entry("P02/I01", "Imported Initiative"),
                     ],
                     Vec::new(),
                 ),
+                repository,
             ),
         ))
         .await
@@ -423,7 +398,7 @@ async fn p04_c01_t04_active_import_advances_once_writes_v01_candidate_without_ac
         scalar_count(
             &connection,
             "SELECT COUNT(*) FROM coordination_document_revisions
-             WHERE workspace_id = ? AND revision_path LIKE '%/V01'",
+             WHERE workspace_id = ? AND entity_path LIKE 'P02%'",
             &workspace_id,
         )
         .await,
@@ -433,7 +408,7 @@ async fn p04_c01_t04_active_import_advances_once_writes_v01_candidate_without_ac
         scalar_count(
             &connection,
             "SELECT COUNT(*) FROM coordination_planning_snapshots
-             WHERE workspace_id = ? AND scope_path = 'P01'",
+             WHERE workspace_id = ? AND scope_path = 'P02'",
             &workspace_id,
         )
         .await,
@@ -453,27 +428,26 @@ async fn p04_c01_t04_active_import_advances_once_writes_v01_candidate_without_ac
 
 #[tokio::test]
 async fn p04_c01_t04_second_project_import_preserves_prior_immutable_state() {
-    let (store, workspace_id) = workspace_store().await;
-    store
-        .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
-                CommandId::generate(),
-                workspace_id.clone(),
-                1,
-                strict_packet("P01", vec![project_entry("P01")], Vec::new()),
-            ),
-        ))
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let repository =
+        CanonicalRepositoryRoot::normalize("/test/repositories/two-imports").expect("repository");
+    let workspace_id = store
+        .import_test_packet(
+            strict_packet("P01", vec![project_entry("P01")], Vec::new()),
+            repository.clone(),
+        )
         .await
         .expect("first project");
     let before = immutable_project_rows(&store, &workspace_id, "P01").await;
 
     store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
+            NormalizedBootstrapImport::new(
                 CommandId::generate(),
                 workspace_id.clone(),
-                2,
+                1,
                 strict_packet("P02", vec![project_entry("P02")], Vec::new()),
+                repository,
             ),
         ))
         .await
@@ -663,20 +637,21 @@ async fn bootstrap_import_is_atomic_and_produces_complete_v01_snapshot() {
 
 #[tokio::test]
 async fn bootstrap_import_reuses_one_repository_for_multiple_projects() {
-    let (store, workspace_id) = workspace_store().await;
-    let first = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::for_test(
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let repository =
+        CanonicalRepositoryRoot::normalize("/test/repositories/multiple").expect("repository");
+    let (workspace_id, first) = initial_import_command(
+        packet_for("P01").expect("first packet"),
+        repository.as_str(),
+    );
+    store.execute(&first).await.expect("first project");
+
+    let second = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::new(
         CommandId::generate(),
         workspace_id.clone(),
         1,
-        packet_for("P02").expect("first packet"),
-    ));
-    store.execute(&first).await.expect("first project");
-
-    let second = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::for_test(
-        CommandId::generate(),
-        workspace_id.clone(),
-        2,
-        packet_for("P03").expect("second packet"),
+        packet_for("P02").expect("second packet"),
+        repository,
     ));
     store
         .execute(&second)
@@ -910,7 +885,7 @@ async fn identical_bootstrap_packets_have_content_stable_revision_and_snapshot_d
 
 #[tokio::test]
 async fn malformed_packet_and_missing_ancestor_leave_store_unchanged() {
-    let (store, workspace_id) = workspace_store().await;
+    let store = CoordinationStore::open_memory().await.expect("store");
     let orphan_packet = strict_packet(
         "P01",
         vec![
@@ -919,19 +894,15 @@ async fn malformed_packet_and_missing_ancestor_leave_store_unchanged() {
         ],
         Vec::new(),
     );
-    let missing_ancestor = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::for_test(
-        CommandId::generate(),
-        workspace_id.clone(),
-        1,
-        orphan_packet,
-    ));
+    let (workspace_id, missing_ancestor) =
+        initial_import_command(orphan_packet, "/test/repositories/malformed");
     assert!(matches!(
         store.execute(&missing_ancestor).await,
         Err(super::store::CoordinationStoreError::Bootstrap(
             BootstrapError::AllocationContinuity(_)
         ))
     ));
-    assert_eq!(store.event_count().await.expect("event count"), 1);
+    assert_eq!(store.event_count().await.expect("event count"), 0);
 
     let valid = packet(canonical_entries()).expect("valid packet");
     let wrong_workspace = WorkspaceId::generate();
@@ -942,7 +913,7 @@ async fn malformed_packet_and_missing_ancestor_leave_store_unchanged() {
         valid,
     ));
     assert!(store.execute(&command).await.is_err());
-    assert_eq!(store.event_count().await.expect("event count"), 1);
+    assert_eq!(store.event_count().await.expect("event count"), 0);
     assert!(
         store
             .latest_snapshot(&workspace_id, &path("P02"))
@@ -1187,7 +1158,7 @@ pub(super) fn project_entry(project: &str) -> (String, Vec<u8>) {
     )
 }
 
-fn child_entry(entity: &str, title: &str) -> (String, Vec<u8>) {
+pub(super) fn child_entry(entity: &str, title: &str) -> (String, Vec<u8>) {
     let path = path(entity);
     let directory = match path.kind() {
         super::path::EntityKind::Project => unreachable!("project helper is separate"),
@@ -1202,6 +1173,14 @@ fn child_entry(entity: &str, title: &str) -> (String, Vec<u8>) {
         format!("{directory}/{file_path}-{slug}.md"),
         format!("# {entity} {title}\n\n## 01. Objective\n\nImport {entity}.\n").into_bytes(),
     )
+}
+
+pub(super) fn import_entry(entity: &str, title: &str) -> (String, Vec<u8>) {
+    if entity.starts_with('P') && !entity.contains('/') {
+        project_entry(entity)
+    } else {
+        child_entry(entity, title)
+    }
 }
 
 async fn allocation_cursor(store: &CoordinationStore, workspace_id: &WorkspaceId) -> u64 {
@@ -1403,20 +1382,106 @@ fn path(value: &str) -> HierarchyPath {
 
 async fn workspace_store() -> (CoordinationStore, WorkspaceId) {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&NormalizedCommand::CreateWorkspace(
-            AuthoredCreateWorkspace::for_test(
-                &CommandId::generate(),
-                &workspace_id,
-                "Bootstrap workspace",
-            )
-            .normalize()
-            .expect("workspace command"),
-        ))
-        .await
-        .expect("workspace");
+    let workspace_id = canonical_projects(
+        &store,
+        "/test/repositories/bootstrap",
+        &["Bootstrap project"],
+    )
+    .await;
     (store, workspace_id)
+}
+
+fn initial_import_command(
+    packet: BootstrapPacket,
+    repository: &str,
+) -> (WorkspaceId, NormalizedCommand) {
+    let canonical_repository =
+        CanonicalRepositoryRoot::normalize(repository).expect("canonical import repository");
+    let title = Title::normalize("Test workspace").expect("workspace title");
+    let command = NormalizedBootstrapImport::for_caller(
+        CommandId::generate(),
+        WorkspaceAllocationCursor::ZERO,
+        packet,
+        title.clone(),
+        WorkspaceDisplayLabel::for_repository(title.as_str(), &canonical_repository)
+            .expect("workspace display label"),
+        WorkspaceProvenanceKey::for_repository(&canonical_repository),
+        canonical_repository,
+    );
+    let workspace_id = command.workspace_id().clone();
+    (workspace_id, NormalizedCommand::BootstrapImport(command))
+}
+
+pub(super) async fn canonical_projects(
+    store: &CoordinationStore,
+    repository: &str,
+    titles: &[&str],
+) -> WorkspaceId {
+    let mut workspace_id = None;
+    for (index, title) in titles.iter().enumerate() {
+        workspace_id = Some(
+            canonical_project(
+                store,
+                repository,
+                title,
+                u64::try_from(index).expect("project cursor"),
+            )
+            .await,
+        );
+    }
+    workspace_id.expect("at least one canonical project")
+}
+
+pub(super) async fn canonical_project(
+    store: &CoordinationStore,
+    repository: &str,
+    title: &str,
+    expected_cursor: u64,
+) -> WorkspaceId {
+    let intent = canonical_project_intent(repository, title, expected_cursor);
+    let canonical_repository = intent.actor_repository.clone();
+    store
+        .create(intent)
+        .await
+        .expect("canonical project creation");
+    store
+        .workspace_for_repository(canonical_repository.as_str())
+        .await
+        .expect("workspace lookup")
+        .expect("created workspace")
+        .workspace_id()
+        .clone()
+}
+
+pub(super) fn canonical_project_intent(
+    repository: &str,
+    authored_title: &str,
+    expected_cursor: u64,
+) -> AuthoredCreateIntent {
+    let canonical_repository =
+        CanonicalRepositoryRoot::normalize(repository).expect("canonical test repository");
+    let provenance_key = WorkspaceProvenanceKey::for_repository(&canonical_repository);
+    let workspace_title = Title::normalize("Test workspace").expect("workspace title");
+    let display_label =
+        WorkspaceDisplayLabel::for_repository(workspace_title.as_str(), &canonical_repository)
+            .expect("workspace display label");
+    let title = Title::normalize(authored_title).expect("project title");
+    let expected_cursor =
+        WorkspaceAllocationCursor::new(expected_cursor).expect("bounded project cursor");
+    let request_key =
+        CreateRequestKey::derive(&canonical_repository, None, &title, expected_cursor, None)
+            .expect("canonical create request key");
+    AuthoredCreateIntent {
+        request_key,
+        parent: None,
+        title,
+        expected_cursor,
+        actor_provenance: provenance_key,
+        actor_repository: canonical_repository,
+        workspace_title,
+        display_label,
+        authorization: None,
+    }
 }
 
 #[cfg(unix)]

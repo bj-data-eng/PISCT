@@ -2,11 +2,15 @@ use turso::{Builder, Value};
 
 use super::{
     bootstrap::{BootstrapPacket, NormalizedBootstrapImport},
-    document::{NormalizedCreateEntity, NormalizedPublishRevision},
+    bootstrap_tests::{
+        canonical_project, canonical_project_intent, canonical_projects, child_entry,
+        project_entry, strict_packet,
+    },
+    document::NormalizedPublishRevision,
     domain::{
-        AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CanonicalRepositoryRoot, CommandId,
-        ContextDigest, GitObjectId, GitReference, NormalizedCommand, RepositoryRelativePath,
-        SectionId, Title, WorkspaceAllocationCursor, WorkspaceId, WorkspaceProvenanceKey,
+        Body, CanonicalRepositoryRoot, CommandId, ContextDigest, GitObjectId, GitReference,
+        NormalizedCommand, RepositoryRelativePath, SectionId, Title, WorkspaceAllocationCursor,
+        WorkspaceId, WorkspaceProvenanceKey,
     },
     path::{EntityKind, HierarchyPath, PathError, RevisionPath},
     planning_store::load_revision_by_path,
@@ -156,33 +160,12 @@ async fn existing_database_rejects_any_schema_definition_drift_without_mutation(
 #[tokio::test]
 async fn two_projects_share_one_repository_without_sharing_project_identity() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
-        .await
-        .expect("workspace");
-    store
-        .execute(&register_project(
-            &workspace_id,
-            &CommandId::generate(),
-            1,
-            "P07",
-            "First project",
-            "/workspace/shared",
-        ))
-        .await
-        .expect("first project");
-    store
-        .execute(&register_project(
-            &workspace_id,
-            &CommandId::generate(),
-            2,
-            "P02",
-            "Second project",
-            "/workspace/shared",
-        ))
-        .await
-        .expect("second project");
+    canonical_projects(
+        &store,
+        "/workspace/shared",
+        &["First project", "Second project"],
+    )
+    .await;
 
     let snapshot = store.snapshot().await.expect("snapshot");
     let projects = snapshot.workspaces()[0].projects();
@@ -194,11 +177,6 @@ async fn two_projects_share_one_repository_without_sharing_project_identity() {
 #[tokio::test]
 async fn equivalent_repository_root_spellings_share_store_identity() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
-        .await
-        .expect("workspace");
 
     for (index, root) in [
         "/workspace/shared",
@@ -209,17 +187,13 @@ async fn equivalent_repository_root_spellings_share_store_identity() {
     .into_iter()
     .enumerate()
     {
-        store
-            .execute(&register_project(
-                &workspace_id,
-                &CommandId::generate(),
-                index as u64 + 1,
-                &format!("P{:02}", index + 1),
-                "Equivalent repository",
-                root,
-            ))
-            .await
-            .expect("equivalent repository project");
+        canonical_project(
+            &store,
+            root,
+            "Equivalent repository",
+            u64::try_from(index).expect("cursor"),
+        )
+        .await;
     }
 
     let snapshot = store.snapshot().await.expect("snapshot");
@@ -233,126 +207,63 @@ async fn equivalent_repository_root_spellings_share_store_identity() {
 }
 
 #[tokio::test]
-async fn failed_projection_write_rolls_back_event_and_command_receipt() {
+async fn stale_canonical_create_rolls_back_event_and_receipt() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
-        .await
-        .expect("workspace");
-    store
-        .execute(&register_project(
-            &workspace_id,
-            &CommandId::generate(),
-            1,
-            "P07",
-            "First",
-            "/workspace/one",
-        ))
-        .await
-        .expect("first project");
-    let retryable_command_id = CommandId::generate();
-    let duplicate = register_project(
-        &workspace_id,
-        &retryable_command_id,
-        2,
-        "P07",
-        "Duplicate",
-        "/workspace/two",
-    );
+    canonical_project(&store, "/workspace/one", "First", 0).await;
+    let stale = canonical_project_intent("/workspace/one", "Stale", 0);
     assert!(matches!(
-        store.execute(&duplicate).await,
-        Err(CoordinationStoreError::DuplicateEntityPath(_))
+        store.create(stale).await,
+        Err(CoordinationStoreError::CreateCursorMismatch { .. })
     ));
-    assert_eq!(store.event_count().await.expect("event count"), 2);
+    assert_eq!(store.event_count().await.expect("event count"), 1);
 
-    store
-        .execute(&register_project(
-            &workspace_id,
-            &retryable_command_id,
-            2,
-            "P02",
-            "Corrected",
-            "/workspace/two",
-        ))
-        .await
-        .expect("rolled-back command identity can be corrected");
-    assert_eq!(store.event_count().await.expect("event count"), 3);
+    canonical_project(&store, "/workspace/one", "Corrected", 1).await;
+    assert_eq!(store.event_count().await.expect("event count"), 2);
 }
 
 #[tokio::test]
-async fn command_idempotency_is_workspace_scoped_and_payload_exact() {
+async fn canonical_create_retry_is_semantic_and_payload_exact() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    let command_id = CommandId::generate();
-    let command = create_workspace(&workspace_id, &command_id);
-    let first = store.execute(&command).await.expect("first command");
-    let exact_retry = store.execute(&command).await.expect("exact retry");
+    let intent = canonical_project_intent("/workspace/idempotency", "Project", 0);
+    let first = store.create(intent.clone()).await.expect("first command");
+    let exact_retry = store.create(intent.clone()).await.expect("exact retry");
     assert_eq!(exact_retry, first);
     assert_eq!(store.event_count().await.expect("event count"), 1);
 
-    let conflict = NormalizedCommand::CreateWorkspace(
-        AuthoredCreateWorkspace::for_test(&command_id, &workspace_id, "Changed payload")
-            .normalize()
-            .expect("conflicting normalized command"),
-    );
+    let mut conflict = intent;
+    conflict.title = Title::normalize("Changed payload").expect("changed title");
     assert!(matches!(
-        store.execute(&conflict).await,
-        Err(CoordinationStoreError::IdempotencyConflict { .. })
+        store.create(conflict).await,
+        Err(CoordinationStoreError::CorruptLedger { .. })
     ));
 
-    let other_workspace = WorkspaceId::generate();
     store
-        .execute(&create_workspace(&other_workspace, &command_id))
+        .create(canonical_project_intent(
+            "/workspace/other-idempotency",
+            "Project",
+            0,
+        ))
         .await
-        .expect("same command identity is valid in another workspace");
+        .expect("same semantic request is valid in another workspace");
 }
 
 #[tokio::test]
 async fn concurrent_exact_retry_appends_one_event() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    let command = create_workspace(&workspace_id, &CommandId::generate());
-    let (left, right) = tokio::join!(store.execute(&command), store.execute(&command));
+    let intent = canonical_project_intent("/workspace/concurrent", "Project", 0);
+    let (left, right) = tokio::join!(store.create(intent.clone()), store.create(intent));
     assert_eq!(left.expect("left"), right.expect("right"));
     assert_eq!(store.event_count().await.expect("event count"), 1);
 }
 
 #[tokio::test]
-async fn duplicate_repository_workspace_creation_rolls_back_completely() {
+async fn repeated_repository_creation_reuses_one_workspace() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let first_workspace = WorkspaceId::generate();
-    let second_workspace = WorkspaceId::generate();
     let repository = "/test/repositories/shared";
-    let first = NormalizedCommand::CreateWorkspace(
-        AuthoredCreateWorkspace::for_test_repository(
-            &CommandId::generate(),
-            &first_workspace,
-            "First workspace",
-            "first-workspace",
-            repository,
-        )
-        .normalize()
-        .expect("first workspace command"),
-    );
-    let second = NormalizedCommand::CreateWorkspace(
-        AuthoredCreateWorkspace::for_test_repository(
-            &CommandId::generate(),
-            &second_workspace,
-            "Second workspace",
-            "second-workspace",
-            repository,
-        )
-        .normalize()
-        .expect("second workspace command"),
-    );
-
-    store.execute(&first).await.expect("first workspace");
-    assert!(matches!(
-        store.execute(&second).await,
-        Err(CoordinationStoreError::Backend(_))
-    ));
-    assert_eq!(store.event_count().await.expect("event count"), 1);
+    let first_workspace = canonical_project(&store, repository, "First project", 0).await;
+    let second_workspace = canonical_project(&store, repository, "Second project", 1).await;
+    assert_eq!(first_workspace, second_workspace);
+    assert_eq!(store.event_count().await.expect("event count"), 2);
     let snapshot = store.snapshot().await.expect("snapshot");
     assert_eq!(snapshot.workspaces().len(), 1);
     assert_eq!(snapshot.workspaces()[0].workspace_id(), &first_workspace);
@@ -367,22 +278,12 @@ async fn duplicate_repository_workspace_creation_rolls_back_completely() {
 #[tokio::test]
 async fn projection_rebuild_is_byte_equivalent_without_external_state() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
-        .await
-        .expect("workspace");
-    store
-        .execute(&register_project(
-            &workspace_id,
-            &CommandId::generate(),
-            1,
-            "P02",
-            "Coordination plane",
-            "/workspace/shared",
-        ))
-        .await
-        .expect("project");
+    canonical_projects(
+        &store,
+        "/workspace/shared",
+        &["Reserved project", "Coordination plane"],
+    )
+    .await;
     let before = store
         .snapshot()
         .await
@@ -763,22 +664,12 @@ async fn p04_c01_t01_exact_v5_catalog_and_storage_contract() {
 #[tokio::test]
 async fn p04_c01_t01_canonical_v5_payloads_replay_without_legacy_variants() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
-        .await
-        .expect("workspace bootstrap");
-    store
-        .execute(&register_project(
-            &workspace_id,
-            &CommandId::generate(),
-            1,
-            "P02",
-            "Project",
-            "/workspace/project",
-        ))
-        .await
-        .expect("project creation");
+    let workspace_id = canonical_projects(
+        &store,
+        "/workspace/project",
+        &["Reserved project", "Project"],
+    )
+    .await;
 
     let payloads = [
         serde_json::from_str::<serde_json::Value>(
@@ -792,9 +683,16 @@ async fn p04_c01_t01_canonical_v5_payloads_replay_without_legacy_variants() {
     ];
     let identities = payloads
         .iter()
-        .map(|payload| payload["event"].as_str().expect("canonical event identity"))
+        .map(|payload| {
+            payload["planning_event"]
+                .as_str()
+                .expect("canonical planning event identity")
+        })
         .collect::<Vec<_>>();
-    assert_eq!(identities, ["bootstrap_imported", "entity_created"]);
+    assert_eq!(
+        identities,
+        ["canonical_entity_created", "canonical_entity_created"]
+    );
     assert!(
         payloads.iter().all(|payload| {
             let rendered = payload.to_string();
@@ -846,39 +744,34 @@ async fn p04_c01_t01_canonical_v5_payloads_replay_without_legacy_variants() {
 #[tokio::test]
 async fn p04_c01_t01_owner_scoped_allocation_history_never_reuses_codes() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
+    let repository = CanonicalRepositoryRoot::normalize("/workspace/projects").expect("repository");
+    let workspace_id = store
+        .import_test_packet(
+            strict_packet(
+                "P02",
+                vec![project_entry("P02"), child_entry("P02/I01", "Initiative")],
+                vec![("P01", "archived")],
+            ),
+            repository.clone(),
+        )
         .await
-        .expect("workspace");
-    for (expected_sequence, project) in [(1, "P02"), (2, "P03")] {
-        store
-            .execute(&register_project(
-                &workspace_id,
-                &CommandId::generate(),
-                expected_sequence,
-                project,
-                project,
-                &format!("/workspace/{project}"),
-            ))
-            .await
-            .expect("project");
-    }
-    for (expected_sequence, initiative) in [(3, "P02/I01"), (4, "P03/I01")] {
-        store
-            .execute(&NormalizedCommand::CreateEntity(
-                NormalizedCreateEntity::new(
-                    CommandId::generate(),
-                    workspace_id.clone(),
-                    expected_sequence,
-                    HierarchyPath::parse(initiative).expect("initiative path"),
-                    Title::normalize(initiative).expect("initiative title"),
-                )
-                .expect("initiative command"),
-            ))
-            .await
-            .expect("initiative");
-    }
+        .expect("first project import");
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::new(
+                CommandId::generate(),
+                workspace_id.clone(),
+                1,
+                strict_packet(
+                    "P03",
+                    vec![project_entry("P03"), child_entry("P03/I01", "Initiative")],
+                    Vec::new(),
+                ),
+                repository,
+            ),
+        ))
+        .await
+        .expect("second project import");
 
     let connection = store.database.connect().expect("history connection");
     let mut rows = connection
@@ -959,60 +852,13 @@ async fn p04_c01_t01_owner_scoped_allocation_history_never_reuses_codes() {
 #[tokio::test]
 async fn p04_c01_t01_only_allocation_events_advance_workspace_cursor() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
-        .await
-        .expect("workspace");
+    let repository = CanonicalRepositoryRoot::normalize("/workspace/project").expect("repository");
+    let workspace_id = canonical_projects(&store, repository.as_str(), &["Reserved project"]).await;
     let bootstrap_cursor = allocation_cursor(&store, &workspace_id).await;
 
-    store
-        .execute(&register_project(
-            &workspace_id,
-            &CommandId::generate(),
-            1,
-            "P02",
-            "Project",
-            "/workspace/project",
-        ))
-        .await
-        .expect("project");
+    canonical_project(&store, repository.as_str(), "Project", bootstrap_cursor).await;
     let project_cursor = allocation_cursor(&store, &workspace_id).await;
     assert_eq!(project_cursor, bootstrap_cursor + 1);
-
-    store
-        .execute(&NormalizedCommand::PublishRevision(
-            NormalizedPublishRevision::new(
-                CommandId::generate(),
-                workspace_id.clone(),
-                2,
-                HierarchyPath::parse("P02").expect("project path"),
-                0,
-            ),
-        ))
-        .await
-        .expect("revision");
-    assert_eq!(
-        allocation_cursor(&store, &workspace_id).await,
-        project_cursor,
-        "revision publication is not an allocation"
-    );
-
-    store
-        .execute(&NormalizedCommand::CreateEntity(
-            NormalizedCreateEntity::new(
-                CommandId::generate(),
-                workspace_id.clone(),
-                3,
-                HierarchyPath::parse("P02/I01").expect("initiative path"),
-                Title::normalize("Initiative").expect("title"),
-            )
-            .expect("initiative command"),
-        ))
-        .await
-        .expect("initiative");
-    let initiative_cursor = allocation_cursor(&store, &workspace_id).await;
-    assert_eq!(initiative_cursor, project_cursor + 1);
 
     let connection = store.database.connect().expect("cursor connection");
     let mut rows = connection
@@ -1022,7 +868,7 @@ async fn p04_c01_t01_only_allocation_events_advance_workspace_cursor() {
              JOIN coordination_events event ON event.event_id = history.event_id
              JOIN coordination_create_receipts receipt ON receipt.event_id = history.event_id
              WHERE history.workspace_id = ?
-               AND history.canonical_path IN ('P02', 'P02/I01')
+               AND history.canonical_path IN ('P01', 'P02')
              ORDER BY history.cursor",
             vec![Value::Text(workspace_id.to_string())],
         )
@@ -1044,7 +890,7 @@ async fn p04_c01_t01_only_allocation_events_advance_workspace_cursor() {
     );
     assert_eq!(
         u64::try_from(observed[1].0).expect("nonnegative cursor"),
-        initiative_cursor
+        project_cursor
     );
 
     let packet = BootstrapPacket::from_entries(
@@ -1064,17 +910,18 @@ async fn p04_c01_t01_only_allocation_events_advance_workspace_cursor() {
     .expect("canonical import packet");
     store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
+            NormalizedBootstrapImport::new(
                 CommandId::generate(),
                 workspace_id.clone(),
-                4,
+                project_cursor,
                 packet,
+                repository,
             ),
         ))
         .await
         .expect("bootstrap import");
     let import_cursor = allocation_cursor(&store, &workspace_id).await;
-    assert_eq!(import_cursor, initiative_cursor + 1);
+    assert_eq!(import_cursor, project_cursor + 1);
     store
         .rebuild_projections()
         .await
@@ -1101,7 +948,7 @@ async fn p04_c01_t01_only_allocation_events_advance_workspace_cursor() {
         assert_eq!(
             u64::try_from(import_row.get::<i64>(0).expect("expected cursor"))
                 .expect("nonnegative expected cursor"),
-            initiative_cursor
+            project_cursor
         );
         for index in 1..=3 {
             assert_eq!(
@@ -1115,6 +962,24 @@ async fn p04_c01_t01_only_allocation_events_advance_workspace_cursor() {
     assert_eq!(
         imported_allocations, 2,
         "one import cursor can own multiple allocation-history rows"
+    );
+
+    store
+        .execute(&NormalizedCommand::PublishRevision(
+            NormalizedPublishRevision::new(
+                CommandId::generate(),
+                workspace_id.clone(),
+                3,
+                HierarchyPath::parse("P02").expect("project path"),
+                0,
+            ),
+        ))
+        .await
+        .expect("revision");
+    assert_eq!(
+        allocation_cursor(&store, &workspace_id).await,
+        import_cursor,
+        "revision publication is not an allocation"
     );
 
     let revision_cursor = optional_i64(
@@ -1134,22 +999,12 @@ async fn p04_c01_t01_revision_paths_are_scoped_by_workspace() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let mut workspaces = Vec::new();
     for suffix in ["one", "two"] {
-        let workspace_id = WorkspaceId::generate();
-        store
-            .execute(&create_workspace(&workspace_id, &CommandId::generate()))
-            .await
-            .expect("workspace");
-        store
-            .execute(&register_project(
-                &workspace_id,
-                &CommandId::generate(),
-                1,
-                "P02",
-                "Project",
-                &format!("/workspace/{suffix}"),
-            ))
-            .await
-            .expect("project");
+        let workspace_id = canonical_projects(
+            &store,
+            &format!("/workspace/{suffix}"),
+            &["Reserved project", "Project"],
+        )
+        .await;
         store
             .execute(&NormalizedCommand::PublishRevision(
                 NormalizedPublishRevision::new(
@@ -1195,44 +1050,27 @@ async fn p04_c01_t01_revision_paths_are_scoped_by_workspace() {
 #[tokio::test]
 async fn p04_c01_t01_valid_replay_preserves_parent_path_and_uuid() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
+    let repository = CanonicalRepositoryRoot::normalize("/workspace/project").expect("repository");
+    let workspace_id = store
+        .import_test_packet(
+            strict_packet(
+                "P02",
+                vec![project_entry("P02"), child_entry("P02/I01", "Initiative")],
+                vec![("P01", "archived")],
+            ),
+            repository,
+        )
         .await
-        .expect("workspace");
-    store
-        .execute(&register_project(
-            &workspace_id,
-            &CommandId::generate(),
-            1,
-            "P02",
-            "Project",
-            "/workspace/project",
-        ))
-        .await
-        .expect("project");
-    store
-        .execute(&NormalizedCommand::CreateEntity(
-            NormalizedCreateEntity::new(
-                CommandId::generate(),
-                workspace_id.clone(),
-                2,
-                HierarchyPath::parse("P02/I01").expect("initiative path"),
-                Title::normalize("Initiative").expect("title"),
-            )
-            .expect("initiative command"),
-        ))
-        .await
-        .expect("initiative");
+        .expect("initiative import");
 
     let connection = store.database.connect().expect("parent connection");
     let parent_id = entity_identity(&connection, &workspace_id, "P02").await;
     let payload = serde_json::from_str::<serde_json::Value>(
-        &store.event_payload(3).await.expect("initiative payload"),
+        &store.event_payload(1).await.expect("initiative payload"),
     )
     .expect("initiative payload JSON");
-    assert_eq!(payload["parent_path"], "P02");
-    assert_eq!(payload["parent_entity_id"], parent_id);
+    assert_eq!(payload["documents"][1]["parent_path"], "P02");
+    assert_eq!(payload["documents"][1]["parent_entity_id"], parent_id);
 
     store.rebuild_projections().await.expect("valid replay");
     let rebuilt = store.database.connect().expect("rebuilt connection");
@@ -1299,15 +1137,11 @@ fn p04_c01_t01_checked_paths_cover_full_u32_code_domain() {
 #[tokio::test]
 async fn p04_c01_t01_runtime_sql_uses_exact_catalog_without_workspace_key() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    let repository = format!("/test/repositories/{}", workspace_id.as_str());
-    store
-        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
-        .await
-        .expect("workspace");
+    let repository = "/test/repositories/runtime";
+    let workspace_id = canonical_project(&store, repository, "Runtime project", 0).await;
 
     let provenance = WorkspaceProvenanceKey::for_repository(
-        &CanonicalRepositoryRoot::normalize(repository.clone()).expect("canonical repository"),
+        &CanonicalRepositoryRoot::normalize(repository).expect("canonical repository"),
     );
     let by_key = store
         .workspace_for_key(provenance.as_str())
@@ -1315,7 +1149,7 @@ async fn p04_c01_t01_runtime_sql_uses_exact_catalog_without_workspace_key() {
         .expect("provenance runtime query")
         .expect("workspace by provenance");
     let by_repository = store
-        .workspace_for_repository(&repository)
+        .workspace_for_repository(repository)
         .await
         .expect("repository runtime query")
         .expect("workspace by repository");
@@ -1356,23 +1190,21 @@ async fn p04_c01_t01_runtime_sql_uses_exact_catalog_without_workspace_key() {
 #[tokio::test]
 async fn p04_c01_t01_purge_removes_v5_allocation_state_before_workspace_recreation() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    let old_incarnation = workspace_id.to_string();
-    store
-        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
+    let repository =
+        CanonicalRepositoryRoot::normalize("/workspace/allocated").expect("repository");
+    let workspace_id = canonical_projects(
+        &store,
+        repository.as_str(),
+        &["Reserved project", "Allocated project"],
+    )
+    .await;
+    let old_incarnation = store
+        .workspace_for_repository(repository.as_str())
         .await
-        .expect("workspace");
-    store
-        .execute(&register_project(
-            &workspace_id,
-            &CommandId::generate(),
-            1,
-            "P02",
-            "Allocated project",
-            "/workspace/allocated",
-        ))
-        .await
-        .expect("project allocation");
+        .expect("runtime read")
+        .expect("runtime")
+        .incarnation()
+        .to_owned();
     let packet = BootstrapPacket::from_entries(
         "P03-imported".to_owned(),
         HierarchyPath::parse("P03").expect("import project path"),
@@ -1384,36 +1216,30 @@ async fn p04_c01_t01_purge_removes_v5_allocation_state_before_workspace_recreati
     .expect("canonical import packet");
     store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
+            NormalizedBootstrapImport::new(
                 CommandId::generate(),
                 workspace_id.clone(),
                 2,
                 packet,
+                repository.clone(),
             ),
         ))
         .await
         .expect("bootstrap import");
 
-    let other_workspace_id = WorkspaceId::generate();
-    let other_incarnation = other_workspace_id.to_string();
-    store
-        .execute(&create_workspace(
-            &other_workspace_id,
-            &CommandId::generate(),
-        ))
+    let other_workspace_id = canonical_projects(
+        &store,
+        "/workspace/other",
+        &["Reserved other project", "Other project"],
+    )
+    .await;
+    let other_incarnation = store
+        .workspace_for_repository("/workspace/other")
         .await
-        .expect("other workspace");
-    store
-        .execute(&register_project(
-            &other_workspace_id,
-            &CommandId::generate(),
-            1,
-            "P02",
-            "Other project",
-            "/workspace/other",
-        ))
-        .await
-        .expect("other project allocation");
+        .expect("other runtime read")
+        .expect("other runtime")
+        .incarnation()
+        .to_owned();
 
     let connection = store.database.connect().expect("receipt connection");
     for (
@@ -1462,7 +1288,7 @@ async fn p04_c01_t01_purge_removes_v5_allocation_state_before_workspace_recreati
 
     assert_eq!(
         v5_workspace_state_counts(&connection, &workspace_id, &old_incarnation).await,
-        [1, 2, 1, 2, 2],
+        [1, 3, 1, 3, 3],
         "fixture must cover cursor, allocation, import, actor receipt, and target receipt state"
     );
 
@@ -1473,21 +1299,20 @@ async fn p04_c01_t01_purge_removes_v5_allocation_state_before_workspace_recreati
     let purged_state =
         v5_workspace_state_counts(&connection, &workspace_id, &old_incarnation).await;
 
-    let replacement_incarnation = WorkspaceId::generate().to_string();
-    let replacement = NormalizedCommand::CreateWorkspace(
-        AuthoredCreateWorkspace {
-            command_id: CommandId::generate().to_string(),
-            workspace_id: workspace_id.to_string(),
-            title: "Replacement workspace".to_owned(),
-            workspace_key: format!("test-{}", workspace_id.as_str()),
-            incarnation: replacement_incarnation.clone(),
-            canonical_repository: format!("/test/repositories/{}", workspace_id.as_str()),
-            expected_workspace_sequence: 0,
-        }
-        .normalize()
-        .expect("replacement workspace command"),
-    );
-    let recreation = store.execute(&replacement).await;
+    let recreation = store
+        .create(canonical_project_intent(
+            repository.as_str(),
+            "Replacement project",
+            0,
+        ))
+        .await;
+    let replacement = store
+        .workspace_for_repository(repository.as_str())
+        .await
+        .expect("replacement runtime read")
+        .expect("replacement runtime");
+    let replacement_workspace_id = replacement.workspace_id().clone();
+    let replacement_incarnation = replacement.incarnation().to_owned();
 
     assert!(
         purged_state == [0, 0, 0, 0, 0] && recreation.is_ok(),
@@ -1499,9 +1324,14 @@ async fn p04_c01_t01_purge_removes_v5_allocation_state_before_workspace_recreati
         "replacement must not expose old-incarnation state"
     );
     assert_eq!(
-        v5_workspace_state_counts(&connection, &workspace_id, &replacement_incarnation).await,
-        [1, 0, 0, 0, 0],
-        "replacement bootstrap must start at cursor one with empty allocation and receipt state"
+        v5_workspace_state_counts(
+            &connection,
+            &replacement_workspace_id,
+            &replacement_incarnation
+        )
+        .await,
+        [1, 1, 0, 1, 1],
+        "replacement canonical create must start with one allocated project and receipt"
     );
     assert_eq!(
         optional_i64(
@@ -1514,7 +1344,7 @@ async fn p04_c01_t01_purge_removes_v5_allocation_state_before_workspace_recreati
             ],
         )
         .await,
-        Some(1),
+        Some(2),
         "purge must preserve unrelated create receipts"
     );
 }
@@ -1522,11 +1352,7 @@ async fn p04_c01_t01_purge_removes_v5_allocation_state_before_workspace_recreati
 #[tokio::test]
 async fn ledger_and_published_records_reject_mutation() {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
-        .await
-        .expect("workspace");
+    canonical_project(&store, "/workspace/immutable", "Immutable project", 0).await;
     assert!(
         store
             .execute_test_sql(
@@ -1561,36 +1387,6 @@ async fn ledger_and_published_records_reject_mutation() {
             .await
             .is_err()
     );
-}
-
-fn create_workspace(workspace_id: &WorkspaceId, command_id: &CommandId) -> NormalizedCommand {
-    NormalizedCommand::CreateWorkspace(
-        AuthoredCreateWorkspace::for_test(command_id, workspace_id, "Test workspace")
-            .normalize()
-            .expect("workspace command"),
-    )
-}
-
-fn register_project(
-    workspace_id: &WorkspaceId,
-    command_id: &CommandId,
-    expected_workspace_sequence: u64,
-    path: &str,
-    title: &str,
-    repository_root: &str,
-) -> NormalizedCommand {
-    NormalizedCommand::RegisterProject(
-        AuthoredRegisterProject {
-            command_id: command_id.to_string(),
-            workspace_id: workspace_id.to_string(),
-            expected_workspace_sequence,
-            path: path.to_owned(),
-            title: title.to_owned(),
-            repository_root: repository_root.to_owned(),
-        }
-        .normalize()
-        .expect("project command"),
-    )
 }
 
 async fn non_system_table_names(connection: &turso::Connection) -> Vec<String> {
@@ -1665,22 +1461,12 @@ async fn schema_description(
 
 async fn store_with_project() -> CoordinationStore {
     let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
-        .await
-        .expect("workspace");
-    store
-        .execute(&register_project(
-            &workspace_id,
-            &CommandId::generate(),
-            1,
-            "P02",
-            "Coordination plane",
-            "/workspace/shared",
-        ))
-        .await
-        .expect("project");
+    canonical_projects(
+        &store,
+        "/workspace/shared",
+        &["Reserved project", "Coordination plane"],
+    )
+    .await;
     store
 }
 

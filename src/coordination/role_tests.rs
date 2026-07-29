@@ -7,11 +7,11 @@ use std::{
 
 use super::{
     bootstrap::{BootstrapPacket, NormalizedBootstrapImport},
+    bootstrap_tests::canonical_projects,
     check_policy::{CheckPolicy, CheckProvider, load_accepted_policy},
     domain::{
-        AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, CanonicalRepositoryRoot,
-        CommandId, ContextDigest, CoordinationRole, GitObjectId, LifecycleStage, NormalizedCommand,
-        WorkspaceId, WorkspaceProvenanceKey,
+        AssignmentId, CanonicalRepositoryRoot, CommandId, ContextDigest, CoordinationRole,
+        GitObjectId, LifecycleStage, NormalizedCommand, WorkspaceId, WorkspaceProvenanceKey,
     },
     lifecycle::{
         FrozenAssignmentContext, LifecycleError, StoredActionKind,
@@ -424,36 +424,12 @@ async fn role_lifecycle_rebuild_selects_the_same_action() {
     let store = CoordinationStore::open_memory()
         .await
         .expect("coordination store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&NormalizedCommand::CreateWorkspace(
-            AuthoredCreateWorkspace::for_test_repository(
-                &CommandId::generate(),
-                &workspace_id,
-                "Role replay",
-                "role-replay",
-                "/tmp/p02-role-replay",
-            )
-            .normalize()
-            .expect("workspace command"),
-        ))
-        .await
-        .expect("workspace");
-    store
-        .execute(&NormalizedCommand::RegisterProject(
-            AuthoredRegisterProject {
-                command_id: CommandId::generate().to_string(),
-                workspace_id: workspace_id.to_string(),
-                expected_workspace_sequence: 1,
-                path: "P02".into(),
-                title: "Coordination Plane".into(),
-                repository_root: "/tmp/p02-role-replay".into(),
-            }
-            .normalize()
-            .expect("project command"),
-        ))
-        .await
-        .expect("project");
+    let workspace_id = canonical_projects(
+        &store,
+        "/tmp/p02-role-replay",
+        &["Reserved project", "Coordination Plane"],
+    )
+    .await;
     let project = HierarchyPath::parse("P02").expect("project path");
     store
         .start_project_lifecycle(&workspace_id, &project)
@@ -1026,26 +1002,16 @@ async fn lifecycle_store_with_task_count(
     let store = CoordinationStore::open_memory()
         .await
         .expect("coordination store");
-    let workspace_id = WorkspaceId::generate();
     let canonical_repository = repository
         .path()
         .join(".git")
         .canonicalize()
         .expect("canonical repository identity");
-    store
-        .execute(&NormalizedCommand::CreateWorkspace(
-            AuthoredCreateWorkspace::for_test_repository(
-                &CommandId::generate(),
-                &workspace_id,
-                "Lifecycle table",
-                "lifecycle-table",
-                canonical_repository.to_string_lossy(),
-            )
-            .normalize()
-            .expect("workspace command"),
-        ))
-        .await
-        .expect("workspace");
+    let canonical_repository =
+        CanonicalRepositoryRoot::normalize(canonical_repository.to_string_lossy())
+            .expect("canonical repository");
+    let workspace_id =
+        canonical_projects(&store, canonical_repository.as_str(), &["Reserved project"]).await;
     let sequence_body = if task_count > 1 {
         "# P02/I01/S01 Replacement\n\n## 01. Objective\n\nComplete P02/I01/S01.\n\n## 02. Dependencies\n\nT01 -> T02\n"
     } else {
@@ -1096,11 +1062,12 @@ async fn lifecycle_store_with_task_count(
     .expect("bootstrap packet");
     store
         .execute(&NormalizedCommand::BootstrapImport(
-            NormalizedBootstrapImport::for_test(
+            NormalizedBootstrapImport::new(
                 CommandId::generate(),
                 workspace_id.clone(),
                 1,
                 packet,
+                canonical_repository,
             ),
         ))
         .await

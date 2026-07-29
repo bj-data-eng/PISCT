@@ -1187,13 +1187,6 @@ impl CoordinationStore {
         })
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "T03 establishes the private child-authority resolver consumed by T06 create"
-        )
-    )]
     pub(super) async fn resolve_coordinator_create_authorization(
         &self,
         request: CoordinatorCreateResolutionRequest<'_>,

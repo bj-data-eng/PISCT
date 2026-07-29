@@ -33,7 +33,7 @@ use super::{
 
 #[cfg(test)]
 use super::{
-    domain::{DocumentId, NormalizedCreateWorkspace, RepositoryId},
+    bootstrap::BootstrapPacket,
     git_journal::{apply_snapshot as apply_git_snapshot, reduce_events as reduce_git_events},
     schema::SchemaObject,
 };
@@ -430,38 +430,14 @@ impl StoredEventKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum StoredEventPayload {
-    #[cfg(test)]
-    BootstrapImported {
-        workspace_id: WorkspaceId,
-        title: Title,
-        workspace_key: WorkspaceDisplayLabel,
-        incarnation: WorkspaceIncarnationId,
-        canonical_repository: CanonicalRepositoryRoot,
-    },
-    #[cfg(test)]
-    EntityCreated {
-        workspace_id: WorkspaceId,
-        entity_id: EntityId,
-        document_id: DocumentId,
-        path: HierarchyPath,
-        title: Title,
-        repository_id: RepositoryId,
-        repository_root: CanonicalRepositoryRoot,
-    },
     Planning(PlanningEventPayload),
 }
 
 impl StoredEventPayload {
     const fn kind(&self) -> StoredEventKind {
         match self {
-            #[cfg(test)]
-            Self::BootstrapImported { .. } => StoredEventKind::BootstrapImported,
-            #[cfg(test)]
-            Self::EntityCreated { .. } => StoredEventKind::EntityCreated,
             Self::Planning(payload) => match payload {
                 PlanningEventPayload::CanonicalEntityCreated(_) => StoredEventKind::EntityCreated,
-                #[cfg(test)]
-                PlanningEventPayload::EntityCreated(_) => StoredEventKind::EntityCreated,
                 PlanningEventPayload::DocumentEdited(_) => StoredEventKind::DocumentEdited,
                 PlanningEventPayload::RevisionPublished(_) => StoredEventKind::RevisionPublished,
                 PlanningEventPayload::SnapshotPublished(_) => StoredEventKind::SnapshotPublished,
@@ -473,20 +449,12 @@ impl StoredEventPayload {
 
     fn subject_path(&self) -> Option<&HierarchyPath> {
         match self {
-            #[cfg(test)]
-            Self::BootstrapImported { .. } => None,
-            #[cfg(test)]
-            Self::EntityCreated { path, .. } => Some(path),
             Self::Planning(payload) => Some(payload.subject_path()),
         }
     }
 
     const fn workspace_id(&self) -> &WorkspaceId {
         match self {
-            #[cfg(test)]
-            Self::BootstrapImported { workspace_id, .. } => workspace_id,
-            #[cfg(test)]
-            Self::EntityCreated { workspace_id, .. } => workspace_id,
             Self::Planning(payload) => payload.workspace_id(),
         }
     }
@@ -831,34 +799,27 @@ impl CoordinationStore {
     }
 
     #[cfg(test)]
-    pub(super) async fn ensure_repository_workspace(
+    pub(super) async fn import_test_packet(
         &self,
-        command: &NormalizedCreateWorkspace,
+        packet: BootstrapPacket,
+        canonical_repository: CanonicalRepositoryRoot,
     ) -> Result<WorkspaceId, CoordinationStoreError> {
-        let _writer = self.writer.lock().await;
-        let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
-        if let Some(workspace_id) =
-            workspace_id_for_identity(&transaction, command.canonical_repository()).await?
-        {
-            transaction.commit().await?;
-            return Ok(workspace_id);
-        }
+        let title = Title::normalize("Test workspace")?;
+        let display_label =
+            WorkspaceDisplayLabel::for_repository(title.as_str(), &canonical_repository)?;
+        let command = NormalizedBootstrapImport::for_caller(
+            CommandId::generate(),
+            WorkspaceAllocationCursor::ZERO,
+            packet,
+            title,
+            display_label,
+            WorkspaceProvenanceKey::for_repository(&canonical_repository),
+            canonical_repository,
+        );
         let workspace_id = command.workspace_id().clone();
-        let normalized = NormalizedCommand::CreateWorkspace(command.clone());
-        let result = execute_in_transaction(&transaction, &normalized).await;
-        match result {
-            Ok(_) => {
-                transaction.commit().await?;
-                Ok(workspace_id)
-            }
-            Err(error) => {
-                transaction.rollback().await?;
-                Err(error)
-            }
-        }
+        self.execute(&NormalizedCommand::BootstrapImport(command))
+            .await?;
+        Ok(workspace_id)
     }
 }
 
@@ -2095,54 +2056,12 @@ async fn prepare_payload(
     anticipated_event_sequence: u64,
 ) -> Result<StoredEventPayload, CoordinationStoreError> {
     match command {
-        #[cfg(test)]
-        NormalizedCommand::CreateWorkspace(command) => Ok(StoredEventPayload::BootstrapImported {
-            workspace_id: command.workspace_id().clone(),
-            title: command.title().clone(),
-            workspace_key: command.workspace_key().clone(),
-            incarnation: command.incarnation().clone(),
-            canonical_repository: command.canonical_repository().clone(),
-        }),
-        #[cfg(test)]
-        NormalizedCommand::RegisterProject(command) => {
-            if !exists(
-                connection,
-                "SELECT 1 FROM coordination_workspace_projection WHERE workspace_id = ? LIMIT 1",
-                vec![Value::Text(command.workspace_id().to_string())],
-            )
-            .await?
-            {
-                return Err(CoordinationStoreError::UnknownWorkspace(
-                    command.workspace_id().clone(),
-                ));
-            }
-            let repository_id = repository_id(
-                connection,
-                command.workspace_id(),
-                command.repository_root(),
-            )
-            .await?
-            .unwrap_or_else(RepositoryId::generate);
-            Ok(StoredEventPayload::EntityCreated {
-                workspace_id: command.workspace_id().clone(),
-                entity_id: EntityId::generate(),
-                document_id: DocumentId::generate(),
-                path: command.path().clone(),
-                title: command.title().clone(),
-                repository_id,
-                repository_root: command.repository_root().clone(),
-            })
-        }
         NormalizedCommand::Create(_)
         | NormalizedCommand::EditDocument(_)
         | NormalizedCommand::PublishRevision(_)
         | NormalizedCommand::PublishSnapshot(_)
         | NormalizedCommand::RecordFinding(_)
         | NormalizedCommand::BootstrapImport(_) => Ok(StoredEventPayload::Planning(
-            prepare_planning_event(connection, command, anticipated_event_sequence).await?,
-        )),
-        #[cfg(test)]
-        NormalizedCommand::CreateEntity(_) => Ok(StoredEventPayload::Planning(
             prepare_planning_event(connection, command, anticipated_event_sequence).await?,
         )),
     }
@@ -2156,59 +2075,6 @@ async fn apply_payload(
     application: &EventApplication<'_>,
 ) -> Result<(), CoordinationStoreError> {
     match payload {
-        #[cfg(test)]
-        StoredEventPayload::BootstrapImported {
-            workspace_id,
-            title,
-            workspace_key,
-            incarnation,
-            canonical_repository,
-        } => {
-            apply_workspace_bootstrap(
-                connection,
-                workspace_id,
-                title,
-                workspace_key,
-                incarnation,
-                canonical_repository,
-            )
-            .await?;
-        }
-        #[cfg(test)]
-        StoredEventPayload::EntityCreated {
-            workspace_id,
-            entity_id,
-            document_id,
-            path,
-            title,
-            repository_id,
-            repository_root,
-        } => {
-            let project = ProjectEntityCreatedData {
-                workspace_id,
-                entity_id,
-                document_id,
-                path,
-                title,
-                repository_id,
-                repository_root,
-            };
-            apply_project_entity_created(connection, project, event_sequence).await?;
-            insert_allocation_history(
-                connection,
-                &AllocationHistoryRecord {
-                    workspace_id,
-                    incarnation: application.incarnation,
-                    entity_id,
-                    parent_entity_id: None,
-                    path,
-                    disposition: AllocationDisposition::Active,
-                    event_id: application.event_id,
-                    cursor: required_allocation_cursor(application, event_sequence)?,
-                },
-            )
-            .await?;
-        }
         StoredEventPayload::Planning(payload) => {
             if let PlanningEventPayload::CanonicalEntityCreated(event) = payload
                 && let Some(bootstrap) = event.intent().workspace_bootstrap()
@@ -2287,17 +2153,7 @@ async fn apply_payload(
                 last_workspace_sequence = excluded.last_workspace_sequence,
                 last_event_sequence = excluded.last_event_sequence",
             vec![
-                Value::Text(match payload {
-                    #[cfg(test)]
-                    StoredEventPayload::BootstrapImported { workspace_id, .. } => {
-                        workspace_id.to_string()
-                    }
-                    #[cfg(test)]
-                    StoredEventPayload::EntityCreated { workspace_id, .. } => {
-                        workspace_id.to_string()
-                    }
-                    StoredEventPayload::Planning(payload) => payload.workspace_id().to_string(),
-                }),
+                Value::Text(payload.workspace_id().to_string()),
                 Value::Integer(to_i64(workspace_sequence)?),
                 Value::Integer(to_i64(event_sequence)?),
                 Value::Text(SCHEMA_IDENTITY.to_owned()),
@@ -2343,104 +2199,10 @@ async fn apply_workspace_bootstrap(
     Ok(())
 }
 
-#[cfg(test)]
-struct ProjectEntityCreatedData<'a> {
-    workspace_id: &'a WorkspaceId,
-    entity_id: &'a EntityId,
-    document_id: &'a DocumentId,
-    path: &'a HierarchyPath,
-    title: &'a Title,
-    repository_id: &'a RepositoryId,
-    repository_root: &'a CanonicalRepositoryRoot,
-}
-
-#[cfg(test)]
-async fn apply_project_entity_created(
-    connection: &Connection,
-    project: ProjectEntityCreatedData<'_>,
-    event_sequence: u64,
-) -> Result<(), CoordinationStoreError> {
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO coordination_repository_projection (
-                repository_id, workspace_id, canonical_root
-             ) VALUES (?, ?, ?)",
-            vec![
-                Value::Text(project.repository_id.to_string()),
-                Value::Text(project.workspace_id.to_string()),
-                Value::Text(project.repository_root.as_str().to_owned()),
-            ],
-        )
-        .await?;
-    let code = match project.path {
-        HierarchyPath::Project { project } => project.get(),
-        _ => {
-            return Err(CoordinationStoreError::CorruptLedger {
-                sequence: event_sequence,
-                reason: "project event contains a non-project path".to_owned(),
-            });
-        }
-    };
-    if let Err(error) = connection
-        .execute(
-            "INSERT INTO coordination_entity_projection (
-                entity_id, workspace_id, kind, parent_entity_id, owner_key,
-                canonical_path, numeric_code, title, last_sequence
-             ) VALUES (?, ?, 'project', NULL, 'workspace', ?, ?, ?, ?)",
-            vec![
-                Value::Text(project.entity_id.to_string()),
-                Value::Text(project.workspace_id.to_string()),
-                Value::Text(project.path.to_string()),
-                Value::Integer(i64::from(code)),
-                Value::Text(project.title.as_str().to_owned()),
-                Value::Integer(to_i64(event_sequence)?),
-            ],
-        )
-        .await
-    {
-        if is_unique_violation(&error) {
-            return Err(CoordinationStoreError::DuplicateEntityPath(
-                project.path.clone(),
-            ));
-        }
-        return Err(CoordinationStoreError::Backend(error));
-    }
-    connection
-        .execute(
-            "INSERT INTO coordination_document_projection (
-                document_id, workspace_id, entity_id, generation, title, last_sequence
-             ) VALUES (?, ?, ?, 0, ?, ?)",
-            vec![
-                Value::Text(project.document_id.to_string()),
-                Value::Text(project.workspace_id.to_string()),
-                Value::Text(project.entity_id.to_string()),
-                Value::Text(project.title.as_str().to_owned()),
-                Value::Integer(to_i64(event_sequence)?),
-            ],
-        )
-        .await?;
-    connection
-        .execute(
-            "INSERT INTO coordination_project_repository_projection (
-                project_entity_id, repository_id
-             ) VALUES (?, ?)",
-            vec![
-                Value::Text(project.entity_id.to_string()),
-                Value::Text(project.repository_id.to_string()),
-            ],
-        )
-        .await?;
-    Ok(())
-}
-
 async fn event_incarnation(
     connection: &Connection,
     payload: &StoredEventPayload,
 ) -> Result<WorkspaceIncarnationId, CoordinationStoreError> {
-    #[cfg(test)]
-    if let StoredEventPayload::BootstrapImported { incarnation, .. } = payload {
-        return Ok(incarnation.clone());
-    }
     if let StoredEventPayload::Planning(PlanningEventPayload::CanonicalEntityCreated(event)) =
         payload
         && event.intent().workspace_bootstrap().is_some()
@@ -2493,11 +2255,7 @@ async fn allocation_cursor_before_event(
             StoredEventPayload::Planning(PlanningEventPayload::BootstrapImported(event))
                 if event.workspace_bootstrap().is_some()
         );
-        #[cfg(test)]
-        let legacy_bootstrap = matches!(payload, StoredEventPayload::BootstrapImported { .. });
-        #[cfg(not(test))]
-        let legacy_bootstrap = false;
-        if private_create_bootstrap || private_import_bootstrap || legacy_bootstrap {
+        if private_create_bootstrap || private_import_bootstrap {
             return Ok(WorkspaceAllocationCursor::ZERO);
         }
         return Err(CoordinationStoreError::CorruptLedger {
@@ -2708,34 +2466,6 @@ async fn insert_specialized_receipt(
                 .await?;
             Ok((Some(result), None))
         }
-        #[cfg(test)]
-        NormalizedCommand::RegisterProject(command) => {
-            let request_key = sha256::digest_hex(_command_json.as_bytes());
-            insert_create_receipt(
-                connection,
-                command.workspace_id(),
-                command.path(),
-                _command_json,
-                &request_key,
-                application,
-            )
-            .await?;
-            Ok((None, None))
-        }
-        #[cfg(test)]
-        NormalizedCommand::CreateEntity(command) => {
-            let request_key = sha256::digest_hex(_command_json.as_bytes());
-            insert_create_receipt(
-                connection,
-                command.workspace_id(),
-                command.path(),
-                _command_json,
-                &request_key,
-                application,
-            )
-            .await?;
-            Ok((None, None))
-        }
         NormalizedCommand::BootstrapImport(command) => {
             let cursor = required_allocation_cursor(application, 0)?;
             let previous = application.previous_allocation_cursor.ok_or_else(|| {
@@ -2802,50 +2532,7 @@ async fn insert_specialized_receipt(
         | NormalizedCommand::PublishRevision(_)
         | NormalizedCommand::PublishSnapshot(_)
         | NormalizedCommand::RecordFinding(_) => Ok((None, None)),
-        #[cfg(test)]
-        NormalizedCommand::CreateWorkspace(_) => Ok((None, None)),
     }
-}
-
-#[cfg(test)]
-async fn insert_create_receipt(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    path: &HierarchyPath,
-    intent_json: &str,
-    request_key: &str,
-    application: &EventApplication<'_>,
-) -> Result<(), CoordinationStoreError> {
-    let cursor = required_allocation_cursor(application, 0)?;
-    let result_json = serde_json::to_string(&serde_json::json!({
-        "path": path,
-        "workspace_cursor": cursor.get(),
-    }))?;
-    connection
-        .execute(
-            "INSERT INTO coordination_create_receipts (
-                actor_workspace_id, actor_incarnation, request_key,
-                target_workspace_id, target_incarnation, intent_digest,
-                intent_json, event_id, kind, canonical_path, result_cursor,
-                result_json, authorization_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(application.incarnation.to_string()),
-                Value::Text(request_key.to_owned()),
-                Value::Text(workspace_id.to_string()),
-                Value::Text(application.incarnation.to_string()),
-                Value::Text(request_key.to_owned()),
-                Value::Text(intent_json.to_owned()),
-                Value::Text(application.event_id.to_string()),
-                Value::Text(entity_kind_name(path.kind()).to_owned()),
-                Value::Text(path.to_string()),
-                Value::Integer(cursor.as_sql()),
-                Value::Text(result_json),
-            ],
-        )
-        .await?;
-    Ok(())
 }
 
 pub(super) async fn validate_specialized_receipts_read_only(
@@ -2921,10 +2608,6 @@ pub(super) async fn validate_specialized_receipts_read_only(
         )?;
         let intent = match command {
             NormalizedCommand::Create(intent) => intent,
-            #[cfg(test)]
-            NormalizedCommand::RegisterProject(_) | NormalizedCommand::CreateEntity(_) => {
-                continue;
-            }
             _ => {
                 return Err(CoordinationStoreError::CorruptLedger {
                     sequence,
@@ -3196,45 +2879,6 @@ const fn entity_kind_name(kind: super::path::EntityKind) -> &'static str {
     }
 }
 
-#[cfg(test)]
-async fn workspace_id_for_identity(
-    connection: &Connection,
-    repository: &CanonicalRepositoryRoot,
-) -> Result<Option<WorkspaceId>, CoordinationStoreError> {
-    let expected_key = WorkspaceProvenanceKey::for_repository(repository);
-    let mut rows = connection
-        .query(
-            "SELECT workspace_id, provenance_key, canonical_repository
-             FROM coordination_workspace_runtime
-             WHERE provenance_key = ? OR canonical_repository = ?
-             ORDER BY workspace_id
-             LIMIT 2",
-            vec![
-                Value::Text(expected_key.as_str().to_owned()),
-                Value::Text(repository.as_str().to_owned()),
-            ],
-        )
-        .await?;
-    let Some(row) = rows.next().await? else {
-        return Ok(None);
-    };
-    let workspace_id = WorkspaceId::parse(row.get::<String>(0)?)?;
-    let stored_key = WorkspaceProvenanceKey::parse(row.get::<String>(1)?)?;
-    let stored_repository = CanonicalRepositoryRoot::normalize(row.get::<String>(2)?)?;
-    if rows.next().await?.is_some()
-        || stored_key != WorkspaceProvenanceKey::for_repository(&stored_repository)
-        || stored_key != expected_key
-        || stored_repository != *repository
-    {
-        return Err(CoordinationStoreError::CorruptLedger {
-            sequence: 0,
-            reason: "workspace provenance key does not uniquely bind its canonical repository"
-                .to_owned(),
-        });
-    }
-    Ok(Some(workspace_id))
-}
-
 async fn workspace_sequence(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -3253,31 +2897,6 @@ async fn workspace_sequence(
         .map_or(Ok(0), |row| from_i64(row.get::<i64>(0)?, 0))
 }
 
-#[cfg(test)]
-async fn repository_id(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    repository_root: &CanonicalRepositoryRoot,
-) -> Result<Option<RepositoryId>, CoordinationStoreError> {
-    let mut rows = connection
-        .query(
-            "SELECT repository_id
-             FROM coordination_repository_projection
-             WHERE workspace_id = ? AND canonical_root = ?
-             LIMIT 1",
-            vec![
-                Value::Text(workspace_id.to_string()),
-                Value::Text(repository_root.as_str().to_owned()),
-            ],
-        )
-        .await?;
-    rows.next().await?.map_or(Ok(None), |row| {
-        RepositoryId::parse(row.get::<String>(0)?)
-            .map(Some)
-            .map_err(CoordinationStoreError::Model)
-    })
-}
-
 async fn exists(
     connection: &Connection,
     sql: &str,
@@ -3285,12 +2904,6 @@ async fn exists(
 ) -> Result<bool, CoordinationStoreError> {
     let mut rows = connection.query(sql, parameters).await?;
     Ok(rows.next().await?.is_some())
-}
-
-#[cfg(test)]
-fn is_unique_violation(error: &TursoError) -> bool {
-    let rendered = error.to_string().to_ascii_lowercase();
-    rendered.contains("unique") || rendered.contains("constraint")
 }
 
 struct ReplayEvent {
@@ -3482,19 +3095,6 @@ async fn decode_all_events(
         validate_replay_envelope(&envelope, &command, &payload)?;
 
         match &payload {
-            #[cfg(test)]
-            StoredEventPayload::BootstrapImported { incarnation, .. } => {
-                if incarnation != &envelope.incarnation
-                    || workspace_incarnations
-                        .insert(envelope.workspace_id.clone(), incarnation.clone())
-                        .is_some()
-                {
-                    return Err(corrupt_ledger(
-                        sequence,
-                        "workspace bootstrap incarnation is inconsistent",
-                    ));
-                }
-            }
             StoredEventPayload::Planning(PlanningEventPayload::CanonicalEntityCreated(event))
                 if event.intent().workspace_bootstrap().is_some() =>
             {
@@ -3528,16 +3128,6 @@ async fn decode_all_events(
                     return Err(corrupt_ledger(
                         sequence,
                         "import workspace bootstrap incarnation is inconsistent",
-                    ));
-                }
-            }
-            #[cfg(test)]
-            StoredEventPayload::EntityCreated { .. } => {
-                if workspace_incarnations.get(&envelope.workspace_id) != Some(&envelope.incarnation)
-                {
-                    return Err(corrupt_ledger(
-                        sequence,
-                        "event incarnation does not match its workspace bootstrap",
                     ));
                 }
             }
@@ -3712,85 +3302,6 @@ fn validate_replay_payload(
             validate_planning_replay(sequence, command, payload)
                 .map_err(|reason| corrupt_ledger(sequence, reason))?;
         }
-        #[cfg(test)]
-        (
-            NormalizedCommand::CreateWorkspace(command),
-            StoredEventPayload::BootstrapImported {
-                title,
-                workspace_key,
-                incarnation,
-                canonical_repository,
-                ..
-            },
-        ) => {
-            if command.title() != title {
-                return Err(corrupt_ledger(
-                    sequence,
-                    "workspace payload title does not match command title",
-                ));
-            }
-            if command.workspace_key() != workspace_key {
-                return Err(corrupt_ledger(
-                    sequence,
-                    "workspace payload key does not match command key",
-                ));
-            }
-            if command.incarnation() != incarnation {
-                return Err(corrupt_ledger(
-                    sequence,
-                    "workspace payload incarnation does not match command incarnation",
-                ));
-            }
-            if command.canonical_repository() != canonical_repository {
-                return Err(corrupt_ledger(
-                    sequence,
-                    "workspace payload repository does not match command repository",
-                ));
-            }
-        }
-        #[cfg(test)]
-        (
-            NormalizedCommand::RegisterProject(command),
-            StoredEventPayload::EntityCreated {
-                path,
-                title,
-                repository_root,
-                ..
-            },
-        ) => {
-            if command.path() != path {
-                return Err(corrupt_ledger(
-                    sequence,
-                    "project payload path does not match command path",
-                ));
-            }
-            if command.title() != title {
-                return Err(corrupt_ledger(
-                    sequence,
-                    "project payload title does not match command title",
-                ));
-            }
-            if command.repository_root() != repository_root {
-                return Err(corrupt_ledger(
-                    sequence,
-                    "project payload repository does not match command repository",
-                ));
-            }
-        }
-        #[cfg(test)]
-        (
-            NormalizedCommand::CreateEntity(_)
-            | NormalizedCommand::EditDocument(_)
-            | NormalizedCommand::PublishRevision(_)
-            | NormalizedCommand::PublishSnapshot(_)
-            | NormalizedCommand::RecordFinding(_)
-            | NormalizedCommand::BootstrapImport(_),
-            StoredEventPayload::Planning(payload),
-        ) => {
-            validate_planning_replay(sequence, command, payload)
-                .map_err(|reason| corrupt_ledger(sequence, reason))?;
-        }
-        #[cfg(not(test))]
         (
             NormalizedCommand::EditDocument(_)
             | NormalizedCommand::PublishRevision(_)

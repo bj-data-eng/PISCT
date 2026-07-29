@@ -28,27 +28,17 @@ pub(super) const MAX_BODY_READ_BYTES: usize = 16 * 1024;
 pub(super) enum DocumentError {
     EmptyBatch,
     TooManyOperations,
-    GenerationMismatch {
-        expected: u64,
-        actual: u64,
-    },
+    GenerationMismatch { expected: u64, actual: u64 },
     DuplicateSection(SectionId),
     UnknownSection(SectionId),
     UnknownParent(SectionId),
-    InvalidOrdinal {
-        ordinal: u32,
-        maximum: u32,
-    },
+    InvalidOrdinal { ordinal: u32, maximum: u32 },
     SectionCycle,
     SectionDepthExceeded,
     ArchivedParent,
     ArchivedAncestor,
     TooManySections,
-    InvalidReadBound {
-        field: &'static str,
-    },
-    #[cfg(test)]
-    InvalidEntityKind,
+    InvalidReadBound { field: &'static str },
     DuplicateRevisionSelection(RevisionPath),
     EmptyRevisionSelection,
 }
@@ -87,10 +77,6 @@ impl fmt::Display for DocumentError {
             }
             Self::TooManySections => formatter.write_str("document contains too many sections"),
             Self::InvalidReadBound { field } => write!(formatter, "{field} is outside its bound"),
-            #[cfg(test)]
-            Self::InvalidEntityKind => formatter.write_str(
-                "only initiative, sequence, cycle, and task entities may be created here",
-            ),
             Self::DuplicateRevisionSelection(path) => {
                 write!(formatter, "revision '{path}' was selected more than once")
             }
@@ -753,59 +739,6 @@ fn visit_numbered(
     }
 }
 
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct NormalizedCreateEntity {
-    command_id: CommandId,
-    workspace_id: WorkspaceId,
-    expected_workspace_sequence: u64,
-    path: HierarchyPath,
-    title: Title,
-}
-
-#[cfg(test)]
-impl NormalizedCreateEntity {
-    pub(super) fn new(
-        command_id: CommandId,
-        workspace_id: WorkspaceId,
-        expected_workspace_sequence: u64,
-        path: HierarchyPath,
-        title: Title,
-    ) -> Result<Self, DocumentError> {
-        if path.kind() == super::path::EntityKind::Project {
-            return Err(DocumentError::InvalidEntityKind);
-        }
-        Ok(Self {
-            command_id,
-            workspace_id,
-            expected_workspace_sequence,
-            path,
-            title,
-        })
-    }
-
-    pub(super) const fn command_id(&self) -> &CommandId {
-        &self.command_id
-    }
-
-    pub(super) const fn workspace_id(&self) -> &WorkspaceId {
-        &self.workspace_id
-    }
-
-    pub(super) const fn expected_workspace_sequence(&self) -> u64 {
-        self.expected_workspace_sequence
-    }
-
-    pub(super) const fn path(&self) -> &HierarchyPath {
-        &self.path
-    }
-
-    pub(super) const fn title(&self) -> &Title {
-        &self.title
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NormalizedEditDocument {
@@ -1038,18 +971,6 @@ impl NormalizedRecordFinding {
     pub(super) const fn detail(&self) -> &Body {
         &self.detail
     }
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct EntityCreatedEvent {
-    pub(super) workspace_id: WorkspaceId,
-    pub(super) entity_id: EntityId,
-    pub(super) parent_path: HierarchyPath,
-    pub(super) parent_entity_id: EntityId,
-    pub(super) document_id: DocumentId,
-    pub(super) path: HierarchyPath,
-    pub(super) title: Title,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

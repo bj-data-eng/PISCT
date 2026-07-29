@@ -267,7 +267,7 @@ fn p04_c01_t06_public_reexports_replace_the_removed_creation_aliases() {
 }
 
 #[test]
-fn mcp_reference_owns_the_exact_human_tool_inventory() {
+fn p04_c01_t06_mcp_reference_owns_the_exact_human_tool_inventory() {
     let documented = include_str!("../docs/mcp-reference.md")
         .lines()
         .filter_map(|line| {
@@ -277,11 +277,7 @@ fn mcp_reference_owns_the_exact_human_tool_inventory() {
         })
         .collect::<Vec<_>>();
 
-    let expected_before_guidance_cutover = EXPECTED_TOOLS
-        .into_iter()
-        .filter(|tool| *tool != "coordinator_create")
-        .collect::<Vec<_>>();
-    assert_eq!(documented, expected_before_guidance_cutover);
+    assert_eq!(documented, EXPECTED_TOOLS);
 }
 
 #[test]

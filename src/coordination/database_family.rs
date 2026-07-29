@@ -722,14 +722,11 @@ mod tests {
 
     use super::super::{
         bootstrap::NormalizedBootstrapImport,
-        bootstrap_tests::{project_entry, strict_packet},
-        document::NormalizedCreateEntity,
+        bootstrap_tests::{canonical_projects, child_entry, project_entry, strict_packet},
         domain::{
-            AuthoredCreateWorkspace, AuthoredRegisterProject, CanonicalRepositoryRoot, CommandId,
-            EntityId, NormalizedCommand, Title, WorkspaceAllocationCursor, WorkspaceDisplayLabel,
-            WorkspaceId, WorkspaceProvenanceKey,
+            CanonicalRepositoryRoot, CommandId, EntityId, NormalizedCommand, Title,
+            WorkspaceAllocationCursor, WorkspaceDisplayLabel, WorkspaceProvenanceKey,
         },
-        path::HierarchyPath,
         runtime::{CoordinationRuntimeConfig, DEFAULT_DASHBOARD_ADDRESS},
         schema::{SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract, SchemaObject},
         shared_runtime,
@@ -873,7 +870,8 @@ mod tests {
             diagnostic["message"]
                 .as_str()
                 .expect("corrupt-ledger message")
-                .contains(reason_fragment)
+                .contains(reason_fragment),
+            "unexpected corrupt-ledger diagnostic: {diagnostic}"
         );
         assert!(
             diagnostic.get("database_state").is_none(),
@@ -1314,47 +1312,16 @@ mod tests {
         let store = CoordinationStore::open(path)
             .await
             .expect("file-backed exact-v5 store");
-        let workspace_id = WorkspaceId::generate();
-        store
-            .execute(&NormalizedCommand::CreateWorkspace(
-                AuthoredCreateWorkspace::for_test(
-                    &CommandId::generate(),
-                    &workspace_id,
-                    "Typed replay workspace",
-                )
-                .normalize()
-                .expect("workspace command"),
-            ))
-            .await
-            .expect("workspace event");
-        store
-            .execute(&NormalizedCommand::RegisterProject(
-                AuthoredRegisterProject {
-                    command_id: CommandId::generate().to_string(),
-                    workspace_id: workspace_id.to_string(),
-                    expected_workspace_sequence: 1,
-                    path: "P02".to_owned(),
-                    title: "Typed replay project".to_owned(),
-                    repository_root: "/workspace/typed-replay".to_owned(),
-                }
-                .normalize()
-                .expect("project command"),
-            ))
-            .await
-            .expect("project event");
-        store
-            .execute(&NormalizedCommand::CreateEntity(
-                NormalizedCreateEntity::new(
-                    CommandId::generate(),
-                    workspace_id,
-                    2,
-                    HierarchyPath::parse("P02/I01").expect("initiative path"),
-                    Title::normalize("Typed replay initiative").expect("initiative title"),
-                )
-                .expect("initiative command"),
-            ))
-            .await
-            .expect("initiative event");
+        canonical_projects(
+            &store,
+            "/workspace/typed-replay",
+            &[
+                "Reserved project",
+                "Typed replay project",
+                "Third replay project",
+            ],
+        )
+        .await;
         store
     }
 
@@ -1819,19 +1786,33 @@ mod tests {
     async fn p04_c01_t02_parent_path_uuid_mismatch_is_corrupt_before_open_without_artifacts() {
         let root = TestRoot::new("p04-t02-parent-identity-mismatch");
         let database = root.database();
-        let store = create_hierarchy_ledger(&database).await;
+        let store = CoordinationStore::open(&database)
+            .await
+            .expect("file-backed exact-v5 store");
+        store
+            .import_test_packet(
+                strict_packet(
+                    "P02",
+                    vec![
+                        project_entry("P02"),
+                        child_entry("P02/I01", "Typed replay initiative"),
+                    ],
+                    vec![("P01", "archived")],
+                ),
+                CanonicalRepositoryRoot::normalize("/workspace/typed-replay")
+                    .expect("canonical import repository"),
+            )
+            .await
+            .expect("imported hierarchy");
         let mut payload = serde_json::from_str::<JsonValue>(
-            &store
-                .event_payload(3)
-                .await
-                .expect("initiative event payload"),
+            &store.event_payload(1).await.expect("import event payload"),
         )
-        .expect("initiative payload JSON");
-        payload["parent_entity_id"] = json!(EntityId::generate().to_string());
+        .expect("import payload JSON");
+        payload["documents"][1]["parent_entity_id"] = json!(EntityId::generate().to_string());
         replace_payload_preserving_schema(
             &store,
-            3,
-            serde_json::to_string(&payload).expect("mismatched parent payload"),
+            1,
+            serde_json::to_string(&payload).expect("mismatched import payload"),
         )
         .await;
         drop(store);
@@ -1839,8 +1820,8 @@ mod tests {
         assert_corrupt_ledger_rejection(
             &root,
             &database,
-            3,
-            "parent path 'P02' does not resolve to UUID",
+            1,
+            "bootstrap entity parent diverges from canonical hierarchy",
         )
         .await;
     }

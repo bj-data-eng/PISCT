@@ -29,15 +29,10 @@ use super::{
     },
 };
 
-#[cfg(test)]
-use super::document::{EntityCreatedEvent, NormalizedCreateEntity};
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "planning_event", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum PlanningEventPayload {
     CanonicalEntityCreated(Box<CanonicalEntityCreatedEvent>),
-    #[cfg(test)]
-    EntityCreated(EntityCreatedEvent),
     DocumentEdited(DocumentEditedEvent),
     RevisionPublished(RevisionPublishedEvent),
     SnapshotPublished(SnapshotPublishedEvent),
@@ -49,8 +44,6 @@ impl PlanningEventPayload {
     pub(super) const fn workspace_id(&self) -> &WorkspaceId {
         match self {
             Self::CanonicalEntityCreated(event) => &event.intent().target().workspace_id,
-            #[cfg(test)]
-            Self::EntityCreated(event) => &event.workspace_id,
             Self::DocumentEdited(event) => &event.workspace_id,
             Self::RevisionPublished(event) => &event.workspace_id,
             Self::SnapshotPublished(event) => &event.workspace_id,
@@ -62,8 +55,6 @@ impl PlanningEventPayload {
     pub(super) const fn subject_path(&self) -> &HierarchyPath {
         match self {
             Self::CanonicalEntityCreated(event) => event.path(),
-            #[cfg(test)]
-            Self::EntityCreated(event) => &event.path,
             Self::DocumentEdited(event) => &event.path,
             Self::RevisionPublished(event) => &event.revision.entity_path,
             Self::SnapshotPublished(event) => &event.scope,
@@ -135,8 +126,6 @@ pub(super) async fn prepare_planning_event(
 ) -> Result<PlanningEventPayload, CoordinationStoreError> {
     match command {
         NormalizedCommand::Create(command) => prepare_canonical_entity(connection, command).await,
-        #[cfg(test)]
-        NormalizedCommand::CreateEntity(command) => prepare_entity(connection, command).await,
         NormalizedCommand::EditDocument(command) => {
             prepare_edit(connection, command, anticipated_event_sequence).await
         }
@@ -145,10 +134,6 @@ pub(super) async fn prepare_planning_event(
         NormalizedCommand::RecordFinding(command) => prepare_finding(connection, command).await,
         NormalizedCommand::BootstrapImport(command) => {
             prepare_bootstrap(connection, command, anticipated_event_sequence).await
-        }
-        #[cfg(test)]
-        NormalizedCommand::CreateWorkspace(_) | NormalizedCommand::RegisterProject(_) => {
-            unreachable!("workspace and project commands are prepared by the base store")
         }
     }
 }
@@ -261,27 +246,6 @@ async fn repository_id_for_root(
             .map(Some)
             .map_err(CoordinationStoreError::Model)
     })
-}
-
-#[cfg(test)]
-async fn prepare_entity(
-    connection: &Connection,
-    command: &NormalizedCreateEntity,
-) -> Result<PlanningEventPayload, CoordinationStoreError> {
-    let parent_path = command
-        .path()
-        .parent()
-        .ok_or(DocumentError::InvalidEntityKind)?;
-    let parent_entity_id = entity_id(connection, command.workspace_id(), &parent_path).await?;
-    Ok(PlanningEventPayload::EntityCreated(EntityCreatedEvent {
-        workspace_id: command.workspace_id().clone(),
-        entity_id: EntityId::generate(),
-        parent_path,
-        parent_entity_id,
-        document_id: DocumentId::generate(),
-        path: command.path().clone(),
-        title: command.title().clone(),
-    }))
 }
 
 async fn prepare_edit(
@@ -834,10 +798,6 @@ pub(super) async fn apply_planning_event(
         PlanningEventPayload::CanonicalEntityCreated(event) => {
             apply_canonical_entity(connection, event, event_sequence).await
         }
-        #[cfg(test)]
-        PlanningEventPayload::EntityCreated(event) => {
-            apply_entity(connection, event, event_sequence).await
-        }
         PlanningEventPayload::DocumentEdited(event) => {
             apply_document_edit(connection, event, event_sequence).await
         }
@@ -873,23 +833,6 @@ pub(super) async fn record_planning_allocations(
                     entity_id: event.entity_id(),
                     parent_entity_id: event.intent().parent_entity_id(),
                     path: event.path(),
-                    disposition: AllocationDisposition::Active,
-                    event_id,
-                    cursor,
-                },
-            )
-            .await
-        }
-        #[cfg(test)]
-        PlanningEventPayload::EntityCreated(event) => {
-            insert_allocation_history(
-                connection,
-                &AllocationHistoryRecord {
-                    workspace_id: &event.workspace_id,
-                    incarnation,
-                    entity_id: &event.entity_id,
-                    parent_entity_id: Some(&event.parent_entity_id),
-                    path: &event.path,
                     disposition: AllocationDisposition::Active,
                     event_id,
                     cursor,
@@ -1055,35 +998,6 @@ async fn apply_canonical_entity(
             .await?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-async fn apply_entity(
-    connection: &Connection,
-    event: &EntityCreatedEvent,
-    event_sequence: u64,
-) -> Result<(), CoordinationStoreError> {
-    validate_parent_identity(
-        connection,
-        &event.workspace_id,
-        &event.path,
-        &event.parent_path,
-        &event.parent_entity_id,
-        event_sequence,
-    )
-    .await?;
-    insert_entity_document(
-        connection,
-        &event.workspace_id,
-        &event.entity_id,
-        Some(&event.parent_entity_id),
-        &event.document_id,
-        &event.path,
-        &event.title,
-        0,
-        event_sequence,
-    )
-    .await
 }
 
 async fn apply_document_edit(
@@ -1836,28 +1750,6 @@ fn section_from_row(
     ))
 }
 
-#[cfg(test)]
-async fn entity_id(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-    path: &HierarchyPath,
-) -> Result<EntityId, CoordinationStoreError> {
-    let value = optional_text(
-        connection,
-        "SELECT entity_id
-         FROM coordination_entity_projection
-         WHERE workspace_id = ? AND canonical_path = ? AND archived = 0
-         LIMIT 1",
-        vec![
-            Value::Text(workspace_id.to_string()),
-            Value::Text(path.to_string()),
-        ],
-    )
-    .await?
-    .ok_or_else(|| CoordinationStoreError::UnknownEntity(path.clone()))?;
-    EntityId::parse(value).map_err(CoordinationStoreError::Model)
-}
-
 async fn validate_parent_identity(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -1958,15 +1850,6 @@ pub(super) fn validate_planning_replay(
                     && &expected_path == event.path()
                     && command.kind() == event.path().kind()
                     && (command.kind() == EntityKind::Project) == event.repository_id().is_some(),
-            )
-        }
-        #[cfg(test)]
-        (NormalizedCommand::CreateEntity(command), PlanningEventPayload::EntityCreated(event)) => {
-            matches_replay(
-                command.workspace_id() == &event.workspace_id
-                    && command.path() == &event.path
-                    && command.path().parent().as_ref() == Some(&event.parent_path)
-                    && command.title() == &event.title,
             )
         }
         (NormalizedCommand::EditDocument(command), PlanningEventPayload::DocumentEdited(event)) => {

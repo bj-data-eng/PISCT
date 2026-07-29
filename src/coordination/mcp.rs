@@ -68,9 +68,6 @@ use super::{
     verification::{validate_frozen_assignment, verify_assignment},
 };
 
-#[cfg(test)]
-use super::domain::{AuthoredCreateWorkspace, AuthoredRegisterProject, WorkspaceIncarnationId};
-
 const SERVER_INSTRUCTIONS: &str = concat!(
     "This is a local path-driven coordination plane. Use canonical PISCT paths only. ",
     "The coordinator is the sole state writer; worker and reviewer tools only compile ",
@@ -1423,78 +1420,26 @@ impl CoordinationService {
     }
 
     #[cfg(test)]
-    async fn seed_test_workspace(
+    async fn create_test_project(
         &self,
         caller: &CallerWorkspace,
     ) -> Result<WorkspaceId, ToolError> {
-        let workspace_id = WorkspaceId::generate();
-        let command = AuthoredCreateWorkspace {
-            command_id: CommandId::generate().to_string(),
-            workspace_id: workspace_id.to_string(),
-            title: caller.workspace_title().to_owned(),
-            workspace_key: caller.display_label().to_owned(),
-            incarnation: WorkspaceIncarnationId::generate().to_string(),
-            canonical_repository: caller.repository_directory().as_str().to_owned(),
-            expected_workspace_sequence: 0,
-        }
-        .normalize()
-        .map_err(tool_error)?;
+        self.coordinator_create(
+            Parameters(CoordinatorCreateRequest {
+                parent: None,
+                title: "Test project".to_owned(),
+                expected_workspace_cursor: 0,
+                authorization: None,
+            }),
+            CallerMetadata::for_worktree(Path::new(caller.observation().worktree_root().as_str())),
+        )
+        .await?;
         self.store
-            .ensure_repository_workspace(&command)
+            .workspace_for_provenance(caller.provenance_key())
             .await
-            .map_err(store_error)
-    }
-
-    #[cfg(test)]
-    async fn bind_test_project_repository(
-        &self,
-        workspace_id: &WorkspaceId,
-        project: &HierarchyPath,
-        title: &str,
-        caller: &CallerWorkspace,
-    ) -> Result<(), ToolError> {
-        let connection = self.store.database.connect().map_err(tool_error)?;
-        let mut rows = connection
-            .query(
-                "SELECT 1 FROM coordination_entity_projection
-                 WHERE workspace_id = ? AND canonical_path = ? LIMIT 1",
-                vec![
-                    Value::Text(workspace_id.to_string()),
-                    Value::Text(project.to_string()),
-                ],
-            )
-            .await
-            .map_err(tool_error)?;
-        if rows.next().await.map_err(tool_error)?.is_some() {
-            self.store
-                .bind_project_repository(
-                    workspace_id,
-                    project,
-                    caller.repository_directory().as_str(),
-                )
-                .await
-                .map_err(tool_error)?;
-            return Ok(());
-        }
-        let cursor = self
-            .store
-            .core_workspace_cursor(workspace_id)
-            .await
-            .map_err(tool_error)?;
-        let command = NormalizedCommand::RegisterProject(
-            AuthoredRegisterProject {
-                command_id: CommandId::generate().to_string(),
-                workspace_id: workspace_id.to_string(),
-                expected_workspace_sequence: cursor,
-                path: project.to_string(),
-                title: title.to_owned(),
-                repository_root: caller.repository_directory().as_str().to_owned(),
-            }
-            .normalize()
-            .map_err(tool_error)?,
-        );
-        self.store.execute(&command).await.map_err(tool_error)?;
-        Ok(())
+            .map_err(lifecycle_error)?
+            .map(|runtime| runtime.workspace_id().clone())
+            .ok_or_else(|| tool_error("canonical create did not bind its caller workspace"))
     }
 
     async fn resolve_workspace(
@@ -2598,12 +2543,12 @@ fn create_store_error(
     target_workspace: Option<WorkspaceProvenanceKey>,
 ) -> ToolError {
     match error {
-        error @ CoordinationStoreError::CreateWorkspaceMissing { expected, .. } => create_failure(
+        error @ CoordinationStoreError::CreateWorkspaceMissing { .. } => create_failure(
             "stale_workspace",
             error,
             true,
             path,
-            Some(expected.get()),
+            None,
             None,
             (actor_workspace, None),
         ),
@@ -2959,7 +2904,7 @@ mod tests {
 
     use super::*;
     use crate::coordination::dashboard::DashboardServer;
-    use crate::coordination::document::{NormalizedCreateEntity, NormalizedRecordFinding};
+    use crate::coordination::document::NormalizedRecordFinding;
     use crate::coordination::domain::{
         CanonicalRepositoryRoot, FindingSeverity, ModelError, WorkspaceAllocationCursor,
     };
@@ -3055,6 +3000,150 @@ mod tests {
                 .collect::<BTreeSet<_>>(),
             expected
         );
+    }
+
+    #[test]
+    fn p04_c01_t06_source_has_no_legacy_creation_models_or_lint_masks() {
+        let repository_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let output = Command::new("git")
+            .current_dir(repository_root)
+            .args([
+                "ls-files",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+                "--",
+                "src/coordination",
+            ])
+            .output()
+            .expect("coordination source inventory");
+        assert!(
+            output.status.success(),
+            "coordination source inventory failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let sources = String::from_utf8(output.stdout)
+            .expect("UTF-8 coordination source inventory")
+            .split_terminator('\0')
+            .filter(|path| path.ends_with(".rs"))
+            .map(|path| {
+                fs::read_to_string(repository_root.join(path))
+                    .unwrap_or_else(|error| panic!("read {path}: {error}"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tokens = sources
+            .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .collect::<BTreeSet<_>>();
+        let mut failures = Vec::new();
+        for removed in [
+            ["Authored", "Create", "Workspace"].concat(),
+            ["Authored", "Register", "Project"].concat(),
+            ["Normalized", "Create", "Workspace"].concat(),
+            ["Normalized", "Register", "Project"].concat(),
+            ["Normalized", "Create", "Entity"].concat(),
+            ["Create", "Workspace"].concat(),
+            ["Register", "Project"].concat(),
+            ["Create", "Entity"].concat(),
+            ["seed", "test", "workspace"].join("_"),
+            ["bind", "test", "project", "repository"].join("_"),
+        ] {
+            if tokens.contains(removed.as_str()) {
+                failures.push(format!(
+                    "removed creation model or escape {removed} remains"
+                ));
+            }
+        }
+
+        let coordination_module = include_str!("mod.rs");
+        let stale_lint = ["unfulfilled", "lint", "expectations"].join("_");
+        if coordination_module.contains(&stale_lint) {
+            failures.push("module-level lint mask remains".to_owned());
+        }
+        let lifecycle = include_str!("lifecycle.rs");
+        let stale_expectation = ["dead", "code"].join("_");
+        if lifecycle.contains(&stale_expectation) {
+            failures.push("stale lifecycle lint expectation remains".to_owned());
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn p04_c01_t06_checked_consumers_match_the_exact_no_alias_contract() {
+        let expected = [
+            "coordinator_start",
+            "coordinator_next",
+            "coordinator_prompt",
+            "coordinator_create",
+            "coordinator_edit",
+            "coordinator_publish",
+            "coordinator_verify",
+            "coordinator_submit",
+            "coordinator_status",
+            "coordinator_generate",
+            "worker_prompt",
+            "worker_verify",
+            "reviewer_prompt",
+            "reviewer_verify",
+            "document_read",
+            "document_search",
+            "git_evidence",
+            "commit_validate",
+            "dashboard_open",
+            "tool_help",
+            "admin_correct",
+            "admin_import",
+            "admin_purge",
+        ];
+        let reference = include_str!("../../docs/mcp-reference.md");
+        let documented = reference
+            .lines()
+            .filter_map(|line| {
+                line.strip_prefix("| `")
+                    .and_then(|line| line.split_once("` |"))
+                    .map(|(tool, _)| tool)
+            })
+            .collect::<Vec<_>>();
+        let mut failures = Vec::new();
+        if documented != expected {
+            failures.push(format!(
+                "documented tools differ: expected {expected:?}, observed {documented:?}"
+            ));
+        }
+
+        let coordination_skill = include_str!("../../skills/coordination/SKILL.md");
+        if !coordination_skill.contains("coordinator_create") {
+            failures.push("coordination skill omits coordinator_create".to_owned());
+        }
+        let removed_edit_create = ["coordinator", "edit", "create"].join("_");
+        if coordination_skill.contains(&removed_edit_create) {
+            failures.push("skill retains the removed edit-create input".to_owned());
+        }
+
+        for (name, source) in [
+            (
+                "coordination-dashboard-fixture.mjs",
+                include_str!("../../tests/coordination-dashboard-fixture.mjs"),
+            ),
+            (
+                "shared-runtime.test.mjs",
+                include_str!("../../tests/shared-runtime.test.mjs"),
+            ),
+        ] {
+            if source.contains("length, 22") {
+                failures.push(format!("{name} retains the old tool count"));
+            }
+            for suffix in source.split("coordinator_start").skip(1) {
+                let request = suffix
+                    .split_once('}')
+                    .map_or(suffix, |(request, _)| request);
+                if request.contains("title") {
+                    failures.push(format!("{name} retains the removed direct-start title"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[tokio::test]
@@ -3260,7 +3349,7 @@ mod tests {
         repository: &SubmitRepository,
         workspace_id: &WorkspaceId,
         project: &HierarchyPath,
-    ) -> (AssignmentView, CoordinatorCreateReference, u64) {
+    ) -> (AssignmentView, CoordinatorCreationContext) {
         let caller = caller_workspace(&repository.canonical_path()).await;
         let action =
             return_imported_candidate_for_authoring(service, workspace_id, project, &caller).await;
@@ -3286,10 +3375,23 @@ mod tests {
         let authorization =
             serde_json::from_value::<CoordinatorCreateReference>(creation["authorization"].clone())
                 .expect("typed creation authorization");
-        let cursor = creation["expected_workspace_cursor"]
+        let target_workspace = WorkspaceProvenanceKey::parse(
+            creation["target_workspace"]
+                .as_str()
+                .expect("target workspace provenance"),
+        )
+        .expect("typed target workspace provenance");
+        let expected_workspace_cursor = creation["expected_workspace_cursor"]
             .as_u64()
             .expect("target allocation cursor");
-        (assignment, authorization, cursor)
+        (
+            assignment,
+            CoordinatorCreationContext {
+                authorization,
+                target_workspace,
+                expected_workspace_cursor,
+            },
+        )
     }
 
     #[tokio::test]
@@ -3371,8 +3473,10 @@ mod tests {
         let (repository, service, workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
-        let (_assignment, authorization, cursor) =
+        let (_assignment, creation) =
             p04_c01_t06_authoring_context(&service, &repository, &workspace_id, &project).await;
+        let authorization = creation.authorization;
+        let cursor = creation.expected_workspace_cursor;
 
         let missing = p04_c01_t06_create(
             &service,
@@ -3567,7 +3671,7 @@ mod tests {
         target_repository.commit_all("cross-workspace target");
         let target = caller_workspace(&target_repository.canonical_path()).await;
         let target_workspace_id = service
-            .seed_test_workspace(&target)
+            .create_test_project(&target)
             .await
             .expect("target workspace");
         import_submit_project_with_entries(
@@ -3864,7 +3968,7 @@ mod tests {
         let stale_workspace = p04_c01_t06_failure_json(stale_workspace);
         assert_eq!(stale_workspace["code"], "stale_workspace");
         assert_eq!(stale_workspace["retryable"], true);
-        assert_eq!(stale_workspace["expected_generation"], 1);
+        assert!(stale_workspace.get("expected_generation").is_none());
         assert!(stale_workspace.get("observed_generation").is_none());
         assert!(stale_workspace.get("actor_workspace").is_some());
         assert!(stale_workspace.get("target_workspace").is_none());
@@ -5431,7 +5535,7 @@ mod tests {
                 "repository authority must be distinct"
             );
             let workspace_id = service
-                .seed_test_workspace(&caller)
+                .create_test_project(&caller)
                 .await
                 .expect("workspace");
             import_submit_project_with_entries(
@@ -5605,25 +5709,28 @@ mod tests {
             resolved.target().workspace_id
         );
 
-        let core_cursor = service
-            .store
-            .core_workspace_cursor(&workspace_id)
-            .await
-            .expect("core cursor");
-        service
-            .store
-            .execute(&NormalizedCommand::CreateEntity(
-                NormalizedCreateEntity::new(
-                    CommandId::generate(),
-                    workspace_id.clone(),
-                    core_cursor,
-                    HierarchyPath::parse("P02/I02").expect("refresh initiative"),
-                    Title::normalize("Cursor Refresh").expect("initiative title"),
-                )
-                .expect("entity command"),
-            ))
-            .await
-            .expect("advance allocation cursor");
+        p04_c01_t06_create(
+            &service,
+            &repository,
+            Some("P02"),
+            "Cursor Refresh",
+            first_cursor,
+            Some(CoordinatorCreateReference {
+                path: authorization["path"]
+                    .as_str()
+                    .expect("authorization path")
+                    .to_owned(),
+                generation: authorization["generation"]
+                    .as_u64()
+                    .expect("authorization generation"),
+                context_digest: authorization["context_digest"]
+                    .as_str()
+                    .expect("authorization context")
+                    .to_owned(),
+            }),
+        )
+        .await
+        .expect("advance allocation cursor");
         assert!(matches!(
             service
                 .store
@@ -5803,7 +5910,7 @@ mod tests {
         target_repository.commit_all("target repository");
         let target = caller_workspace(&target_repository.canonical_path()).await;
         let target_workspace_id = service
-            .seed_test_workspace(&target)
+            .create_test_project(&target)
             .await
             .expect("target workspace");
         let linked_actor_worktree = actor_repository.add_worktree();
@@ -5844,7 +5951,7 @@ mod tests {
         let ambiguous_target =
             caller_workspace(&ambiguous_target_repository.canonical_path()).await;
         let ambiguous_workspace_id = service
-            .seed_test_workspace(&ambiguous_target)
+            .create_test_project(&ambiguous_target)
             .await
             .expect("ambiguous target workspace");
         import_submit_project_with_entries(
@@ -6245,36 +6352,42 @@ mod tests {
         project_path: &str,
         worktree_root: &Path,
     ) -> WorkspaceId {
-        let workspace_id = WorkspaceId::generate();
+        let canonical_repository =
+            CanonicalRepositoryRoot::normalize(worktree_root.to_string_lossy())
+                .expect("canonical dashboard repository");
+        let mut retired = Vec::new();
+        if project_path == "P02" {
+            retired.push(("P01", "archived"));
+        }
+        let packet = crate::coordination::bootstrap_tests::strict_packet(
+            project_path,
+            vec![
+                crate::coordination::bootstrap_tests::project_entry(project_path),
+                (
+                    format!("initiatives/{project_path}-I01-dashboard.md"),
+                    format!(
+                        "# {project_path}/I01 Dashboard\n\n## 01. Objective\n\n\
+                         Exercise dashboard focus.\n"
+                    )
+                    .into_bytes(),
+                ),
+            ],
+            retired,
+        );
+        let command = NormalizedBootstrapImport::for_caller(
+            CommandId::generate(),
+            WorkspaceAllocationCursor::ZERO,
+            packet,
+            Title::normalize(format!("Workspace {workspace_key}")).expect("workspace title"),
+            WorkspaceDisplayLabel::parse(workspace_key).expect("workspace display label"),
+            WorkspaceProvenanceKey::for_repository(&canonical_repository),
+            canonical_repository,
+        );
+        let workspace_id = command.workspace_id().clone();
         store
-            .execute(&NormalizedCommand::CreateWorkspace(
-                AuthoredCreateWorkspace::for_test_repository(
-                    &CommandId::generate(),
-                    &workspace_id,
-                    format!("Workspace {workspace_key}"),
-                    workspace_key,
-                    worktree_root.to_string_lossy(),
-                )
-                .normalize()
-                .expect("workspace command"),
-            ))
+            .execute(&NormalizedCommand::BootstrapImport(command))
             .await
-            .expect("workspace");
-        store
-            .execute(&NormalizedCommand::RegisterProject(
-                AuthoredRegisterProject {
-                    command_id: CommandId::generate().to_string(),
-                    workspace_id: workspace_id.to_string(),
-                    expected_workspace_sequence: 1,
-                    path: project_path.into(),
-                    title: format!("Project {project_path}"),
-                    repository_root: worktree_root.to_string_lossy().into_owned(),
-                }
-                .normalize()
-                .expect("project command"),
-            ))
-            .await
-            .expect("project");
+            .expect("dashboard workspace import");
         workspace_id
     }
 
@@ -6288,21 +6401,27 @@ mod tests {
             .core_workspace_cursor(workspace_id)
             .await
             .expect("workspace cursor");
+        let canonical_repository =
+            CanonicalRepositoryRoot::normalize(worktree_root.to_string_lossy())
+                .expect("canonical dashboard repository");
         store
-            .execute(&NormalizedCommand::RegisterProject(
-                AuthoredRegisterProject {
-                    command_id: CommandId::generate().to_string(),
-                    workspace_id: workspace_id.to_string(),
-                    expected_workspace_sequence: cursor,
-                    path: project_path.into(),
-                    title: format!("Project {project_path}"),
-                    repository_root: worktree_root.to_string_lossy().into_owned(),
-                }
-                .normalize()
-                .expect("project command"),
+            .execute(&NormalizedCommand::BootstrapImport(
+                NormalizedBootstrapImport::new(
+                    CommandId::generate(),
+                    workspace_id.clone(),
+                    cursor,
+                    crate::coordination::bootstrap_tests::strict_packet(
+                        project_path,
+                        vec![crate::coordination::bootstrap_tests::project_entry(
+                            project_path,
+                        )],
+                        Vec::new(),
+                    ),
+                    canonical_repository,
+                ),
             ))
             .await
-            .expect("project");
+            .expect("dashboard project import");
     }
 
     #[tokio::test]
@@ -6332,7 +6451,7 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             initializers.push(tokio::spawn(async move {
                 barrier.wait().await;
-                service.seed_test_workspace(&caller).await
+                service.create_test_project(&caller).await
             }));
         }
         barrier.wait().await;
@@ -6372,7 +6491,7 @@ mod tests {
             .join("src")
             .canonicalize()
             .expect("alternate root");
-        register_dashboard_workspace(&store, "alpha", "P07", &alternate_root).await;
+        register_dashboard_workspace(&store, "alpha", "P01", &alternate_root).await;
         let caller = caller_workspace(&worktree_root).await;
         register_dashboard_workspace(
             &store,
@@ -6478,27 +6597,10 @@ mod tests {
         register_dashboard_project(
             &store,
             &workspace_id,
-            "P07",
+            "P03",
             Path::new(caller.repository_directory().as_str()),
         )
         .await;
-        let cursor = store
-            .core_workspace_cursor(&workspace_id)
-            .await
-            .expect("workspace cursor");
-        store
-            .execute(&NormalizedCommand::CreateEntity(
-                NormalizedCreateEntity::new(
-                    CommandId::generate(),
-                    workspace_id,
-                    cursor,
-                    HierarchyPath::parse("P02/I01").expect("initiative path"),
-                    Title::normalize("Initiative").expect("initiative title"),
-                )
-                .expect("initiative command"),
-            ))
-            .await
-            .expect("initiative");
         let dashboard = DashboardInfo {
             dashboard_url: "http://127.0.0.1:1/dashboard".into(),
             binding: "127.0.0.1:1".into(),
@@ -6713,40 +6815,21 @@ mod tests {
 
     async fn publication_service() -> (CoordinationService, CallerWorkspace) {
         let store = CoordinationStore::open_memory().await.expect("store");
-        let workspace_id = WorkspaceId::generate();
         let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .canonicalize()
             .expect("canonical worktree");
         let caller = caller_workspace(&worktree_root).await;
-        store
-            .execute(&NormalizedCommand::CreateWorkspace(
-                AuthoredCreateWorkspace::for_test_repository(
-                    &CommandId::generate(),
-                    &workspace_id,
-                    "Publication parity",
-                    caller.workspace_key(),
-                    caller.repository_directory().as_str(),
-                )
-                .normalize()
-                .expect("workspace command"),
-            ))
+        let workspace_id = store
+            .import_test_packet(
+                crate::coordination::bootstrap_tests::strict_packet(
+                    "P02",
+                    vec![crate::coordination::bootstrap_tests::project_entry("P02")],
+                    vec![("P01", "archived")],
+                ),
+                caller.repository_directory().clone(),
+            )
             .await
-            .expect("workspace");
-        store
-            .execute(&NormalizedCommand::RegisterProject(
-                AuthoredRegisterProject {
-                    command_id: CommandId::generate().to_string(),
-                    workspace_id: workspace_id.to_string(),
-                    expected_workspace_sequence: 1,
-                    path: "P02".into(),
-                    title: "Project P02".into(),
-                    repository_root: caller.repository_directory().as_str().to_owned(),
-                }
-                .normalize()
-                .expect("project command"),
-            ))
-            .await
-            .expect("project");
+            .expect("publication project import");
         let project = HierarchyPath::parse("P02").expect("project");
         store
             .start_project_lifecycle(&workspace_id, &project)
@@ -7357,19 +7440,8 @@ mod tests {
         let (repository, service, workspace_id, project) =
             submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
-        accept_planning_actions(&service, &workspace_id, &project, &caller).await;
-        let first_before = active_action_identifier(
-            &service.store,
-            &workspace_id,
-            "P02/I01/S01/C01/T01",
-            "implement",
-        )
-        .await;
-        let accepted_render = service
-            .store
-            .render_project_candidate(&workspace_id, &project)
-            .await
-            .expect("accepted project render");
+        let (author, creation) =
+            p04_c01_t06_authoring_context(&service, &repository, &workspace_id, &project).await;
 
         let snapshot = create_task_and_publish_snapshot(
             &service,
@@ -7378,19 +7450,10 @@ mod tests {
             &project,
             "P02/I01/S01/C01/T02",
             "Added Task",
+            creation,
         )
         .await;
 
-        assert_eq!(
-            active_action_identifier(
-                &service.store,
-                &workspace_id,
-                "P02/I01/S01/C01/T01",
-                "implement",
-            )
-            .await,
-            first_before
-        );
         assert!(
             !active_action_exists(
                 &service.store,
@@ -7400,21 +7463,12 @@ mod tests {
             )
             .await
         );
-        assert_eq!(
-            service
-                .store
-                .render_project_candidate(&workspace_id, &project)
-                .await
-                .expect("candidate does not replace accepted render"),
-            accepted_render
-        );
-        create_task_revision(
-            &service,
-            &caller,
-            "P02/I01/S01/C01/T03",
-            "Post Candidate Task",
-        )
-        .await;
+        submit_outcome(&service, &author, SubmissionOutcome::Completed)
+            .await
+            .expect("author completion");
+        submit_outcome(&service, &author, SubmissionOutcome::Accepted)
+            .await
+            .expect("author acceptance");
 
         let review = service
             .store
@@ -7442,24 +7496,6 @@ mod tests {
         assert_eq!(added.0, 1);
         assert_eq!(added.1, "pending");
         assert_eq!(added.2.as_deref(), Some(snapshot.as_str()));
-        assert!(
-            !active_action_exists(
-                &service.store,
-                &workspace_id,
-                "P02/I01/S01/C01/T03",
-                "implement",
-            )
-            .await,
-            "task authored after publication was not part of the reviewed snapshot"
-        );
-        assert_ne!(
-            service
-                .store
-                .render_project_candidate(&workspace_id, &project)
-                .await
-                .expect("promoted project render"),
-            accepted_render
-        );
         let resumed = service
             .store
             .next_action(&workspace_id, &project)
@@ -11334,7 +11370,7 @@ mod tests {
         let project = HierarchyPath::parse("P02").expect("project");
         let caller = caller_workspace(&repository.canonical_path()).await;
         let workspace_id = service
-            .seed_test_workspace(&caller)
+            .create_test_project(&caller)
             .await
             .expect("workspace");
         import_submit_project_with_entries(&service, &workspace_id, &project, entries, &caller)
@@ -11378,10 +11414,6 @@ mod tests {
             ))
             .await
             .expect("bootstrap import");
-        service
-            .bind_test_project_repository(workspace_id, project, "Coordination Plane", caller)
-            .await
-            .expect("project repository");
     }
 
     async fn accept_planning_actions(
@@ -11655,8 +11687,9 @@ mod tests {
         project: &HierarchyPath,
         path: &str,
         title: &str,
+        creation: CoordinatorCreationContext,
     ) -> String {
-        create_task_revision(service, caller, path, title).await;
+        create_task_revision(service, caller, path, title, creation).await;
         let prior = service
             .store
             .latest_snapshot(workspace_id, project)
@@ -11695,35 +11728,25 @@ mod tests {
         caller: &CallerWorkspace,
         path: &str,
         title: &str,
+        creation: CoordinatorCreationContext,
     ) {
         let path = HierarchyPath::parse(path).expect("canonical task path");
-        let workspace_id = service
-            .store
-            .workspace_for_provenance(caller.provenance_key())
+        let created = service
+            .coordinator_create(
+                Parameters(CoordinatorCreateRequest {
+                    parent: path.parent().map(|parent| parent.to_string()),
+                    title: title.to_owned(),
+                    expected_workspace_cursor: creation.expected_workspace_cursor,
+                    authorization: Some(creation.authorization),
+                }),
+                CallerMetadata::for_worktree(Path::new(
+                    caller.observation().worktree_root().as_str(),
+                )),
+            )
             .await
-            .expect("task workspace lookup")
-            .expect("task workspace")
-            .workspace_id()
-            .clone();
-        let cursor = service
-            .store
-            .core_workspace_cursor(&workspace_id)
-            .await
-            .expect("task creation cursor");
-        service
-            .store
-            .execute(&NormalizedCommand::CreateEntity(
-                NormalizedCreateEntity::new(
-                    CommandId::generate(),
-                    workspace_id,
-                    cursor,
-                    path.clone(),
-                    Title::normalize(title).expect("task title"),
-                )
-                .expect("task creation fixture"),
-            ))
-            .await
-            .expect("create task fixture");
+            .expect("canonical task creation")
+            .0;
+        assert_eq!(created.path, path.to_string());
         let boundary = CoordinationCommandBoundary::new(service.store.clone());
         boundary
             .edit(
