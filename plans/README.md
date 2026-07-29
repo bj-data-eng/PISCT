@@ -12,7 +12,7 @@ The standalone P04 packet is the only active planning authority.
 
 The current cycle is `C01 Atomic Hierarchy Cutover`, its recorded cycle base is
 `f63c8810082f34f41566e780d6f7c89bbb2cfcd1`, and its next action is
-`C01/T03 Canonical Repository Authority`. No later cycle plan exists.
+`C01/T04 Strict Manifest V2 Import`. No later cycle plan exists.
 
 ## 2. Historical Evidence
 
