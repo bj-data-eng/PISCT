@@ -473,16 +473,7 @@ struct LifecycleStep {
     accept: bool,
 }
 
-const LIFECYCLE_STEPS: [LifecycleStep; 9] = [
-    LifecycleStep {
-        project_stage: LifecycleStage::AuthoredPlanning,
-        action_stage: LifecycleStage::AuthoredPlanning,
-        role: CoordinationRole::Coordinator,
-        action: StoredActionKind::Author,
-        target: "P02",
-        next: LifecycleStage::PlanningReview,
-        accept: true,
-    },
+const LIFECYCLE_STEPS: [LifecycleStep; 8] = [
     LifecycleStep {
         project_stage: LifecycleStage::PlanningReview,
         action_stage: LifecycleStage::PlanningReview,
@@ -645,35 +636,9 @@ async fn lifecycle_stage_table_advances_once_and_replays_identically() {
 }
 
 #[tokio::test]
-async fn lifecycle_reviews_each_task_before_unlocking_its_dependent() {
+async fn p04_c01_t05_completed_tasks_review_immediately_before_dependencies_or_holistic_review() {
     let (store, workspace_id, project, repository) = lifecycle_store_with_task_count(2).await;
-    for index in 0..2 {
-        let action = store
-            .next_action(&workspace_id, &project)
-            .await
-            .expect("planning action");
-        let context = checkout_lifecycle_action(&store, &repository, action.clone(), index).await;
-        store
-            .transition_assignment(
-                &workspace_id,
-                &action.target_path,
-                action.generation,
-                &context,
-                SubmissionOutcome::Completed,
-            )
-            .await
-            .expect("planning completion");
-        store
-            .transition_assignment(
-                &workspace_id,
-                &action.target_path,
-                action.generation,
-                &context,
-                SubmissionOutcome::Accepted,
-            )
-            .await
-            .expect("planning acceptance");
-    }
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
     for index in 0..2 {
         let implementation = store
             .next_action(&workspace_id, &project)
@@ -761,33 +726,7 @@ async fn lifecycle_reviews_each_task_before_unlocking_its_dependent() {
 #[tokio::test]
 async fn reopening_accepted_task_rewinds_its_recursive_dependency_closure() {
     let (store, workspace_id, project, repository) = lifecycle_store_with_task_count(2).await;
-    for index in 0..2 {
-        let action = store
-            .next_action(&workspace_id, &project)
-            .await
-            .expect("planning action");
-        let context = checkout_lifecycle_action(&store, &repository, action.clone(), index).await;
-        store
-            .transition_assignment(
-                &workspace_id,
-                &action.target_path,
-                action.generation,
-                &context,
-                SubmissionOutcome::Completed,
-            )
-            .await
-            .expect("planning completion");
-        store
-            .transition_assignment(
-                &workspace_id,
-                &action.target_path,
-                action.generation,
-                &context,
-                SubmissionOutcome::Accepted,
-            )
-            .await
-            .expect("planning acceptance");
-    }
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
     for index in 0..2 {
         let implementation = store
             .next_action(&workspace_id, &project)
@@ -1128,6 +1067,42 @@ async fn lifecycle_store_with_task_count(
         .await
         .expect("lifecycle start");
     (store, workspace_id, project, repository)
+}
+
+async fn accept_initial_imported_planning(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    project: &HierarchyPath,
+    repository: &PolicyRepository,
+) {
+    let action = store
+        .next_action(workspace_id, project)
+        .await
+        .expect("initial imported planning review");
+    assert_eq!(action.role, CoordinationRole::Reviewer);
+    assert_eq!(action.action, StoredActionKind::Review);
+    assert_eq!(action.stage, LifecycleStage::PlanningReview);
+    let context = checkout_lifecycle_action(store, repository, action.clone(), 0).await;
+    store
+        .transition_assignment(
+            workspace_id,
+            &action.target_path,
+            action.generation,
+            &context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("planning review completion");
+    store
+        .transition_assignment(
+            workspace_id,
+            &action.target_path,
+            action.generation,
+            &context,
+            SubmissionOutcome::Accepted,
+        )
+        .await
+        .expect("planning review acceptance");
 }
 
 async fn checkout_lifecycle_action(

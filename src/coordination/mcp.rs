@@ -2990,6 +2990,228 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p04_c01_t05_imported_candidate_start_seeds_only_review_and_replays_stably() {
+        let repository = SubmitRepository::new();
+        repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        repository.write_project_entries(
+            "P01-strict-import",
+            super::super::bootstrap_tests::strict_entries(
+                "P01",
+                vec![super::super::bootstrap_tests::project_entry("P01")],
+                Vec::new(),
+            ),
+        );
+        repository.commit_all("strict import candidate");
+        let service = p04_c01_t03_service().await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+
+        service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P01-strict-import".into(),
+                    expected_workspace_cursor: 0,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("strict candidate import");
+        assert_eq!(
+            action_projection_count(&service.store).await,
+            0,
+            "admin_import must not create lifecycle actions"
+        );
+
+        let start = service
+            .coordinator_start(
+                Parameters(CoordinatorStartRequest {
+                    path: "P01".into(),
+                    title: None,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("start imported candidate")
+            .0;
+        let workspace_id = service
+            .store
+            .workspace_for_provenance(caller.provenance_key())
+            .await
+            .expect("workspace lookup")
+            .expect("imported workspace")
+            .workspace_id()
+            .clone();
+        let project = HierarchyPath::parse("P01").expect("project");
+        let before = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("initial imported review");
+        let projection_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before restart");
+
+        let replay = service
+            .coordinator_start(
+                Parameters(CoordinatorStartRequest {
+                    path: "P01".into(),
+                    title: None,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("replayed imported start")
+            .0;
+        assert_eq!(replay.workspace_cursor, start.workspace_cursor);
+        assert_eq!(
+            action_projection_count(&service.store).await,
+            1,
+            "replayed start must not duplicate the initial action"
+        );
+        service
+            .store
+            .rebuild_projections()
+            .await
+            .expect("restart imported lifecycle");
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after restart"),
+            projection_before
+        );
+        assert_eq!(
+            service
+                .store
+                .next_action(&workspace_id, &project)
+                .await
+                .expect("initial review after restart"),
+            before
+        );
+        assert_eq!(before.role, CoordinationRole::Reviewer);
+        assert_eq!(before.action, StoredActionKind::Review);
+        assert_eq!(before.stage, LifecycleStage::PlanningReview);
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t05_rejected_imported_planning_preserves_paths_and_allocation_history() {
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let review = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("initial imported planning review");
+        assert_eq!(review.role, CoordinationRole::Reviewer);
+        assert_eq!(review.action, StoredActionKind::Review);
+        assert_eq!(review.stage, LifecycleStage::PlanningReview);
+
+        let task = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("imported task");
+        let durable_before =
+            imported_path_and_allocation_counts(&service.store, &workspace_id, &task).await;
+        assert_eq!(durable_before, (1, 1));
+        let assignment = service
+            .checkout_action(review, &caller)
+            .await
+            .expect("imported planning review checkout");
+        submit_outcome(&service, &assignment, SubmissionOutcome::Returned)
+            .await
+            .expect("reject imported planning");
+
+        let status = service
+            .store
+            .lifecycle_status(&workspace_id, &project)
+            .await
+            .expect("status after planning rejection");
+        assert_eq!(
+            status
+                .scope
+                .expect("scoped status after planning rejection")
+                .lifecycle_stage,
+            LifecycleStageInput::AuthoredPlanning
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            (None, None, None)
+        );
+        let replacement = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("replacement planning author");
+        assert_eq!(replacement.role, CoordinationRole::Coordinator);
+        assert_eq!(replacement.action, StoredActionKind::Author);
+        assert_eq!(replacement.stage, LifecycleStage::AuthoredPlanning);
+        assert!(
+            !active_action_exists(
+                &service.store,
+                &workspace_id,
+                "P02/I01/S01/C01/T01",
+                "implement",
+            )
+            .await
+        );
+        assert_eq!(
+            imported_path_and_allocation_counts(&service.store, &workspace_id, &task).await,
+            durable_before
+        );
+
+        let before_rebuild = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("rejected planning projection");
+        service
+            .store
+            .rebuild_projections()
+            .await
+            .expect("rebuild rejected planning");
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("rebuilt rejected planning projection"),
+            before_rebuild
+        );
+        assert_eq!(
+            service
+                .store
+                .next_action(&workspace_id, &project)
+                .await
+                .expect("replacement author after restart"),
+            replacement
+        );
+        assert_eq!(
+            imported_path_and_allocation_counts(&service.store, &workspace_id, &task).await,
+            durable_before
+        );
+        let assignment = service
+            .checkout_action(replacement, &caller)
+            .await
+            .expect("replacement author checkout after restart");
+        let prompt = service
+            .coordinator_prompt(
+                Parameters(CoordinatorPromptRequest {
+                    path: assignment.path,
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("replacement author prompt after restart")
+            .structured_content
+            .expect("replacement author prompt JSON");
+        assert!(
+            prompt["creation_context"].is_object(),
+            "resumed planning author must retain creation authority"
+        );
+    }
+
+    #[tokio::test]
     async fn p04_c01_t04_projection_backend_failure_rolls_back_every_import_effect() {
         let repository = SubmitRepository::new();
         repository.write_project_entries(
@@ -3667,11 +3889,9 @@ mod tests {
         let (repository, service, workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
-        let action = service
-            .store
-            .next_action(&workspace_id, &project)
-            .await
-            .expect("coordinator author action");
+        let action =
+            return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller)
+                .await;
         let assignment = service
             .checkout_action(action, &caller)
             .await
@@ -3824,11 +4044,9 @@ mod tests {
                 .start_project_lifecycle(&workspace_id, &project)
                 .await
                 .expect("lifecycle");
-            let action = service
-                .store
-                .next_action(&workspace_id, &project)
-                .await
-                .expect("coordinator action");
+            let action =
+                return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller)
+                    .await;
             let assignment = service
                 .checkout_action(action, &caller)
                 .await
@@ -3922,11 +4140,9 @@ mod tests {
         let (repository, service, workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
-        let action = service
-            .store
-            .next_action(&workspace_id, &project)
-            .await
-            .expect("coordinator author action");
+        let action =
+            return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller)
+                .await;
         let action_id = action.action_id.clone();
         let assignment = service
             .checkout_action(action, &caller)
@@ -4137,11 +4353,13 @@ mod tests {
         let (actor_repository, service, actor_workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let actor = caller_workspace(&actor_repository.canonical_path()).await;
-        let same_action = service
-            .store
-            .next_action(&actor_workspace_id, &project)
-            .await
-            .expect("same-workspace action");
+        let same_action = return_imported_candidate_for_authoring(
+            &service,
+            &actor_workspace_id,
+            &project,
+            &actor,
+        )
+        .await;
         let same_assignment = service
             .checkout_action(same_action, &actor)
             .await
@@ -4200,11 +4418,13 @@ mod tests {
             .start_project_lifecycle(&target_workspace_id, &project)
             .await
             .expect("target lifecycle");
-        let cross_action = service
-            .store
-            .next_action(&target_workspace_id, &project)
-            .await
-            .expect("cross-workspace action");
+        let cross_action = return_imported_candidate_for_authoring(
+            &service,
+            &target_workspace_id,
+            &project,
+            &cross_actor,
+        )
+        .await;
         let cross_assignment = service
             .checkout_action(cross_action, &cross_actor)
             .await
@@ -4249,11 +4469,13 @@ mod tests {
             .start_project_lifecycle(&ambiguous_workspace_id, &project)
             .await
             .expect("ambiguous target lifecycle");
-        let ambiguous_action = service
-            .store
-            .next_action(&ambiguous_workspace_id, &project)
-            .await
-            .expect("ambiguous cross-workspace action");
+        let ambiguous_action = return_imported_candidate_for_authoring(
+            &service,
+            &ambiguous_workspace_id,
+            &project,
+            &cross_actor,
+        )
+        .await;
         let ambiguous_action_id = ambiguous_action.action_id.clone();
         service
             .checkout_action(ambiguous_action, &cross_actor)
@@ -4350,11 +4572,9 @@ mod tests {
         let (repository, service, workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
-        let action = service
-            .store
-            .next_action(&workspace_id, &project)
-            .await
-            .expect("coordinator action");
+        let action =
+            return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller)
+                .await;
         let assignment = service
             .checkout_action(action, &caller)
             .await
@@ -4362,9 +4582,13 @@ mod tests {
         let connection = service.store.database.connect().expect("frozen connection");
         let mut rows = connection
             .query(
-                "SELECT assignment_id, repository_basis_json
-                 FROM coordination_role_assignment_context
-                 WHERE target_path = ?",
+                "SELECT context.assignment_id, context.repository_basis_json
+                 FROM coordination_role_assignment_context context
+                 JOIN coordination_action_projection action
+                   ON action.assignment_id = context.assignment_id
+                 WHERE context.target_path = ?
+                   AND action.lifecycle_stage = 'authored_planning'
+                   AND action.invalidated_sequence IS NULL",
                 vec![Value::Text(assignment.path.clone())],
             )
             .await
@@ -5694,7 +5918,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn revised_snapshot_reviews_before_resuming_only_affected_work() {
+    async fn p04_c01_t05_promotion_restarts_only_changed_assignment_and_dependency_closure() {
         let policy = required_git_policy(
             &["later-holistic-check"],
             &["reviewer"],
@@ -5932,7 +6156,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn revised_snapshot_seeds_new_task_without_recreating_existing_work() {
+    async fn p04_c01_t05_new_candidate_child_waits_for_clean_replacement_promotion() {
         let policy = required_git_policy(
             &["later-holistic-check"],
             &["reviewer"],
@@ -7340,11 +7564,9 @@ mod tests {
         let (repository, service, workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
-        let author = service
-            .store
-            .next_action(&workspace_id, &project)
-            .await
-            .expect("author action");
+        let author =
+            return_imported_candidate_for_authoring(&service, &workspace_id, &project, &caller)
+                .await;
         let assignment = service
             .checkout_action(author, &caller)
             .await
@@ -7404,23 +7626,16 @@ mod tests {
             .map(|(_, revision)| revision.clone())
             .collect::<Vec<_>>();
         revisions.push(RevisionPath::parse("P02/I02/V01").expect("initiative revision path"));
-        let cursor = service
-            .store
-            .core_workspace_cursor(&workspace_id)
-            .await
-            .expect("core cursor");
         service
-            .store
-            .execute(&NormalizedCommand::PublishSnapshot(
-                NormalizedPublishSnapshot::new(
-                    CommandId::generate(),
-                    workspace_id.clone(),
-                    cursor,
-                    project.clone(),
-                    revisions,
-                )
-                .expect("snapshot command"),
-            ))
+            .publish(
+                CoordinatorPublishRequest {
+                    command: CoordinatorPublishOperation::PlanningSnapshot {
+                        path: project.to_string(),
+                        revisions: revisions.iter().map(ToString::to_string).collect(),
+                    },
+                },
+                &caller,
+            )
             .await
             .expect("new planning snapshot");
 
@@ -7658,22 +7873,6 @@ mod tests {
             submit_project_fixture_with_entries(&policy, planning_review_prompt_entries()).await;
         let caller = caller_workspace(&repository.canonical_path()).await;
 
-        let author = service
-            .store
-            .next_action(&workspace_id, &project)
-            .await
-            .expect("author action");
-        let author_assignment = service
-            .checkout_action(author, &caller)
-            .await
-            .expect("author checkout");
-        submit_outcome(&service, &author_assignment, SubmissionOutcome::Completed)
-            .await
-            .expect("author completion");
-        submit_outcome(&service, &author_assignment, SubmissionOutcome::Accepted)
-            .await
-            .expect("author acceptance");
-
         let review = service
             .store
             .next_action(&workspace_id, &project)
@@ -7729,10 +7928,7 @@ mod tests {
             .await
             .expect("planning review retry")
             .0;
-        assert_eq!(
-            retry_assignment.generation,
-            author_assignment.generation + 1
-        );
+        assert_eq!(retry_assignment.generation, 1);
         assert_eq!(retry_assignment.role, RoleInput::Coordinator);
         assert_eq!(
             retry_assignment.stage,
@@ -7740,7 +7936,7 @@ mod tests {
         );
         assert_ne!(
             retry_assignment.context_digest,
-            author_assignment.context_digest
+            review_assignment.context_digest
         );
         assert!(
             !active_action_exists(
@@ -9696,12 +9892,12 @@ mod tests {
             .store
             .next_action(&workspace_id, &project)
             .await
-            .expect("authored planning action");
-        assert_eq!(action.role, CoordinationRole::Coordinator);
+            .expect("imported planning review action");
+        assert_eq!(action.role, CoordinationRole::Reviewer);
         let assignment = service
             .checkout_action(action, &caller)
             .await
-            .expect("authored planning checkout");
+            .expect("imported planning review checkout");
 
         submit_outcome(&service, &assignment, SubmissionOutcome::Completed)
             .await
@@ -9723,7 +9919,7 @@ mod tests {
                 .scope
                 .expect("scoped status")
                 .lifecycle_stage,
-            LifecycleStageInput::PlanningReview
+            LifecycleStageInput::Implementation
         );
     }
 
@@ -9986,48 +10182,91 @@ mod tests {
         project: &HierarchyPath,
         caller: &CallerWorkspace,
     ) {
-        for expected_role in [CoordinationRole::Coordinator, CoordinationRole::Reviewer] {
-            let action = service
-                .store
-                .next_action(workspace_id, project)
-                .await
-                .expect("planning action");
-            assert_eq!(action.role, expected_role);
-            let assignment = service
-                .checkout_action(action, caller)
-                .await
-                .expect("planning checkout");
-            let verification = service
-                .coordinator_verify(
-                    Parameters(VerifyRequest {
-                        path: assignment.path.clone(),
-                        generation: assignment.generation,
-                        context_digest: assignment.context_digest.clone(),
-                        check_ids: None,
-                        format: Some(crate::ReadFormat::Json),
-                    }),
-                    caller_metadata(caller.worktree_root()),
-                )
-                .await
-                .expect("not-applicable verification output");
-            assert_eq!(
-                verification
-                    .structured_content
-                    .expect("structured verification")["required_gate"],
-                "not_applicable"
-            );
-            submit_outcome(service, &assignment, SubmissionOutcome::Completed)
-                .await
-                .expect("planning completion");
-            submit_outcome(service, &assignment, SubmissionOutcome::Accepted)
-                .await
-                .expect("planning acceptance");
-        }
+        let action = service
+            .store
+            .next_action(workspace_id, project)
+            .await
+            .expect("initial imported planning review");
+        assert_eq!(action.role, CoordinationRole::Reviewer);
+        assert_eq!(action.stage, LifecycleStage::PlanningReview);
+        let assignment = service
+            .checkout_action(action, caller)
+            .await
+            .expect("planning review checkout");
+        let verification = service
+            .coordinator_verify(
+                Parameters(VerifyRequest {
+                    path: assignment.path.clone(),
+                    generation: assignment.generation,
+                    context_digest: assignment.context_digest.clone(),
+                    check_ids: None,
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(caller.worktree_root()),
+            )
+            .await
+            .expect("not-applicable verification output");
+        assert_eq!(
+            verification
+                .structured_content
+                .expect("structured verification")["required_gate"],
+            "not_applicable"
+        );
+        submit_outcome(service, &assignment, SubmissionOutcome::Completed)
+            .await
+            .expect("planning review completion");
+        submit_outcome(service, &assignment, SubmissionOutcome::Accepted)
+            .await
+            .expect("planning review acceptance");
         assert_eq!(
             table_count(&service.store, "coordination_verification_runs").await,
             0,
             "stages without required checks must advance without persisted gate evidence"
         );
+    }
+
+    async fn return_imported_candidate_for_authoring(
+        service: &CoordinationService,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+        caller: &CallerWorkspace,
+    ) -> ActionRecord {
+        let review = service
+            .store
+            .next_action(workspace_id, project)
+            .await
+            .expect("initial imported planning review");
+        assert_eq!(review.role, CoordinationRole::Reviewer);
+        assert_eq!(review.action, StoredActionKind::Review);
+        assert_eq!(review.stage, LifecycleStage::PlanningReview);
+        let assignment = service
+            .checkout_action(review, caller)
+            .await
+            .expect("initial imported planning review checkout");
+        let assignment_path =
+            HierarchyPath::parse(&assignment.path).expect("planning review assignment path");
+        let assignment_context =
+            ContextDigest::parse(&assignment.context_digest).expect("planning review context");
+        service
+            .store
+            .transition_assignment(
+                workspace_id,
+                &assignment_path,
+                assignment.generation,
+                &assignment_context,
+                SubmissionOutcome::Returned,
+            )
+            .await
+            .expect("return imported planning for authoring");
+        let author = service
+            .store
+            .next_action(workspace_id, project)
+            .await
+            .expect("replacement planning author");
+        assert_eq!(author.role, CoordinationRole::Coordinator);
+        assert_eq!(author.action, StoredActionKind::Author);
+        assert_eq!(author.stage, LifecycleStage::AuthoredPlanning);
+        author
     }
 
     async fn publish_duplicate_snapshot(
@@ -11016,6 +11255,61 @@ mod tests {
                 .expect("count value"),
         )
         .expect("nonnegative count")
+    }
+
+    async fn action_projection_count(store: &CoordinationStore) -> u64 {
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT COUNT(*) FROM coordination_action_projection",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("action projection count query");
+        u64::try_from(
+            rows.next()
+                .await
+                .expect("action projection count row")
+                .expect("action projection count")
+                .get::<i64>(0)
+                .expect("action projection count value"),
+        )
+        .expect("nonnegative action projection count")
+    }
+
+    async fn imported_path_and_allocation_counts(
+        store: &CoordinationStore,
+        workspace_id: &WorkspaceId,
+        path: &HierarchyPath,
+    ) -> (u64, u64) {
+        let connection = store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT
+                    (SELECT COUNT(*) FROM coordination_entity_projection
+                     WHERE workspace_id = ? AND canonical_path = ?),
+                    (SELECT COUNT(*) FROM coordination_allocation_history
+                     WHERE workspace_id = ? AND canonical_path = ?)",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(path.to_string()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(path.to_string()),
+                ],
+            )
+            .await
+            .expect("imported durability query");
+        let row = rows
+            .next()
+            .await
+            .expect("imported durability row")
+            .expect("imported durability counts");
+        (
+            u64::try_from(row.get::<i64>(0).expect("entity count"))
+                .expect("nonnegative entity count"),
+            u64::try_from(row.get::<i64>(1).expect("allocation count"))
+                .expect("nonnegative allocation count"),
+        )
     }
 
     async fn finding_disposition(store: &CoordinationStore, finding_id: &str) -> String {

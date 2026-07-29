@@ -836,12 +836,30 @@ impl CoordinationStore {
         }
         let snapshot =
             latest_published_snapshot_basis(&connection, workspace_id, project_path).await?;
-        let actions = vec![authored_planning_action(
-            workspace_id,
-            project_path,
-            snapshot.as_ref(),
-        )];
-        let stage = LifecycleStage::AuthoredPlanning;
+        let (stage, actions) = match snapshot.as_ref() {
+            Some(snapshot) => {
+                let generation = next_action_generation(
+                    &connection,
+                    workspace_id,
+                    project_path,
+                    StoredActionKind::Review,
+                )
+                .await?;
+                (
+                    LifecycleStage::PlanningReview,
+                    vec![planning_review_action(
+                        workspace_id,
+                        project_path,
+                        generation,
+                        snapshot,
+                    )],
+                )
+            }
+            None => (
+                LifecycleStage::AuthoredPlanning,
+                vec![authored_planning_action(workspace_id, project_path, None)],
+            ),
+        };
         let payload = RoleEventPayload::ProjectStarted {
             decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
             project_path: project_path.clone(),
@@ -1733,6 +1751,7 @@ impl CoordinationStore {
                                 &transaction,
                                 workspace_id,
                                 &project_path,
+                                &candidate_snapshot,
                             )
                             .await?
                         }
@@ -3329,7 +3348,6 @@ async fn validate_project_start(
     )
     .await?;
     if project_path.kind() != EntityKind::Project
-        || stage != LifecycleStage::AuthoredPlanning
         || project_count != 1
         || project_stage(connection, workspace_id, project_path)
             .await?
@@ -3343,16 +3361,28 @@ async fn validate_project_start(
     if let Some(snapshot) = candidate_snapshot {
         require_snapshot_basis(connection, workspace_id, project_path, snapshot).await?;
     }
-    let expected = authored_planning_action(workspace_id, project_path, candidate_snapshot);
     let action = &actions[0];
-    let matches = if candidate_snapshot.is_some() {
-        same_replacement_action(action, &expected)
-    } else {
-        same_optional_candidate_return_author(Some(action), Some(&expected))
+    let matches = match candidate_snapshot {
+        Some(snapshot) if stage == LifecycleStage::PlanningReview => {
+            let generation = next_action_generation(
+                connection,
+                workspace_id,
+                project_path,
+                StoredActionKind::Review,
+            )
+            .await?;
+            let expected = planning_review_action(workspace_id, project_path, generation, snapshot);
+            same_replacement_action(action, &expected)
+        }
+        None if stage == LifecycleStage::AuthoredPlanning => {
+            let expected = authored_planning_action(workspace_id, project_path, None);
+            same_optional_candidate_return_author(Some(action), Some(&expected))
+        }
+        Some(_) | None => false,
     };
     if !matches {
         return Err(LifecycleError::Corrupt(
-            "project start has an invalid planning author".into(),
+            "project start has an invalid initial planning action".into(),
         ));
     }
     require_fresh_action_id(connection, workspace_id, action).await?;
@@ -3431,19 +3461,7 @@ async fn planning_candidate_review_contract(
     )
     .await?;
     Ok((
-        new_action(
-            workspace_id,
-            project_path,
-            project_path,
-            generation,
-            CoordinationRole::Reviewer,
-            StoredActionKind::Review,
-            LifecycleStage::PlanningReview,
-            3,
-            Some(candidate_snapshot.id.clone()),
-            Some(candidate_snapshot.digest.clone()),
-            Vec::new(),
-        ),
+        planning_review_action(workspace_id, project_path, generation, candidate_snapshot),
         LifecycleAdvance {
             decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
             from: LifecycleStage::Implementation,
@@ -3526,7 +3544,15 @@ async fn validate_planning_reconciliation(
             )
             .await?
         }
-        None => initial_planning_reconciliation(connection, workspace_id, project_path).await?,
+        None => {
+            initial_planning_reconciliation(
+                connection,
+                workspace_id,
+                project_path,
+                candidate_snapshot,
+            )
+            .await?
+        }
     };
     let expected_released =
         expected_released_assignments(connection, workspace_id, &expected.invalidated_action_ids)
@@ -3862,18 +3888,11 @@ async fn seed_planned_actions(
         StoredActionKind::Review,
     )
     .await?;
-    let mut actions = vec![new_action(
+    let mut actions = vec![planning_review_action(
         workspace_id,
         project_path,
-        project_path,
         planning_review_generation,
-        CoordinationRole::Reviewer,
-        StoredActionKind::Review,
-        LifecycleStage::PlanningReview,
-        3,
-        Some(snapshot.id.clone()),
-        Some(snapshot.digest.clone()),
-        Vec::new(),
+        snapshot,
     )];
     let tasks = project_task_paths(connection, workspace_id, project_path, &snapshot.id).await?;
     let dependency_edges =
@@ -4010,6 +4029,27 @@ async fn seed_planned_actions(
     Ok(actions)
 }
 
+fn planning_review_action(
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    generation: u64,
+    snapshot: &SnapshotBasis,
+) -> ActionRecord {
+    new_action(
+        workspace_id,
+        project_path,
+        project_path,
+        generation,
+        CoordinationRole::Reviewer,
+        StoredActionKind::Review,
+        LifecycleStage::PlanningReview,
+        3,
+        Some(snapshot.id.clone()),
+        Some(snapshot.digest.clone()),
+        Vec::new(),
+    )
+}
+
 async fn project_task_paths(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -4058,10 +4098,7 @@ fn authored_planning_action(
         || {
             (
                 PlanningSnapshotId::generate(),
-                ContentDigest::parse(sha256::digest_hex(
-                    b"surgeist-agent:coordination:unpublished-planning:v1",
-                ))
-                .expect("sha256 helper emits a content digest"),
+                unpublished_planning_digest(),
             )
         },
         |basis| (basis.id.clone(), basis.digest.clone()),
@@ -4079,6 +4116,13 @@ fn authored_planning_action(
         Some(snapshot_digest),
         Vec::new(),
     )
+}
+
+fn unpublished_planning_digest() -> ContentDigest {
+    ContentDigest::parse(sha256::digest_hex(
+        b"surgeist-agent:coordination:unpublished-planning:v1",
+    ))
+    .expect("sha256 helper emits a content digest")
 }
 
 #[derive(Debug, Clone)]
@@ -4143,27 +4187,62 @@ async fn initial_planning_reconciliation(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     project_path: &HierarchyPath,
+    candidate_snapshot: &SnapshotBasis,
 ) -> Result<PlanningReconciliation, LifecycleError> {
-    let mut preserved_action_ids = read_actions(connection, workspace_id, project_path)
+    let actions = read_actions(connection, workspace_id, project_path).await?;
+    let desired = seed_planned_actions(connection, workspace_id, project_path, candidate_snapshot)
         .await?
         .into_iter()
+        .filter(|action| action.stage != LifecycleStage::PlanningReview)
+        .collect::<Vec<_>>();
+    let existing = actions
+        .iter()
         .filter(|action| {
             !matches!(
                 action.stage,
                 LifecycleStage::AuthoredPlanning | LifecycleStage::PlanningReview
             )
         })
-        .map(|action| action.action_id)
+        .collect::<Vec<_>>();
+    for action in &existing {
+        let matches = desired
+            .iter()
+            .filter(|candidate| same_action_contract(action, candidate))
+            .collect::<Vec<_>>();
+        if matches.len() != 1
+            || action.state != StoredAssignmentState::Pending
+            || action.assignment_id.is_some()
+            || action.planning_snapshot_id.as_ref() != Some(&candidate_snapshot.id)
+            || action.planning_snapshot_digest.as_ref() != Some(&candidate_snapshot.digest)
+            || action.dependencies != matches[0].dependencies
+        {
+            return Err(LifecycleError::Corrupt(
+                "initial planning promotion found an invalid candidate action".into(),
+            ));
+        }
+    }
+    let mut preserved_action_ids = existing
+        .iter()
+        .map(|action| action.action_id.clone())
         .collect::<Vec<_>>();
     preserved_action_ids.sort();
     preserved_action_ids.dedup();
+    let mut replacement_actions = desired
+        .into_iter()
+        .filter(|candidate| {
+            !existing
+                .iter()
+                .any(|action| same_action_contract(action, candidate))
+        })
+        .collect::<Vec<_>>();
+    replacement_actions.sort_by(action_order);
     Ok(PlanningReconciliation {
         invalidated_action_ids: Vec::new(),
         preserved_action_ids,
         released_assignment_ids: Vec::new(),
         invalidated_planning_finding_ids: Vec::new(),
         invalidated_planning_review_evidence_ids: Vec::new(),
-        replacement_actions: Vec::new(),
+        replacement_actions,
     })
 }
 
@@ -5910,7 +5989,7 @@ async fn validate_live_assignment_authority(
             "target workspace incarnation is stale".into(),
         ));
     }
-    validate_live_assignment_snapshot(connection, authority).await?;
+    validate_live_assignment_snapshot(connection, action, authority).await?;
     let target_project_id = active_entity_id(
         connection,
         target_runtime.workspace_id(),
@@ -5935,8 +6014,33 @@ async fn validate_live_assignment_authority(
 
 async fn validate_live_assignment_snapshot(
     connection: &Connection,
+    action: &ActionRecord,
     authority: &FrozenCoordinatorAuthority,
 ) -> Result<(), LifecycleError> {
+    if action.stage == LifecycleStage::AuthoredPlanning && action.action == StoredActionKind::Author
+    {
+        if authority.planning_snapshot_digest != unpublished_planning_digest() {
+            return Err(LifecycleError::Corrupt(
+                "authored planning assignment has an invalid unpublished basis".into(),
+            ));
+        }
+        let published_count = scalar_u64(
+            connection,
+            "SELECT COUNT(*) FROM coordination_planning_snapshots
+             WHERE workspace_id = ? AND snapshot_id = ?",
+            vec![
+                Value::Text(authority.target.workspace_id.to_string()),
+                Value::Text(authority.planning_snapshot_id.to_string()),
+            ],
+        )
+        .await?;
+        if published_count != 0 {
+            return Err(LifecycleError::AuthorizationDenied(
+                "assignment unpublished planning basis is stale".into(),
+            ));
+        }
+        return Ok(());
+    }
     let mut rows = connection
         .query(
             "SELECT content_digest
