@@ -36,9 +36,10 @@ defects they reveal, but they do not reopen the public hierarchy design.
 ### C01 Atomic Hierarchy Cutover
 
 - Owner: `surgeist-agent`
-- Specification sections: 5-12, 15-16, 18, acceptance 1-3 and 6-16, and the v5
-  implementation portion of acceptance 25. C01 implements the receipt model
-  required by Sections 6 and 9 but claims none of its recovery evidence.
+- Specification sections: 5-12, 15-16, 18, acceptance 1-3, 6-13, and 15-16,
+  and the v5 implementation portion of acceptance 25. C01 implements the
+  receipt and parent-identity storage models required by Sections 6, 9, and 10
+  but claims none of their recovery or replay-failure evidence.
 - Outcome: one internally coherent v5 server in which canonical repository
   provenance, allocation cursor, immutable history, receipts, strict import,
   valid-ledger rebuilding, planning eligibility, public MCP creation, reads,
@@ -112,8 +113,8 @@ defects they reveal, but they do not reopen the public hierarchy design.
 
 - Owner: `surgeist-agent`
 - Specification sections: 8-10, 12-14, 15-16; the recovery and concurrency
-  portions of acceptance 4-6 and 9-15; the restart and recovery evidence in
-  acceptance 17; and acceptance 19 and 25.
+  portions of acceptance 4-6, 9-13, and 15; all of acceptance 14; the restart
+  and recovery evidence in acceptance 17; and acceptance 19 and 25.
 - Outcome: deterministic exact-retry, restart, interruption, lost-response,
   replay-failure, topology, process-contention, leader-loss, and multi-writer
   scenarios prove atomicity, idempotency, cleanup, cursor isolation, and
