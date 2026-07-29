@@ -63,11 +63,20 @@ impl RuntimeRole {
                 "shared plugin runtime requires a file-backed database".into(),
             ));
         }
-        let classification = database_family::classify(&config.database_path).await;
-        if let Some(diagnostic) = classification.diagnostic(&config.database_path) {
-            return Err(SharedRuntimeError::DatabaseFamily(Box::new(diagnostic)));
-        }
-        config.database_path = normalize_database_path(&config.database_path)?;
+        let configured_database_path = config.database_path.clone();
+        let classification = database_family::classify(&configured_database_path).await;
+        let pending_diagnostic = classification.diagnostic(&configured_database_path);
+        config.database_path = match pending_diagnostic {
+            Some(_) => match normalize_existing_database_path(&configured_database_path) {
+                Ok(path) => path,
+                Err(_) => {
+                    return Err(SharedRuntimeError::DatabaseFamily(Box::new(
+                        pending_diagnostic.expect("rejected family has a diagnostic"),
+                    )));
+                }
+            },
+            None => normalize_database_path(&configured_database_path)?,
+        };
         let paths = RuntimePaths::for_database(&config.database_path);
         let identity = RuntimeIdentity::for_database(&config.database_path);
 
@@ -78,7 +87,27 @@ impl RuntimeRole {
                 Err(error) => return Err(error),
             }
 
-            match RuntimeLease::acquire(&paths)? {
+            let lease = match pending_diagnostic.as_ref() {
+                Some(diagnostic) => match ExistingRuntimeLease::acquire(&paths)? {
+                    ExistingRuntimeLease::Absent => {
+                        return Err(SharedRuntimeError::DatabaseFamily(Box::new(
+                            diagnostic.clone(),
+                        )));
+                    }
+                    ExistingRuntimeLease::Held => None,
+                    ExistingRuntimeLease::Acquired(file) => {
+                        let classification = database_family::classify(&config.database_path).await;
+                        if let Some(diagnostic) =
+                            classification.diagnostic(&configured_database_path)
+                        {
+                            return Err(SharedRuntimeError::DatabaseFamily(Box::new(diagnostic)));
+                        }
+                        Some(RuntimeLease::claim_locked(&paths, file)?)
+                    }
+                },
+                None => RuntimeLease::acquire(&paths)?,
+            };
+            match lease {
                 Some(lease) => {
                     return LeaderRuntime::open(config, identity, lease)
                         .await
@@ -357,6 +386,38 @@ pub(super) struct RuntimeLease {
     _file: fs::File,
 }
 
+#[derive(Debug)]
+enum ExistingRuntimeLease {
+    Absent,
+    Held,
+    Acquired(fs::File),
+}
+
+impl ExistingRuntimeLease {
+    fn acquire(paths: &RuntimePaths) -> Result<Self, SharedRuntimeError> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true);
+        let file = match options.open(&paths.lease) {
+            Ok(file) => file,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(Self::Absent);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        validate_owner_only_file(&file.metadata()?, "runtime lease")?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self::Acquired(file)),
+            Err(TryLockError::WouldBlock) => Ok(Self::Held),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+}
+
 impl RuntimeLease {
     fn acquire(paths: &RuntimePaths) -> Result<Option<Self>, SharedRuntimeError> {
         let mut options = fs::OpenOptions::new();
@@ -366,7 +427,7 @@ impl RuntimeLease {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(&paths.lease)?;
+        let file = options.open(&paths.lease)?;
         validate_owner_only_file(&file.metadata()?, "runtime lease")?;
         match file.try_lock() {
             Ok(()) => {}
@@ -374,15 +435,19 @@ impl RuntimeLease {
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
 
+        Self::claim_locked(paths, file).map(Some)
+    }
+
+    fn claim_locked(paths: &RuntimePaths, mut file: fs::File) -> Result<Self, SharedRuntimeError> {
         let generation = RuntimeGeneration::new();
         file.set_len(0)?;
         file.write_all(generation.to_text().as_bytes())?;
         file.sync_all()?;
-        Ok(Some(Self {
+        Ok(Self {
             paths: paths.clone(),
             generation,
             _file: file,
-        }))
+        })
     }
 }
 
@@ -719,6 +784,22 @@ fn normalize_database_path(path: &Path) -> Result<PathBuf, SharedRuntimeError> {
     Ok(canonical_parent.join(file_name))
 }
 
+fn normalize_existing_database_path(path: &Path) -> Result<PathBuf, SharedRuntimeError> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let parent = absolute.parent().ok_or_else(|| {
+        SharedRuntimeError::InvalidConfiguration("database path has no parent directory".into())
+    })?;
+    let canonical_parent = parent.canonicalize()?;
+    let file_name = absolute.file_name().ok_or_else(|| {
+        SharedRuntimeError::InvalidConfiguration("database path has no file name".into())
+    })?;
+    Ok(canonical_parent.join(file_name))
+}
+
 #[cfg(unix)]
 fn require_single_database_link(
     _path: &Path,
@@ -914,6 +995,78 @@ mod tests {
         );
         drop(runtimes);
         fs::remove_dir_all(root).expect("runtime cleanup");
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_live_initialization_defers_transient_family_but_unowned_zero_length_rejects()
+     {
+        let live_root = temporary_root("p04-t02-live-initialization");
+        fs::create_dir(&live_root).expect("live initialization root");
+        let live_config = test_config(&live_root);
+        let live_database =
+            normalize_database_path(&live_config.database_path).expect("live database path");
+        let live_paths = RuntimePaths::for_database(&live_database);
+        let lease = RuntimeLease::acquire(&live_paths)
+            .expect("live runtime lease")
+            .expect("uncontended live runtime lease");
+        fs::write(&live_database, []).expect("leader-owned transient primary");
+        assert_eq!(
+            lease_generation(&live_paths.lease),
+            Some(lease.generation),
+            "transient primary must have an observable live owner"
+        );
+        assert!(
+            read_record(&live_paths.record)
+                .expect("transient runtime record read")
+                .is_none(),
+            "leader must not publish before initialization completes"
+        );
+
+        let election = RuntimeRole::elect(live_config.clone());
+        let observed = timeout(DISCOVERY_INTERVAL.saturating_mul(2), election).await;
+        assert!(
+            observed.is_err(),
+            "live initialization returned from a transient family snapshot: {observed:?}"
+        );
+        assert_eq!(
+            lease_generation(&live_paths.lease),
+            Some(lease.generation),
+            "follower displaced the live initializer"
+        );
+        assert_eq!(
+            fs::metadata(&live_database)
+                .expect("transient primary metadata")
+                .len(),
+            0
+        );
+        drop(lease);
+        let unlocked_lease = fs::read(&live_paths.lease).expect("unlocked lease bytes");
+        let error = RuntimeRole::elect(live_config)
+            .await
+            .expect_err("unowned zero-length family must be rejected");
+        assert!(
+            matches!(error, SharedRuntimeError::DatabaseFamily(_)),
+            "unexpected unowned zero-length error: {error}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains(r#""database_state":"zero_length""#),
+            "unowned zero-length diagnostic changed: {error}"
+        );
+        assert_eq!(
+            fs::read(&live_paths.lease).expect("preserved unlocked lease bytes"),
+            unlocked_lease,
+            "authoritative rejection rewrote the unlocked lease"
+        );
+        assert!(!live_paths.record.exists());
+        assert_eq!(
+            fs::metadata(&live_database)
+                .expect("unowned transient primary metadata")
+                .len(),
+            0
+        );
+        fs::remove_dir_all(live_root).expect("live initialization cleanup");
     }
 
     #[tokio::test]
