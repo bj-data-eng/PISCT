@@ -32,6 +32,7 @@ fn role_router_exposes_only_the_final_inventory() {
         "admin_import",
         "admin_purge",
         "commit_validate",
+        "coordinator_create",
         "coordinator_edit",
         "coordinator_generate",
         "coordinator_next",
@@ -53,6 +54,49 @@ fn role_router_exposes_only_the_final_inventory() {
     ]
     .into_iter()
     .collect::<BTreeSet<_>>();
+
+    assert_eq!(
+        ToolName::ALL
+            .iter()
+            .map(|name| name.as_str())
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
+    assert_eq!(
+        CoordinationService::declared_tool_names()
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
+}
+
+#[test]
+fn p04_c01_t06_role_inventory_grants_the_canonical_create_operation() {
+    let expected = BTreeSet::from([
+        "admin_correct",
+        "admin_import",
+        "admin_purge",
+        "commit_validate",
+        "coordinator_create",
+        "coordinator_edit",
+        "coordinator_generate",
+        "coordinator_next",
+        "coordinator_prompt",
+        "coordinator_publish",
+        "coordinator_start",
+        "coordinator_status",
+        "coordinator_submit",
+        "coordinator_verify",
+        "dashboard_open",
+        "document_read",
+        "document_search",
+        "git_evidence",
+        "reviewer_prompt",
+        "reviewer_verify",
+        "tool_help",
+        "worker_prompt",
+        "worker_verify",
+    ]);
 
     assert_eq!(
         ToolName::ALL

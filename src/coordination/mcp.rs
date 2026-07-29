@@ -29,17 +29,17 @@ use super::{
         DocumentEditOperation, NormalizedPublishSnapshot, SectionContent, SectionPlacement,
     },
     domain::{
-        AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CommandId,
-        ContentDigest, ContextDigest, CoordinationRole, LifecycleStage, NormalizedCommand,
+        AssignmentId, AuthoredCreateIntent, Body, CommandId, ContentDigest, ContextDigest,
+        CoordinationRole, CreateRequestKey, LifecycleStage, NormalizedCommand,
         RepositoryRelativePath, SectionId, SectionKind, Title, WorkspaceAllocationCursor,
-        WorkspaceDisplayLabel, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey,
+        WorkspaceDisplayLabel, WorkspaceId, WorkspaceProvenanceKey,
     },
     git_publication::{PublicationTarget, RemoteName},
     git_span::AuthorizedWriteSet,
     git_store::{GitCheckoutRequest, ReservationRelease},
     lifecycle::{
-        ActionRecord, FrozenAssignmentContext, LifecycleError, StoredActionKind,
-        StoredAssignmentState, assignment_authority_context_digest, project_of,
+        ActionRecord, CoordinatorCreateResolutionRequest, FrozenAssignmentContext, LifecycleError,
+        StoredActionKind, StoredAssignmentState, assignment_authority_context_digest, project_of,
     },
     mcp_support::{
         WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, inline_tool_router_schemas, read_output_schema,
@@ -52,21 +52,24 @@ use super::{
     role::{
         AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest, AdminPurgeRequest,
         AssignmentView, CommitMessageValidationResult, CoordinatorCreateReference,
-        CoordinatorCreationContext, CoordinatorEditRequest, CoordinatorGenerateRequest,
-        CoordinatorPromptRequest, CoordinatorPromptResult, CoordinatorPublishOperation,
-        CoordinatorPublishRequest, CoordinatorStartRequest, CoordinatorSubmitRequest,
-        DashboardInfo, DashboardOpenResult, DocumentEditInput, DocumentReadRequest,
-        DocumentSearchInput, DocumentSearchView, DocumentSectionView, DocumentView, GenerationMode,
-        GenerationResult, GitEvidenceRequest, GitEvidenceView, ImportResult, OpenDashboardRequest,
-        OperationResult, PathRequest, PromptEnvelope, PromptRequest, PublicationPreparationView,
-        PublicationTargetInput, PurgePreview, RequiredGateOutcome, SectionKindInput, StatusRequest,
-        StatusView, SubmissionOutcome, ValidateCommitMessageRequest, VerificationBundle,
-        VerifyRequest,
+        CoordinatorCreateRequest, CoordinatorCreateResult, CoordinatorCreationContext,
+        CoordinatorEditRequest, CoordinatorGenerateRequest, CoordinatorPromptRequest,
+        CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
+        CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
+        DocumentEditInput, DocumentReadRequest, DocumentSearchInput, DocumentSearchView,
+        DocumentSectionView, DocumentView, GenerationMode, GenerationResult, GitEvidenceRequest,
+        GitEvidenceView, ImportResult, OpenDashboardRequest, OperationResult, PathRequest,
+        PromptEnvelope, PromptRequest, PublicationPreparationView, PublicationTargetInput,
+        PurgePreview, RequiredGateOutcome, SectionKindInput, StatusRequest, StatusView,
+        SubmissionOutcome, ValidateCommitMessageRequest, VerificationBundle, VerifyRequest,
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
     verification::{validate_frozen_assignment, verify_assignment},
 };
+
+#[cfg(test)]
+use super::domain::{AuthoredCreateWorkspace, AuthoredRegisterProject, WorkspaceIncarnationId};
 
 const SERVER_INSTRUCTIONS: &str = concat!(
     "This is a local path-driven coordination plane. Use canonical PISCT paths only. ",
@@ -341,14 +344,15 @@ impl CoordinationService {
             load_accepted_policy(caller.worktree_root(), observation.head_commit().clone())
                 .await
                 .map_err(tool_error)?;
-        let workspace_id = self.ensure_workspace(&caller).await?;
-        self.ensure_project(
-            &workspace_id,
-            &project,
-            request.title.as_deref().unwrap_or("Coordination Project"),
-            &caller,
-        )
-        .await?;
+        let workspace_id = self.resolve_workspace(&caller, &project).await?;
+        self.store
+            .bind_project_repository(
+                &workspace_id,
+                &project,
+                caller.repository_directory().as_str(),
+            )
+            .await
+            .map_err(tool_error)?;
         self.store
             .register_git_worktree(&workspace_id, &project, caller.worktree_root())
             .await
@@ -519,7 +523,231 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Create one canonical planning entity or apply one generation-checked batch of typed document section edits and recorded dependency operations.",
+        description = "Consume one closed CoordinatorCreateRequest and atomically allocate one server-owned canonical path, returning the exact five-field CoordinatorCreateResult.",
+        output_schema = read_output_schema::<CoordinatorCreateResult>(),
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn coordinator_create(
+        &self,
+        Parameters(request): Parameters<CoordinatorCreateRequest>,
+        metadata: CallerMetadata,
+    ) -> Result<Json<CoordinatorCreateResult>, ToolError> {
+        let parent = request
+            .parent
+            .as_deref()
+            .map(HierarchyPath::parse)
+            .transpose()
+            .map_err(|error| create_invalid(error, None, None, None))?;
+        let title = Title::normalize(request.title)
+            .map_err(|error| create_invalid(error, parent.as_ref(), None, None))?;
+        let expected_cursor = WorkspaceAllocationCursor::new(request.expected_workspace_cursor)
+            .map_err(|error| create_invalid(error, parent.as_ref(), None, None))?;
+        let caller = CallerWorkspace::resolve(&metadata)
+            .await
+            .map_err(|error| create_caller_workspace_error(error, parent.as_ref()))?;
+        let actor_provenance = caller.provenance_key().clone();
+
+        match (&parent, &request.authorization) {
+            (None, Some(_)) => {
+                return Err(create_invalid(
+                    "parentless project creation forbids authorization",
+                    None,
+                    Some(actor_provenance),
+                    None,
+                ));
+            }
+            (Some(parent), None) => {
+                return Err(create_invalid(
+                    "child creation requires a complete non-null authorization",
+                    Some(parent),
+                    Some(actor_provenance),
+                    None,
+                ));
+            }
+            _ => {}
+        }
+        if let Some(parent) = &parent
+            && parent.child_with_code(1).is_err()
+        {
+            return Err(create_invalid(
+                "submitted parent kind cannot own a child",
+                Some(parent),
+                Some(actor_provenance),
+                None,
+            ));
+        }
+
+        let reference = request
+            .authorization
+            .map(|reference| {
+                let path = HierarchyPath::parse(&reference.path).map_err(|error| {
+                    create_invalid(error, parent.as_ref(), Some(actor_provenance.clone()), None)
+                })?;
+                let context = ContextDigest::parse(reference.context_digest).map_err(|error| {
+                    create_invalid(error, parent.as_ref(), Some(actor_provenance.clone()), None)
+                })?;
+                Ok::<_, ToolError>((path, reference.generation, context))
+            })
+            .transpose()?;
+        let supplied_reference = reference
+            .as_ref()
+            .map(|(path, generation, context)| (path, *generation, context));
+        let request_key = CreateRequestKey::derive(
+            caller.repository_directory(),
+            parent.as_ref(),
+            &title,
+            expected_cursor,
+            supplied_reference,
+        )
+        .map_err(|error| {
+            create_failure(
+                "corrupt_ledger",
+                error,
+                false,
+                parent.as_ref(),
+                None,
+                None,
+                (Some(actor_provenance.clone()), None),
+            )
+        })?;
+
+        let _planning_transition = self.store.planning_transition_guard().await;
+        if let Some(result) = self
+            .store
+            .create_receipt(
+                &actor_provenance,
+                caller.repository_directory(),
+                &request_key,
+            )
+            .await
+            .map_err(|error| {
+                create_store_error(
+                    error,
+                    parent.as_ref(),
+                    Some(actor_provenance.clone()),
+                    parent.is_none().then(|| actor_provenance.clone()),
+                )
+            })?
+        {
+            return Ok(Json(result));
+        }
+
+        let authorization = match (parent.as_ref(), reference.as_ref()) {
+            (Some(parent), Some((reference_path, generation, context))) => {
+                let resolved = self
+                    .store
+                    .resolve_coordinator_create_authorization(CoordinatorCreateResolutionRequest {
+                        actor_provenance: &actor_provenance,
+                        actor_repository: caller.repository_directory(),
+                        actor_worktree: caller.observation().worktree_root(),
+                        reference_path,
+                        reference_generation: *generation,
+                        reference_context: context,
+                        parent,
+                        expected_cursor,
+                    })
+                    .await;
+                match resolved {
+                    Ok(authorization) => Some(authorization),
+                    Err(error) => {
+                        let target_provenance =
+                            if matches!(&error, LifecycleError::StaleGeneration { .. }) {
+                                self.store
+                                    .coordinator_prompt_snapshot(
+                                        &actor_provenance,
+                                        caller.repository_directory(),
+                                        caller.observation().worktree_root(),
+                                        reference_path,
+                                    )
+                                    .await
+                                    .ok()
+                                    .and_then(|snapshot| snapshot.creation_authorization)
+                                    .filter(|authorization| {
+                                        authorization.frozen.assignment_path == *reference_path
+                                            && authorization.frozen.generation == *generation
+                                            && authorization.context_digest == *context
+                                    })
+                                    .map(|authorization| authorization.frozen.target.provenance_key)
+                            } else {
+                                None
+                            };
+                        return Err(create_lifecycle_error(
+                            error,
+                            Some(parent),
+                            Some(actor_provenance.clone()),
+                            target_provenance,
+                        ));
+                    }
+                }
+            }
+            (None, None) => None,
+            _ => {
+                return Err(create_invalid(
+                    "create authorization shape changed after validation",
+                    parent.as_ref(),
+                    Some(actor_provenance),
+                    None,
+                ));
+            }
+        };
+        let target_provenance = authorization
+            .as_ref()
+            .map(|authorization| authorization.frozen.target.provenance_key.clone())
+            .or_else(|| parent.is_none().then(|| actor_provenance.clone()));
+        let authored = AuthoredCreateIntent {
+            request_key,
+            parent: parent.clone(),
+            title,
+            expected_cursor,
+            actor_provenance: actor_provenance.clone(),
+            actor_repository: caller.repository_directory().clone(),
+            workspace_title: Title::normalize(caller.workspace_title()).map_err(|error| {
+                create_failure(
+                    "corrupt_ledger",
+                    error,
+                    false,
+                    parent.as_ref(),
+                    None,
+                    None,
+                    (Some(actor_provenance.clone()), target_provenance.clone()),
+                )
+            })?,
+            display_label: WorkspaceDisplayLabel::parse(caller.display_label()).map_err(
+                |error| {
+                    create_failure(
+                        "corrupt_ledger",
+                        error,
+                        false,
+                        parent.as_ref(),
+                        None,
+                        None,
+                        (Some(actor_provenance.clone()), target_provenance.clone()),
+                    )
+                },
+            )?,
+            authorization,
+        };
+        self.store
+            .create(authored)
+            .await
+            .map(Json)
+            .map_err(|error| {
+                create_store_error(
+                    error,
+                    parent.as_ref(),
+                    Some(actor_provenance),
+                    target_provenance,
+                )
+            })
+    }
+
+    #[tool(
+        description = "Apply one generation-checked batch of typed document section edits and recorded dependency operations to an existing entity.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1194,7 +1422,11 @@ impl CoordinationService {
         require_same_worktree(&frozen, caller)
     }
 
-    async fn ensure_workspace(&self, caller: &CallerWorkspace) -> Result<WorkspaceId, ToolError> {
+    #[cfg(test)]
+    async fn seed_test_workspace(
+        &self,
+        caller: &CallerWorkspace,
+    ) -> Result<WorkspaceId, ToolError> {
         let workspace_id = WorkspaceId::generate();
         let command = AuthoredCreateWorkspace {
             command_id: CommandId::generate().to_string(),
@@ -1213,7 +1445,8 @@ impl CoordinationService {
             .map_err(store_error)
     }
 
-    async fn ensure_project(
+    #[cfg(test)]
+    async fn bind_test_project_repository(
         &self,
         workspace_id: &WorkspaceId,
         project: &HierarchyPath,
@@ -1281,7 +1514,7 @@ impl CoordinationService {
                     None,
                 )
             })?
-            .ok_or_else(|| invalid("coordinator_start or admin_import is required"))?;
+            .ok_or_else(|| tool_error("coordinator_create or admin_import is required"))?;
         let workspace_id = runtime.workspace_id();
         let connection = self.store.database.connect().map_err(tool_error)?;
         let mut rows = connection
@@ -1296,7 +1529,7 @@ impl CoordinationService {
             .await
             .map_err(tool_error)?;
         if rows.next().await.map_err(tool_error)?.is_none() {
-            return Err(invalid("canonical project path is not registered"));
+            return Err(tool_error("canonical project path is not registered"));
         }
         Ok(workspace_id.clone())
     }
@@ -2230,6 +2463,256 @@ fn operation_result(path: &HierarchyPath, operation: &str, cursor: u64) -> Opera
     }
 }
 
+fn create_failure(
+    code: &'static str,
+    error: impl ToString,
+    retryable: bool,
+    path: Option<&HierarchyPath>,
+    expected_generation: Option<u64>,
+    observed_generation: Option<u64>,
+    workspace_provenance: (
+        Option<WorkspaceProvenanceKey>,
+        Option<WorkspaceProvenanceKey>,
+    ),
+) -> ToolError {
+    let (actor_workspace, target_workspace) = workspace_provenance;
+    ToolError::Authority(Box::new(AuthorityToolFailure {
+        failure: ToolFailure {
+            code,
+            message: error.to_string(),
+            retryable,
+            path: path.map(ToString::to_string),
+            expected_generation,
+            observed_generation,
+        },
+        actor_workspace,
+        target_workspace,
+    }))
+}
+
+fn create_invalid(
+    error: impl ToString,
+    path: Option<&HierarchyPath>,
+    actor_workspace: Option<WorkspaceProvenanceKey>,
+    target_workspace: Option<WorkspaceProvenanceKey>,
+) -> ToolError {
+    create_failure(
+        "invalid_input",
+        error,
+        false,
+        path,
+        None,
+        None,
+        (actor_workspace, target_workspace),
+    )
+}
+
+fn create_caller_workspace_error(
+    error: CallerWorkspaceError,
+    path: Option<&HierarchyPath>,
+) -> ToolError {
+    let class = error.failure_class();
+    create_failure(
+        class.code(),
+        error,
+        class.retryable(),
+        path,
+        None,
+        None,
+        (None, None),
+    )
+}
+
+fn create_lifecycle_error(
+    error: LifecycleError,
+    path: Option<&HierarchyPath>,
+    actor_workspace: Option<WorkspaceProvenanceKey>,
+    target_workspace: Option<WorkspaceProvenanceKey>,
+) -> ToolError {
+    match error {
+        LifecycleError::StaleGeneration { expected, observed } => create_failure(
+            "stale_generation",
+            format!("target workspace cursor is stale: expected {expected}, observed {observed}"),
+            true,
+            path,
+            Some(expected),
+            Some(observed),
+            (actor_workspace, target_workspace),
+        ),
+        LifecycleError::AuthorizationDenied(reason)
+            if path.is_some_and(|parent| {
+                reason == format!("authorized scope '{parent}' is not active")
+            }) =>
+        {
+            create_failure(
+                "coordination_rejected",
+                reason,
+                false,
+                path,
+                None,
+                None,
+                (actor_workspace, target_workspace),
+            )
+        }
+        LifecycleError::Store(error) => {
+            create_store_error(error, path, actor_workspace, target_workspace)
+        }
+        error @ (LifecycleError::Backend(_)
+        | LifecycleError::Git(_)
+        | LifecycleError::Prompt(_)) => create_failure(
+            "backend_error",
+            error,
+            true,
+            path,
+            None,
+            None,
+            (actor_workspace, target_workspace),
+        ),
+        error @ (LifecycleError::Corrupt(_)
+        | LifecycleError::Serialize(_)
+        | LifecycleError::Model(_)) => create_failure(
+            "corrupt_ledger",
+            error,
+            false,
+            path,
+            None,
+            None,
+            (actor_workspace, target_workspace),
+        ),
+        error => create_failure(
+            "authorization_denied",
+            error,
+            false,
+            path,
+            None,
+            None,
+            (actor_workspace, target_workspace),
+        ),
+    }
+}
+
+fn create_store_error(
+    error: CoordinationStoreError,
+    path: Option<&HierarchyPath>,
+    actor_workspace: Option<WorkspaceProvenanceKey>,
+    target_workspace: Option<WorkspaceProvenanceKey>,
+) -> ToolError {
+    match error {
+        error @ CoordinationStoreError::CreateWorkspaceMissing { expected, .. } => create_failure(
+            "stale_workspace",
+            error,
+            true,
+            path,
+            Some(expected.get()),
+            None,
+            (actor_workspace, None),
+        ),
+        error @ CoordinationStoreError::CreateCursorMismatch { expected, actual } => {
+            create_failure(
+                "stale_generation",
+                error,
+                true,
+                path,
+                Some(expected.get()),
+                Some(actual.get()),
+                (actor_workspace, target_workspace),
+            )
+        }
+        CoordinationStoreError::CreateCodeExhausted { parent, cursor } => create_failure(
+            "code_exhausted",
+            parent.as_ref().map_or_else(
+                || "project code space for the workspace is exhausted".to_owned(),
+                |parent| format!("child code space for '{parent}' is exhausted"),
+            ),
+            false,
+            parent.as_ref().or(path),
+            Some(cursor.get()),
+            Some(cursor.get()),
+            (actor_workspace, target_workspace),
+        ),
+        error @ CoordinationStoreError::CreateAuthorizationDenied => create_failure(
+            "authorization_denied",
+            error,
+            false,
+            path,
+            None,
+            None,
+            (actor_workspace, target_workspace),
+        ),
+        error @ CoordinationStoreError::CreateTargetWorkspaceStale { .. } => create_failure(
+            "stale_workspace",
+            error,
+            true,
+            path,
+            None,
+            None,
+            (actor_workspace, target_workspace),
+        ),
+        error @ CoordinationStoreError::Model(
+            super::domain::ModelError::WorkspaceCursorExhausted,
+        ) => create_failure(
+            "cursor_exhausted",
+            error,
+            false,
+            path,
+            Some(WorkspaceAllocationCursor::MAX),
+            Some(WorkspaceAllocationCursor::MAX),
+            (actor_workspace, target_workspace),
+        ),
+        error @ CoordinationStoreError::StaleWorkspace {
+            expected, actual, ..
+        } => create_failure(
+            "stale_workspace",
+            error,
+            true,
+            path,
+            Some(expected),
+            Some(actual),
+            (actor_workspace, target_workspace),
+        ),
+        error @ CoordinationStoreError::UnknownEntity(_) => create_failure(
+            "coordination_rejected",
+            error,
+            false,
+            path,
+            None,
+            None,
+            (actor_workspace, target_workspace),
+        ),
+        error @ CoordinationStoreError::Backend(_) => create_failure(
+            "backend_error",
+            error,
+            true,
+            path,
+            None,
+            None,
+            (actor_workspace, target_workspace),
+        ),
+        error @ (CoordinationStoreError::Serialize(_)
+        | CoordinationStoreError::Model(_)
+        | CoordinationStoreError::CorruptLedger { .. }
+        | CoordinationStoreError::CorruptPlanningData(_)
+        | CoordinationStoreError::ProjectionMismatch { .. }) => create_failure(
+            "corrupt_ledger",
+            error,
+            false,
+            path,
+            None,
+            None,
+            (actor_workspace, target_workspace),
+        ),
+        error => create_failure(
+            "coordination_rejected",
+            error,
+            false,
+            path,
+            None,
+            None,
+            (actor_workspace, target_workspace),
+        ),
+    }
+}
+
 #[expect(
     clippy::needless_pass_by_value,
     reason = "owned adapter supports direct map_err use for heterogeneous errors"
@@ -2483,7 +2966,7 @@ mod tests {
     use crate::coordination::git_store::GitStoreError;
     use crate::coordination::lifecycle::StoredActionKind;
     use crate::coordination::role::{
-        CreateEntityInput, DependencyEditInput, LifecycleStageInput, ReadFormat, RoleInput,
+        CoordinatorCreateKind, LifecycleStageInput, ReadFormat, RoleInput,
     };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
@@ -2527,6 +3010,937 @@ mod tests {
         })
         .await
         .expect("coordination service")
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t06_router_inventory_exposes_only_the_canonical_creation_tool() {
+        let service = p04_c01_t03_service().await;
+        let expected = BTreeSet::from([
+            "admin_correct",
+            "admin_import",
+            "admin_purge",
+            "commit_validate",
+            "coordinator_create",
+            "coordinator_edit",
+            "coordinator_generate",
+            "coordinator_next",
+            "coordinator_prompt",
+            "coordinator_publish",
+            "coordinator_start",
+            "coordinator_status",
+            "coordinator_submit",
+            "coordinator_verify",
+            "dashboard_open",
+            "document_read",
+            "document_search",
+            "git_evidence",
+            "reviewer_prompt",
+            "reviewer_verify",
+            "tool_help",
+            "worker_prompt",
+            "worker_verify",
+        ]);
+
+        assert_eq!(
+            service
+                .routed_tool_names()
+                .iter()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert_eq!(
+            CoordinationService::declared_tool_names()
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t06_create_schema_result_annotations_and_help_are_exact() {
+        let service = p04_c01_t03_service().await;
+        let route = service
+            .tool_router
+            .map
+            .get("coordinator_create")
+            .expect("canonical coordinator_create route");
+        let input = serde_json::Value::Object(route.attr.input_schema.as_ref().clone());
+        let output = serde_json::Value::Object(
+            route
+                .attr
+                .output_schema
+                .as_ref()
+                .expect("create output schema")
+                .as_ref()
+                .clone(),
+        );
+
+        assert!(!contains_schema_key(&input, "$ref"));
+        assert!(!contains_schema_key(&input, "$defs"));
+        assert!(!contains_schema_key(&output, "$ref"));
+        assert!(!contains_schema_key(&output, "$defs"));
+        assert_eq!(
+            input.get("additionalProperties"),
+            Some(&serde_json::Value::Bool(false))
+        );
+        assert_eq!(
+            output.get("additionalProperties"),
+            Some(&serde_json::Value::Bool(false))
+        );
+        assert_eq!(
+            object_property_names(&input),
+            BTreeSet::from([
+                "authorization",
+                "expected_workspace_cursor",
+                "parent",
+                "title",
+            ])
+        );
+        assert_eq!(
+            required_property_names(&input),
+            BTreeSet::from(["expected_workspace_cursor", "title"])
+        );
+        let cursor = input
+            .pointer("/properties/expected_workspace_cursor")
+            .expect("create cursor schema");
+        assert_eq!(cursor.get("type"), Some(&serde_json::json!("integer")));
+        assert_eq!(cursor.get("minimum"), Some(&serde_json::json!(0)));
+        assert_eq!(
+            cursor.get("maximum"),
+            Some(&serde_json::json!(9_223_372_036_854_775_807_u64))
+        );
+        let authorization = object_schema_with_property(
+            input
+                .pointer("/properties/authorization")
+                .expect("authorization schema"),
+            "context_digest",
+        )
+        .expect("closed authorization object");
+        assert_eq!(
+            authorization.get("additionalProperties"),
+            Some(&serde_json::Value::Bool(false))
+        );
+        assert_eq!(
+            object_property_names(authorization),
+            BTreeSet::from(["context_digest", "generation", "path"])
+        );
+        assert_eq!(
+            required_property_names(authorization),
+            BTreeSet::from(["context_digest", "generation", "path"])
+        );
+        assert_eq!(
+            object_property_names(&output),
+            BTreeSet::from([
+                "actor_workspace",
+                "kind",
+                "path",
+                "target_workspace",
+                "workspace_cursor",
+            ])
+        );
+        assert_eq!(
+            required_property_names(&output),
+            BTreeSet::from([
+                "actor_workspace",
+                "kind",
+                "path",
+                "target_workspace",
+                "workspace_cursor",
+            ])
+        );
+        assert_eq!(
+            output
+                .pointer("/properties/kind/enum")
+                .and_then(serde_json::Value::as_array)
+                .expect("closed kind enum")
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["cycle", "initiative", "project", "sequence", "task"])
+        );
+        assert_eq!(
+            output.pointer("/properties/workspace_cursor/maximum"),
+            Some(&serde_json::json!(9_223_372_036_854_775_807_u64))
+        );
+
+        let annotations = route.attr.annotations.as_ref().expect("create annotations");
+        assert_eq!(annotations.read_only_hint, Some(false));
+        assert_eq!(annotations.destructive_hint, Some(false));
+        assert_eq!(annotations.idempotent_hint, Some(true));
+        assert_eq!(annotations.open_world_hint, Some(false));
+
+        let create_tool = "coordinator_create"
+            .parse::<ToolName>()
+            .expect("canonical create tool name");
+        let compact = ToolHelpView::new(create_tool, route.attr.clone()).compact();
+        assert!(compact.contains("CoordinatorCreateRequest"));
+        assert!(compact.contains("CoordinatorCreateResult"));
+        assert!(compact.contains("server-owned"));
+        assert!(compact.contains(r#"{"parent":"P01","title":"Initiative""#));
+        let complete = serde_json::to_value(ToolHelpView::new(create_tool, route.attr.clone()))
+            .expect("JSON create help");
+        assert_eq!(complete["name"], "coordinator_create");
+        assert_eq!(complete["inputSchema"], input);
+        assert_eq!(complete["outputSchema"], output);
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t06_start_schema_removes_the_title_creation_alias() {
+        let service = p04_c01_t03_service().await;
+        let start = service
+            .tool_router
+            .map
+            .get("coordinator_start")
+            .expect("start route");
+        let start = serde_json::Value::Object(start.attr.input_schema.as_ref().clone());
+        assert_eq!(object_property_names(&start), BTreeSet::from(["path"]));
+        assert_eq!(required_property_names(&start), BTreeSet::from(["path"]));
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t06_edit_schema_removes_the_create_entity_alias() {
+        let service = p04_c01_t03_service().await;
+        let edit = service
+            .tool_router
+            .map
+            .get("coordinator_edit")
+            .expect("edit route");
+        let edit = serde_json::Value::Object(edit.attr.input_schema.as_ref().clone());
+        assert_eq!(
+            object_property_names(&edit),
+            BTreeSet::from([
+                "dependency_operations",
+                "document_operations",
+                "expected_generation",
+                "path",
+            ])
+        );
+        assert!(edit.pointer("/properties/create").is_none());
+        let removed_type = ["Create", "Entity", "Input"].concat();
+        assert!(!format!("{edit:?}").contains(&removed_type));
+    }
+
+    async fn p04_c01_t06_create(
+        service: &CoordinationService,
+        repository: &SubmitRepository,
+        parent: Option<&str>,
+        title: &str,
+        expected_workspace_cursor: u64,
+        authorization: Option<CoordinatorCreateReference>,
+    ) -> Result<CoordinatorCreateResult, ToolError> {
+        service
+            .coordinator_create(
+                Parameters(CoordinatorCreateRequest {
+                    parent: parent.map(str::to_owned),
+                    title: title.to_owned(),
+                    expected_workspace_cursor,
+                    authorization,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .map(|result| result.0)
+    }
+
+    fn p04_c01_t06_failure_json(error: ToolError) -> serde_json::Value {
+        match error {
+            ToolError::Domain(failure) => {
+                serde_json::to_value(failure).expect("domain failure JSON")
+            }
+            ToolError::Authority(failure) => {
+                serde_json::to_value(failure).expect("authority failure JSON")
+            }
+            ToolError::Protocol(error) => panic!("unexpected protocol failure: {error:?}"),
+        }
+    }
+
+    async fn p04_c01_t06_authoring_context(
+        service: &CoordinationService,
+        repository: &SubmitRepository,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+    ) -> (AssignmentView, CoordinatorCreateReference, u64) {
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let action =
+            return_imported_candidate_for_authoring(service, workspace_id, project, &caller).await;
+        let assignment = service
+            .checkout_action(action, &caller)
+            .await
+            .expect("coordinator authoring checkout");
+        let prompt = service
+            .coordinator_prompt(
+                Parameters(CoordinatorPromptRequest {
+                    path: assignment.path.clone(),
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("coordinator authoring prompt")
+            .structured_content
+            .expect("coordinator authoring prompt JSON");
+        let creation = prompt["creation_context"]
+            .as_object()
+            .expect("eligible creation context");
+        let authorization =
+            serde_json::from_value::<CoordinatorCreateReference>(creation["authorization"].clone())
+                .expect("typed creation authorization");
+        let cursor = creation["expected_workspace_cursor"]
+            .as_u64()
+            .expect("target allocation cursor");
+        (assignment, authorization, cursor)
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t06_parentless_p01_p02_retry_and_changed_intent_are_atomic() {
+        let repository = SubmitRepository::new();
+        repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        repository.commit_all("canonical parentless create");
+        let service = p04_c01_t03_service().await;
+
+        let first = p04_c01_t06_create(&service, &repository, None, "First", 0, None)
+            .await
+            .expect("P01 create");
+        assert_eq!(
+            serde_json::to_value(&first).expect("P01 result"),
+            serde_json::json!({
+                "kind": "project",
+                "path": "P01",
+                "workspace_cursor": 1,
+                "actor_workspace": first.actor_workspace,
+                "target_workspace": first.actor_workspace,
+            })
+        );
+
+        let second = p04_c01_t06_create(&service, &repository, None, "Second", 1, None)
+            .await
+            .expect("P02 create");
+        assert_eq!(second.kind, CoordinatorCreateKind::Project);
+        assert_eq!(second.path, "P02");
+        assert_eq!(second.workspace_cursor, 2);
+        assert_eq!(second.actor_workspace, first.actor_workspace);
+        assert_eq!(second.target_workspace, first.target_workspace);
+
+        let retry = p04_c01_t06_create(&service, &repository, None, "First", 0, None)
+            .await
+            .expect("exact P01 retry after assignment advance");
+        assert_eq!(
+            serde_json::to_vec(&retry).expect("retry bytes"),
+            serde_json::to_vec(&first).expect("original bytes")
+        );
+
+        let changed = p04_c01_t06_create(&service, &repository, None, "Changed", 0, None)
+            .await
+            .expect_err("changed stale intent");
+        let changed = p04_c01_t06_failure_json(changed);
+        assert_eq!(changed["code"], "stale_generation");
+        assert_eq!(changed["retryable"], true);
+        assert_eq!(changed["expected_generation"], 0);
+        assert_eq!(changed["observed_generation"], 2);
+        assert_eq!(changed["actor_workspace"], first.actor_workspace.as_str());
+        assert_eq!(changed["target_workspace"], first.target_workspace.as_str());
+
+        let connection = service.store.database.connect().expect("state connection");
+        let mut rows = connection
+            .query(
+                "SELECT
+                    (SELECT COUNT(*) FROM coordination_workspace_runtime),
+                    (SELECT COUNT(*) FROM coordination_events),
+                    (SELECT COUNT(*) FROM coordination_create_receipts),
+                    (SELECT COUNT(*) FROM coordination_allocation_history)",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("creation state query");
+        let row = rows
+            .next()
+            .await
+            .expect("creation state row")
+            .expect("creation state");
+        assert_eq!(
+            (0..4)
+                .map(|index| row.get::<i64>(index).expect("creation count"))
+                .collect::<Vec<_>>(),
+            [1, 2, 2, 2]
+        );
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t06_child_kind_contiguous_allocation_and_authorization_errors_are_exact() {
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let (_assignment, authorization, cursor) =
+            p04_c01_t06_authoring_context(&service, &repository, &workspace_id, &project).await;
+
+        let missing = p04_c01_t06_create(
+            &service,
+            &repository,
+            Some("P02"),
+            "Missing Authorization",
+            cursor,
+            None,
+        )
+        .await
+        .expect_err("child authorization is required");
+        let missing = p04_c01_t06_failure_json(missing);
+        assert_eq!(missing["code"], "invalid_input");
+        assert_eq!(missing["path"], "P02");
+        assert_eq!(missing["actor_workspace"], caller.workspace_key());
+
+        let forbidden = p04_c01_t06_create(
+            &service,
+            &repository,
+            None,
+            "Forbidden Authorization",
+            cursor,
+            Some(authorization.clone()),
+        )
+        .await
+        .expect_err("parentless authorization is forbidden");
+        let forbidden = p04_c01_t06_failure_json(forbidden);
+        assert_eq!(forbidden["code"], "invalid_input");
+        assert!(forbidden.get("path").is_none());
+        assert_eq!(forbidden["actor_workspace"], caller.workspace_key());
+
+        let malformed = p04_c01_t06_create(
+            &service,
+            &repository,
+            Some("P02"),
+            "Malformed Authorization",
+            cursor,
+            Some(CoordinatorCreateReference {
+                path: "P2".into(),
+                generation: authorization.generation,
+                context_digest: authorization.context_digest.clone(),
+            }),
+        )
+        .await
+        .expect_err("malformed authorization");
+        assert_eq!(p04_c01_t06_failure_json(malformed)["code"], "invalid_input");
+
+        let denied =
+            p04_c01_t06_create(
+                &service,
+                &repository,
+                Some("P02"),
+                "Denied Authorization",
+                cursor,
+                Some(CoordinatorCreateReference {
+                    path: authorization.path.clone(),
+                    generation: authorization.generation,
+                    context_digest:
+                        "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+                            .into(),
+                }),
+            )
+            .await
+            .expect_err("well-formed unauthorized reference");
+        assert_eq!(
+            p04_c01_t06_failure_json(denied)["code"],
+            "authorization_denied"
+        );
+
+        let stale = p04_c01_t06_create(
+            &service,
+            &repository,
+            Some("P02"),
+            "Stale Cursor",
+            cursor - 1,
+            Some(authorization.clone()),
+        )
+        .await
+        .expect_err("stale target cursor");
+        let stale = p04_c01_t06_failure_json(stale);
+        assert_eq!(stale["code"], "stale_generation");
+        assert_eq!(stale["expected_generation"], cursor - 1);
+        assert_eq!(stale["observed_generation"], cursor);
+        assert_eq!(stale["actor_workspace"], caller.workspace_key());
+        assert_eq!(stale["target_workspace"], caller.workspace_key());
+
+        let unknown_parent = p04_c01_t06_create(
+            &service,
+            &repository,
+            Some("P02/I99"),
+            "Unknown Parent",
+            cursor,
+            Some(authorization.clone()),
+        )
+        .await
+        .expect_err("unknown in-scope parent");
+        let unknown_parent = p04_c01_t06_failure_json(unknown_parent);
+        assert_eq!(unknown_parent["code"], "coordination_rejected");
+        assert_eq!(unknown_parent["retryable"], false);
+        assert_eq!(unknown_parent["path"], "P02/I99");
+        assert_eq!(unknown_parent["actor_workspace"], caller.workspace_key());
+
+        let initiative = p04_c01_t06_create(
+            &service,
+            &repository,
+            Some("P02"),
+            "Second Initiative",
+            cursor,
+            Some(authorization.clone()),
+        )
+        .await
+        .expect("I02 allocation");
+        assert_eq!(initiative.kind, CoordinatorCreateKind::Initiative);
+        assert_eq!(initiative.path, "P02/I02");
+
+        let next_initiative = p04_c01_t06_create(
+            &service,
+            &repository,
+            Some("P02"),
+            "Third Initiative",
+            cursor + 1,
+            Some(authorization.clone()),
+        )
+        .await
+        .expect("I03 allocation");
+        assert_eq!(next_initiative.path, "P02/I03");
+
+        let sequence = p04_c01_t06_create(
+            &service,
+            &repository,
+            Some("P02/I02"),
+            "First Sequence",
+            cursor + 2,
+            Some(authorization.clone()),
+        )
+        .await
+        .expect("S01 allocation");
+        assert_eq!(sequence.kind, CoordinatorCreateKind::Sequence);
+        assert_eq!(sequence.path, "P02/I02/S01");
+
+        let cycle = p04_c01_t06_create(
+            &service,
+            &repository,
+            Some("P02/I02/S01"),
+            "First Cycle",
+            cursor + 3,
+            Some(authorization.clone()),
+        )
+        .await
+        .expect("C01 allocation");
+        assert_eq!(cycle.kind, CoordinatorCreateKind::Cycle);
+        assert_eq!(cycle.path, "P02/I02/S01/C01");
+
+        let task = p04_c01_t06_create(
+            &service,
+            &repository,
+            Some("P02/I02/S01/C01"),
+            "First Task",
+            cursor + 4,
+            Some(authorization.clone()),
+        )
+        .await
+        .expect("T01 allocation");
+        assert_eq!(task.kind, CoordinatorCreateKind::Task);
+        assert_eq!(task.path, "P02/I02/S01/C01/T01");
+
+        let invalid_parent = p04_c01_t06_create(
+            &service,
+            &repository,
+            Some("P02/I02/S01/C01/T01"),
+            "Impossible Child",
+            cursor + 5,
+            Some(authorization),
+        )
+        .await
+        .expect_err("task cannot own a child");
+        assert_eq!(
+            p04_c01_t06_failure_json(invalid_parent)["code"],
+            "invalid_input"
+        );
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t06_cross_workspace_result_and_retry_survive_assignment_advancement() {
+        let (actor_repository, service, _actor_workspace_id, project) =
+            submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
+        let actor_worktree = actor_repository.add_worktree();
+        let actor = caller_workspace(&actor_worktree).await;
+
+        let target_repository = SubmitRepository::new();
+        target_repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        target_repository.commit_all("cross-workspace target");
+        let target = caller_workspace(&target_repository.canonical_path()).await;
+        let target_workspace_id = service
+            .seed_test_workspace(&target)
+            .await
+            .expect("target workspace");
+        import_submit_project_with_entries(
+            &service,
+            &target_workspace_id,
+            &project,
+            bootstrap_entries(),
+            &actor,
+        )
+        .await;
+        service
+            .store
+            .register_git_worktree(&target_workspace_id, &project, &actor_worktree)
+            .await
+            .expect("cross-workspace actor worktree");
+        service
+            .store
+            .start_project_lifecycle(&target_workspace_id, &project)
+            .await
+            .expect("target lifecycle");
+        let action = return_imported_candidate_for_authoring(
+            &service,
+            &target_workspace_id,
+            &project,
+            &actor,
+        )
+        .await;
+        let assignment = service
+            .checkout_action(action, &actor)
+            .await
+            .expect("cross-workspace checkout");
+        let prompt = service
+            .coordinator_prompt(
+                Parameters(CoordinatorPromptRequest {
+                    path: assignment.path.clone(),
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&actor_worktree),
+            )
+            .await
+            .expect("cross-workspace prompt")
+            .structured_content
+            .expect("cross-workspace prompt JSON");
+        let authorization = serde_json::from_value::<CoordinatorCreateReference>(
+            prompt["creation_context"]["authorization"].clone(),
+        )
+        .expect("cross-workspace authorization");
+        let cursor = prompt["creation_context"]["expected_workspace_cursor"]
+            .as_u64()
+            .expect("cross-workspace cursor");
+
+        let request = CoordinatorCreateRequest {
+            parent: Some("P02".into()),
+            title: "Cross Workspace Initiative".into(),
+            expected_workspace_cursor: cursor,
+            authorization: Some(authorization),
+        };
+        let original = service
+            .coordinator_create(
+                Parameters(request.clone()),
+                CallerMetadata::for_worktree(&actor_worktree),
+            )
+            .await
+            .expect("cross-workspace create")
+            .0;
+        assert_eq!(original.actor_workspace, actor.provenance_key().clone());
+        assert_eq!(original.target_workspace, target.provenance_key().clone());
+        assert_ne!(original.actor_workspace, original.target_workspace);
+        assert_eq!(original.path, "P02/I02");
+
+        service
+            .store
+            .transition_assignment(
+                &target_workspace_id,
+                &HierarchyPath::parse(&assignment.path).expect("assignment path"),
+                assignment.generation,
+                &ContextDigest::parse(assignment.context_digest)
+                    .expect("assignment context digest"),
+                SubmissionOutcome::Blocked,
+            )
+            .await
+            .expect("advance cross-workspace assignment");
+        let events_after_original = service.store.event_count().await.expect("event count");
+        let changed = match service
+            .coordinator_create(
+                Parameters(CoordinatorCreateRequest {
+                    parent: request.parent.clone(),
+                    title: "Changed After Assignment Advance".into(),
+                    expected_workspace_cursor: original.workspace_cursor,
+                    authorization: request.authorization.clone(),
+                }),
+                CallerMetadata::for_worktree(&actor_worktree),
+            )
+            .await
+        {
+            Ok(_) => panic!("changed intent must revalidate current assignment"),
+            Err(error) => error,
+        };
+        assert_eq!(
+            p04_c01_t06_failure_json(changed)["code"],
+            "authorization_denied"
+        );
+        assert_eq!(
+            service.store.event_count().await.expect("event count"),
+            events_after_original
+        );
+        let retry = service
+            .coordinator_create(
+                Parameters(request),
+                CallerMetadata::for_worktree(&actor_worktree),
+            )
+            .await
+            .expect("cross-workspace exact retry")
+            .0;
+        assert_eq!(
+            serde_json::to_vec(&retry).expect("retry bytes"),
+            serde_json::to_vec(&original).expect("original bytes")
+        );
+        actor_repository.remove_worktree(&actor_worktree);
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect() {
+        let repository = SubmitRepository::new();
+        repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        repository.commit_all("creation failure atomicity");
+        let service = p04_c01_t03_service().await;
+        let first = p04_c01_t06_create(&service, &repository, None, "First", 0, None)
+            .await
+            .expect("P01 create");
+        let before = service
+            .store
+            .snapshot()
+            .await
+            .expect("projection before failure")
+            .canonical_bytes()
+            .expect("projection bytes");
+        let events_before = service.store.event_count().await.expect("event count");
+
+        service
+            .store
+            .execute_test_sql(
+                "CREATE TRIGGER p04_c01_t06_fail_create_receipt
+                 BEFORE INSERT ON coordination_create_receipts
+                 BEGIN
+                     SELECT RAISE(ABORT, 'forced create receipt failure');
+                 END;",
+            )
+            .await
+            .expect("failure trigger");
+        let rollback = p04_c01_t06_create(&service, &repository, None, "Second", 1, None)
+            .await
+            .expect_err("forced receipt rollback");
+        assert_eq!(p04_c01_t06_failure_json(rollback)["code"], "backend_error");
+        assert_eq!(
+            service
+                .store
+                .event_count()
+                .await
+                .expect("events after failure"),
+            events_before
+        );
+        assert_eq!(
+            service
+                .store
+                .snapshot()
+                .await
+                .expect("projection after failure")
+                .canonical_bytes()
+                .expect("projection bytes"),
+            before
+        );
+        service
+            .store
+            .execute_test_sql("DROP TRIGGER p04_c01_t06_fail_create_receipt;")
+            .await
+            .expect("drop failure trigger");
+        let second = p04_c01_t06_create(&service, &repository, None, "Second", 1, None)
+            .await
+            .expect("retry after rollback");
+        assert_eq!(second.path, "P02");
+
+        service
+            .store
+            .execute_test_sql(
+                "DROP TRIGGER coordination_allocation_history_no_update;
+                 UPDATE coordination_allocation_history
+                 SET numeric_code = 4294967295,
+                     canonical_path = 'P4294967295'
+                 WHERE canonical_path = 'P02';",
+            )
+            .await
+            .expect("seed code exhaustion");
+        let code_exhausted = p04_c01_t06_create(&service, &repository, None, "Exhausted", 2, None)
+            .await
+            .expect_err("project code exhaustion");
+        let code_exhausted = p04_c01_t06_failure_json(code_exhausted);
+        assert_eq!(code_exhausted["code"], "code_exhausted");
+        assert_eq!(code_exhausted["retryable"], false);
+        assert!(code_exhausted.get("path").is_none());
+        assert_eq!(code_exhausted["expected_generation"], 2);
+        assert_eq!(code_exhausted["observed_generation"], 2);
+
+        service
+            .store
+            .execute_test_sql(&format!(
+                "UPDATE coordination_workspace_cursor
+                 SET cursor = {}
+                 WHERE cursor = 2;",
+                WorkspaceAllocationCursor::MAX
+            ))
+            .await
+            .expect("seed cursor exhaustion");
+        let cursor_exhausted = p04_c01_t06_create(
+            &service,
+            &repository,
+            None,
+            "Cursor Exhausted",
+            WorkspaceAllocationCursor::MAX,
+            None,
+        )
+        .await
+        .expect_err("cursor exhaustion");
+        let cursor_exhausted = p04_c01_t06_failure_json(cursor_exhausted);
+        assert_eq!(cursor_exhausted["code"], "cursor_exhausted");
+        assert_eq!(cursor_exhausted["retryable"], false);
+        assert_eq!(
+            cursor_exhausted["expected_generation"],
+            WorkspaceAllocationCursor::MAX
+        );
+        assert_eq!(
+            cursor_exhausted["observed_generation"],
+            WorkspaceAllocationCursor::MAX
+        );
+        assert_eq!(
+            cursor_exhausted["actor_workspace"],
+            first.actor_workspace.as_str()
+        );
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t06_request_bounds_and_start_existing_only_are_enforced() {
+        assert!(
+            serde_json::from_value::<CoordinatorCreateRequest>(serde_json::json!({
+                "parent": null,
+                "title": "Bounded",
+                "expected_workspace_cursor": 9_223_372_036_854_775_807_u64,
+                "authorization": null
+            }))
+            .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<CoordinatorCreateRequest>(serde_json::json!({
+                "parent": null,
+                "title": "Unbounded",
+                "expected_workspace_cursor": 9_223_372_036_854_775_808_u64,
+                "authorization": null
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<CoordinatorCreateRequest>(serde_json::json!({
+                "parent": null,
+                "title": "Missing Cursor",
+                "authorization": null
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<CoordinatorCreateRequest>(serde_json::json!({
+                "parent": null,
+                "title": "Unknown Field",
+                "expected_workspace_cursor": 0,
+                "authorization": null,
+                "path": "P99"
+            }))
+            .is_err()
+        );
+
+        let repository = SubmitRepository::new();
+        repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        repository.commit_all("start existing only");
+        let service = p04_c01_t03_service().await;
+        let stale_workspace = p04_c01_t06_create(
+            &service,
+            &repository,
+            None,
+            "Cannot Skip Bootstrap",
+            1,
+            None,
+        )
+        .await
+        .expect_err("missing workspace requires bootstrap cursor zero");
+        let stale_workspace = p04_c01_t06_failure_json(stale_workspace);
+        assert_eq!(stale_workspace["code"], "stale_workspace");
+        assert_eq!(stale_workspace["retryable"], true);
+        assert_eq!(stale_workspace["expected_generation"], 1);
+        assert!(stale_workspace.get("observed_generation").is_none());
+        assert!(stale_workspace.get("actor_workspace").is_some());
+        assert!(stale_workspace.get("target_workspace").is_none());
+        let before = service
+            .store
+            .event_count()
+            .await
+            .expect("events before start");
+        let missing = match service
+            .coordinator_start(
+                Parameters(CoordinatorStartRequest { path: "P01".into() }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+        {
+            Ok(_) => panic!("start must not create a project"),
+            Err(error) => error,
+        };
+        assert_eq!(missing.into_failure().code, "coordination_rejected");
+        assert_eq!(
+            service
+                .store
+                .event_count()
+                .await
+                .expect("events after start"),
+            before
+        );
+
+        p04_c01_t06_create(&service, &repository, None, "Existing Project", 0, None)
+            .await
+            .expect("create existing project");
+        let started = service
+            .coordinator_start(
+                Parameters(CoordinatorStartRequest { path: "P01".into() }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("start existing project")
+            .0;
+        assert_eq!(started.path, "P01");
+        assert_eq!(started.operation, "coordinator_start");
+    }
+
+    fn object_property_names(value: &serde_json::Value) -> BTreeSet<&str> {
+        value
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .expect("object schema properties")
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn required_property_names(value: &serde_json::Value) -> BTreeSet<&str> {
+        value
+            .get("required")
+            .and_then(serde_json::Value::as_array)
+            .expect("object schema required fields")
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect()
+    }
+
+    fn contains_schema_key(value: &serde_json::Value, expected: &str) -> bool {
+        match value {
+            serde_json::Value::Object(object) => {
+                object.contains_key(expected)
+                    || object
+                        .values()
+                        .any(|nested| contains_schema_key(nested, expected))
+            }
+            serde_json::Value::Array(array) => array
+                .iter()
+                .any(|nested| contains_schema_key(nested, expected)),
+            _ => false,
+        }
     }
 
     #[tokio::test]
@@ -3023,10 +4437,7 @@ mod tests {
 
         let start = service
             .coordinator_start(
-                Parameters(CoordinatorStartRequest {
-                    path: "P01".into(),
-                    title: None,
-                }),
+                Parameters(CoordinatorStartRequest { path: "P01".into() }),
                 caller_metadata(&repository.canonical_path()),
             )
             .await
@@ -3054,10 +4465,7 @@ mod tests {
 
         let replay = service
             .coordinator_start(
-                Parameters(CoordinatorStartRequest {
-                    path: "P01".into(),
-                    title: None,
-                }),
+                Parameters(CoordinatorStartRequest { path: "P01".into() }),
                 caller_metadata(&repository.canonical_path()),
             )
             .await
@@ -3617,10 +5025,7 @@ mod tests {
         let before = service.store.event_count().await.expect("events before");
         let failure = match service
             .coordinator_start(
-                Parameters(CoordinatorStartRequest {
-                    path: "P01".into(),
-                    title: None,
-                }),
+                Parameters(CoordinatorStartRequest { path: "P01".into() }),
                 metadata,
             )
             .await
@@ -4025,7 +5430,10 @@ mod tests {
                 authority_keys.insert(caller.workspace_key().to_owned()),
                 "repository authority must be distinct"
             );
-            let workspace_id = service.ensure_workspace(&caller).await.expect("workspace");
+            let workspace_id = service
+                .seed_test_workspace(&caller)
+                .await
+                .expect("workspace");
             import_submit_project_with_entries(
                 &service,
                 &workspace_id,
@@ -4395,7 +5803,7 @@ mod tests {
         target_repository.commit_all("target repository");
         let target = caller_workspace(&target_repository.canonical_path()).await;
         let target_workspace_id = service
-            .ensure_workspace(&target)
+            .seed_test_workspace(&target)
             .await
             .expect("target workspace");
         let linked_actor_worktree = actor_repository.add_worktree();
@@ -4436,7 +5844,7 @@ mod tests {
         let ambiguous_target =
             caller_workspace(&ambiguous_target_repository.canonical_path()).await;
         let ambiguous_workspace_id = service
-            .ensure_workspace(&ambiguous_target)
+            .seed_test_workspace(&ambiguous_target)
             .await
             .expect("ambiguous target workspace");
         import_submit_project_with_entries(
@@ -4870,15 +6278,6 @@ mod tests {
         workspace_id
     }
 
-    fn test_workspace_provenance(repository: &Path) -> WorkspaceProvenanceKey {
-        WorkspaceProvenanceKey::for_repository(
-            &crate::coordination::domain::CanonicalRepositoryRoot::normalize(
-                repository.to_string_lossy(),
-            )
-            .expect("canonical test repository"),
-        )
-    }
-
     async fn register_dashboard_project(
         store: &CoordinationStore,
         workspace_id: &WorkspaceId,
@@ -4904,22 +6303,6 @@ mod tests {
             ))
             .await
             .expect("project");
-    }
-
-    fn create_entity_request(
-        path: &str,
-        expected_generation: u64,
-        title: &str,
-    ) -> CoordinatorEditRequest {
-        CoordinatorEditRequest {
-            path: path.into(),
-            expected_generation,
-            create: Some(CreateEntityInput {
-                title: title.into(),
-            }),
-            document_operations: Vec::new(),
-            dependency_operations: Vec::new(),
-        }
     }
 
     #[tokio::test]
@@ -4949,7 +6332,7 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             initializers.push(tokio::spawn(async move {
                 barrier.wait().await;
-                service.ensure_workspace(&caller).await
+                service.seed_test_workspace(&caller).await
             }));
         }
         barrier.wait().await;
@@ -5375,7 +6758,6 @@ mod tests {
                 CoordinatorEditRequest {
                     path: "P02".into(),
                     expected_generation: 0,
-                    create: None,
                     document_operations: vec![DocumentEditInput::Insert {
                         parent_section_id: None,
                         ordinal: 1,
@@ -5417,18 +6799,20 @@ mod tests {
         })
         .await
         .expect("service");
+        let created =
+            p04_c01_t06_create(&service, &repository, None, "Unpublished project", 0, None)
+                .await
+                .expect("project creation");
+        assert_eq!(created.path, "P01");
         service
             .coordinator_start(
-                Parameters(CoordinatorStartRequest {
-                    path: "P02".into(),
-                    title: Some("Unpublished project".into()),
-                }),
+                Parameters(CoordinatorStartRequest { path: "P01".into() }),
                 caller_metadata(&repository_path),
             )
             .await
             .expect("project start");
         let caller = caller_workspace(&repository_path).await;
-        let project = HierarchyPath::parse("P02").expect("project");
+        let project = HierarchyPath::parse("P01").expect("project");
         let workspace_id = service
             .resolve_workspace(&caller, &project)
             .await
@@ -5444,181 +6828,9 @@ mod tests {
             .await
             .expect("unpublished author checkout");
 
-        assert_eq!(assignment.path, "P02");
+        assert_eq!(assignment.path, "P01");
         assert_eq!(assignment.stage, LifecycleStageInput::AuthoredPlanning);
         assert_eq!(assignment.role, CoordinationRole::Coordinator.into());
-    }
-
-    #[tokio::test]
-    async fn coordinator_edit_creates_each_planning_level_with_an_empty_draft() {
-        let store = CoordinationStore::open_memory().await.expect("store");
-        let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .canonicalize()
-            .expect("canonical worktree");
-        register_dashboard_workspace(&store, "authoring", "P02", &worktree_root).await;
-        let boundary = CoordinationCommandBoundary::new(store.clone());
-        let workspace_key = test_workspace_provenance(&worktree_root);
-
-        for (path, title) in [
-            ("P02/I02", "Shared Codex Runtime"),
-            ("P02/I02/S01", "Leader And Followers"),
-            ("P02/I02/S01/C01", "Single Runtime"),
-            ("P02/I02/S01/C01/T01", "Planning Creation"),
-        ] {
-            let created = boundary
-                .edit(
-                    workspace_key.as_str(),
-                    create_entity_request(path, 0, title),
-                )
-                .await
-                .expect("entity creation");
-            assert_eq!(created.path, path);
-            assert_eq!(created.detail, "entity created");
-
-            let document = boundary
-                .read_document(
-                    workspace_key.as_str(),
-                    DocumentReadRequest {
-                        path: path.into(),
-                        offset: None,
-                        limit: None,
-                        body_limit_bytes: None,
-                        format: None,
-                    },
-                )
-                .await
-                .expect("created document");
-            assert_eq!(document.path, path);
-            assert_eq!(document.title, title);
-            assert_eq!(document.generation, Some(0));
-            assert!(document.sections.is_empty());
-        }
-    }
-
-    #[tokio::test]
-    async fn coordinator_edit_creation_failures_leave_the_workspace_unchanged() {
-        let store = CoordinationStore::open_memory().await.expect("store");
-        let worktree_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .canonicalize()
-            .expect("canonical worktree");
-        let workspace_id =
-            register_dashboard_workspace(&store, "authoring", "P02", &worktree_root).await;
-        let boundary = CoordinationCommandBoundary::new(store.clone());
-        let workspace_key = test_workspace_provenance(&worktree_root);
-        boundary
-            .edit(
-                workspace_key.as_str(),
-                create_entity_request("P02/I02", 0, "Existing Initiative"),
-            )
-            .await
-            .expect("fixture initiative");
-
-        for (case, request) in [
-            (
-                "wrong parent",
-                create_entity_request("P02/I03/S01", 0, "Missing Parent"),
-            ),
-            (
-                "project path",
-                create_entity_request("P02", 0, "Duplicate Project"),
-            ),
-            (
-                "duplicate path",
-                create_entity_request("P02/I02", 0, "Duplicate Initiative"),
-            ),
-            ("invalid title", create_entity_request("P02/I03", 0, " \t ")),
-            (
-                "nonzero generation",
-                create_entity_request("P02/I03", 1, "Stale Creation"),
-            ),
-        ] {
-            let cursor_before = store
-                .core_workspace_cursor(&workspace_id)
-                .await
-                .expect("cursor before rejected creation");
-            boundary
-                .edit(workspace_key.as_str(), request)
-                .await
-                .expect_err(case);
-            assert_eq!(
-                store
-                    .core_workspace_cursor(&workspace_id)
-                    .await
-                    .expect("cursor after rejected creation"),
-                cursor_before,
-                "{case}"
-            );
-        }
-
-        let combined = boundary
-            .edit(
-                workspace_key.as_str(),
-                CoordinatorEditRequest {
-                    path: "P02/I03".into(),
-                    expected_generation: 0,
-                    create: Some(CreateEntityInput {
-                        title: "Invalid Combined Edit".into(),
-                    }),
-                    document_operations: vec![DocumentEditInput::Insert {
-                        parent_section_id: None,
-                        ordinal: 1,
-                        heading: "Objective".into(),
-                        body: "Must remain absent".into(),
-                        section_kind: SectionKindInput::Objective,
-                    }],
-                    dependency_operations: Vec::new(),
-                },
-            )
-            .await
-            .expect_err("combined create and section edit");
-        assert_eq!(
-            combined.into_failure().message,
-            "entity creation must be the only coordinator edit operation"
-        );
-        assert!(
-            boundary
-                .read_document(
-                    workspace_key.as_str(),
-                    DocumentReadRequest {
-                        path: "P02/I03".into(),
-                        offset: None,
-                        limit: None,
-                        body_limit_bytes: None,
-                        format: None,
-                    },
-                )
-                .await
-                .is_err()
-        );
-
-        let cursor_before = store
-            .core_workspace_cursor(&workspace_id)
-            .await
-            .expect("cursor before combined dependency");
-        boundary
-            .edit(
-                "authoring",
-                CoordinatorEditRequest {
-                    path: "P02/I04".into(),
-                    expected_generation: 0,
-                    create: Some(CreateEntityInput {
-                        title: "Invalid Combined Dependency".into(),
-                    }),
-                    document_operations: Vec::new(),
-                    dependency_operations: vec![DependencyEditInput::Add {
-                        depends_on: "P02/I02/S01/C01/T01".into(),
-                    }],
-                },
-            )
-            .await
-            .expect_err("combined create and dependency edit");
-        assert_eq!(
-            store
-                .core_workspace_cursor(&workspace_id)
-                .await
-                .expect("cursor after combined dependency"),
-            cursor_before
-        );
     }
 
     async fn dashboard_publication(
@@ -5772,35 +6984,15 @@ mod tests {
             .get("coordinator_edit")
             .expect("coordinator_edit route");
         let schema = serde_json::Value::Object(route.attr.input_schema.as_ref().clone());
-        let create = schema
-            .pointer("/properties/create")
-            .expect("standalone create property");
+        assert!(schema.pointer("/properties/create").is_none());
         assert_eq!(
-            create
-                .get("description")
-                .and_then(serde_json::Value::as_str),
-            Some(
-                "Create exactly one missing initiative, sequence, cycle, or task; \
-                 this must be the request's only operation."
-            )
-        );
-        let create_object =
-            object_schema_with_property(create, "title").expect("typed create object");
-        assert_eq!(
-            create_object
-                .pointer("/properties/title/type")
-                .and_then(serde_json::Value::as_str),
-            Some("string")
-        );
-        assert_eq!(
-            create_object.get("additionalProperties"),
-            Some(&serde_json::Value::Bool(false))
-        );
-        assert!(
-            create_object
-                .get("required")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|required| required.iter().any(|field| field == "title"))
+            object_property_names(&schema),
+            BTreeSet::from([
+                "dependency_operations",
+                "document_operations",
+                "expected_generation",
+                "path",
+            ])
         );
 
         let publish = service
@@ -7572,29 +8764,42 @@ mod tests {
             .await
             .expect("author checkout");
         let boundary = CoordinationCommandBoundary::new(service.store.clone());
-
-        boundary
-            .edit(
-                caller.workspace_key(),
-                CoordinatorEditRequest {
-                    path: "P02/I02".into(),
-                    expected_generation: 0,
-                    create: Some(CreateEntityInput {
-                        title: "Shared Codex Runtime".into(),
-                    }),
-                    document_operations: Vec::new(),
-                    dependency_operations: Vec::new(),
-                },
+        let prompt = service
+            .coordinator_prompt(
+                Parameters(CoordinatorPromptRequest {
+                    path: assignment.path.clone(),
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
             )
             .await
-            .expect("initiative creation");
+            .expect("authoring creation context")
+            .structured_content
+            .expect("authoring prompt JSON");
+        let authorization = serde_json::from_value::<CoordinatorCreateReference>(
+            prompt["creation_context"]["authorization"].clone(),
+        )
+        .expect("authoring authorization");
+        let expected_cursor = prompt["creation_context"]["expected_workspace_cursor"]
+            .as_u64()
+            .expect("authoring target cursor");
+        let created = p04_c01_t06_create(
+            &service,
+            &repository,
+            Some("P02"),
+            "Shared Codex Runtime",
+            expected_cursor,
+            Some(authorization),
+        )
+        .await
+        .expect("initiative creation");
+        assert_eq!(created.path, "P02/I02");
         boundary
             .edit(
                 caller.workspace_key(),
                 CoordinatorEditRequest {
                     path: "P02/I02".into(),
                     expected_generation: 0,
-                    create: None,
                     document_operations: vec![DocumentEditInput::Insert {
                         parent_section_id: None,
                         ordinal: 1,
@@ -10128,7 +11333,10 @@ mod tests {
         .expect("coordination service");
         let project = HierarchyPath::parse("P02").expect("project");
         let caller = caller_workspace(&repository.canonical_path()).await;
-        let workspace_id = service.ensure_workspace(&caller).await.expect("workspace");
+        let workspace_id = service
+            .seed_test_workspace(&caller)
+            .await
+            .expect("workspace");
         import_submit_project_with_entries(&service, &workspace_id, &project, entries, &caller)
             .await;
         service
@@ -10171,7 +11379,7 @@ mod tests {
             .await
             .expect("bootstrap import");
         service
-            .ensure_project(workspace_id, project, "Coordination Plane", caller)
+            .bind_test_project_repository(workspace_id, project, "Coordination Plane", caller)
             .await
             .expect("project repository");
     }
@@ -10374,7 +11582,6 @@ mod tests {
                 CoordinatorEditRequest {
                     path: path.into(),
                     expected_generation: generation,
-                    create: None,
                     document_operations: vec![DocumentEditInput::Replace {
                         section_id: objective_section.section_id.clone(),
                         heading: objective_section.heading.clone(),
@@ -10489,29 +11696,41 @@ mod tests {
         path: &str,
         title: &str,
     ) {
+        let path = HierarchyPath::parse(path).expect("canonical task path");
+        let workspace_id = service
+            .store
+            .workspace_for_provenance(caller.provenance_key())
+            .await
+            .expect("task workspace lookup")
+            .expect("task workspace")
+            .workspace_id()
+            .clone();
+        let cursor = service
+            .store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("task creation cursor");
+        service
+            .store
+            .execute(&NormalizedCommand::CreateEntity(
+                NormalizedCreateEntity::new(
+                    CommandId::generate(),
+                    workspace_id,
+                    cursor,
+                    path.clone(),
+                    Title::normalize(title).expect("task title"),
+                )
+                .expect("task creation fixture"),
+            ))
+            .await
+            .expect("create task fixture");
         let boundary = CoordinationCommandBoundary::new(service.store.clone());
         boundary
             .edit(
                 caller.workspace_key(),
                 CoordinatorEditRequest {
-                    path: path.into(),
+                    path: path.to_string(),
                     expected_generation: 0,
-                    create: Some(CreateEntityInput {
-                        title: title.into(),
-                    }),
-                    document_operations: Vec::new(),
-                    dependency_operations: Vec::new(),
-                },
-            )
-            .await
-            .expect("create task");
-        boundary
-            .edit(
-                caller.workspace_key(),
-                CoordinatorEditRequest {
-                    path: path.into(),
-                    expected_generation: 0,
-                    create: None,
                     document_operations: vec![DocumentEditInput::Insert {
                         parent_section_id: None,
                         ordinal: 1,
@@ -10527,7 +11746,7 @@ mod tests {
         boundary
             .publish_revision(
                 caller.workspace_key(),
-                PublishDocumentRevision::new(path.into(), 1),
+                PublishDocumentRevision::new(path.to_string(), 1),
             )
             .await
             .expect("publish task revision");

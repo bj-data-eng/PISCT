@@ -200,10 +200,22 @@ fn run_fast_contract_baseline() {
     );
 
     let metadata = fixture.caller_metadata();
+    client
+        .call_tool(
+            "coordinator_create",
+            json!({
+                "parent": null,
+                "title": "Conformance Fixture",
+                "expected_workspace_cursor": 0,
+                "authorization": null
+            }),
+            Some(metadata.clone()),
+        )
+        .expect("coordinator_create");
     let started = client
         .call_tool(
             "coordinator_start",
-            json!({"path": "P01", "title": "Conformance Fixture"}),
+            json!({"path": "P01"}),
             Some(metadata.clone()),
         )
         .expect("coordinator_start");
@@ -230,10 +242,22 @@ fn run_fast_contract_baseline() {
     assert_ne!(binding.port(), 0);
 
     let linked_metadata = ScenarioFixture::metadata_for(&linked_worktree);
+    client
+        .call_tool(
+            "coordinator_create",
+            json!({
+                "parent": null,
+                "title": "Linked Worktree Fixture",
+                "expected_workspace_cursor": 1,
+                "authorization": null
+            }),
+            Some(linked_metadata.clone()),
+        )
+        .expect("linked-worktree coordinator_create");
     let linked_started = client
         .call_tool(
             "coordinator_start",
-            json!({"path": "P02", "title": "Linked Worktree Fixture"}),
+            json!({"path": "P02"}),
             Some(linked_metadata.clone()),
         )
         .expect("linked-worktree coordinator_start");
@@ -655,17 +679,31 @@ pub(crate) fn run_stress() {
         });
         processes.push(process);
     }
+    processes[0]
+        .client()
+        .call_tool(
+            "coordinator_create",
+            json!({
+                "parent": null,
+                "title": "Seventeen Process Stress",
+                "expected_workspace_cursor": 0,
+                "authorization": null
+            }),
+            Some(metadata.clone()),
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "stress project creation failed: {error}\n{}\nrerun: {STRESS_COMMAND}",
+                metrics.report("stress-seventeen-processes")
+            )
+        });
 
     let mut start_threads = Vec::with_capacity(PROCESS_COUNT);
     for process in &processes {
         let client = process.client();
         let metadata = metadata.clone();
         start_threads.push(std::thread::spawn(move || {
-            client.call_tool(
-                "coordinator_start",
-                json!({"path": "P01", "title": "Seventeen Process Stress"}),
-                Some(metadata),
-            )
+            client.call_tool("coordinator_start", json!({"path": "P01"}), Some(metadata))
         }));
     }
     let mut accepted_cursors = BTreeSet::new();
@@ -1302,10 +1340,10 @@ fn run_comprehensive_observability_generation_and_recovery() {
     );
 
     scenario
-        .call(
-            "coordinator_start",
-            json!({"path": "P02", "title": "Second Fixture Project"}),
-        )
+        .create_project("P02", "Second Fixture Project")
+        .expect("second project creation");
+    scenario
+        .call("coordinator_start", json!({"path": "P02"}))
         .expect("second project in repository");
     scenario
         .call_rejected("dashboard_open", json!({}))
@@ -1953,7 +1991,6 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
             json!({
                 "path": invalid_path,
                 "expected_generation": 0,
-                "create": {"title": "Rejected"},
                 "document_operations": [],
                 "dependency_operations": []
             }),

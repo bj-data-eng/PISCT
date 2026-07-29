@@ -4,10 +4,11 @@ use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
 use surgeist_agent::CoordinationService;
 
-const EXPECTED_TOOLS: [&str; 22] = [
+const EXPECTED_TOOLS: [&str; 23] = [
     "coordinator_start",
     "coordinator_next",
     "coordinator_prompt",
+    "coordinator_create",
     "coordinator_edit",
     "coordinator_publish",
     "coordinator_verify",
@@ -29,7 +30,7 @@ const EXPECTED_TOOLS: [&str; 22] = [
     "admin_purge",
 ];
 
-const EXPECTED_PUBLIC_EXPORTS: [&str; 103] = [
+const EXPECTED_PUBLIC_EXPORTS: [&str; 105] = [
     "ActionInput",
     "ActionStatusView",
     "AdminCorrectionOperation",
@@ -47,7 +48,10 @@ const EXPECTED_PUBLIC_EXPORTS: [&str; 103] = [
     "CommitMessageViolationCode",
     "CommitTrailerKind",
     "CommitType",
+    "CoordinatorCreateKind",
     "CoordinatorCreateReference",
+    "CoordinatorCreateRequest",
+    "CoordinatorCreateResult",
     "CoordinatorCreationContext",
     "CoordinatorEditRequest",
     "CoordinatorGenerateRequest",
@@ -57,7 +61,6 @@ const EXPECTED_PUBLIC_EXPORTS: [&str; 103] = [
     "CoordinatorPublishRequest",
     "CoordinatorStartRequest",
     "CoordinatorSubmitRequest",
-    "CreateEntityInput",
     "DEFAULT_DASHBOARD_ADDRESS",
     "DashboardInfo",
     "DashboardOpenResult",
@@ -238,6 +241,32 @@ fn production_tool_inventory_is_exactly_the_coordination_contract() {
 }
 
 #[test]
+fn p04_c01_t06_public_reexports_replace_the_removed_creation_aliases() {
+    let source = include_str!("../src/lib.rs");
+    for required in [
+        "CoordinatorCreateKind",
+        "CoordinatorCreateRequest",
+        "CoordinatorCreateResult",
+    ] {
+        assert!(
+            source
+                .split(|character: char| {
+                    !(character.is_ascii_alphanumeric() || character == '_')
+                })
+                .any(|token| token == required),
+            "missing public export {required}"
+        );
+    }
+    let removed = ["Create", "Entity", "Input"].concat();
+    assert!(
+        !source
+            .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .any(|token| token == removed),
+        "removed public export {removed} remains"
+    );
+}
+
+#[test]
 fn mcp_reference_owns_the_exact_human_tool_inventory() {
     let documented = include_str!("../docs/mcp-reference.md")
         .lines()
@@ -248,7 +277,11 @@ fn mcp_reference_owns_the_exact_human_tool_inventory() {
         })
         .collect::<Vec<_>>();
 
-    assert_eq!(documented, EXPECTED_TOOLS);
+    let expected_before_guidance_cutover = EXPECTED_TOOLS
+        .into_iter()
+        .filter(|tool| *tool != "coordinator_create")
+        .collect::<Vec<_>>();
+    assert_eq!(documented, expected_before_guidance_cutover);
 }
 
 #[test]

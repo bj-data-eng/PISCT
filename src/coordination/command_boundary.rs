@@ -5,13 +5,9 @@ use serde_json::Value as JsonValue;
 use turso::Value;
 
 use super::{
-    document::{
-        DocumentEditBatch, NormalizedCreateEntity, NormalizedEditDocument,
-        NormalizedPublishRevision,
-    },
+    document::{DocumentEditBatch, NormalizedEditDocument, NormalizedPublishRevision},
     domain::{
-        CanonicalRepositoryRoot, CommandId, NormalizedCommand, Title, WorkspaceId,
-        WorkspaceProvenanceKey,
+        CanonicalRepositoryRoot, CommandId, NormalizedCommand, WorkspaceId, WorkspaceProvenanceKey,
     },
     lifecycle::project_of,
     mcp::{
@@ -138,50 +134,8 @@ impl CoordinationCommandBoundary {
     ) -> Result<OperationResult, ToolError> {
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(workspace_key, &path).await?;
-        if request.create.is_none()
-            && request.document_operations.is_empty()
-            && request.dependency_operations.is_empty()
-        {
+        if request.document_operations.is_empty() && request.dependency_operations.is_empty() {
             return Err(invalid("edit batch is empty"));
-        }
-        if let Some(create) = request.create {
-            if !request.document_operations.is_empty() || !request.dependency_operations.is_empty()
-            {
-                return Err(invalid(
-                    "entity creation must be the only coordinator edit operation",
-                ));
-            }
-            if request.expected_generation != 0 {
-                return Err(invalid("entity creation requires expected_generation 0"));
-            }
-            let core_cursor = self
-                .store
-                .core_workspace_cursor(&workspace_id)
-                .await
-                .map_err(tool_error)?;
-            let command = NormalizedCommand::CreateEntity(
-                NormalizedCreateEntity::new(
-                    CommandId::generate(),
-                    workspace_id,
-                    core_cursor,
-                    path.clone(),
-                    Title::normalize(create.title).map_err(tool_error)?,
-                )
-                .map_err(tool_error)?,
-            );
-            let result = self
-                .store
-                .execute(&command)
-                .await
-                .map_err(super::mcp::command_error)?;
-            return Ok(OperationResult {
-                path: path.to_string(),
-                operation: "coordinator_edit".into(),
-                workspace_cursor: result.event().workspace_sequence(),
-                context_digest: None,
-                detail: "entity created".into(),
-                publication_preparation: None,
-            });
         }
         if !request.document_operations.is_empty() {
             let operations = request

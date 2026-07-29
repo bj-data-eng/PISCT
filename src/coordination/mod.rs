@@ -14,6 +14,13 @@ mod git_publication;
 mod git_span;
 mod git_status;
 mod git_store;
+#[cfg_attr(
+    not(test),
+    allow(
+        unfulfilled_lint_expectations,
+        reason = "T06 consumes the T03 resolver whose task-local expectation remains in out-of-scope lifecycle.rs"
+    )
+)]
 mod lifecycle;
 mod mcp;
 mod mcp_support;
@@ -41,24 +48,24 @@ pub use role::{
     AdminImportRequest, AdminPurgeRequest, AssignmentStateInput, AssignmentView,
     CheckDispositionInput, CheckResult, CheckResultClass, CommitMessageTrailer,
     CommitMessageValidationResult, CommitMessageViolation, CommitMessageViolationCode,
-    CommitTrailerKind, CommitType, CoordinatorCreateReference, CoordinatorCreationContext,
+    CommitTrailerKind, CommitType, CoordinatorCreateKind, CoordinatorCreateReference,
+    CoordinatorCreateRequest, CoordinatorCreateResult, CoordinatorCreationContext,
     CoordinatorEditRequest, CoordinatorGenerateRequest, CoordinatorPromptRequest,
     CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
-    CoordinatorStartRequest, CoordinatorSubmitRequest, CreateEntityInput, DashboardInfo,
-    DashboardOpenResult, DependencyEdgeView, DependencyEditInput, DocumentEditInput,
-    DocumentReadRequest, DocumentSearchInput, DocumentSearchMatchView, DocumentSearchView,
-    DocumentSectionView, DocumentView, FindingDispositionInput, FindingKindInput,
-    FindingSeverityInput, FindingStatusView, GenerationMode, GenerationResult, GitCommitView,
-    GitEvidenceAggregation, GitEvidenceRequest, GitEvidenceSetView, GitEvidenceView,
-    GitOperationKindInput, GitOperationStateInput, GitOperationStatusView, GitSpanView,
-    ImportResult, LifecycleStageInput, OpenDashboardRequest, OperationResult, PathRequest,
-    PersistedGateView, PlanningReadbackView, PlanningStatusView, ProcessInvocation, PromptCheck,
-    PromptEnvelope, PromptRequest, PromptSection, PublicationAttestationStateInput,
-    PublicationPreparationView, PublicationTargetInput, PurgePreview, ReadFormat,
-    RecoveryStateInput, RepositoryBasisView, RequiredGateOutcome, ReservationStatusView,
-    ReturnContract, RoleInput, ScopedStatusView, SectionKindInput, SnapshotBasisView,
-    StatusRequest, StatusView, SubmissionOutcome, ValidateCommitMessageRequest, VerificationBundle,
-    VerifyRequest, WorkspaceStatusView,
+    CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
+    DependencyEdgeView, DependencyEditInput, DocumentEditInput, DocumentReadRequest,
+    DocumentSearchInput, DocumentSearchMatchView, DocumentSearchView, DocumentSectionView,
+    DocumentView, FindingDispositionInput, FindingKindInput, FindingSeverityInput,
+    FindingStatusView, GenerationMode, GenerationResult, GitCommitView, GitEvidenceAggregation,
+    GitEvidenceRequest, GitEvidenceSetView, GitEvidenceView, GitOperationKindInput,
+    GitOperationStateInput, GitOperationStatusView, GitSpanView, ImportResult, LifecycleStageInput,
+    OpenDashboardRequest, OperationResult, PathRequest, PersistedGateView, PlanningReadbackView,
+    PlanningStatusView, ProcessInvocation, PromptCheck, PromptEnvelope, PromptRequest,
+    PromptSection, PublicationAttestationStateInput, PublicationPreparationView,
+    PublicationTargetInput, PurgePreview, ReadFormat, RecoveryStateInput, RepositoryBasisView,
+    RequiredGateOutcome, ReservationStatusView, ReturnContract, RoleInput, ScopedStatusView,
+    SectionKindInput, SnapshotBasisView, StatusRequest, StatusView, SubmissionOutcome,
+    ValidateCommitMessageRequest, VerificationBundle, VerifyRequest, WorkspaceStatusView,
 };
 pub use runtime::{
     CoordinationRuntime, CoordinationRuntimeConfig, CoordinationRuntimeOpenError,

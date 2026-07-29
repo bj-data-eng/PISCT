@@ -149,8 +149,34 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn start(&mut self, path: &str, title: &str) -> Result<Action, String> {
-        self.call("coordinator_start", json!({"path": path, "title": title}))?;
+        self.create_project(path, title)?;
+        self.call("coordinator_start", json!({"path": path}))?;
         self.next(path)
+    }
+
+    pub(crate) fn create_project(&mut self, path: &str, title: &str) -> Result<Value, String> {
+        let status = self.call("coordinator_status", json!({"format": "json"}))?;
+        let cursor = status
+            .pointer("/structuredContent/workspace/cursor")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let result = self.call(
+            "coordinator_create",
+            json!({
+                "parent": null,
+                "title": title,
+                "expected_workspace_cursor": cursor,
+                "authorization": null
+            }),
+        )?;
+        let allocated = required_str(&result, "/structuredContent/path")
+            .map_err(|error| self.decorate(error))?;
+        if allocated != path {
+            return Err(self.decorate(format!(
+                "server allocated project {allocated}, expected {path}"
+            )));
+        }
+        Ok(result)
     }
 
     pub(crate) fn next(&mut self, path: &str) -> Result<Action, String> {
@@ -398,16 +424,45 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn create_document(&mut self, path: &str, title: &str) -> Result<(), String> {
-        self.call(
-            "coordinator_edit",
+        let (parent, _) = path
+            .rsplit_once('/')
+            .ok_or_else(|| self.decorate(format!("child path has no parent: {path}")))?;
+        let project = path
+            .split('/')
+            .next()
+            .ok_or_else(|| self.decorate(format!("child path has no project: {path}")))?;
+        let prompt = self.call(
+            "coordinator_prompt",
+            json!({"path": project, "format": "json"}),
+        )?;
+        let creation = prompt
+            .pointer("/structuredContent/creation_context")
+            .and_then(Value::as_object)
+            .ok_or_else(|| self.decorate("coordinator prompt has no creation context"))?;
+        let authorization = creation
+            .get("authorization")
+            .cloned()
+            .ok_or_else(|| self.decorate("creation context has no authorization"))?;
+        let cursor = creation
+            .get("expected_workspace_cursor")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| self.decorate("creation context has no target cursor"))?;
+        let result = self.call(
+            "coordinator_create",
             json!({
-                "path": path,
-                "expected_generation": 0,
-                "create": {"title": title},
-                "document_operations": [],
-                "dependency_operations": []
+                "parent": parent,
+                "title": title,
+                "expected_workspace_cursor": cursor,
+                "authorization": authorization
             }),
         )?;
+        let allocated = required_str(&result, "/structuredContent/path")
+            .map_err(|error| self.decorate(error))?;
+        if allocated != path {
+            return Err(self.decorate(format!(
+                "server allocated child {allocated}, expected {path}"
+            )));
+        }
         Ok(())
     }
 

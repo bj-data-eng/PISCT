@@ -5,7 +5,7 @@ pub use super::commit_message::{
     CommitMessageTrailer, CommitMessageValidationResult, CommitMessageViolation,
     CommitMessageViolationCode, CommitTrailerKind, CommitType, ValidateCommitMessageRequest,
 };
-use super::domain::WorkspaceProvenanceKey;
+use super::{domain::WorkspaceProvenanceKey, path::EntityKind};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -35,8 +35,6 @@ pub struct OpenDashboardRequest {
 pub struct CoordinatorStartRequest {
     /// Canonical project path, for example `P01`.
     pub path: String,
-    /// Human-readable title used only when the project is not yet imported.
-    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -66,6 +64,7 @@ pub struct CoordinatorPromptRequest {
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorCreateReference {
     pub path: String,
+    #[serde(deserialize_with = "deserialize_public_cursor")]
     #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
     pub generation: u64,
     pub context_digest: String,
@@ -73,21 +72,62 @@ pub struct CoordinatorCreateReference {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CoordinatorEditRequest {
+pub struct CoordinatorCreateRequest {
+    /// Omit only to allocate a project in the caller workspace.
+    pub parent: Option<String>,
+    /// Normalized nonempty title for the allocated entity.
+    pub title: String,
+    /// Exact current target-workspace allocation cursor.
+    #[serde(deserialize_with = "deserialize_public_cursor")]
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    pub expected_workspace_cursor: u64,
+    /// Exact frozen coordinator reference; required for children and forbidden for projects.
+    pub authorization: Option<CoordinatorCreateReference>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CoordinatorCreateKind {
+    Project,
+    Initiative,
+    Sequence,
+    Cycle,
+    Task,
+}
+
+impl CoordinatorCreateKind {
+    pub(super) const fn from_entity_kind(kind: EntityKind) -> Self {
+        match kind {
+            EntityKind::Project => Self::Project,
+            EntityKind::Initiative => Self::Initiative,
+            EntityKind::Sequence => Self::Sequence,
+            EntityKind::Cycle => Self::Cycle,
+            EntityKind::Task => Self::Task,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CoordinatorCreateResult {
+    pub kind: CoordinatorCreateKind,
     pub path: String,
-    pub expected_generation: u64,
-    /// Create exactly one missing initiative, sequence, cycle, or task; this must be the request's only operation.
-    pub create: Option<CreateEntityInput>,
-    #[serde(default)]
-    pub document_operations: Vec<DocumentEditInput>,
-    #[serde(default)]
-    pub dependency_operations: Vec<DependencyEditInput>,
+    #[serde(deserialize_with = "deserialize_public_cursor")]
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    pub workspace_cursor: u64,
+    pub actor_workspace: WorkspaceProvenanceKey,
+    pub target_workspace: WorkspaceProvenanceKey,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CreateEntityInput {
-    pub title: String,
+pub struct CoordinatorEditRequest {
+    pub path: String,
+    pub expected_generation: u64,
+    #[serde(default)]
+    pub document_operations: Vec<DocumentEditInput>,
+    #[serde(default)]
+    pub dependency_operations: Vec<DependencyEditInput>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

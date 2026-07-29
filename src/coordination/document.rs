@@ -10,7 +10,8 @@ use super::sha256;
 use super::{
     domain::{
         Body, CommandId, ContentDigest, DocumentId, DocumentRevisionId, EntityId, FindingId,
-        FindingSeverity, PlanningSnapshotId, SectionId, Title, WorkspaceId,
+        FindingSeverity, NormalizedCreateIntent, PlanningSnapshotId, RepositoryId, SectionId,
+        Title, WorkspaceId,
     },
     path::{HierarchyPath, RevisionPath},
 };
@@ -27,17 +28,26 @@ pub(super) const MAX_BODY_READ_BYTES: usize = 16 * 1024;
 pub(super) enum DocumentError {
     EmptyBatch,
     TooManyOperations,
-    GenerationMismatch { expected: u64, actual: u64 },
+    GenerationMismatch {
+        expected: u64,
+        actual: u64,
+    },
     DuplicateSection(SectionId),
     UnknownSection(SectionId),
     UnknownParent(SectionId),
-    InvalidOrdinal { ordinal: u32, maximum: u32 },
+    InvalidOrdinal {
+        ordinal: u32,
+        maximum: u32,
+    },
     SectionCycle,
     SectionDepthExceeded,
     ArchivedParent,
     ArchivedAncestor,
     TooManySections,
-    InvalidReadBound { field: &'static str },
+    InvalidReadBound {
+        field: &'static str,
+    },
+    #[cfg(test)]
     InvalidEntityKind,
     DuplicateRevisionSelection(RevisionPath),
     EmptyRevisionSelection,
@@ -77,6 +87,7 @@ impl fmt::Display for DocumentError {
             }
             Self::TooManySections => formatter.write_str("document contains too many sections"),
             Self::InvalidReadBound { field } => write!(formatter, "{field} is outside its bound"),
+            #[cfg(test)]
             Self::InvalidEntityKind => formatter.write_str(
                 "only initiative, sequence, cycle, and task entities may be created here",
             ),
@@ -742,6 +753,7 @@ fn visit_numbered(
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NormalizedCreateEntity {
@@ -752,6 +764,7 @@ pub(super) struct NormalizedCreateEntity {
     title: Title,
 }
 
+#[cfg(test)]
 impl NormalizedCreateEntity {
     pub(super) fn new(
         command_id: CommandId,
@@ -1027,6 +1040,7 @@ impl NormalizedRecordFinding {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct EntityCreatedEvent {
     pub(super) workspace_id: WorkspaceId,
@@ -1036,6 +1050,54 @@ pub(super) struct EntityCreatedEvent {
     pub(super) document_id: DocumentId,
     pub(super) path: HierarchyPath,
     pub(super) title: Title,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CanonicalEntityCreatedEvent {
+    intent: NormalizedCreateIntent,
+    entity_id: EntityId,
+    document_id: DocumentId,
+    path: HierarchyPath,
+    repository_id: Option<RepositoryId>,
+}
+
+impl CanonicalEntityCreatedEvent {
+    pub(super) const fn new(
+        intent: NormalizedCreateIntent,
+        entity_id: EntityId,
+        document_id: DocumentId,
+        path: HierarchyPath,
+        repository_id: Option<RepositoryId>,
+    ) -> Self {
+        Self {
+            intent,
+            entity_id,
+            document_id,
+            path,
+            repository_id,
+        }
+    }
+
+    pub(super) const fn intent(&self) -> &NormalizedCreateIntent {
+        &self.intent
+    }
+
+    pub(super) const fn entity_id(&self) -> &EntityId {
+        &self.entity_id
+    }
+
+    pub(super) const fn document_id(&self) -> &DocumentId {
+        &self.document_id
+    }
+
+    pub(super) const fn path(&self) -> &HierarchyPath {
+        &self.path
+    }
+
+    pub(super) const fn repository_id(&self) -> Option<&RepositoryId> {
+        self.repository_id.as_ref()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

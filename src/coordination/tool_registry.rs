@@ -14,6 +14,7 @@ pub enum ToolName {
     CoordinatorStart,
     CoordinatorNext,
     CoordinatorPrompt,
+    CoordinatorCreate,
     CoordinatorEdit,
     CoordinatorPublish,
     CoordinatorVerify,
@@ -36,10 +37,11 @@ pub enum ToolName {
 }
 
 impl ToolName {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::CoordinatorStart,
         Self::CoordinatorNext,
         Self::CoordinatorPrompt,
+        Self::CoordinatorCreate,
         Self::CoordinatorEdit,
         Self::CoordinatorPublish,
         Self::CoordinatorVerify,
@@ -67,6 +69,7 @@ impl ToolName {
             Self::CoordinatorStart => "coordinator_start",
             Self::CoordinatorNext => "coordinator_next",
             Self::CoordinatorPrompt => "coordinator_prompt",
+            Self::CoordinatorCreate => "coordinator_create",
             Self::CoordinatorEdit => "coordinator_edit",
             Self::CoordinatorPublish => "coordinator_publish",
             Self::CoordinatorVerify => "coordinator_verify",
@@ -221,10 +224,10 @@ impl ToolUsage {
 
 const COORDINATOR_START_USAGE: ToolUsage = ToolUsage::new(
     "Project action path only: Pxx.",
-    "Trusted caller-workspace metadata identifies one canonical Git worktree; the accepted tree contains a valid check policy.",
-    "Registers or reuses the repository workspace, project, and worktree, then idempotently starts the project lifecycle.",
+    "Trusted caller-workspace metadata identifies one canonical Git worktree; the project already exists and the accepted tree contains a valid check policy.",
+    "Registers the caller worktree for the existing project, then idempotently starts or resumes its lifecycle.",
     "Call coordinator_next at the project or smallest intended scope.",
-    "Read coordinator_status and retry the same project after correcting the reported registration or policy blocker.",
+    "Create a missing project with coordinator_create, or correct the reported registration or policy blocker before retrying.",
     r#"{"path":"P01"}"#,
 );
 const COORDINATOR_NEXT_USAGE: ToolUsage = ToolUsage::new(
@@ -243,13 +246,21 @@ const COORDINATOR_PROMPT_USAGE: ToolUsage = ToolUsage::new(
     "After a stale cursor, call coordinator_prompt again for byte-stable authorization and the latest target cursor; use coordinator_status or coordinator_next if the assignment is stale.",
     r#"{"path":"P01/I01/S01/C01","format":"json"}"#,
 );
+const COORDINATOR_CREATE_USAGE: ToolUsage = ToolUsage::new(
+    "Omit parent to allocate a project; otherwise supply one existing canonical P/I/S/C parent whose kind infers the only valid child.",
+    "Trusted caller metadata resolves one actor repository. Parentless creation forbids authorization; child creation requires the complete frozen CoordinatorCreateReference and exact target allocation cursor.",
+    "Consumes CoordinatorCreateRequest and atomically creates one server-owned path, returning the exact five-field CoordinatorCreateResult. No caller supplies a generated path or code.",
+    "Start a new project with coordinator_start, or continue authoring the allocated child and refresh stale target cursors through coordinator_prompt.",
+    "Exact retries return the original result. Re-read unscoped coordinator_status for project creation or coordinator_prompt for child creation after a retryable stale cursor.",
+    r#"{"parent":"P01","title":"Initiative","expected_workspace_cursor":1,"authorization":{"path":"P01","generation":1,"context_digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}}"#,
+);
 const COORDINATOR_EDIT_USAGE: ToolUsage = ToolUsage::new(
-    "Existing P/I/S/C/T document path, or one missing I/S/C/T path for standalone creation.",
-    "The caller workspace is registered; expected_generation matches; creation has an existing parent and is the only operation.",
-    "Creates one hierarchy entity or atomically applies typed section and dependency edits.",
+    "Existing P/I/S/C/T document path.",
+    "The caller workspace is registered and expected_generation matches the document or dependency state.",
+    "Atomically applies typed document-section and dependency edits only.",
     "Continue authoring or publish the resulting immutable document revision.",
     "Read the current document or status, rebuild the complete atomic batch with the fresh generation, and retry.",
-    r#"{"path":"P01/I01","expected_generation":0,"create":{"title":"Initiative"},"document_operations":[],"dependency_operations":[]}"#,
+    r#"{"path":"P01/I01","expected_generation":1,"document_operations":[{"operation":"replace","section_id":"018f0000-0000-7000-8000-000000000001","heading":"Objective","body":"Updated objective.","section_kind":"objective"}],"dependency_operations":[]}"#,
 );
 const COORDINATOR_PUBLISH_USAGE: ToolUsage = ToolUsage::new(
     "Document revision: P/I/S/C/T. Planning snapshot and publication: project Pxx. Snapshot members: immutable P/I/S/C/T/Vxx paths.",
@@ -402,6 +413,7 @@ impl ToolName {
             Self::CoordinatorStart => &COORDINATOR_START_USAGE,
             Self::CoordinatorNext => &COORDINATOR_NEXT_USAGE,
             Self::CoordinatorPrompt => &COORDINATOR_PROMPT_USAGE,
+            Self::CoordinatorCreate => &COORDINATOR_CREATE_USAGE,
             Self::CoordinatorEdit => &COORDINATOR_EDIT_USAGE,
             Self::CoordinatorPublish => &COORDINATOR_PUBLISH_USAGE,
             Self::CoordinatorVerify => &COORDINATOR_VERIFY_USAGE,
