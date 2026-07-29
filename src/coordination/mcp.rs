@@ -6447,7 +6447,7 @@ mod tests {
         let rows = (1..=99)
             .map(|value| {
                 format!(
-                    "('observability-overflow-project-{value}', ?, 'project', NULL, \
+                    "('observability-overflow-project-{value}', ?, 'project', NULL, 'workspace', \
                      'overflow-project-{value}', {}, 'Overflow Project', 0, 1)",
                     1_000 + value
                 )
@@ -6458,8 +6458,8 @@ mod tests {
             .execute(
                 &format!(
                     "INSERT INTO coordination_entity_projection (
-                         entity_id, workspace_id, kind, parent_entity_id, canonical_path,
-                         numeric_code, title, archived, last_sequence
+                         entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                         canonical_path, numeric_code, title, archived, last_sequence
                      ) VALUES {rows}"
                 ),
                 (1..=99)

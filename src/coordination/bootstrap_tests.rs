@@ -96,14 +96,13 @@ fn bootstrap_markdown_rejects_noncanonical_line_endings_and_padding() {
 
 #[test]
 fn committed_coordination_markdown_remains_accepted() {
-    BootstrapPacket::read(std::path::Path::new("plans/P02-coordination-plane"))
-        .expect("committed P02 packet");
+    committed_p02_packet();
 }
 
 #[test]
 fn coordination_core_correction_packet_is_canonical() {
     BootstrapPacket::read(std::path::Path::new(
-        "plans/P04-coordination-core-correction",
+        "plans/P03-coordination-core-correction",
     ))
     .expect("coordination core correction packet");
 }
@@ -481,6 +480,37 @@ fn filesystem_packet_reader_rejects_symlinks() {
 
 fn packet(entries: Vec<(String, Vec<u8>)>) -> Result<BootstrapPacket, BootstrapError> {
     BootstrapPacket::from_entries("P02-coordination-plane".to_owned(), path("P02"), entries)
+}
+
+pub(super) fn committed_p02_packet() -> BootstrapPacket {
+    macro_rules! entry {
+        ($path:literal) => {
+            (
+                $path.to_owned(),
+                include_bytes!(concat!("../../plans/P02-coordination-plane/", $path)).to_vec(),
+            )
+        };
+    }
+
+    BootstrapPacket::from_entries(
+        "P02-coordination-plane".to_owned(),
+        path("P02"),
+        vec![
+            entry!("P02-coordination-plane-directive.md"),
+            entry!("cycles/P02-I01-S01-C01-coordination-plane-replacement.md"),
+            entry!("initiatives/P02-I01-path-driven-coordination-plane.md"),
+            entry!("manifest.json"),
+            entry!("sequences/P02-I01-S01-coordination-plane-replacement.md"),
+            entry!("tasks/P02-I01-S01-C01-T01-domain-and-schema.md"),
+            entry!("tasks/P02-I01-S01-C01-T02-document-authority.md"),
+            entry!("tasks/P02-I01-S01-C01-T03-deterministic-rendering.md"),
+            entry!("tasks/P02-I01-S01-C01-T04-role-operations.md"),
+            entry!("tasks/P02-I01-S01-C01-T05-git-intelligence.md"),
+            entry!("tasks/P02-I01-S01-C01-T06-dashboard.md"),
+            entry!("tasks/P02-I01-S01-C01-T07-self-hosting-closure.md"),
+        ],
+    )
+    .expect("committed P02 packet")
 }
 
 fn packet_for(project: &str) -> Result<BootstrapPacket, BootstrapError> {

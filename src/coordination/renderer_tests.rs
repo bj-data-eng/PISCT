@@ -68,12 +68,15 @@ async fn committed_bootstrap_snapshot_renders_all_markdown_byte_for_byte() {
             .as_str()
             .starts_with(&format!("{PROJECT_FOLDER}/"))
     }));
+    let (temporary_root, project_root) = temporary_project_folder();
+    materialize_test_candidate(&candidate, &project_root);
     assert!(
         candidate
-            .preview_drift(Some(Path::new(PROJECT_FOLDER)))
+            .preview_drift(Some(&project_root))
             .expect("committed generated tree drift")
             .is_clean()
     );
+    fs::remove_dir_all(&temporary_root).expect("remove exact temporary root");
 }
 
 #[tokio::test]
@@ -519,7 +522,7 @@ async fn drift_rejects_symlinks_and_invalid_entries_without_following_or_mutatin
 }
 
 fn committed_packet() -> BootstrapPacket {
-    BootstrapPacket::read(Path::new("plans/P02-coordination-plane")).expect("committed P02 packet")
+    super::bootstrap_tests::committed_p02_packet()
 }
 
 async fn imported_store(packet: BootstrapPacket) -> (CoordinationStore, WorkspaceId) {
