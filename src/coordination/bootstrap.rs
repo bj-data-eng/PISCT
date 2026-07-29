@@ -387,7 +387,6 @@ impl BootstrapPacket {
         self.manifest_content.as_deref().map(str::as_bytes)
     }
 
-    #[cfg(test)]
     pub(super) fn reparse_canonical(&self) -> Result<Self, BootstrapError> {
         Self::from_entries(
             self.project_folder_name.clone(),

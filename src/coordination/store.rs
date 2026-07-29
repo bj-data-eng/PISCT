@@ -23,7 +23,7 @@ use super::{
     path::HierarchyPath,
     planning_store::{
         PlanningEventPayload, apply_planning_event, prepare_planning_event,
-        record_planning_allocations,
+        record_planning_allocations, validate_planning_replay,
     },
     schema::{SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract, SchemaContractError},
     sha256,
@@ -32,7 +32,6 @@ use super::{
 #[cfg(test)]
 use super::{
     git_journal::{apply_snapshot as apply_git_snapshot, reduce_events as reduce_git_events},
-    planning_store::validate_planning_replay,
     schema::SchemaObject,
 };
 
@@ -1917,7 +1916,6 @@ fn is_unique_violation(error: &TursoError) -> bool {
 struct ReplayEvent {
     envelope: StoredEvent,
     payload: StoredEventPayload,
-    #[cfg(test)]
     command: NormalizedCommand,
 }
 
@@ -1935,6 +1933,9 @@ pub(super) async fn validate_core_ledger_read_only(
     source: &Connection,
 ) -> Result<(), CoordinationStoreError> {
     let events = decode_all_events(source).await?;
+    for event in &events {
+        validate_replay_payload(event.envelope.sequence, &event.command, &event.payload)?;
+    }
     let scratch = Builder::new_local(":memory:").build().await?;
     let scratch_connection = scratch.connect()?;
     scratch_connection.execute_batch(SCHEMA_V5).await?;
@@ -2096,7 +2097,6 @@ async fn decode_all_events(
         events.push(ReplayEvent {
             envelope,
             payload,
-            #[cfg(test)]
             command,
         });
         expected_event_sequence = expected_event_sequence
@@ -2199,7 +2199,6 @@ async fn apply_replay_events(
     Ok(())
 }
 
-#[cfg(test)]
 fn validate_replay_payload(
     sequence: u64,
     command: &NormalizedCommand,

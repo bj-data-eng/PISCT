@@ -6,7 +6,7 @@ use turso::{Connection, Value};
 use super::sha256;
 
 use super::{
-    bootstrap::{BootstrapPacket, NormalizedBootstrapImport},
+    bootstrap::{BootstrapDocument, BootstrapPacket, NormalizedBootstrapImport},
     document::{
         DocumentDraft, DocumentEditedEvent, DocumentError, EntityCreatedEvent,
         FindingRecordedEvent, NormalizedCreateEntity, NormalizedEditDocument,
@@ -24,9 +24,6 @@ use super::{
     search::ValidatedProjectSnapshotRead,
     store::{AllocationHistoryRecord, CoordinationStoreError, insert_allocation_history},
 };
-
-#[cfg(test)]
-use super::bootstrap::BootstrapDocument;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "planning_event", rename_all = "snake_case", deny_unknown_fields)]
@@ -1218,7 +1215,6 @@ async fn scoped_active_entity_paths(
     Ok(paths)
 }
 
-#[cfg(test)]
 pub(super) fn validate_planning_replay(
     event_sequence: u64,
     command: &NormalizedCommand,
@@ -1267,7 +1263,6 @@ pub(super) fn validate_planning_replay(
     }
 }
 
-#[cfg(test)]
 fn matches_replay(matches: bool) -> Result<(), String> {
     if matches {
         Ok(())
@@ -1276,7 +1271,6 @@ fn matches_replay(matches: bool) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
 fn validate_bootstrap_replay(
     event_sequence: u64,
     command: &NormalizedBootstrapImport,
@@ -1332,7 +1326,6 @@ fn validate_bootstrap_replay(
     Ok(())
 }
 
-#[cfg(test)]
 struct BootstrapReplayValidation {
     entity_ids: BTreeSet<EntityId>,
     document_ids: BTreeSet<DocumentId>,
@@ -1343,7 +1336,6 @@ struct BootstrapReplayValidation {
     snapshot_selections: Vec<(HierarchyPath, DocumentRevisionId)>,
 }
 
-#[cfg(test)]
 impl BootstrapReplayValidation {
     fn with_capacity(document_count: usize) -> Self {
         Self {
@@ -1358,7 +1350,6 @@ impl BootstrapReplayValidation {
     }
 }
 
-#[cfg(test)]
 fn validate_imported_document(
     event_sequence: u64,
     source: &BootstrapDocument,

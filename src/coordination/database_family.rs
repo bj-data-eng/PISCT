@@ -1586,6 +1586,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p04_c01_t02_project_payload_command_title_mismatch_is_corrupt_before_open_without_artifacts()
+     {
+        let root = TestRoot::new("p04-t02-project-command-payload-mismatch");
+        let database = root.database();
+        let store = create_hierarchy_ledger(&database).await;
+        let mut payload = serde_json::from_str::<JsonValue>(
+            &store.event_payload(2).await.expect("project event payload"),
+        )
+        .expect("project payload JSON");
+        payload["title"] = json!("Payload title disagrees with command");
+        replace_payload_preserving_schema(
+            &store,
+            2,
+            serde_json::to_string(&payload).expect("mismatched project payload"),
+        )
+        .await;
+        drop(store);
+
+        assert_corrupt_ledger_rejection(
+            &root,
+            &database,
+            2,
+            "project payload title does not match command title",
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn p04_c01_t02_malformed_event_payload_is_corrupt_before_open_without_artifacts() {
         let root = TestRoot::new("p04-t02-malformed-event-payload");
         let database = root.database();
