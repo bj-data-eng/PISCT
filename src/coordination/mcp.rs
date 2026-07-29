@@ -2838,6 +2838,137 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p04_c01_t03_high_cardinality_prompt_filters_unrelated_authorities_before_bound() {
+        let service = p04_c01_t03_service().await;
+        let project = HierarchyPath::parse("P02").expect("project");
+        let mut repositories = Vec::with_capacity(257);
+        let mut authority_keys = BTreeSet::new();
+        let mut authorized_assignment = None;
+        let mut authorized_workspace_id = None;
+        let mut authorized_provenance = None;
+
+        for index in 0..257 {
+            let repository = SubmitRepository::new();
+            repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+            repository.commit_all("accepted policy");
+            let caller = caller_workspace(&repository.canonical_path()).await;
+            assert!(
+                authority_keys.insert(caller.workspace_key().to_owned()),
+                "repository authority must be distinct"
+            );
+            let workspace_id = service.ensure_workspace(&caller).await.expect("workspace");
+            import_submit_project_with_entries(
+                &service,
+                &workspace_id,
+                &project,
+                bootstrap_entries(),
+                &caller,
+            )
+            .await;
+            service
+                .store
+                .register_git_worktree(&workspace_id, &project, repository.canonical_path())
+                .await
+                .expect("Git worktree");
+            service
+                .store
+                .start_project_lifecycle(&workspace_id, &project)
+                .await
+                .expect("lifecycle");
+            let action = service
+                .store
+                .next_action(&workspace_id, &project)
+                .await
+                .expect("coordinator action");
+            let assignment = service
+                .checkout_action(action, &caller)
+                .await
+                .expect("coordinator checkout");
+
+            if index == 256 {
+                authorized_assignment = Some(assignment);
+                authorized_workspace_id = Some(workspace_id);
+                authorized_provenance = Some(caller.provenance_key().clone());
+            }
+            repositories.push(repository);
+        }
+        assert_eq!(authority_keys.len(), 257);
+
+        let assignment = authorized_assignment.expect("authorized assignment");
+        let workspace_id = authorized_workspace_id.expect("authorized workspace");
+        let provenance = authorized_provenance.expect("authorized provenance");
+        let repository = repositories.last().expect("authorized repository");
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        assert_eq!(caller.provenance_key(), &provenance);
+        let expected_cursor = {
+            let connection = service.store.database.connect().expect("cursor connection");
+            let mut rows = connection
+                .query(
+                    "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
+                    vec![Value::Text(workspace_id.to_string())],
+                )
+                .await
+                .expect("cursor query");
+            rows.next()
+                .await
+                .expect("cursor row")
+                .expect("cursor exists")
+                .get::<i64>(0)
+                .expect("cursor value")
+        };
+
+        let prompt = service
+            .coordinator_prompt(
+                Parameters(CoordinatorPromptRequest {
+                    path: assignment.path.clone(),
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(caller.worktree_root()),
+            )
+            .await
+            .expect("authorized high-cardinality prompt")
+            .structured_content
+            .expect("prompt JSON");
+
+        assert_eq!(
+            prompt["prompt"]["path"].as_str(),
+            Some(assignment.path.as_str())
+        );
+        assert_eq!(
+            prompt["prompt"]["context_digest"].as_str(),
+            Some(assignment.context_digest.as_str())
+        );
+        assert_eq!(
+            prompt["prompt"]["repository_basis"]["repository_root"].as_str(),
+            Some(caller.repository_directory().as_str())
+        );
+        assert_eq!(
+            prompt["prompt"]["repository_basis"]["worktree_root"].as_str(),
+            Some(caller.observation().worktree_root().as_str())
+        );
+        assert_eq!(
+            prompt["creation_context"]["authorization"]["path"].as_str(),
+            Some(assignment.path.as_str())
+        );
+        assert_eq!(
+            prompt["creation_context"]["authorization"]["generation"].as_u64(),
+            Some(assignment.generation)
+        );
+        assert_eq!(
+            prompt["creation_context"]["authorization"]["context_digest"].as_str(),
+            Some(assignment.context_digest.as_str())
+        );
+        assert_eq!(
+            prompt["creation_context"]["target_workspace"].as_str(),
+            Some(provenance.as_str())
+        );
+        assert_eq!(
+            prompt["creation_context"]["expected_workspace_cursor"].as_i64(),
+            Some(expected_cursor)
+        );
+    }
+
+    #[tokio::test]
     async fn p04_c01_t03_live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
         let (repository, service, workspace_id, project) =
             submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;

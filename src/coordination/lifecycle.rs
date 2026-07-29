@@ -1136,23 +1136,13 @@ impl CoordinationStore {
                  WHERE target_path = ?
                    AND invalidated_sequence IS NULL
                    AND state IN ('checked_out', 'blocked', 'completed')
-                 ORDER BY workspace_id
-                 LIMIT 257",
+                 ORDER BY workspace_id",
                 vec![Value::Text(path.to_string())],
             )
             .await?;
-        let mut candidates = Vec::new();
-        while let Some(row) = rows.next().await? {
-            candidates.push(WorkspaceId::parse(row.get::<String>(0)?)?);
-        }
-        if candidates.len() == 257 {
-            return Err(LifecycleError::Corrupt(
-                "coordinator prompt candidate bound was exceeded".into(),
-            ));
-        }
-
         let mut selected = None;
-        for workspace_id in candidates {
+        while let Some(row) = rows.next().await? {
+            let workspace_id = WorkspaceId::parse(row.get::<String>(0)?)?;
             let action = current_action(&transaction, &workspace_id, path).await?;
             if action.role != CoordinationRole::Coordinator {
                 continue;
