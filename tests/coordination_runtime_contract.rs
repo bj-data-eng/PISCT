@@ -29,7 +29,7 @@ const EXPECTED_TOOLS: [&str; 22] = [
     "admin_purge",
 ];
 
-const EXPECTED_PUBLIC_EXPORTS: [&str; 97] = [
+const EXPECTED_PUBLIC_EXPORTS: [&str; 103] = [
     "ActionInput",
     "ActionStatusView",
     "AdminCorrectionOperation",
@@ -47,8 +47,12 @@ const EXPECTED_PUBLIC_EXPORTS: [&str; 97] = [
     "CommitMessageViolationCode",
     "CommitTrailerKind",
     "CommitType",
+    "CoordinatorCreateReference",
+    "CoordinatorCreationContext",
     "CoordinatorEditRequest",
     "CoordinatorGenerateRequest",
+    "CoordinatorPromptRequest",
+    "CoordinatorPromptResult",
     "CoordinatorPublishOperation",
     "CoordinatorPublishRequest",
     "CoordinatorStartRequest",
@@ -124,6 +128,8 @@ const EXPECTED_PUBLIC_EXPORTS: [&str; 97] = [
     "ValidateCommitMessageRequest",
     "VerificationBundle",
     "VerifyRequest",
+    "WorkspaceDisplayLabel",
+    "WorkspaceProvenanceKey",
     "WorkspaceStatusView",
     "default_database_path",
     "validate_commit_message",
