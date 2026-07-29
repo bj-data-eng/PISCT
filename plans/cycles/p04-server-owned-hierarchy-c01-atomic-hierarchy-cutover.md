@@ -81,7 +81,7 @@ This cycle does not:
 
 ### T01 V5 Allocation Ledger And Valid Replay
 
-- Files/area: `src/coordination/{domain.rs,path.rs,schema.rs,store.rs,planning_store.rs,document.rs,lifecycle.rs,command_boundary.rs,mcp.rs,tests.rs,document_tests.rs,bootstrap_tests.rs,renderer_tests.rs}`. Changes in `lifecycle.rs`, `command_boundary.rs`, and `mcp.rs` are limited to direct SQL call sites and raw-SQL test fixtures made invalid by the exact v5 catalog, including removal of `workspace_key` and required project `owner_key`. Changes in `bootstrap_tests.rs` and `renderer_tests.rs` are limited to hermetic committed-packet fixture construction and correction of the stale historical packet path; they do not change manifest, import, or rendering semantics.
+- Files/area: `src/coordination/{domain.rs,path.rs,schema.rs,store.rs,planning_store.rs,document.rs,lifecycle.rs,command_boundary.rs,mcp.rs,tests.rs,document_tests.rs,bootstrap_tests.rs,renderer_tests.rs}` and `tests/coordination_runtime_contract.rs`. Changes in `lifecycle.rs`, `command_boundary.rs`, and `mcp.rs` are limited to direct SQL call sites and raw-SQL test fixtures made invalid by the exact v5 catalog, including removal of `workspace_key` and required project `owner_key`. Changes in `bootstrap_tests.rs`, `renderer_tests.rs`, and `coordination_runtime_contract.rs` are limited to hermetic repository-owned fixture enumeration and correction of the stale historical packet path; they do not change manifest, import, rendering, or runtime semantics.
 - Outcome: implement `SCHEMA_V5` and its exact catalog contract, the bounded
   allocation cursor, owner-scoped immutable history, allocation/create/import
   receipt storage models, monotonic checked paths, workspace-scoped revision
@@ -94,9 +94,10 @@ This cycle does not:
   parent-identity round trips, including exact-catalog runtime queries and valid
   v5 project-row fixtures. The full-suite RED also records non-hermetic
   committed-packet fixtures that admit ignored host files and the stale
-  historical packet path. Run the prefix command below before implementation
-  and record the expected v4, missing-model, removed-column, or required-column
-  failures for every new focused test.
+  historical packet path, plus source-tree inventory that admits ignored host
+  files. Run the prefix command below before implementation and record the
+  expected v4, missing-model, removed-column, or required-column failures for
+  every new focused test.
 - Acceptance: Section 5, Section 9.1, the DDL and `SchemaContract` storage
   portion of Section 9.3, and Section 10 storage invariants are encoded without
   a legacy decoder; normal create/import effects use one cursor value across
@@ -108,8 +109,9 @@ This cycle does not:
   T01 leaves no SQL call site or fixture that requires a compatibility
   `workspace_key` catalog object or omits a required v5 storage column. Its
   committed-packet tests are deterministic from repository-owned inputs and
-  reference the existing historical packet; T04 still owns all manifest,
-  import, and renderer behavior.
+  reference the existing historical packet; source-tree inventory ignores
+  ambient ignored files while still rejecting obsolete owned modules. T04 still
+  owns all manifest, import, and renderer behavior.
 - Commands:
   `cargo test --offline --locked --all-targets p04_c01_t01_ -- --nocapture`;
   `cargo fmt --check`;
