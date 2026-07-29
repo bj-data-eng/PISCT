@@ -251,11 +251,11 @@ This cycle does not:
   `tests/coordination-dashboard-fixture.mjs`,
   `tests/shared-runtime.test.mjs`,
   `tests/conformance/{contract.rs,lifecycle.rs,scenarios.rs}`,
-  `docs/mcp-reference.md`, `skills/coordination/SKILL.md`, and unit tests in
-  those modules. Changes in `dashboard.rs` are limited to direct test consumers;
-  changes in the documentation, skill, and Node fixture are limited to the
-  no-alias creation cutover. T07 retains their broader dashboard and guidance
-  alignment.
+  `docs/{mcp-reference.md,conformance.md}`, `skills/coordination/SKILL.md`, and
+  unit tests in those modules. Changes in `dashboard.rs` are limited to direct
+  test consumers; changes in the documentation, skill, and Node fixture are
+  limited to the no-alias creation cutover. T07 retains their broader dashboard
+  and guidance alignment.
 - Outcome: expose the exact closed `coordinator_create` request/result/error
   contract and 23-tool inventory; remove edit-create, start-title,
   `ensure_project`, every ordinary caller-authored path/code branch, and every
