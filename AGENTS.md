@@ -1,7 +1,7 @@
 # surgeist-agent Repository Guide
 
-Use the installed `surgeist-agent` plugin for every task in this repository.
-Select the task-appropriate focused skill.
+Use the installed standalone `surgeist-agent` skill for every task in this
+repository. Select the task-appropriate role defined by that skill.
 
 ## Authority Split
 
@@ -10,15 +10,15 @@ mapping from mutable leaf facts to authoritative sources, the intended crate and
 architecture boundary, and the configured local command inventory. The sources
 named below own their current values.
 
-The installed `surgeist-agent` plugin is the sole Surgeist workflow authority.
-Its selected skill owns scope control, planning, debugging and TDD,
-worker/reviewer gates, external-software permission, the absolute unsafe
-prohibition, Git landing and publication, and cross-repository handoffs. This
-file does not redefine those workflows or grant authority to mutate, install,
-commit, or publish.
+The installed standalone `surgeist-agent` skill is the sole Surgeist workflow
+authority. It owns scope control, planning, debugging and TDD, worker/reviewer
+gates, external-software permission, the absolute unsafe prohibition, Git
+landing and publication, and cross-repository handoffs. This file does not
+redefine those workflows or grant authority to mutate, install, commit, or
+publish.
 
 Resolve an apparent conflict by domain: use this file and the sources below for
-mutable repository facts; use the selected plugin skill for workflow.
+mutable repository facts; use the installed standalone skill for workflow.
 Higher-priority user and system instructions still apply. Do not import another
 general development workflow.
 
@@ -46,7 +46,7 @@ descriptive crate list for them.
 | Public front door | `src/lib.rs` and its reexports |
 | Implemented behavior and crate boundary | `README.md` and `src/` |
 | MCP and plugin registration | `.mcp.json` and `.codex-plugin/plugin.json` |
-| Bundled skills, profiles, and local UI assets | `skills/`, `.codex/agents/`, and `assets/` |
+| Bundled skills, profiles, and local UI assets | `skills/`, `agent-profiles/`, and `assets/` |
 | Rust and Clippy policy, settings, and check applicability | `Cargo.toml`, `clippy.toml`, and `.surgeist/checks.json` |
 | Focused verification | Tracked `#[cfg(test)]` modules in `src/` |
 | Additional local commands | Cargo targets in `Cargo.toml`, `src/main.rs`, and `README.md` |
@@ -77,7 +77,7 @@ owned source rather than generated root API artifacts.
 
 ## Command Inventory
 
-These commands describe local verification capability; the selected plugin skill
+These commands describe local verification capability; the standalone skill
 determines their exact gate, order, feature matrix, and whether already-present
 tooling can run without unauthorized acquisition. An adopted Advisory Clippy
 command, when present, is read from committed lint policy rather than inferred

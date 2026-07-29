@@ -1,0 +1,1483 @@
+# P04 Server-Owned Hierarchy Specification
+
+## 1. Outcome
+
+Make `surgeist-agent` the sole allocator of canonical project, initiative,
+sequence, cycle, and task paths, then complete the deterministic black-box
+conformance system needed to prove that allocation contract and the complete
+agent-facing coordination lifecycle.
+
+Agents continue to address existing entities with stable `Pxx/Ixx/Sxx/Cxx/Txx`
+paths. No ordinary creation request chooses the new entity's numeric code.
+
+This specification adapts the still-valid decisions from
+`plans/P04-server-owned-hierarchy/` and `MCP-CONFORMANCE-HARNESS-PLAN.md` into
+the standalone Surgeist workflow. Those earlier artifacts remain source
+evidence; this file owns the desired-state contract for the resumed initiative.
+
+## 2. Non-Goals
+
+- Preserve no alias, dual mode, compatibility schema, or migration for the old
+  ordinary creation API.
+- Do not renumber an accepted or historical entity after the already-completed
+  P03 correction.
+- Do not make hierarchy paths globally unique across workspaces.
+- Do not change Git object identity or repository topology.
+- Do not add cloud storage, authentication, remote telemetry, or a general
+  authorization system.
+- Do not add a property-testing dependency or acquire any other external
+  software without separate exact user authorization.
+- Do not make variable real-agent behavior a deterministic correctness gate.
+- Do not move root-owned product API artifacts or sibling internals into this
+  repository.
+
+## 3. Current Evidence
+
+The current ordinary creation boundary accepts caller-authored path data.
+Consequently it can skip a code, race another writer for a sibling, or repeat a
+lost-response create as a distinct entity. The repository demonstrated the gap
+when the completed coordination-core project was authored as P04 while P03 did
+not exist.
+
+Source inspection and realistic use also established these independent defects:
+
+1. caller workspace authority can be derived from a truncated display key
+   instead of canonical repository identity;
+2. equal revision paths in different workspaces can collide or be ignored;
+3. replay does not prove that a child's textual parent path and stored internal
+   parent identity identify the same entity; and
+4. atomic bootstrap import followed by lifecycle start can strand a completed
+   author action while reporting a candidate as under review without creating a
+   planning-review action.
+
+The existing conformance harness proves the raw stdio boundary, transport
+limits, several lifecycle paths, restart behavior, and bounded multi-process
+operation. It does not yet provide strict declarative scenarios, an independent
+lifecycle oracle, exhaustive operation and coverage catalogs, systematic
+negative and recovery matrices, or typed private interruption coverage.
+
+## 4. Ownership And Authority
+
+`surgeist-agent` owns:
+
+- hierarchy allocation and stable path parsing;
+- normalized creation commands and immutable receipts;
+- the append-only local Turso ledger and rebuildable projection;
+- workspace, document, revision, lifecycle, and replay invariants;
+- MCP request, response, help, schema, and compact-output contracts;
+- Git attribution and verification state;
+- the loopback dashboard and bundled plugin instructions; and
+- focused Rust tests plus the production-boundary conformance harness.
+
+Git remains authoritative for source objects, topology, repository history, and
+commit identity. Turso remains authoritative for coordination documents,
+immutable revisions, allocation history, lifecycle state, and current
+projection. Internal UUIDs remain storage identities and are never an
+agent-facing address.
+
+The conformance harness is test-owned. It may consume production wire shapes,
+but its lifecycle oracle, operation catalog, coverage model, scenarios, and
+expected transitions must not import production transition logic.
+
+## 5. Hierarchy And Allocation Model
+
+The hierarchy is:
+
+```text
+Workspace -> Project -> Initiative -> Sequence -> Cycle -> Task
+```
+
+The target workspace owns project numbering. Each immediate parent owns the
+numbering of its one valid child kind. Kind is inferred from the parent:
+
+| Parent context | Allocated kind |
+| --- | --- |
+| target workspace | project |
+| project | initiative |
+| initiative | sequence |
+| sequence | cycle |
+| cycle | task |
+
+Codes begin at one and use a two-digit minimum display. Allocation is monotonic
+within its owner and consults committed history, including archived entities and
+entities whose planning was later rejected. A committed code is never reused,
+renumbered, or moved to another parent during one workspace incarnation.
+
+The canonical numeric domain remains the existing unsigned 32-bit range
+`1..=4_294_967_295`. Codes one through nine render as `01` through `09`; every
+larger code renders as its base-10 digits with no leading zero. The kind letter
+is immediately followed by that canonical representation. Parsing, strict
+import, event replay, projection constraints, and ordinary allocation all use
+the same range and formatting rule. A value above the maximum is invalid input.
+When an owner's immutable historical maximum is `4_294_967_295`, allocation
+returns `code_exhausted` without addition, wraparound, mutation, or code reuse.
+
+A confirmed whole-workspace purge ends the incarnation. A replacement
+incarnation starts its allocation histories at one. Failed or rolled-back
+transactions consume no code. Numeric exhaustion is a typed atomic rejection.
+
+## 6. Creation Domain Model
+
+Creation crosses five explicit phases:
+
+1. `AuthoredCreate`: optional parent path, normalized title input, expected target
+   cursor, optional frozen coordinator reference, and caller request metadata.
+2. `CreateRequestKey`: a private digest over canonical actor repository identity,
+   the normalized parent text or project-root sentinel, normalized title, and
+   expected cursor plus either the exact frozen coordinator reference or the
+   parentless-bootstrap sentinel. It contains no generated UUID and identifies
+   one target-partitioned exact public retry before current-state validation.
+3. `NormalizedCreateIntent`: request key, inferred entity kind, canonical actor
+   workspace and incarnation, target workspace and incarnation, immediate owner,
+   normalized title, expected cursor, optional workspace bootstrap, and optional
+   cross-workspace authorization provenance.
+4. `CommittedCreateReceipt`: immutable request and intent identity, event
+   identity, allocated code and path, target cursor, actor provenance, target
+   provenance, authorization provenance when applicable, and the exact public
+   success value.
+5. `CoordinatorCreateResult`: the distinct stable public success value returned
+   for both first execution and exact retry.
+
+The request key, normalized intent, workspace bootstrap, authorization
+provenance, receipt, actor identity, target identity, and owner identity are
+private semantic types. `CoordinatorCreateResult` is a public wire type and is
+never used as the persisted receipt or authorization model. Construction
+validates parent kind, workspace ownership, incarnation, cursor, title, and any
+frozen authorization before mutation.
+
+After canonical actor resolution, receipt lookup uses actor workspace, actor
+incarnation, and `CreateRequestKey` before current authorization-state or
+stale-cursor rejection. Because every child key commits the frozen path,
+generation, and context digest, identical parent text, title, and cursor under
+different target assignments cannot collide. An exact retry therefore recovers
+a lost response after later target events or assignment completion. A changed
+public field produces a different request key and follows ordinary
+authorization, cursor, and conflict validation. A receipt never crosses an
+actor or target incarnation.
+
+## 7. Public MCP Contract
+
+Expose exactly one ordinary creation operation:
+
+```text
+coordinator_create(
+    parent?,
+    title,
+    expected_workspace_cursor,
+    authorization?
+)
+```
+
+`parent` is absent only for project creation. The operation returns the inferred
+kind, allocated canonical path, resulting target-workspace cursor, and non-UUID
+actor/target workspace provenance consistent with existing read conventions.
+
+The closed input type is:
+
+```text
+CoordinatorCreateRequest {
+    parent: optional canonical P/I/S/C/T string,
+    title: normalized nonempty UTF-8 string,
+    expected_workspace_cursor: unsigned 64-bit integer,
+    authorization: optional CoordinatorCreateReference
+}
+
+CoordinatorCreateReference {
+    path: canonical existing P/I/S/C/T string,
+    generation: unsigned 64-bit integer,
+    context_digest: canonical sha256 digest string
+}
+```
+
+Both objects reject unknown fields. Optional fields are omitted or JSON `null`
+only according to the parentless/child rules below; no default supplies a cursor
+or authorization. The exact successful structured result and advertised output
+schema are:
+
+```text
+CoordinatorCreateResult {
+    kind: "project" | "initiative" | "sequence" | "cycle" | "task",
+    path: canonical allocated P/I/S/C/T string,
+    workspace_cursor: unsigned 64-bit integer,
+    actor_workspace: WorkspaceProvenanceKey string,
+    target_workspace: WorkspaceProvenanceKey string
+}
+```
+
+Every public workspace-cursor field uses one inlined integer schema with
+`minimum: 0` and `maximum: 9223372036854775807`, including create/import
+requests and results, creation context, status, purge confirmation, help, and
+structured-error generations. A JSON integer outside that schema is a protocol
+error before domain handling.
+
+All five success fields are required. Same-workspace creation returns equal
+actor and target values; cross-workspace creation returns the two distinct
+resolved values. The result contains no title echo, parent echo, internal UUID,
+incarnation, receipt ID, assignment ID, retry flag, authorization value, free-
+form detail, or optional field. Exact retry returns the byte-equivalent semantic
+object originally stored with the receipt.
+
+`WorkspaceProvenanceKey` has the exact form
+`repo-sha256:<64-lowercase-hex-digits>`. It is the full SHA-256 digest of the
+canonical UTF-8 Git common-directory identity and is stable across linked
+worktrees of that repository. The store uniquely binds each full key to the
+canonical identity and verifies that binding on resolution and replay. A
+same-key/different-identity observation is `corrupt_ledger`, so two distinct
+repositories cannot coexist under one provenance key in valid state.
+
+The former `<title>-<12-hex>` value is retained only as
+`WorkspaceDisplayLabel` for human-facing compact text and dashboard labels. It
+is never authority, provenance, a database key, an API selector, or a URL
+selector. JSON reads, structured errors, dashboard selectors, creation results,
+receipts, and authorization bindings use the full `WorkspaceProvenanceKey`.
+Workspace incarnation remains a separate private identity and is never encoded
+in the public provenance key.
+
+Parentless project creation requires `authorization` to be absent. Every child
+creation requires the exact frozen reference already returned in the current
+coordinator prompt:
+
+```text
+authorization = {
+    path,
+    generation,
+    context_digest
+}
+```
+
+This object is a lifecycle assignment reference, not a target workspace token.
+It contains no assignment UUID, workspace identity, entity UUID, or caller-
+chosen new path. Its path names the existing authorized scope and must be the
+submitted parent or its ancestor. The generation and context digest partition
+the request to one frozen assignment. The server still resolves and validates
+all actor, target, incarnation, snapshot, parent, and internal identities.
+Unknown fields are rejected.
+
+`coordinator_prompt` returns this exact JSON model:
+
+```text
+CoordinatorPromptResult {
+    prompt: PromptEnvelope,
+    creation_context: CoordinatorCreationContext | null
+}
+
+CoordinatorCreationContext {
+    authorization: CoordinatorCreateReference,
+    target_workspace: WorkspaceProvenanceKey,
+    expected_workspace_cursor: unsigned 64-bit integer
+}
+```
+
+Both top-level fields are required. `prompt` is the byte-stable frozen assignment
+envelope. `creation_context` is an object only when the still-current assignment
+has role `coordinator`, action `author`, lifecycle stage `authored_planning`,
+state `checked_out`, and no invalidation, and its target workspace/incarnation
+remains current. It is JSON null for every other coordinator action. An eligible
+action whose target cannot be resolved fails the prompt read instead of
+returning an unusable partial context.
+
+The authorization object is copied exactly from the frozen assignment path,
+generation, and context digest. Its bytes do not change during refresh. The
+target key and allocation cursor are read live from the target runtime and
+cursor row in the same read transaction that validates the assignment; neither
+becomes part of the frozen context digest. Compact prompt output renders all
+three creation-context values as exact machine-copyable lines, and JSON output
+uses the schema above.
+
+After `stale_generation`, the coordinator calls `coordinator_prompt` again for
+the same assignment path. If the assignment is still eligible, the result
+retains the exact authorization and returns the latest target cursor; the
+coordinator retries its intended parent/title with that cursor. If the
+assignment is no longer current, prompt validation fails and the coordinator
+uses `coordinator_status` or `coordinator_next` to obtain a new assignment.
+`coordinator_prompt` help, schema, compact output, skills, profiles, and
+conformance scenarios describe this as the sole cursor refresh path.
+
+For parentless project creation, `coordinator_status` without a path remains a
+non-creating read. Its existing `workspace.cursor` is the current project-
+creation cursor when an active caller mapping exists and is null when none
+exists; null maps only to the documented bootstrap cursor zero. After a
+parentless `stale_generation` or `stale_workspace`, the coordinator re-reads
+that status before retrying. No caller guesses a nonzero cursor.
+
+`coordinator_create` advertises fully inlined closed input and output schemas and
+the exact annotations `readOnlyHint: false`, `destructiveHint: false`,
+`idempotentHint: true`, and `openWorldHint: false`. Its compact and JSON help use
+the same request/result names and state that it creates one atomic server-owned
+path. Expected domain failures use the structured error contract below;
+malformed MCP envelopes remain protocol errors.
+
+Wrong JSON types, unknown fields, or integers outside the advertised wire type
+are protocol errors. A structurally decoded request is `invalid_input` when a
+child omits or explicitly nulls `authorization`, a parentless create supplies
+one, or a reference field is noncanonical or otherwise semantically malformed.
+`authorization_denied` applies only after a complete canonical reference has
+parsed and lookup or current-state validation yields zero, multiple, wrong-
+scope, wrong-workspace, stale, invalidated, or otherwise unauthorized
+candidates.
+
+Creation failures use the existing structured-error channel, never an MCP
+protocol error or a partial success. The stable public failure object contains
+`code`, human-readable `message`, `retryable`, optional `path`, optional
+`expected_generation` and `observed_generation`, and optional non-UUID
+`actor_workspace` and `target_workspace` provenance. Both provenance fields use
+`WorkspaceProvenanceKey`. `path` is the submitted parent when one parsed
+successfully; generation fields are present only when both target-workspace
+cursor values are known. Actor and target provenance are present only after
+their canonical resolution and never expose an internal entity, repository, or
+incarnation UUID.
+
+`retryable: true` means the coordinator can safely reacquire current state and
+retry; it does not promise that an unchanged stale request will succeed. An
+exact retry that finds a committed receipt returns the original successful
+`CoordinatorCreateResult`, including its original cursor and provenance, rather
+than a failure. Stable codes and retryability are:
+
+- `invalid_input`, false: malformed title/path, an invalid parent/child kind, or
+  an absent, inapplicable, or semantically malformed frozen reference;
+- `workspace_unavailable`, true: trusted request metadata omits the turn
+  workspace object or contains no active workspace;
+- `workspace_ambiguous`, true: trusted request metadata names more than one
+  active workspace and therefore cannot select one caller;
+- `workspace_untrusted`, false: trusted request metadata contains an invalid
+  path/details shape, or the selected path cannot establish one canonical,
+  UTF-8, non-bare Git worktree with a symbolic commit-bearing HEAD and valid
+  derived workspace title;
+- `coordination_rejected`, false: unknown or archived parent;
+- `authorization_denied`, false: a complete canonical reference resolves to
+  wrong-workspace, ambiguous, stale, or otherwise invalid authorization state;
+- `stale_generation`, true: no receipt exists and the expected target cursor
+  differs from the observed cursor;
+- `stale_workspace`, true: trusted caller or target metadata names a prior
+  workspace incarnation and must be resolved again;
+- `code_exhausted`, false: the immediate owner's numeric code space is full;
+- `cursor_exhausted`, false: the target workspace allocation cursor is
+  `9_223_372_036_854_775_807` and cannot advance without wraparound;
+- `backend_error`, true: local Turso or transient Git inspection failed and the
+  exact intent may be retried because receipt lookup precedes mutation; and
+- `corrupt_ledger`, false: projection or replay invariants failed and serving
+  must stop.
+
+For `code_exhausted`, a child allocation reports its submitted parent in
+`path`; a parentless project allocation omits `path` because its owner is the
+workspace rather than a hierarchy entity. Both forms include equal expected and
+observed target generations plus resolved actor and target workspace
+provenance.
+
+`message` text is diagnostic and is not a machine-stable discriminator.
+Projection/replay corruption discovered before MCP serving exits the process
+nonzero with the `corrupt_ledger` code in its structured startup diagnostic and
+opens no stdio service, dashboard listener, or runtime record.
+
+The public cutover is complete only when:
+
+- `coordinator_start(path)` requires an existing project, accepts no title, and
+  only starts or resumes lifecycle;
+- `coordinator_edit` contains only typed document-section and dependency edits;
+- `CoordinatorEditRequest.create`, `CreateEntityInput`,
+  `CoordinatorStartRequest.title`, `ensure_project`, and all associated branches,
+  schemas, examples, help, and tests are removed;
+- no ordinary request accepts a new entity path or numeric code;
+- inventory, annotations, compact help, JSON help, schemas, errors, and examples
+  describe the same no-alias contract; and
+- guarded atomic `admin_import` remains the sole explicit-path creation surface.
+
+The final tool inventory is exactly these 23 names:
+
+```text
+admin_correct
+admin_import
+admin_purge
+commit_validate
+coordinator_create
+coordinator_edit
+coordinator_generate
+coordinator_next
+coordinator_prompt
+coordinator_publish
+coordinator_start
+coordinator_status
+coordinator_submit
+coordinator_verify
+dashboard_open
+document_read
+document_search
+git_evidence
+reviewer_prompt
+reviewer_verify
+tool_help
+worker_prompt
+worker_verify
+```
+
+The compiled registry, router, `tools/list`, compact/JSON help, documentation,
+role tests, operation catalog, and conformance inventory all expose that exact
+set. No other tool alias remains. The resource inventory is unchanged and
+contains exactly one resource, `ui://surgeist/dashboard-launcher.html`, with MIME
+type `text/html;profile=mcp-app`; there are no resource templates. Unknown
+resource URIs retain the standard resource-not-found response.
+
+## 8. Workspace And Target Resolution
+
+Caller workspace authority is resolved from canonical Git repository and
+worktree identity supplied by trusted request metadata. A basename, display
+label, truncated digest, process directory, project code, or caller-authored
+workspace token cannot establish authority.
+
+Caller resolution is a read-only precondition and completes before receipt
+lookup, authorization lookup, allocation, bootstrap, or any durable write.
+Missing turn metadata and a missing or empty `workspaces` object return
+`workspace_unavailable`. More than one workspace entry returns
+`workspace_ambiguous`; the server never chooses by order or repository
+similarity. Both are retryable because the coordinator may invoke the same
+intent again from one correctly bound Codex workspace.
+
+Malformed workspace details, an empty, relative, over-limit, control-bearing, or
+noncanonical path, non-UTF-8 canonical identity, a non-Git or bare repository,
+detached or missing HEAD, an untrusted Git open, an unsupported Git/model value,
+or inability to derive a valid workspace title returns
+`workspace_untrusted`, not `invalid_input` or `authorization_denied`. It is not
+retryable because the selected caller basis itself is invalid. A task-join,
+filesystem canonicalization, or status-inspection failure that does not prove
+the basis invalid returns `backend_error` and is retryable.
+
+All caller-resolution failures have no state effect. They contain `path` only
+when the submitted parent parsed successfully, omit generation fields, and omit
+both actor and target workspace provenance because canonical caller resolution
+did not complete. Their messages may identify the internal resolution class but
+are not machine-stable. Focused tests exhaustively map every
+`CallerWorkspaceError` and applicable `GitAdapterError` variant to one public
+class. Production-boundary scenarios exercise every public class and each
+practically constructible metadata/repository condition.
+
+A parentless create targets the canonical caller repository. If that repository
+already has one active runtime mapping, the operation uses its workspace and
+incarnation and allocates the next project. If it has no active mapping, the
+expected cursor must be zero and the create carries a private
+`WorkspaceBootstrap` containing server-generated workspace and incarnation
+identities plus the workspace title, `WorkspaceProvenanceKey`,
+`WorkspaceDisplayLabel`, and canonical repository derived from trusted caller
+metadata. One `EntityCreated` event atomically projects both that workspace and
+P01, and the resulting workspace cursor is one. The public `title` names P01; it
+never controls workspace identity or title.
+
+An active mapping is never silently replaced. Conflicting or stale runtime
+identity returns `stale_workspace`. Only confirmed whole-workspace purge removes
+the active incarnation; the next parentless create then creates a new
+server-generated incarnation at cursor zero and allocates P01 again. Concurrent
+identical bootstrap requests converge on one receipt. Concurrent different
+titles at cursor zero serialize: one creates P01 and every loser receives
+`stale_generation`.
+
+Every child creation resolves one private `CoordinatorCreateAuthorization` from
+the supplied frozen reference and assignment store. A candidate authorization
+must:
+
+- have role `coordinator`, action `author`, lifecycle stage
+  `authored_planning`, state `checked_out`, and no invalidation;
+- bind the caller's exact canonical repository and worktree basis;
+- bind the current actor workspace and incarnation;
+- bind one current target workspace and incarnation plus its project and
+  authorized-scope internal entity identities;
+- have an authorized scope that is the submitted parent or its ancestor;
+- retain the exact assignment ID, generation, context digest, planning snapshot
+  ID and digest, and repository-basis digest; and
+- observe the same target cursor supplied by the request.
+
+The frozen context digest is recomputed from canonical bytes that include the
+actor and target workspace/incarnation identities, target project and authorized
+scope entity identities, assignment path and generation, planning snapshot
+basis, and repository basis. A stored digest mismatch or cryptographic key
+collision is `corrupt_ledger`, never an alternate target match.
+
+Lookup begins with actor identity plus the supplied path, generation, and context
+digest, then resolves the frozen internal target identities; it never searches
+by non-global parent text alone. Exactly one candidate must survive all checks.
+Zero, multiple, completed, blocked, returned, accepted, stale, invalidated, or
+snapshot-divergent candidates return `authorization_denied`.
+
+Same-workspace work records equal actor and target identities. Cross-workspace
+work records distinct identities from the selected frozen assignment. Two
+assignments may authorize the same textual parent, title, and cursor in different
+target workspaces because their generation/context partitions and target
+incarnations produce distinct request and receipt keys.
+
+The normalized intent, creation event, and receipt persist the complete private
+authorization provenance: supplied reference, assignment ID, generation,
+context digest, actor and target workspace/incarnation identities, target project
+and scope entity identities, exact parent entity identity and text, planning
+snapshot ID and digest, and repository-basis digest. Replay validates every
+linkage. Receipt lookup by the same supplied reference precedes current
+assignment-state validation, so an exact lost-response retry returns its
+original success after that assignment advances; a new intent must satisfy a
+current authorization.
+
+Compact workspace labels remain display-only values. Full
+`WorkspaceProvenanceKey` values are the public selectors and provenance keys.
+Events and receipts preserve those keys plus distinct private typed actor,
+target, and incarnation identities without exposing internal UUIDs.
+
+## 9. Atomic Storage Contract
+
+One local Turso immediate transaction performs:
+
+1. canonical actor runtime resolution or parentless workspace-bootstrap
+   preparation;
+2. exact-retry receipt lookup by actor incarnation and request key;
+3. target, authorization, incarnation, parent, and cursor validation;
+4. owner-scoped next-code allocation from immutable history;
+5. checked path construction;
+6. entity and initial document creation;
+7. one append-only `EntityCreated` event insertion, including optional workspace
+   bootstrap and authorization provenance;
+8. projection application;
+9. immutable receipt insertion; and
+10. target cursor advancement.
+
+The transaction commits one complete replayable effect or no effect. Every
+known constraint, backend, projection, receipt, or pre-commit failure leaves no
+workspace, entity, document, event, receipt, cursor movement, or consumed code.
+If commit acknowledgement is uncertain, an exact retry determines the outcome
+only through the receipt and can observe at most one complete effect.
+
+Creation receipts are unique by actor workspace, actor incarnation, and
+target-partitioned request key, and bind exactly one normalized target intent,
+event, and path. The receipt separately stores target workspace/incarnation and
+resolved assignment identity; readback verifies they match the key's frozen
+reference before returning success. Distinct concurrent intents serialize under
+target cursor guards. Concurrent exact retries converge on one receipt and one
+semantic effect. A receipt with an actor- or target-incarnation mismatch is
+ineligible and cannot block or satisfy work in a replacement incarnation.
+
+### 9.1 Workspace Allocation Cursor
+
+The public wire field remains `workspace_cursor`, but its one semantic type is
+`WorkspaceAllocationCursor`. It is an unsigned 64-bit allocation generation for
+one active workspace incarnation. It is not a count, maximum, or sum of
+`coordination_events`, `coordination_role_events`, Git journal events,
+projection sequences, document generations, assignment generations, or
+verification runs.
+
+A missing workspace has no persisted cursor. Parentless status represents that
+state as JSON null, and only the documented bootstrap path interprets it as the
+virtual expected value zero. A bootstrapping `EntityCreated` or
+`BootstrapImported` transaction creates the workspace, incarnation, and cursor
+row directly at one. An active workspace always has exactly one cursor row for
+its current incarnation.
+
+Exactly these committed event classes advance the cursor once:
+
+| Cursor-bearing event | Advance |
+| --- | --- |
+| `EntityCreated`, including atomic workspace-plus-P01 bootstrap | current plus one |
+| `BootstrapImported`, regardless of packet document count | current plus one |
+
+No other event class advances it. Document edits, revision or snapshot
+publication, findings, assignment checkout or submission, planning review,
+lifecycle transitions, dependency edits, verification evidence, Git
+observation, generation, publication, correction, reads, exact-retry receipt
+readback, and projection rebuild leave it unchanged. Whole-workspace purge
+validates the supplied current cursor, terminates the incarnation, and removes
+its cursor row; it has no resulting active cursor. A replacement incarnation
+again has virtual zero before its first atomic create or import.
+
+The cursor domain is exactly `0..=9_223_372_036_854_775_807`. Public Rust types
+remain unsigned, and every advertised input/output JSON schema declares that
+exact maximum. Turso stores the value as one nonnegative `INTEGER`. The private
+`WorkspaceAllocationCursor` conversion rejects negative SQL values and public
+values above the maximum, then performs checked addition. An attempted advance
+from the maximum returns `cursor_exhausted` with equal expected and observed
+generations, resolved provenance when available, no receipt, and no state
+change.
+
+Receipt lookup occurs first. For a new intent, one immediate transaction reads
+the target cursor row, compares the exact expected integer,
+allocates from immutable history, appends the one cursor-bearing event with the
+checked next value, applies its projection, updates the cursor row, inserts the
+receipt containing that same value, and reads the result back before commit.
+The event, cursor row, receipt, and public result must contain one identical
+value. A mismatch is `corrupt_ledger`.
+
+Replay merges no independent sequence counters. For each workspace incarnation
+it filters only the two cursor-bearing event kinds in global event order,
+requires their embedded cursor values to be exactly the contiguous sequence
+`1..=last`, rebuilds allocation history and the active cursor row from those
+events, and requires the projected row and every eligible receipt to equal the
+applicable event. A missing, duplicate, skipped, regressed, malformed, or
+post-maximum value is corruption. An import may create many allocation-history
+rows but contributes one cursor value.
+
+Turso's immediate transaction supplies the serialization point for two, three,
+or seventeen writers. Identical receipt keys converge on the original result.
+Distinct intents presented with one expected cursor have at most one success;
+every loser observes `stale_generation`, re-reads the live cursor through the
+role-appropriate read, and submits a new intent.
+
+### 9.2 Strict Import Transaction
+
+`admin_import` remains the sole explicit-path surface and never calls the
+ordinary allocator. Its closed request and success models are:
+
+```text
+AdminImportRequest {
+    project_folder: normalized repository-relative Pxx project folder,
+    expected_workspace_cursor: unsigned 64-bit integer
+}
+
+ImportResult {
+    workspace: WorkspaceProvenanceKey,
+    project_path: canonical Pxx string,
+    packet_digest: canonical sha256 digest string,
+    workspace_cursor: unsigned 64-bit integer,
+    document_count: unsigned 32-bit integer,
+    retired_allocation_count: unsigned 32-bit integer
+}
+```
+
+The request denies unknown fields and `admin_import` advertises
+`idempotentHint: true`. Before opening a transaction, the server resolves the
+canonical caller, reads the bounded project folder without following links, and
+normalizes the complete packet. This read-only phase cannot register a
+workspace or mutate coordination state.
+
+The request cursor comes from `coordinator_status.workspace.cursor` under the
+same parentless rules as project creation. A null cursor means only bootstrap
+zero. After `stale_generation` or `stale_workspace`, the coordinator re-reads
+status before retrying.
+
+The final generated-plan manifest's `schema_version` is exactly
+`surgeist-agent:coordination:generated-plans-manifest:v2`. In addition to its
+document, revision, section, renderer, path, and digest evidence, the closed
+manifest contains a required sorted `retired_allocations` array. Each entry is
+the closed object:
+
+```text
+RetiredAllocation {
+    path: canonical P/I/S/C/T string,
+    disposition: "archived" | "planning_rejected"
+}
+```
+
+The array is present even when empty. Packet documents prove active allocations;
+retired entries prove used codes for entities that no longer have an active
+document. An entry cannot duplicate a packet document, another retired entry, or
+an existing active entity, and every ancestor must be represented by a packet
+document, retired entry, or existing immutable allocation history.
+
+For the workspace owner and every hierarchy parent represented by the union of
+existing immutable history, packet documents, and retired entries, allocated
+child codes must equal the complete prefix `1..=maximum`. A predecessor may
+therefore be proved only by an entity in this packet, a typed retired entry in
+this packet, or already-committed immutable history in the same workspace and
+incarnation. The importer never synthesizes, reserves, or assumes a missing
+code. A fresh packet containing only P04 is invalid unless P01 through P03 are
+represented as packet projects or retired allocations. The same rule applies
+independently beneath every immediate parent.
+
+After packet normalization, one immediate Turso transaction:
+
+1. looks up an immutable import receipt by
+   `WorkspaceProvenanceKey`, canonical repository identity, packet digest, and
+   expected cursor;
+2. resolves the active workspace/incarnation or prepares a private bootstrap;
+3. validates the expected cursor, path collisions, ancestors, complete
+   allocation prefixes, generated-manifest evidence, documents, sections, V01
+   revisions, and snapshot;
+4. creates the workspace and incarnation inside the transaction only when no
+   active mapping exists and the expected cursor is zero;
+5. appends one replayable `BootstrapImported` event containing the optional
+   workspace bootstrap, packet hierarchy, retired allocation history, revisions,
+   and snapshot;
+6. projects the complete imported state;
+7. inserts the immutable import receipt and exact `ImportResult`; and
+8. advances the workspace cursor once.
+
+An import into a missing workspace therefore returns cursor one. An import into
+an active workspace requires its exact current cursor and returns that cursor
+plus one. It may add one non-colliding project packet and its history; it never
+edits, replaces, merges, re-parents, or republishes an existing entity,
+document, revision, snapshot, or allocation record.
+
+Exact retry lookup precedes active-state and cursor rejection. A retry with the
+same repository, packet digest, and expected cursor returns the original
+`ImportResult`, including after later workspace events. A receipt is eligible
+only while its recorded workspace/incarnation is the active mapping; purge makes
+old receipts ineligible. A changed packet is a new intent. Concurrent identical
+imports converge on one event and result. Concurrent different cursor-zero
+imports serialize: one succeeds and every loser receives `stale_generation`.
+
+Every parse, packet, continuity, collision, cursor, projection, or pre-commit
+backend failure leaves no workspace, incarnation, allocation history, entity,
+document, revision, snapshot, event, receipt, or cursor movement. Unproven gaps,
+malformed history, and packet-internal collisions are `invalid_input` and not
+retryable. Collisions with committed state are `coordination_rejected` and not
+retryable. Cursor mismatch is `stale_generation` and retryable. Backend failure
+is `backend_error` and retryable; an uncertain commit acknowledgement is resolved
+only through exact receipt lookup.
+
+### 9.3 Incompatible Schema Cutover
+
+This initiative replaces schema identity
+`surgeist-agent:coordination:v4` with
+`surgeist-agent:coordination:v5`. Only a completely absent configured database
+family is initialized directly as v5. A family is completely absent only when
+the configured primary path and its exact same-directory
+`<database-filename>-wal` and `<database-filename>-shm` paths all do not exist.
+An existing zero-byte primary, a valid local database header with no user
+schema, or a sidecar-only family is not empty and is never initializable.
+
+Before opening a write-capable Turso connection, startup classifies the family
+in this fixed precedence:
+
+1. `family_absent`: none of the three paths exists;
+2. `family_unavailable`: path metadata or bytes cannot be inspected;
+3. `family_unsafe`: any present path is a symlink or is not a regular file;
+4. `orphan_sidecar`: the primary is absent and either sidecar exists;
+5. `zero_length`: the primary has zero bytes;
+6. `malformed`: the family cannot be parsed read-only as one local Turso store;
+7. `empty_schema`: the store has no user schema;
+8. `missing_identity`: user schema exists without a schema-identity value;
+9. `identity_mismatch`: the identity is not exactly
+   `surgeist-agent:coordination:v5`;
+10. `structure_mismatch`: the v5 identity exists but the exact required v5
+    schema does not; or
+11. `exact_v5`: identity and complete structure match.
+
+The complete v5 structural authority is the DDL-only compiled `SCHEMA_V5`
+constant and its adjacent typed `SchemaContract` in
+`src/coordination/schema.rs`. Fresh initialization executes that DDL and inserts
+the two derived metadata rows in the same immediate transaction. Its
+unchanged object basis is the exact non-`sqlite_%` catalog produced by
+`f63c8810082f34f41566e780d6f7c89bbb2cfcd1:src/coordination/schema.rs`.
+Every baseline table, explicit index, trigger, column declaration, check,
+unique constraint, primary key, and default remains byte-equivalent in
+the catalog SQL returned by Turso except for the following closed replacements
+and additions:
+
+| Object | Exact v5 structural change |
+| --- | --- |
+| `coordination_schema_metadata` | table shape stays `key TEXT PRIMARY KEY, value TEXT NOT NULL`; its complete row set is exactly `schema_identity = surgeist-agent:coordination:v5` and `schema_contract_digest = sha256:<64-lowercase-hex>` |
+| `coordination_workspace_runtime` | exact columns are `workspace_id TEXT PRIMARY KEY`, `provenance_key TEXT NOT NULL UNIQUE`, `incarnation TEXT NOT NULL`, `canonical_repository TEXT NOT NULL UNIQUE`, and `display_label TEXT NOT NULL`; provenance has length 76, prefix `repo-sha256:`, and a 64-character lowercase hexadecimal suffix; repository and display label are nonempty |
+| `coordination_workspace_cursor` | new table with `workspace_id TEXT PRIMARY KEY`, `incarnation TEXT NOT NULL`, `cursor INTEGER NOT NULL`, and `last_event_id TEXT NOT NULL UNIQUE`; require `cursor BETWEEN 0 AND 9223372036854775807` |
+| `coordination_allocation_history` | new append-only table with `workspace_id TEXT NOT NULL`, `incarnation TEXT NOT NULL`, `owner_key TEXT NOT NULL`, nullable `owner_entity_id TEXT`, `entity_id TEXT NOT NULL`, closed `kind`, `numeric_code INTEGER NOT NULL`, `canonical_path TEXT NOT NULL`, closed `disposition`, `event_id TEXT NOT NULL`, and `cursor INTEGER NOT NULL`; primary key is `(workspace_id, incarnation, canonical_path)`; unique keys are `(workspace_id, incarnation, entity_id)` and `(workspace_id, incarnation, owner_key, kind, numeric_code)` |
+| `coordination_create_receipts` | exact columns are `actor_workspace_id TEXT NOT NULL`, `actor_incarnation TEXT NOT NULL`, `request_key TEXT NOT NULL`, `target_workspace_id TEXT NOT NULL`, `target_incarnation TEXT NOT NULL`, `intent_digest TEXT NOT NULL`, `intent_json TEXT NOT NULL`, `event_id TEXT NOT NULL UNIQUE`, `kind TEXT NOT NULL`, `canonical_path TEXT NOT NULL`, `result_cursor INTEGER NOT NULL`, `result_json TEXT NOT NULL`, and nullable `authorization_json TEXT`; primary key is `(actor_workspace_id, actor_incarnation, request_key)` |
+| `coordination_import_receipts` | exact columns are `provenance_key TEXT NOT NULL`, `request_key TEXT NOT NULL`, `canonical_repository TEXT NOT NULL`, `workspace_id TEXT NOT NULL`, `incarnation TEXT NOT NULL`, `packet_digest TEXT NOT NULL`, `expected_cursor INTEGER NOT NULL`, `event_id TEXT NOT NULL UNIQUE`, `result_cursor INTEGER NOT NULL`, and `result_json TEXT NOT NULL`; primary key is `(provenance_key, request_key)` |
+| `coordination_entity_projection` | add `owner_key TEXT NOT NULL`; replace the nullable-parent numeric unique constraint with `UNIQUE(workspace_id, owner_key, kind, numeric_code)`; project rows require `owner_key = 'workspace'` and null parent, while child rows require `owner_key` equal to their nonnull immediate-parent entity ID |
+| `coordination_events` | remove `workspace_created` and `project_registered` from the closed kind set; add `incarnation TEXT NOT NULL` and nullable `allocation_cursor INTEGER`; only `entity_created` and `bootstrap_imported` require a nonnegative in-domain cursor, every other kind requires null, and `(workspace_id, incarnation, allocation_cursor)` is unique |
+| `coordination_document_revisions` | replace globally unique `revision_path` with `UNIQUE(workspace_id, revision_path)`; replace revision numbering uniqueness with `UNIQUE(workspace_id, document_id, revision_number)` |
+| `coordination_bootstrap_packets` | replace global packet-digest primary key with `PRIMARY KEY(workspace_id, packet_digest)` |
+| `coordination_projection_metadata` | retain its core-ledger replay counters but require schema identity exactly `surgeist-agent:coordination:v5`; those counters are never the public workspace cursor |
+
+`owner_key` is the literal `workspace` only for project allocation and the
+immediate parent entity UUID for every child. Its table check requires
+`owner_entity_id IS NULL` exactly for a project and otherwise requires
+`owner_entity_id = owner_key`. `kind` is exactly `project`, `initiative`,
+`sequence`, `cycle`, or `task`. `disposition` is exactly `active`, `archived`,
+or `planning_rejected`. Numeric codes use the Section 5 domain. Every cursor
+column uses `INTEGER` with the same inclusive
+`0..=9_223_372_036_854_775_807` check.
+
+The explicit v5 index set is the unchanged baseline index set plus
+`coordination_allocation_next` on
+`(workspace_id, incarnation, owner_key, kind, numeric_code DESC)`. Unique
+constraints above provide the receipt, path, entity, provenance, and cursor
+indexes; no duplicate convenience index is added. The explicit trigger set is
+the unchanged baseline trigger set, adjusted only for the replaced table SQL,
+plus `coordination_allocation_history_no_update`,
+`coordination_allocation_history_no_delete`,
+`coordination_create_receipts_no_update`,
+`coordination_create_receipts_no_delete`,
+`coordination_import_receipts_no_update`, and
+`coordination_import_receipts_no_delete`. Their delete guards use the existing
+`coordination_purge_guard` rule. No other trigger is added. The existing
+`coordination_entity_parent_kind` trigger is replaced in place so it validates
+same-workspace immediate-parent kind and the exact
+`owner_key`/`owner_entity_id` relationship. Like the baseline, v5 declares no
+SQL foreign keys; typed transaction checks, triggers, and mandatory replay own
+referential validation.
+
+The v5 source defines a closed sorted `SchemaObject` record containing object
+type, name, owning table, and exact catalog SQL. Startup executes `SCHEMA_V5` in an
+isolated in-memory Turso database, reads every catalog object whose name does
+not begin `sqlite_`, maps a null SQL value to the empty string without otherwise
+rewriting the returned bytes, sorts by `(type, name, table, sql)`, and hashes
+the canonical JSON array as `sha256:<64-lowercase-hex>`. That array and digest
+form the compiled `SchemaContract`; initialization writes that computed digest
+rather than substituting a placeholder into DDL. No hand-maintained second
+table or trigger list participates in classification.
+
+An existing family is `exact_v5` only when all of these predicates hold:
+
+1. its complete non-`sqlite_%` sorted catalog array equals the compiled array;
+2. its metadata row set is exactly the two rows above;
+3. its stored contract digest equals the compiled digest;
+4. read-only replay validates cursor, allocation, provenance, receipt,
+   revision, and parent-identity invariants.
+
+An extra or missing user table, view, index, or trigger; renamed object; changed
+column order/type/nullability/default; changed primary, unique, foreign-key, or
+check constraint; changed partial-index predicate or column order; changed
+trigger body; unexpected metadata row; or digest mismatch is
+`structure_mismatch`. Only `sqlite_%` engine-owned objects are excluded. The
+classifier performs this comparison through a read-only connection and never
+executes DDL, repair SQL, or metadata updates against the inspected family.
+
+The classifier is read-only and records no runtime state. `family_absent`
+permits one atomic v5 initialization before normal opening. `exact_v5` permits
+normal opening and subsequent replay. Every other state exits with status 1
+before an MCP frame, dashboard listener, shared-runtime record, write-capable
+database connection, or file mutation. `family_unavailable` returns one bounded
+startup diagnostic with `code: "backend_error"`, `retryable: true`,
+`database_state: "family_unavailable"`, the exact configured `database_path`,
+and `recovery: "inspect_database_family"`. `family_unsafe` returns the same
+shape with `code: "backend_error"`, `retryable: false`,
+`database_state: "family_unsafe"`, and the same inspection recovery.
+
+Every remaining non-v5 state returns one bounded structured diagnostic with:
+
+- `code: "schema_mismatch"`;
+- `message`;
+- `retryable: false`;
+- `expected_schema: "surgeist-agent:coordination:v5"`;
+- nullable `observed_schema`;
+- exact `database_state` from the classifier;
+- the exact configured `database_path`; and
+- `recovery: "stop_and_delete_database_family"`.
+
+`observed_schema` contains the exact bounded stored identity for
+`identity_mismatch` and `structure_mismatch`; it is null for every other state.
+A v4, missing-identity, unknown-identity, structurally different, malformed,
+zero-length, header-only, or sidecar-only family is never migrated, replayed,
+imported, purged, or deleted automatically.
+
+`print-path` remains a non-opening command and reports the ordinary default
+database path. Recovery requires the operator to stop every process using the
+configured store, confirm the exact path, and delete the primary
+database file plus only the same-directory `<database-filename>-wal` and
+`<database-filename>-shm` sidecars when present. For the default path those are
+`coordination.db`, `coordination.db-wal`, and `coordination.db-shm`. The next
+start creates a new exact v5 family from `family_absent`. Ordinary guarded
+`admin_import` may then
+populate an explicit validated hierarchy; it never reads a v4 database.
+
+There is no schema migrator, compatibility table/view, dual schema identity,
+legacy event decoder, legacy replay branch, fallback open mode, or automatic
+reset command. Conformance exercises every database-family classifier state,
+proves its exact diagnostic and byte-for-byte non-mutation with no leaked
+runtime artifacts, performs the documented stopped-server deletion for a real
+v4 fixture, and proves clean v5 creation and ordinary P01 bootstrap.
+
+## 10. Revision And Replay Contract
+
+Document revision identity is scoped by workspace, not globally by textual
+revision path. Equal `Pxx/.../Vxx` paths in separate workspaces remain distinct
+and independently readable in one shared runtime.
+
+Every child-creation event stores both:
+
+- the canonical textual parent path; and
+- the internal parent UUID resolved when the event was authored.
+
+Replay resolves the textual path in the event's exact workspace and requires it
+to identify the same stored parent UUID. A missing parent, wrong workspace,
+wrong kind, textual mismatch, or UUID mismatch is corruption and stops replay.
+Replay never repairs, guesses, or silently re-parents an event.
+
+## 11. Planning And Lifecycle Contract
+
+Ordinary project creation creates a project document. `coordinator_start` on
+that new project makes initial authoring eligible. A child allocated during
+active implementation enters only the candidate planning graph. Its path is
+durable immediately, but it cannot produce implementation work until a
+replacement planning snapshot receives clean planning review and promotion.
+
+`admin_import` atomically imports its optional workspace bootstrap, allocation
+history, hierarchy, V01 revisions, and candidate snapshot without creating
+lifecycle actions. When `coordinator_start` encounters an imported candidate
+with no accepted snapshot, it seeds the required initial planning-review action
+directly. It must not create a redundant author action or leave a candidate
+marked under review without an eligible reviewer action.
+
+Planning rejection or archival preserves path and allocation history. Promotion
+seeds new actions and invalidates only assignments whose frozen planning input
+changed plus their dependency closure. Returned, interrupted, and restarted
+planning resumes deterministically.
+
+Every completed implementation task is reviewed immediately. A completed but
+unreviewed task cannot unlock a dependent task. A cycle becomes eligible for
+holistic review only after every task review is clean.
+
+## 12. Error And State Matrix
+
+| Condition | Required result | State effect |
+| --- | --- | --- |
+| parentless create, no active workspace, expected cursor zero | P01 success with new provenance and cursor one | one atomic workspace-plus-project event |
+| missing turn metadata or missing/empty workspaces | `workspace_unavailable`, retryable; parsed parent path only, no generation or provenance | none |
+| more than one active workspace | `workspace_ambiguous`, retryable; parsed parent path only, no generation or provenance | none |
+| malformed workspace details/path or invalid canonical caller repository | `workspace_untrusted`, not retryable; parsed parent path only, no generation or provenance | none |
+| transient Git caller inspection failure | `backend_error`, retryable; parsed parent path only, no generation or provenance | none |
+| parentless create, no active workspace, expected cursor nonzero | `stale_workspace`, retryable; actor repository provenance | none |
+| parentless create, active workspace, stale cursor | `stale_generation`, retryable; expected/observed generation and provenance | none |
+| malformed title or parent | `invalid_input`, not retryable; parsed parent path only | none |
+| child create with omitted/null or semantically malformed frozen reference | `invalid_input`, not retryable; parent path and actor provenance when resolved | none |
+| parentless create with any frozen reference | `invalid_input`, not retryable; actor provenance when resolved | none |
+| complete canonical reference with no uniquely valid current authorization | `authorization_denied`, not retryable; parent path and resolved provenance | none |
+| parent kind cannot own a child | `invalid_input`, not retryable; parent path and resolved provenance | none |
+| unknown or archived parent | `coordination_rejected`, not retryable; parent path and actor provenance | none |
+| wrong-workspace or ambiguous parent authority | `authorization_denied`, not retryable; parent path and resolved provenance | none |
+| cross-workspace assignment is not current `checked_out` coordinator authoring | `authorization_denied`, not retryable; parent path and resolved actor provenance | none |
+| stale target cursor with no receipt | `stale_generation`, retryable; parent path, expected/observed generation, and resolved provenance | none |
+| eligible coordinator author prompt | frozen prompt plus complete live `creation_context` | none |
+| repeated prompt after stale target cursor | same authorization plus latest target key/cursor when assignment remains current | none |
+| parentless project cursor read | unscoped status cursor, or null interpreted only as bootstrap zero | none |
+| exact retry with committed receipt | original stable result | none beyond original effect |
+| exact cross-workspace retry after assignment advancement | original five-field `CoordinatorCreateResult`; private receipt authorization provenance remains unchanged | none beyond original effect |
+| same parent text/title/cursor under two target assignments | one independent success per distinct frozen reference | one effect in each target |
+| changed intent at stale cursor | `stale_generation`, retryable; parent path, expected/observed generation, and resolved provenance | none |
+| stale workspace incarnation | `stale_workspace`, retryable; parent path when present and non-UUID resolved provenance | none |
+| workspace-owned project code exhaustion | `code_exhausted`, not retryable; path omitted, equal expected/observed generation, resolved actor/target provenance | none |
+| hierarchy-parent child code exhaustion | `code_exhausted`, not retryable; parent path, equal expected/observed generation, resolved actor/target provenance | none |
+| target allocation cursor is `9_223_372_036_854_775_807` | `cursor_exhausted`, not retryable; equal expected/observed generation and resolved provenance | none |
+| successful non-allocation document, lifecycle, verification, correction, or Git mutation | operation-specific success | workspace allocation cursor unchanged |
+| local Turso failure | `backend_error`, retryable; known path and resolved provenance | complete rollback or receipt-backed recovery |
+| projection invariant failure | `corrupt_ledger`, not retryable; known path and resolved provenance | complete rollback; serving stops |
+| concurrent exact retries | one stable result for all callers | one effect |
+| valid import, missing workspace, expected cursor zero | atomic workspace plus packet success with cursor one | one `BootstrapImported` effect |
+| valid import, active workspace, matching cursor | packet success with cursor advanced once | one `BootstrapImported` effect |
+| import into missing workspace with nonzero cursor | `stale_workspace`, retryable | none |
+| import into active workspace with stale cursor and no receipt | `stale_generation`, retryable | none |
+| exact import retry after later events | original `ImportResult` | none beyond original effect |
+| import with unproven allocation gap or malformed retired history | `invalid_input`, not retryable | none, including no workspace bootstrap |
+| import collides with committed hierarchy or allocation history | `coordination_rejected`, not retryable | none |
+| other import packet parse or semantic validation failure | `invalid_input`, not retryable | none, including no workspace bootstrap |
+| import pre-commit backend failure | `backend_error`, retryable | none, including no workspace bootstrap |
+| concurrent identical imports | one stable `ImportResult` for all callers | one effect |
+| concurrent different imports at cursor zero | one success; losers receive retryable `stale_generation` | one effect |
+| candidate planning not accepted | no implementation eligibility | candidate retained |
+| imported candidate on start | planning review becomes eligible | no duplicate author action |
+| replay cursor gap, duplicate, regression, malformed blob, or event/receipt/projection mismatch | structured startup `corrupt_ledger`, not retryable | replay stops and no service opens |
+| replay parent path/UUID mismatch before serving | structured startup `corrupt_ledger`, not retryable | replay stops and no service opens |
+| completely absent database family | initialize exact v5 and open | one new v5 family; no legacy effect |
+| exact v5 database family | open and replay | no initialization effect |
+| unavailable or unsafe database family | startup `backend_error` with exact classifier state and retryability, exit status 1 | no mutation and no service/runtime artifact |
+| every other database-family classifier state | startup `schema_mismatch`, not retryable, exact classifier state, exit status 1 | no mutation and no service/runtime artifact |
+
+Every validation, authorization, stale-state, exhaustion, or pre-commit backend
+rejection preserves the public cursor and projection. An uncertain
+post-commit acknowledgement can reveal only one complete receipt-backed effect
+to the exact retry, never partial state. Failure objects are encoded as MCP
+structured errors with the exact stable fields above; protocol-level malformed
+tool calls remain the existing `protocol_error` path and are outside the
+creation-domain matrix.
+
+## 13. Conformance Architecture
+
+The production `surgeist-agent-mcp serve` stdio boundary is the black-box system
+under test. Scenarios use exact Codex workspace metadata, mutate only through
+MCP, observe only public reads, and run against real temporary Git repositories,
+isolated local Turso databases, and loopback runtime processes.
+
+The completed harness provides:
+
+- strict checked-in JSON scenarios with denied unknown fields;
+- a closed scenario language with no shell, SQL, arbitrary command, sleep,
+  hidden production endpoint, or test backdoor;
+- JSON-pointer capture, whole-value references, explicit assertions, normalized
+  restart comparison, and bounded diagnostics;
+- an independent lifecycle oracle and deterministic generated sequences with
+  retained seed and minimized failing prefix;
+- independent operation, coverage, mutation-procedure, and interruption
+  catalogs;
+- canonical, negative, pairwise, generated, restart, and concurrency matrices;
+- fast, comprehensive, and stress tiers using exact offline locked commands;
+- two-, three-, and seventeen-process shared-runtime evidence; and
+- UI interaction evidence plus a separate informative real-agent usability
+  exercise.
+
+Existing overlapping tests remain until replacement parity is proven.
+
+### 13.1 Declarative Scenario Model
+
+Every checked-in scenario is one UTF-8 JSON file deserialized with
+`deny_unknown_fields` into this exact test-owned root model:
+
+- `schema`, which must equal integer `1`;
+- stable lowercase-kebab `id` and nonempty `summary`;
+- `tier`: `fast`, `comprehensive`, or `stress`;
+- `platform`: `any`, `unix`, or `non_unix`;
+- one closed `database_fixture`;
+- nonempty typed `coverage`;
+- bounded `repositories`;
+- bounded `clients`; and
+- nonempty ordered `steps`.
+
+`database_fixture` is exactly one of `family_absent`, `exact_v5`,
+`family_unavailable`, `family_unsafe`, `orphan_wal`, `orphan_shm`,
+`orphan_both_sidecars`, `zero_length`, `malformed`, `empty_schema`,
+`missing_identity`, `identity_v4`, `identity_unknown`, or
+`structure_mismatch`. The runner constructs the named family itself under its
+temporary root from fixed test-owned builders and bytes; scenario JSON supplies
+no path, SQL, schema, identity string, permissions, or arbitrary file content.
+Each variant must produce the classifier state named in Section 9.3.
+Platform-specific unavailable or unsafe construction requires matching
+`platform` and has a separately cataloged counterpart where the same state is
+constructible.
+
+A repository declaration contains a stable ID, one normalized relative fixture
+packet beneath `tests/conformance/fixtures/`, and zero or more named linked
+worktrees. A client declaration contains a stable ID, repository ID, primary or
+named worktree selector, and one closed workspace-metadata mode. The default
+`canonical` mode is derived entirely by the runner. Negative modes are exactly
+`missing_turn`, `missing_workspaces`, `empty_workspaces`, `ambiguous_workspaces`,
+`malformed_details`, `relative_path`, `over_limit_path`, and `control_path`.
+They construct only the named bounded metadata defect and cannot carry arbitrary
+JSON or a caller-chosen workspace identity. Repository fixtures provide
+non-Git, bare, detached-HEAD, missing-HEAD, noncanonical-path, and invalid-title
+conditions. A client cannot supply an executable, database path, network
+address, environment variable, workspace identity, arbitrary path, or command.
+
+Every scenario step has a unique ID and exactly one internally tagged variant:
+
+- `mcp_call`: client, tool, JSON-object arguments, expected result class,
+  assertions, captures, and explicit state effect;
+- `git_commit`: repository, bounded declared file changes, explicit author and
+  committer times, message, and captured commit label;
+- `git_dirty`: repository and bounded declared file changes;
+- `git_clean`: repository and only fixture-owned paths declared dirty earlier;
+- `server_restart`: gracefully restart the same fixture runtime and database;
+- `leader_kill`: terminate the elected leader and wait for an observable exit;
+- `parallel`: start a named group containing only non-nested MCP calls;
+- `barrier`: wait for one previously started group and expose its ordered
+  results; or
+- `readback`: execute one public read tool and retain its normalized result.
+
+A declared file change is a closed `write` or `delete` variant with a normalized
+repository-relative path. `write` contains bounded literal UTF-8 content.
+Absolute paths, path traversal, symlink escape, undeclared cleanup, and writes
+outside the fixture repository are rejected.
+
+An MCP call's expected class is exactly one of `success`, `tool_error`,
+`protocol_error`, `process_exit`, or `timeout`. Every mutating call additionally
+declares `state_effect` as `unchanged`, an exact cursor delta, or a named
+post-call public readback. A read declares `state_effect: none`. Scenario data
+cannot leave success/failure class or mutation effect implicit.
+
+The loader enforces a one-MiB file limit, at most 32 repositories, 64 clients,
+1,024 steps, and 4,096 total captures plus assertions per scenario. Generated
+sequences use the same typed model and validator in memory rather than a second
+execution language.
+
+### 13.2 Captures, References, Assertions, And Diagnostics
+
+Each completed call or control step may publish scenario-unique named captures.
+A response capture maps one name to one valid RFC 6901 JSON Pointer. Fixture
+controls capture only their typed outputs, such as a commit ID or normalized
+path. A later JSON value may substitute one prior capture only through an object
+whose sole field is:
+
+```json
+{ "$ref": "<capture-id>" }
+```
+
+Substitution replaces the whole JSON value and preserves its type. There is no
+string interpolation, concatenation, expression, transform, fallback, direct
+step traversal, forward reference, or reference to an uncompleted parallel
+group. Fixture facts become ordinary named captures before the first step.
+
+Assertions form one closed tagged enum:
+
+- exact JSON value;
+- JSON Pointer equals a literal or named capture;
+- JSON Pointer present or absent;
+- array length or exact ordered members;
+- string equals, contains, starts with, or ends with a literal;
+- tool-error code, retryability, path, and generation fields;
+- compact text contains exact required semantic lines;
+- two captured summary/JSON values are semantically equal;
+- normalized public state is unchanged;
+- cursor advances by an exact delta;
+- selected action has exact path, role, stage, generation, and state;
+- dashboard URL has exact workspace, project, and path selectors;
+- Git span contains an exact captured commit set;
+- normalized pre/post-restart values are equal; or
+- repeated results converge to one declared semantic result.
+
+No regular-expression, script, callback, arbitrary predicate, or unconstrained
+whole-response snapshot assertion exists. Normalization may remove only
+test-owned closed volatile-field classes for generated UUIDs, loopback ports,
+process IDs, and measured timestamps; each removal is cataloged, and scenario
+files cannot name arbitrary redaction pointers.
+
+Static validation runs before any server or Git process starts. It rejects wrong
+schema versions, unknown fields/variants, malformed or duplicate IDs, empty
+coverage, duplicate captures, dangling or forward references, invalid pointers,
+undeclared clients/repositories/worktrees/groups, unsupported platforms,
+unmatched barriers, nested parallel controls, invalid fixture paths, calls
+without an expected class, mutations without state effects, reads with mutating
+effects, unknown coverage, and unanchored lifecycle/catalog links.
+
+Parse and validation failures report source-relative file plus JSON location.
+Runtime failures report scenario ID/file, deterministic seed, step ID and
+zero-based index, client/repository IDs, MCP method/tool, normalized request,
+expected/observed result, prior oracle state, captured stderr, last valid
+protocol message, opt-in retained fixture path, and the exact command/filter to
+rerun that scenario. Diagnostics redact only secret runtime tokens; local paths,
+generations, context digests, cursors, and Git IDs required for reproduction
+remain visible.
+
+### 13.3 Fixture Ownership And Execution Boundary
+
+The harness, not scenario data, owns temporary directories, exact local Turso
+paths, loopback port-zero addresses, Git repository/worktree creation, fixed
+server binary selection, process environment, deadlines, process groups,
+protocol streams, and cleanup. It removes inherited `SURGEIST_*` values and
+constructs the one canonical raw Codex workspace-metadata envelope for every
+scoped call.
+
+The only external executable used by fixture controls is the already-required
+Git binary, invoked with runner-constructed argument arrays and checked status.
+Scenarios cannot provide a command, executable, argument vector, shell, SQL,
+direct Turso access, HTTP request, arbitrary filesystem operation, environment
+mutation, clock value, network destination, or sleep. Synchronization waits on
+protocol responses, process exits, runtime records, public readback, or explicit
+barriers under deadlines.
+
+Each ordinary scenario owns its runtime. Shared databases or multiple MCP
+processes are permitted only in scenarios whose declared coverage requires that
+topology. Teardown proves no child process, dashboard listener, shared-runtime
+record, database sidecar, or temporary directory remains. Opt-in fixture
+retention affects diagnostics only and never the asserted result.
+
+Scenario discovery is sorted by repository-relative path. IDs, captures,
+coverage reports, parallel results, and generated cases are emitted in stable
+order. Generated cases retain their seed and use deterministic prefix
+minimization; concurrency assertions concern serializable outcomes rather than
+scheduler order.
+
+### 13.4 Test-Owned Coverage Registry
+
+The harness owns a closed `CoverageKey` enum with variants for:
+
+- MCP tool and resource inventory;
+- request discriminator and state-dependent operation variant;
+- lifecycle stage, assignment state, submission outcome, and path kind;
+- stable error code and critical invariant; and
+- positive and negative transition edge.
+
+Each strict scenario declares a stable scenario ID, source path, applicable
+platform, minimum execution tier, and nonempty set of `CoverageKey` values.
+Registry, scenario, and catalog data live under `tests/conformance/`; they may
+consume raw discovered JSON schemas and wire values but must not import the
+production tool inventory, request enums, transition reducer, or expected
+results.
+
+One registry meta-test fails on any discovered/expected tool or resource
+asymmetry, unknown scenario coverage key, uncovered stable error or invariant,
+missing positive or negative transition edge, or tool without applicable
+success, rejection, schema, annotation, and help coverage.
+
+### 13.5 MCP Operation Catalog
+
+The checked-in test-owned operation catalog has one row per finite public
+operation variant. Every row records:
+
+- tool name and stable variant ID;
+- discovered schema discriminator/value when request-shaped;
+- named pre-state when state-dependent;
+- required success and rejection scenario IDs;
+- applicable platform; and
+- the highest tier permitted to supply its required evidence.
+
+Rows cover every tagged request branch, submission outcome, generation mode,
+correction operation, publication target, create result/error, and
+state-dependent selection result. Meta-tests compare discovered tagged schemas
+with the catalog, prove every linked scenario exists and declares the matching
+coverage, reject unlinked scenarios, and reject a catalog row whose mandatory
+evidence exists only in a more expensive tier.
+
+Every stateful MCP boundary first selects a finite private decision enum before
+mutation. A no-wildcard exhaustive match maps every decision variant to its
+operation-catalog ID under `#[cfg(test)]`. Adding a decision variant therefore
+fails compilation until the owning source test and independent catalog classify
+it and link both success and rejection evidence.
+
+### 13.6 Private Interruption Catalog
+
+Every store-owned write transaction enters through one private wrapper that
+requires a closed `MutationProcedure`. A source contract test rejects direct
+write-transaction creation outside that wrapper. Multi-transaction public
+orchestration remains public crash/recovery coverage and is not mislabeled as
+one atomic procedure.
+
+Owning Rust modules define test-only exhaustive matches over
+`MutationProcedure`, its finite `InterruptionPoint` enum, and private normalized
+coordination, lifecycle, planning, Git-journal, Git-operation, and publication
+enums. Every catalog row records:
+
+- typed command or operation variant;
+- transaction procedure and failpoint;
+- expected rollback or complete-commit predicate;
+- focused test ID; and
+- replay-equivalence predicate.
+
+Adding a private variant without a catalog arm fails compilation. Meta-tests
+fail when a wrapper procedure or failpoint is unclassified, a row has no focused
+test, or a test omits rollback/commit or replay evidence. Failpoint activation
+and catalog inspection remain `#[cfg(test)]` only and add no public crate, MCP,
+environment, schema, or production runtime surface.
+
+### 13.7 Tier Binding
+
+Every scenario declares exactly one minimum tier:
+
+- `fast` covers discovery and all catalog/meta-tests, at least one success and
+  applicable rejection for every public tool, stable errors, and the critical
+  author-review-implement-task-review-holistic lifecycle;
+- `comprehensive` adds the full canonical, negative, pairwise, generated,
+  restart, Git, verification, administration, and topology matrices; and
+- `stress` contains only bounded process contention, repeated concurrency,
+  leader loss, large-state, and timing-budget evidence.
+
+The default all-targets test gate executes every fast scenario. The named
+comprehensive runner executes fast plus comprehensive membership. The named
+stress runner first executes registry/catalog consistency and then stress
+membership. A stress-only scenario cannot satisfy a required fast or
+comprehensive catalog row. Scenario discovery, registry reports, and tier
+membership are sorted and deterministic.
+
+## 14. Coverage Matrix
+
+The operation and coverage catalogs account for:
+
+1. initialization, discovery, resources, schemas, annotations, help, malformed
+   protocol, transport bounds, and shutdown;
+2. every tool success, applicable rejection, request discriminator, format,
+   path kind, state-dependent branch, and stable error family;
+3. initial authoring, bootstrap import, immediate task review, dependencies,
+   correction loops, holistic closure, versioning, generation, and publication;
+4. active replanning proposal, review, acceptance, rejection, invalidation,
+   seeding, interruption, and resumption;
+5. documents, ISO numbering, revisions, search, paging, snapshots, generation,
+   drift, and orphan prevention;
+6. direct and recursive Git evidence, topology, attribution, timestamps, stale
+   basis, worktrees, operations, and replay;
+7. required and advisory verification, applicability, failure, timeout,
+   truncation, immutable policy, and platform behavior;
+8. import, purge, modeled correction, recovery, and audit readback;
+9. missing, empty, ambiguous, malformed, and untrusted caller metadata;
+   multi-project, multi-workspace, same-code, alias, non-Git, bare, detached,
+   missing-HEAD, worktree, revision, replay, and dashboard-selector isolation;
+10. graceful restart, pre-observation interruption,
+    committed-but-unacknowledged recovery, and publication reconciliation;
+11. process contention, leader loss, follower convergence, conflicts,
+    independent writes, slow reads, and session limits; and
+12. compact/JSON parity, response bounds, diagnostics, performance, dashboard
+    interaction, and realistic path-only agent use.
+
+## 15. Module And API Outline
+
+- `domain.rs` owns request-key, bootstrap, normalized intent, authorization,
+  receipt, actor, target, owner, `WorkspaceProvenanceKey`, and
+  `WorkspaceDisplayLabel` semantic types plus the bounded
+  `WorkspaceAllocationCursor` conversion.
+- `path.rs` owns checked owner/child path construction and numeric exhaustion.
+- `document.rs` owns the `EntityCreated` event and receipt payload semantics.
+- `schema.rs` owns `SCHEMA_V5`, the compiled `SchemaContract`, exact startup
+  classification, cursor storage, receipt persistence, workspace-scoped
+  revision uniqueness, actor-incarnation request uniqueness,
+  import-receipt uniqueness, owner allocation indexes, authorization
+  provenance, and replayable constraints.
+- `planning_store.rs` and `store.rs` own normalized creation transactions,
+  workspace bootstrap, immutable history lookup, projection application, atomic
+  import/bootstrap, and replay validation.
+- `lifecycle.rs` owns exact cross-workspace authorization resolution, candidate
+  eligibility, bootstrap review seeding, promotion, rejection, invalidation,
+  dependency closure, and resumption.
+- `request_workspace.rs` owns canonical repository/worktree resolution and
+  trusted workspace bootstrap metadata.
+- `role.rs`, `command_boundary.rs`, `mcp.rs`, `tool_registry.rs`, and
+  `mcp_support.rs` own the sole public create operation, its exact
+  `CoordinatorCreateResult`, refreshable `CoordinatorCreationContext`, final
+  23-tool inventory, unchanged resource inventory, and removal of old request
+  variants.
+- `read_output.rs`, `dashboard.rs`, and `bootstrap.rs` own public provenance,
+  exact selectors, generated-manifest v2, retired allocation evidence, and
+  strict explicit import.
+- `tests/conformance/` and `tests/mcp_conformance.rs` own the independent
+  black-box harness, coverage registry, operation catalog, scenarios, tier
+  membership, and catalog meta-tests.
+- `assets/`, `.surgeist/checks.json`, `README.md`, `docs/`, `skills/`, and
+  `agent-profiles/` own aligned user and agent guidance.
+
+`agent-profiles/` is the sole in-repository MCP-facing profile source. It is
+intentionally outside Codex's `.codex/agents/` discovery path. The separately
+installed standalone `surgeist-agent` skill and standalone profiles are
+development execution infrastructure outside this repository's mutation,
+packaging, verification, and publication scope.
+
+## 16. Named Test Outline
+
+Focused Rust tests must prove:
+
+- new workspace and independent parent allocation;
+- exact `u32` code-domain parsing and rendering, maximum import/replay, maximum-
+  plus-one rejection, and non-wrapping exhaustion;
+- cursor isolation from role, document, verification, and Git events; exact
+  SQL/public round trips; maximum rejection; contiguous replay; and
+  event/receipt/projection equality;
+- atomic parentless bootstrap to P01 at cursor one, bootstrap exact retry, and
+  competing cursor-zero titles;
+- historical non-reuse, rollback, exhaustion, and purge incarnation reset;
+- exact retry before stale-cursor rejection and changed-intent rejection;
+- concurrent retry convergence at two, three, and seventeen writers;
+- workspace-scoped revision identity in one database;
+- textual-parent/internal-parent replay corruption;
+- canonical repository actor resolution, exact cross-workspace targeting,
+  assignment-state/scope/snapshot rejection, and receipt recovery after
+  assignment advancement;
+- full workspace-provenance derivation, linked-worktree equality, distinct-
+  repository separation, collision rejection, and display-label non-authority;
+- omitted/malformed versus well-formed-denied authorization and exact five-field
+  cross-workspace retry output;
+- eligible/omitted coordinator creation contexts, byte-stable authorization,
+  live target-cursor refresh, stale assignment rejection, and parentless status
+  cursor discovery;
+- exhaustive caller-workspace error mapping, no-effect field presence, and
+  black-box missing, empty, ambiguous, malformed, non-Git, bare, detached, and
+  missing-HEAD behavior;
+- equal parent text/title/cursor in separate targets with different frozen
+  references and non-colliding receipts;
+- every database-family classifier state, exact fail-closed startup diagnostic,
+  complete catalog and metadata predicates, changed column/index/trigger
+  rejection, unchanged family bytes, stopped-server sidecar-family deletion,
+  and clean v5 recreation;
+- manifest-v2 retired allocation parsing, per-owner contiguous history, P04-only
+  gap rejection, atomic missing/active workspace import, exact and concurrent
+  import retry, collision rejection, backend rollback, and purge isolation;
+- strict scenario-root parsing, every step/control/assertion variant, static
+  rejection families, reference typing, deterministic diagnostics, and tier
+  membership;
+- initial project authoring and imported-candidate planning-review seeding;
+- candidate ineligibility, selective invalidation, rejection, and restart;
+- final router, help, schema, annotation, compact, and JSON parity; and
+- import isolation, dashboard selectors, generated-plan scope, and runtime
+  cleanup.
+
+Production-boundary scenarios must independently prove those contracts plus the
+complete catalog in Section 14. Private interruption tests cover every mutating
+procedure at pre-commit, committed-but-unacknowledged, replay, and cleanup
+boundaries.
+
+## 17. Planning Artifact Reconciliation
+
+The active standalone development packet for this initiative consists only of:
+
+- `plans/specs/p04-server-owned-hierarchy.md`;
+- `plans/sequences/p04-server-owned-hierarchy.md`; and
+- exactly one just-in-time current file under `plans/cycles/`, followed by later
+  cycle files only after each predecessor is reviewed, published, and handed
+  off.
+
+`plans/README.md` is the canonical planning-status index. It records the exact
+reviewed path and normalized revision of each active artifact and classifies:
+
+- `plans/P03-coordination-core-correction/**` as the completed immutable P03
+  baseline at planning evidence commit
+  `8e1851aa8c888ab4fcf08cdf250401f70bc3dcef`; and
+- `plans/P04-server-owned-hierarchy/**` as the immutable superseded P04 export
+  snapshot at that same full commit.
+
+Those two legacy trees remain byte-stable historical evidence. Their former
+plugin-installation, installed-runtime, and Codex-restart language is preserved
+only as superseded history and is never a current instruction, acceptance gate,
+generator target, or downstream planning reference. Active `AGENTS.md`, the
+standalone packet, and implementation handoffs may cite the baseline commit or
+this specification's exact sections, but may not cite a legacy task or cycle as
+authority.
+
+`coordinator_generate` conformance uses fixture repositories and temporary
+outputs derived from accepted test snapshots. It neither rewrites the legacy
+P03/P04 trees nor generates the standalone development packet. This initiative
+does not import a deleted coordination database or operate an installed plugin
+to reconstruct repository planning.
+
+Planning reconciliation is complete only when the status index, reviewed active
+packet, source/docs/profile references, and test fixtures agree on those
+classifications; all legacy files still match
+`8e1851aa8c888ab4fcf08cdf250401f70bc3dcef`; no active planning artifact requires
+plugin installation, cache refresh, Codex restart, or plugin runtime operation;
+and no generated output is treated as a second planning authority.
+
+## 18. Product Impacts
+
+The MCP creation surface changes incompatibly before 1.0. The crate version is
+classified and updated only after the initiative's implementation and reviews
+are clean. Cargo remains the version authority; the plugin manifest must match
+the crate version when the plugin is packaged.
+
+Generated planning moves atomically to manifest v2; source, generator, drift
+verification, strict import, fixtures, documentation, and checked-in generated
+examples change together. No manifest-v1 reader or fallback remains.
+
+No new dependency is required. Existing local Turso, `gix`, Rust, Node, and
+browser tooling remain in place. All Surgeist-owned Rust remains free of
+`unsafe`. Documentation, examples, skills, profiles, dashboard assets, schemas,
+help, generated plans, and conformance catalogs must describe one final
+no-alias contract.
+
+Plugin evidence in this initiative means static consistency across owned source:
+`.codex-plugin/plugin.json`, `.mcp.json`, `skills/`, `agent-profiles/`,
+documentation, schemas, and assets. It never means installing or updating the
+plugin, refreshing a cache, restarting Codex, or operating a plugin runtime.
+
+## 19. Initiative Acceptance
+
+1. A new workspace allocates P01 and its next project allocates P02.
+2. Every parent independently allocates consecutive children of the inferred
+   kind through `4_294_967_295`; the next allocation rejects without wraparound.
+3. Ordinary MCP accepts no caller-authored new entity path or code.
+4. Every eligible coordinator prompt provides one frozen authorization and live
+   target cursor; exact and concurrent retries converge while distinct frozen
+   target references never share a receipt.
+5. Every pre-commit rejection leaves cursor, history, receipt, and projection
+   unchanged; uncertain acknowledgement recovers at most one complete receipt.
+6. The cursor advances exactly once for creation or import, never for unrelated
+   ledgers, round-trips its complete declared domain, and replay proves one
+   contiguous allocation-event sequence without summing independent counters.
+7. Archived and planning-rejected entities prevent reuse and remain auditable.
+8. Candidate work is unavailable before accepted planning review.
+9. Bootstrap import proves contiguous owner history, creates any missing
+   workspace inside its one receipt-backed transaction, and followed by start
+   always exposes its initial planning review.
+10. Canonical repository identity resolves callers to full provenance keys;
+   truncated display labels never establish authority or select state.
+11. Cross-workspace creation records actor and target distinctly, distinguishes
+    malformed from denied authorization, and retries only its original public
+    result while retaining authorization provenance privately.
+12. Every caller-metadata failure has one stable public class, exact retryability
+    and field presence, and zero state effect.
+13. Equal revision paths in separate workspaces remain isolated.
+14. Replay rejects textual-parent/internal-parent disagreement.
+15. Import remains atomic and the sole explicit-path creation surface.
+16. No production or instruction behavior privileges one project code.
+17. Every finalized operation and lifecycle transition has cataloged positive,
+    negative, restart, and recovery evidence.
+18. Required verification cannot be bypassed; advisory checks do not become
+    boolean gates.
+19. Two, three, and seventeen processes converge without duplicate effects,
+    leaked processes, listeners, runtime records, or database residue.
+20. Compact reads remain semantically complete, bounded, and materially smaller
+    than full JSON for representative state.
+21. Fast, comprehensive, stress, UI, static plugin-source, Rust, Clippy,
+    release-build, generation, Git-integrity, and no-unsafe evidence is clean.
+22. Dashboard selectors and realistic path-only use are deterministic and usable.
+23. Final source, API inventory, help, schemas, reads, dashboard, instructions,
+    profiles, documentation, tests, and generated planning agree.
+24. `plans/README.md` identifies the reviewed active P04 packet, preserves the
+    exact P03/P04 legacy trees, and leaves no active plugin-runtime planning gate.
+25. Every non-initializable database family fails before service startup with
+    its exact classifier diagnostic and no mutation; mismatch recovery is only
+    documented stopped-server deletion followed by clean v5 creation.
+26. The closed schema-v1 scenario language rejects every undeclared operation or
+    reference before startup and deterministically links all admitted scenarios
+    to catalog rows, tiers, and reproduction evidence.
