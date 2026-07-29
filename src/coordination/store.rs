@@ -16,8 +16,8 @@ use super::{
     domain::{
         CanonicalRepositoryRoot, CommandId, ContentDigest, DocumentId, EntityId, EventId,
         ModelError, NormalizedCommand, NormalizedCreateWorkspace, PlanningSnapshotId, RepositoryId,
-        RepositoryProvenanceKey, Title, WorkspaceAllocationCursor, WorkspaceId,
-        WorkspaceIncarnationId,
+        Title, WorkspaceAllocationCursor, WorkspaceDisplayLabel, WorkspaceId,
+        WorkspaceIncarnationId, WorkspaceProvenanceKey,
     },
     git_journal::GitJournalError,
     path::HierarchyPath,
@@ -355,7 +355,7 @@ enum StoredEventPayload {
     BootstrapImported {
         workspace_id: WorkspaceId,
         title: Title,
-        workspace_key: Title,
+        workspace_key: WorkspaceDisplayLabel,
         incarnation: WorkspaceIncarnationId,
         canonical_repository: CanonicalRepositoryRoot,
     },
@@ -688,7 +688,7 @@ impl CoordinationStore {
             .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
             .await?;
         if let Some(workspace_id) =
-            workspace_id_for_repository(&transaction, command.canonical_repository()).await?
+            workspace_id_for_identity(&transaction, command.canonical_repository()).await?
         {
             transaction.commit().await?;
             return Ok(workspace_id);
@@ -1324,11 +1324,11 @@ async fn apply_workspace_bootstrap(
     connection: &Connection,
     workspace_id: &WorkspaceId,
     title: &Title,
-    workspace_key: &Title,
+    workspace_key: &WorkspaceDisplayLabel,
     incarnation: &WorkspaceIncarnationId,
     canonical_repository: &CanonicalRepositoryRoot,
 ) -> Result<(), CoordinationStoreError> {
-    let provenance_key = RepositoryProvenanceKey::for_repository(canonical_repository);
+    let provenance_key = WorkspaceProvenanceKey::for_repository(canonical_repository);
     connection
         .execute(
             "INSERT INTO coordination_workspace_projection (workspace_id, title) VALUES (?, ?)",
@@ -1807,7 +1807,7 @@ async fn validate_specialized_receipts(
 async fn workspace_runtime_storage(
     connection: &Connection,
     workspace_id: &WorkspaceId,
-) -> Result<(RepositoryProvenanceKey, CanonicalRepositoryRoot), CoordinationStoreError> {
+) -> Result<(WorkspaceProvenanceKey, CanonicalRepositoryRoot), CoordinationStoreError> {
     let mut rows = connection
         .query(
             "SELECT provenance_key, canonical_repository
@@ -1821,10 +1821,15 @@ async fn workspace_runtime_storage(
         .next()
         .await?
         .ok_or_else(|| CoordinationStoreError::UnknownWorkspace(workspace_id.clone()))?;
-    Ok((
-        RepositoryProvenanceKey::parse(row.get::<String>(0)?)?,
-        CanonicalRepositoryRoot::normalize(row.get::<String>(1)?)?,
-    ))
+    let provenance_key = WorkspaceProvenanceKey::parse(row.get::<String>(0)?)?;
+    let canonical_repository = CanonicalRepositoryRoot::normalize(row.get::<String>(1)?)?;
+    if provenance_key != WorkspaceProvenanceKey::for_repository(&canonical_repository) {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: "workspace provenance key does not bind its canonical repository".into(),
+        });
+    }
+    Ok((provenance_key, canonical_repository))
 }
 
 const fn entity_kind_name(kind: super::path::EntityKind) -> &'static str {
@@ -1837,24 +1842,42 @@ const fn entity_kind_name(kind: super::path::EntityKind) -> &'static str {
     }
 }
 
-async fn workspace_id_for_repository(
+async fn workspace_id_for_identity(
     connection: &Connection,
     repository: &CanonicalRepositoryRoot,
 ) -> Result<Option<WorkspaceId>, CoordinationStoreError> {
+    let expected_key = WorkspaceProvenanceKey::for_repository(repository);
     let mut rows = connection
         .query(
-            "SELECT workspace_id
+            "SELECT workspace_id, provenance_key, canonical_repository
              FROM coordination_workspace_runtime
-             WHERE canonical_repository = ?
-             LIMIT 1",
-            vec![Value::Text(repository.as_str().to_owned())],
+             WHERE provenance_key = ? OR canonical_repository = ?
+             ORDER BY workspace_id
+             LIMIT 2",
+            vec![
+                Value::Text(expected_key.as_str().to_owned()),
+                Value::Text(repository.as_str().to_owned()),
+            ],
         )
         .await?;
-    rows.next().await?.map_or(Ok(None), |row| {
-        WorkspaceId::parse(row.get::<String>(0)?)
-            .map(Some)
-            .map_err(CoordinationStoreError::Model)
-    })
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let workspace_id = WorkspaceId::parse(row.get::<String>(0)?)?;
+    let stored_key = WorkspaceProvenanceKey::parse(row.get::<String>(1)?)?;
+    let stored_repository = CanonicalRepositoryRoot::normalize(row.get::<String>(2)?)?;
+    if rows.next().await?.is_some()
+        || stored_key != WorkspaceProvenanceKey::for_repository(&stored_repository)
+        || stored_key != expected_key
+        || stored_repository != *repository
+    {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: "workspace provenance key does not uniquely bind its canonical repository"
+                .to_owned(),
+        });
+    }
+    Ok(Some(workspace_id))
 }
 
 async fn workspace_sequence(

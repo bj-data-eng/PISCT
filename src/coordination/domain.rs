@@ -3,6 +3,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use uuid::Uuid;
 
@@ -318,11 +319,13 @@ impl<'de> Deserialize<'de> for CanonicalRepositoryRoot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
 #[serde(transparent)]
-pub(super) struct RepositoryProvenanceKey(String);
+pub struct WorkspaceProvenanceKey(
+    #[schemars(regex(pattern = r"^repo-sha256:[0-9a-f]{64}$"))] String,
+);
 
-impl RepositoryProvenanceKey {
+impl WorkspaceProvenanceKey {
     pub(super) fn for_repository(repository: &CanonicalRepositoryRoot) -> Self {
         Self(format!(
             "repo-{}",
@@ -330,7 +333,7 @@ impl RepositoryProvenanceKey {
         ))
     }
 
-    pub(super) fn parse(authored: impl Into<String>) -> Result<Self, ModelError> {
+    pub fn parse(authored: impl Into<String>) -> Result<Self, ModelError> {
         let authored = authored.into();
         let Some(hex) = authored.strip_prefix("repo-sha256:") else {
             return Err(ModelError::InvalidProvenanceKey);
@@ -345,17 +348,74 @@ impl RepositoryProvenanceKey {
         Ok(Self(authored))
     }
 
-    pub(super) fn as_str(&self) -> &str {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
-impl<'de> Deserialize<'de> for RepositoryProvenanceKey {
+impl fmt::Display for WorkspaceProvenanceKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkspaceProvenanceKey {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
         Self::parse(String::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct WorkspaceDisplayLabel(String);
+
+impl WorkspaceDisplayLabel {
+    pub(super) fn for_repository(
+        title: &str,
+        repository: &CanonicalRepositoryRoot,
+    ) -> Result<Self, ModelError> {
+        let title = Title::normalize(title.to_owned())?;
+        let digest = super::sha256::digest_hex(repository.as_str().as_bytes());
+        let suffix = digest
+            .strip_prefix("sha256:")
+            .and_then(|hex| hex.get(..12))
+            .ok_or(ModelError::InvalidProvenanceKey)?;
+        Ok(Self(format!("{}-{suffix}", title.as_str())))
+    }
+
+    pub fn parse(authored: impl Into<String>) -> Result<Self, ModelError> {
+        Title::normalize(authored).map(|title| Self(title.0))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for WorkspaceDisplayLabel {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkspaceDisplayLabel {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let authored = String::deserialize(deserializer)?;
+        let normalized = Self::parse(authored.clone()).map_err(de::Error::custom)?;
+        if normalized.as_str() != authored {
+            return Err(de::Error::custom(
+                "workspace display label is not in normalized form",
+            ));
+        }
+        Ok(normalized)
     }
 }
 
@@ -405,6 +465,53 @@ impl<'de> Deserialize<'de> for WorkspaceAllocationCursor {
         D: Deserializer<'de>,
     {
         Self::new(u64::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct FrozenWorkspaceAuthority {
+    pub(super) workspace_id: WorkspaceId,
+    pub(super) incarnation: WorkspaceIncarnationId,
+    pub(super) provenance_key: WorkspaceProvenanceKey,
+    pub(super) canonical_repository: CanonicalRepositoryRoot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct FrozenCoordinatorAuthority {
+    pub(super) assignment_id: AssignmentId,
+    pub(super) assignment_path: HierarchyPath,
+    pub(super) generation: u64,
+    pub(super) role: CoordinationRole,
+    pub(super) action: String,
+    pub(super) stage: LifecycleStage,
+    pub(super) actor: FrozenWorkspaceAuthority,
+    pub(super) target: FrozenWorkspaceAuthority,
+    pub(super) target_project_id: EntityId,
+    pub(super) authorized_scope_id: EntityId,
+    pub(super) planning_snapshot_id: PlanningSnapshotId,
+    pub(super) planning_snapshot_digest: ContentDigest,
+    pub(super) repository_basis_digest: ContentDigest,
+    pub(super) prompt_basis_digest: ContextDigest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CoordinatorCreateAuthorization {
+    pub(super) frozen: FrozenCoordinatorAuthority,
+    pub(super) context_digest: ContextDigest,
+    pub(super) parent_path: HierarchyPath,
+    pub(super) parent_entity_id: EntityId,
+    pub(super) expected_cursor: WorkspaceAllocationCursor,
+}
+
+impl CoordinatorCreateAuthorization {
+    #[cfg(test)]
+    pub(super) const fn actor(&self) -> &FrozenWorkspaceAuthority {
+        &self.frozen.actor
+    }
+
+    #[cfg(test)]
+    pub(super) const fn target(&self) -> &FrozenWorkspaceAuthority {
+        &self.frozen.target
     }
 }
 
@@ -654,7 +761,7 @@ impl AuthoredCreateWorkspace {
             command_id: CommandId::parse(self.command_id)?,
             workspace_id: WorkspaceId::parse(self.workspace_id)?,
             title: Title::normalize(self.title)?,
-            workspace_key: Title::normalize(self.workspace_key)?,
+            workspace_key: WorkspaceDisplayLabel::parse(self.workspace_key)?,
             incarnation: WorkspaceIncarnationId::parse(self.incarnation)?,
             canonical_repository: CanonicalRepositoryRoot::normalize(self.canonical_repository)?,
             expected_workspace_sequence: self.expected_workspace_sequence,
@@ -702,7 +809,7 @@ pub struct NormalizedCreateWorkspace {
     command_id: CommandId,
     workspace_id: WorkspaceId,
     title: Title,
-    workspace_key: Title,
+    workspace_key: WorkspaceDisplayLabel,
     incarnation: WorkspaceIncarnationId,
     canonical_repository: CanonicalRepositoryRoot,
     expected_workspace_sequence: u64,
@@ -720,7 +827,7 @@ impl NormalizedCreateWorkspace {
     }
 
     #[must_use]
-    pub const fn workspace_key(&self) -> &Title {
+    pub const fn workspace_key(&self) -> &WorkspaceDisplayLabel {
         &self.workspace_key
     }
 

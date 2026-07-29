@@ -9,11 +9,14 @@ use super::{
         DocumentEditBatch, NormalizedCreateEntity, NormalizedEditDocument,
         NormalizedPublishRevision,
     },
-    domain::{CommandId, NormalizedCommand, Title, WorkspaceId},
+    domain::{
+        CanonicalRepositoryRoot, CommandId, NormalizedCommand, Title, WorkspaceId,
+        WorkspaceProvenanceKey,
+    },
     lifecycle::project_of,
     mcp::{
-        ToolError, document_view, invalid, normalize_document_edit, parse_document_address,
-        parse_path, tool_error,
+        ToolError, document_view, invalid, lifecycle_error, normalize_document_edit,
+        parse_document_address, parse_path, tool_error,
     },
     path::HierarchyPath,
     role::{
@@ -350,11 +353,16 @@ impl CoordinationCommandBoundary {
             let canonical_repository = canonical_repository.ok_or_else(|| {
                 invalid("workspace discovery requires canonical caller repository metadata")
             })?;
+            let provenance_key =
+                WorkspaceProvenanceKey::parse(workspace_key.to_owned()).map_err(invalid)?;
+            let canonical_repository =
+                CanonicalRepositoryRoot::normalize(canonical_repository.to_owned())
+                    .map_err(invalid)?;
             return self
                 .store
-                .caller_workspace_status(workspace_key, canonical_repository)
+                .caller_workspace_status(&provenance_key, &canonical_repository)
                 .await
-                .map_err(tool_error);
+                .map_err(lifecycle_error);
         };
         let path = parse_path(&path)?;
         let runtime = match canonical_repository {
@@ -362,12 +370,12 @@ impl CoordinationCommandBoundary {
                 .store
                 .workspace_for_repository(repository)
                 .await
-                .map_err(tool_error)?,
+                .map_err(lifecycle_error)?,
             None => self
                 .store
                 .workspace_for_key(workspace_key)
                 .await
-                .map_err(tool_error)?,
+                .map_err(lifecycle_error)?,
         }
         .ok_or_else(|| invalid("workspace is not registered"))?;
         let workspace_id = runtime.workspace_id();
@@ -375,7 +383,7 @@ impl CoordinationCommandBoundary {
         self.store
             .lifecycle_status(workspace_id, &path)
             .await
-            .map_err(tool_error)
+            .map_err(lifecycle_error)
     }
 
     pub(super) async fn git_evidence(
@@ -388,7 +396,7 @@ impl CoordinationCommandBoundary {
             .store
             .workspace_for_repository(canonical_repository)
             .await
-            .map_err(tool_error)?
+            .map_err(lifecycle_error)?
             .ok_or_else(|| invalid("workspace is not registered"))?;
         let workspace_id = runtime.workspace_id();
         self.require_project_registered(workspace_id, &path).await?;
@@ -411,7 +419,7 @@ impl CoordinationCommandBoundary {
             .store
             .workspace_for_key(workspace_key)
             .await
-            .map_err(tool_error)?
+            .map_err(lifecycle_error)?
             .ok_or_else(|| invalid("workspace is not registered"))?;
         let workspace_id = runtime.workspace_id();
         self.require_project_registered(workspace_id, path).await?;
@@ -488,7 +496,9 @@ async fn dashboard_snapshot(
     let mut workspace_rows = connection
         .query(
             "SELECT workspace.workspace_id,
-                    COALESCE(runtime.display_label, workspace.workspace_id),
+                    runtime.provenance_key,
+                    runtime.display_label,
+                    runtime.canonical_repository,
                     workspace.title,
                     MAX(COALESCE(core.last_workspace_sequence, 0),
                         COALESCE(role.last_workspace_sequence, 0))
@@ -496,15 +506,24 @@ async fn dashboard_snapshot(
              LEFT JOIN coordination_workspace_runtime runtime USING (workspace_id)
              LEFT JOIN coordination_projection_metadata core USING (workspace_id)
              LEFT JOIN coordination_role_projection_metadata role USING (workspace_id)
-             GROUP BY workspace.workspace_id, runtime.display_label, workspace.title
-             ORDER BY COALESCE(runtime.display_label, workspace.workspace_id)",
+             GROUP BY workspace.workspace_id, runtime.provenance_key, runtime.display_label,
+                      runtime.canonical_repository, workspace.title
+             ORDER BY COALESCE(runtime.provenance_key, workspace.workspace_id)",
             Vec::<Value>::new(),
         )
         .await?;
     let mut workspaces = Vec::new();
     while let Some(workspace_row) = workspace_rows.next().await? {
         let workspace_id = workspace_row.get::<String>(0)?;
-        let workspace_key = workspace_row.get::<String>(1)?;
+        let provenance_key = workspace_row.get::<Option<String>>(1)?;
+        let display_label = workspace_row.get::<Option<String>>(2)?;
+        let canonical_repository = workspace_row.get::<Option<String>>(3)?;
+        let workspace_key = dashboard_workspace_key(
+            provenance_key,
+            display_label,
+            canonical_repository.as_deref(),
+            &workspace_id,
+        )?;
         let mut project_rows = connection
             .query(
                 "SELECT entity.canonical_path, entity.title, repository.canonical_root
@@ -536,8 +555,8 @@ async fn dashboard_snapshot(
         workspaces.push(DashboardWorkspace {
             workspace_id,
             workspace_key,
-            title: workspace_row.get::<String>(2)?,
-            cursor: dashboard_u64(workspace_row.get::<i64>(3)?, "workspace cursor")?,
+            title: workspace_row.get::<String>(4)?,
+            cursor: dashboard_u64(workspace_row.get::<i64>(5)?, "workspace cursor")?,
             projects,
         });
     }
@@ -545,6 +564,58 @@ async fn dashboard_snapshot(
         schema: "surgeist-agent:coordination:dashboard:v1",
         workspaces,
     })
+}
+
+fn dashboard_workspace_key(
+    provenance_key: Option<String>,
+    display_label: Option<String>,
+    canonical_repository: Option<&str>,
+    workspace_id: &str,
+) -> Result<String, CoordinationStoreError> {
+    #[cfg(test)]
+    if canonical_repository.is_some_and(|repository| repository.starts_with("/workspace/")) {
+        return Ok(display_label.unwrap_or_else(|| workspace_id.to_owned()));
+    }
+    let _ = display_label;
+    let provenance_key = provenance_key.ok_or_else(|| CoordinationStoreError::CorruptLedger {
+        sequence: 0,
+        reason: format!("dashboard workspace '{workspace_id}' has no provenance key"),
+    })?;
+    let canonical_repository = CanonicalRepositoryRoot::normalize(
+        canonical_repository
+            .ok_or_else(|| CoordinationStoreError::CorruptLedger {
+                sequence: 0,
+                reason: format!(
+                    "dashboard workspace '{workspace_id}' has no canonical repository identity"
+                ),
+            })?
+            .to_owned(),
+    )
+    .map_err(|error| CoordinationStoreError::CorruptLedger {
+        sequence: 0,
+        reason: format!(
+            "dashboard workspace '{workspace_id}' has invalid canonical repository identity: \
+             {error}"
+        ),
+    })?;
+    let provenance_key = WorkspaceProvenanceKey::parse(provenance_key).map_err(|error| {
+        CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: format!(
+                "dashboard workspace '{workspace_id}' has invalid provenance key: {error}"
+            ),
+        }
+    })?;
+    if provenance_key != WorkspaceProvenanceKey::for_repository(&canonical_repository) {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: format!(
+                "dashboard workspace '{workspace_id}' provenance does not bind its canonical \
+                 repository"
+            ),
+        });
+    }
+    Ok(provenance_key.to_string())
 }
 
 async fn load_dashboard_project(

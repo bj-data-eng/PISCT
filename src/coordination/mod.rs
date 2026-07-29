@@ -34,28 +34,31 @@ mod tool_registry;
 mod verification;
 
 pub use commit_message::validate_commit_message;
+pub use domain::{WorkspaceDisplayLabel, WorkspaceProvenanceKey};
 pub use mcp::{CoordinationService, CoordinationServiceConfig, CoordinationServiceOpenError};
 pub use role::{
     ActionInput, ActionStatusView, AdminCorrectionOperation, AdminCorrectionRequest,
     AdminImportRequest, AdminPurgeRequest, AssignmentStateInput, AssignmentView,
     CheckDispositionInput, CheckResult, CheckResultClass, CommitMessageTrailer,
     CommitMessageValidationResult, CommitMessageViolation, CommitMessageViolationCode,
-    CommitTrailerKind, CommitType, CoordinatorEditRequest, CoordinatorGenerateRequest,
-    CoordinatorPublishOperation, CoordinatorPublishRequest, CoordinatorStartRequest,
-    CoordinatorSubmitRequest, CreateEntityInput, DashboardInfo, DashboardOpenResult,
-    DependencyEdgeView, DependencyEditInput, DocumentEditInput, DocumentReadRequest,
-    DocumentSearchInput, DocumentSearchMatchView, DocumentSearchView, DocumentSectionView,
-    DocumentView, FindingDispositionInput, FindingKindInput, FindingSeverityInput,
-    FindingStatusView, GenerationMode, GenerationResult, GitCommitView, GitEvidenceAggregation,
-    GitEvidenceRequest, GitEvidenceSetView, GitEvidenceView, GitOperationKindInput,
-    GitOperationStateInput, GitOperationStatusView, GitSpanView, ImportResult, LifecycleStageInput,
-    OpenDashboardRequest, OperationResult, PathRequest, PersistedGateView, PlanningReadbackView,
-    PlanningStatusView, ProcessInvocation, PromptCheck, PromptEnvelope, PromptRequest,
-    PromptSection, PublicationAttestationStateInput, PublicationPreparationView,
-    PublicationTargetInput, PurgePreview, ReadFormat, RecoveryStateInput, RepositoryBasisView,
-    RequiredGateOutcome, ReservationStatusView, ReturnContract, RoleInput, ScopedStatusView,
-    SectionKindInput, SnapshotBasisView, StatusRequest, StatusView, SubmissionOutcome,
-    ValidateCommitMessageRequest, VerificationBundle, VerifyRequest, WorkspaceStatusView,
+    CommitTrailerKind, CommitType, CoordinatorCreateReference, CoordinatorCreationContext,
+    CoordinatorEditRequest, CoordinatorGenerateRequest, CoordinatorPromptRequest,
+    CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
+    CoordinatorStartRequest, CoordinatorSubmitRequest, CreateEntityInput, DashboardInfo,
+    DashboardOpenResult, DependencyEdgeView, DependencyEditInput, DocumentEditInput,
+    DocumentReadRequest, DocumentSearchInput, DocumentSearchMatchView, DocumentSearchView,
+    DocumentSectionView, DocumentView, FindingDispositionInput, FindingKindInput,
+    FindingSeverityInput, FindingStatusView, GenerationMode, GenerationResult, GitCommitView,
+    GitEvidenceAggregation, GitEvidenceRequest, GitEvidenceSetView, GitEvidenceView,
+    GitOperationKindInput, GitOperationStateInput, GitOperationStatusView, GitSpanView,
+    ImportResult, LifecycleStageInput, OpenDashboardRequest, OperationResult, PathRequest,
+    PersistedGateView, PlanningReadbackView, PlanningStatusView, ProcessInvocation, PromptCheck,
+    PromptEnvelope, PromptRequest, PromptSection, PublicationAttestationStateInput,
+    PublicationPreparationView, PublicationTargetInput, PurgePreview, ReadFormat,
+    RecoveryStateInput, RepositoryBasisView, RequiredGateOutcome, ReservationStatusView,
+    ReturnContract, RoleInput, ScopedStatusView, SectionKindInput, SnapshotBasisView,
+    StatusRequest, StatusView, SubmissionOutcome, ValidateCommitMessageRequest, VerificationBundle,
+    VerifyRequest, WorkspaceStatusView,
 };
 pub use runtime::{
     CoordinationRuntime, CoordinationRuntimeConfig, CoordinationRuntimeOpenError,

@@ -5,6 +5,7 @@ pub use super::commit_message::{
     CommitMessageTrailer, CommitMessageValidationResult, CommitMessageViolation,
     CommitMessageViolationCode, CommitTrailerKind, CommitType, ValidateCommitMessageRequest,
 };
+use super::domain::WorkspaceProvenanceKey;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +52,23 @@ pub struct PromptRequest {
     /// Canonical P/I/S/C/T assignment path. Never append a Vxx document revision.
     pub path: String,
     pub format: Option<ReadFormat>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CoordinatorPromptRequest {
+    /// Canonical P/I/S/C/T coordinator assignment path. Never append a Vxx document revision.
+    pub path: String,
+    pub format: Option<ReadFormat>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CoordinatorCreateReference {
+    pub path: String,
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    pub generation: u64,
+    pub context_digest: String,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -323,6 +341,7 @@ pub struct AdminPurgeRequest {
 pub struct OperationResult {
     pub path: String,
     pub operation: String,
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
     pub workspace_cursor: u64,
     pub context_digest: Option<String>,
     pub detail: String,
@@ -337,6 +356,7 @@ pub struct PublicationPreparationView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AssignmentView {
     pub path: String,
     pub generation: u64,
@@ -383,6 +403,7 @@ pub enum AssignmentStateInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RepositoryBasisView {
     pub repository_root: String,
     pub worktree_root: String,
@@ -401,6 +422,7 @@ pub enum GitEvidenceAggregation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GitCommitView {
     pub commit_id: String,
     pub tree_id: String,
@@ -409,6 +431,7 @@ pub struct GitCommitView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GitSpanView {
     pub path: String,
     pub repository_basis: RepositoryBasisView,
@@ -417,6 +440,7 @@ pub struct GitSpanView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GitEvidenceSetView {
     pub aggregation: GitEvidenceAggregation,
     pub spans: Vec<GitSpanView>,
@@ -424,6 +448,7 @@ pub struct GitEvidenceSetView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GitEvidenceView {
     pub path: String,
     pub direct: GitEvidenceSetView,
@@ -431,6 +456,7 @@ pub struct GitEvidenceView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PromptSection {
     pub document_path: String,
     pub revision_path: String,
@@ -442,6 +468,7 @@ pub struct PromptSection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PromptCheck {
     pub id: String,
     pub disposition: CheckDispositionInput,
@@ -456,6 +483,7 @@ pub enum CheckDispositionInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReturnContract {
     pub required_fields: Vec<String>,
     pub rejects_authored_commit_sha: bool,
@@ -464,6 +492,7 @@ pub struct ReturnContract {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PromptEnvelope {
     pub path: String,
     pub role: RoleInput,
@@ -481,6 +510,23 @@ pub struct PromptEnvelope {
     pub required_skills: Vec<String>,
     pub profile: String,
     pub return_contract: ReturnContract,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CoordinatorCreationContext {
+    pub authorization: CoordinatorCreateReference,
+    pub target_workspace: WorkspaceProvenanceKey,
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    pub expected_workspace_cursor: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CoordinatorPromptResult {
+    pub prompt: PromptEnvelope,
+    #[schemars(required)]
+    pub creation_context: Option<CoordinatorCreationContext>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -594,12 +640,14 @@ pub struct DocumentSearchMatchView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SnapshotBasisView {
     pub snapshot_id: String,
     pub snapshot_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PlanningStatusView {
     pub accepted: Option<SnapshotBasisView>,
     pub candidate: Option<SnapshotBasisView>,
@@ -607,12 +655,14 @@ pub struct PlanningStatusView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DependencyEdgeView {
     pub path: String,
     pub depends_on: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PlanningReadbackView {
     pub selected_snapshot: Option<SnapshotBasisView>,
     pub planning: PlanningStatusView,
@@ -620,22 +670,24 @@ pub struct PlanningReadbackView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WorkspaceStatusView {
     pub registered: bool,
-    pub workspace_key: String,
-    pub workspace_id: Option<String>,
-    pub incarnation: Option<String>,
+    pub workspace_key: WorkspaceProvenanceKey,
+    #[schemars(required, range(min = 0, max = 9_223_372_036_854_775_807_u64))]
     pub cursor: Option<u64>,
     pub project_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReservationStatusView {
     pub active: bool,
     pub worktree_root: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PersistedGateView {
     pub bundle_digest: String,
     pub required_gate: RequiredGateOutcome,
@@ -644,6 +696,7 @@ pub struct PersistedGateView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ActionStatusView {
     pub path: String,
     pub generation: u64,
@@ -683,6 +736,7 @@ pub enum FindingDispositionInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FindingStatusView {
     pub finding_id: String,
     pub path: String,
@@ -732,6 +786,7 @@ pub enum RecoveryStateInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GitOperationStatusView {
     pub kind: GitOperationKindInput,
     pub state: GitOperationStateInput,
@@ -746,6 +801,7 @@ pub struct GitOperationStatusView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ScopedStatusView {
     pub scope: String,
     pub lifecycle_stage: LifecycleStageInput,
@@ -758,6 +814,7 @@ pub struct ScopedStatusView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct StatusView {
     pub workspace: WorkspaceStatusView,
     pub scope: Option<ScopedStatusView>,
@@ -778,6 +835,7 @@ pub struct GenerationResult {
 pub struct ImportResult {
     pub project_path: String,
     pub packet_digest: String,
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
     pub workspace_cursor: u64,
     pub document_count: u32,
 }
@@ -786,6 +844,7 @@ pub struct ImportResult {
 pub struct PurgePreview {
     pub workspace: String,
     pub incarnation: String,
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
     pub cursor: u64,
     pub project_paths: Vec<String>,
     pub confirmation: String,

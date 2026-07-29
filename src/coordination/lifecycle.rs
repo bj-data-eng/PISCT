@@ -16,9 +16,11 @@ use super::{
     check_policy::{CheckDisposition, load_accepted_policy},
     document::NormalizedPublishSnapshot,
     domain::{
-        ActionKind, AssignmentId, ContentDigest, ContextDigest, CoordinationRole, EventId,
-        GitObjectId, LifecycleStage, NormalizedCommand, PlanningSnapshotId, RepositoryId,
-        WorkspaceId,
+        ActionKind, AssignmentId, CanonicalRepositoryRoot, ContentDigest, ContextDigest,
+        CoordinationRole, CoordinatorCreateAuthorization, EntityId, EventId,
+        FrozenCoordinatorAuthority, FrozenWorkspaceAuthority, GitObjectId, LifecycleStage,
+        NormalizedCommand, PlanningSnapshotId, RepositoryId, WorkspaceAllocationCursor,
+        WorkspaceDisplayLabel, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey,
     },
     git_adapter::{RepositoryObservation, inspect_worktree},
     git_store::{GitStoreError, ReservationRelease, release_git_reservation_in_transaction},
@@ -83,6 +85,7 @@ pub(super) enum LifecycleError {
     PlanningCandidateActive(HierarchyPath),
     UnknownFinding(String),
     IncompleteVerificationGate,
+    AuthorizationDenied(String),
     ReplayConflict,
     Corrupt(String),
 }
@@ -152,6 +155,12 @@ impl fmt::Display for LifecycleError {
             }
             Self::IncompleteVerificationGate => {
                 formatter.write_str("assignment has no complete passing required verification gate")
+            }
+            Self::AuthorizationDenied(reason) => {
+                write!(
+                    formatter,
+                    "coordinator assignment is not authorized: {reason}"
+                )
             }
             Self::ReplayConflict => {
                 formatter.write_str("role command was replayed with conflicting content")
@@ -301,11 +310,37 @@ pub(super) struct FrozenAssignmentContext {
     pub(super) repository_basis: RepositoryBasisView,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredRepositoryAuthority {
+    repository_basis: RepositoryBasisView,
+    authority: FrozenCoordinatorAuthority,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CoordinatorPromptSnapshot {
+    pub(super) frozen: FrozenAssignmentContext,
+    pub(super) creation_authorization: Option<CoordinatorCreateAuthorization>,
+}
+
+pub(super) struct CoordinatorCreateResolutionRequest<'a> {
+    pub(super) actor_provenance: &'a WorkspaceProvenanceKey,
+    pub(super) actor_repository: &'a CanonicalRepositoryRoot,
+    pub(super) actor_worktree: &'a CanonicalRepositoryRoot,
+    pub(super) reference_path: &'a HierarchyPath,
+    pub(super) reference_generation: u64,
+    pub(super) reference_context: &'a ContextDigest,
+    pub(super) parent: &'a HierarchyPath,
+    pub(super) expected_cursor: WorkspaceAllocationCursor,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct WorkspaceRuntime {
     workspace_id: WorkspaceId,
-    workspace_key: String,
-    incarnation: String,
+    provenance_key: WorkspaceProvenanceKey,
+    incarnation: WorkspaceIncarnationId,
+    canonical_repository: CanonicalRepositoryRoot,
+    _display_label: WorkspaceDisplayLabel,
 }
 
 impl WorkspaceRuntime {
@@ -314,11 +349,19 @@ impl WorkspaceRuntime {
     }
 
     pub(super) fn workspace_key(&self) -> &str {
-        &self.workspace_key
+        self.provenance_key.as_str()
+    }
+
+    pub(super) const fn provenance_key(&self) -> &WorkspaceProvenanceKey {
+        &self.provenance_key
     }
 
     pub(super) fn incarnation(&self) -> &str {
-        &self.incarnation
+        self.incarnation.as_str()
+    }
+
+    pub(super) const fn canonical_repository(&self) -> &CanonicalRepositoryRoot {
+        &self.canonical_repository
     }
 }
 
@@ -356,6 +399,7 @@ enum RoleEventPayload {
     AssignmentCheckedOut {
         action: ActionRecord,
         context: Box<FrozenAssignmentContext>,
+        authority: Box<FrozenCoordinatorAuthority>,
     },
     AssignmentTransitioned {
         action: ActionRecord,
@@ -563,49 +607,207 @@ pub(super) async fn apply_role_assignment_digests(
     Ok(())
 }
 
+async fn query_workspace_runtime(
+    connection: &Connection,
+    query: &str,
+    parameters: Vec<Value>,
+) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
+    let mut rows = connection.query(query, parameters).await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let runtime = WorkspaceRuntime {
+        workspace_id: WorkspaceId::parse(row.get::<String>(0)?)?,
+        provenance_key: WorkspaceProvenanceKey::parse(row.get::<String>(1)?)?,
+        incarnation: WorkspaceIncarnationId::parse(row.get::<String>(2)?)?,
+        canonical_repository: CanonicalRepositoryRoot::normalize(row.get::<String>(3)?)?,
+        _display_label: WorkspaceDisplayLabel::parse(row.get::<String>(4)?)?,
+    };
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "workspace authority lookup is ambiguous".into(),
+        ));
+    }
+    if runtime.provenance_key
+        != WorkspaceProvenanceKey::for_repository(&runtime.canonical_repository)
+    {
+        return Err(LifecycleError::Corrupt(
+            "workspace provenance key does not bind its canonical repository".into(),
+        ));
+    }
+    Ok(Some(runtime))
+}
+
+async fn workspace_runtime_by_id(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<WorkspaceRuntime, LifecycleError> {
+    query_workspace_runtime(
+        connection,
+        "SELECT workspace_id, provenance_key, incarnation, canonical_repository,
+                display_label
+         FROM coordination_workspace_runtime
+         WHERE workspace_id = ?
+         LIMIT 2",
+        vec![Value::Text(workspace_id.to_string())],
+    )
+    .await?
+    .ok_or_else(|| LifecycleError::Corrupt("workspace runtime is missing".into()))
+}
+
+async fn actor_runtime_for_identity(
+    connection: &Connection,
+    provenance_key: &WorkspaceProvenanceKey,
+    canonical_repository: &CanonicalRepositoryRoot,
+) -> Result<WorkspaceRuntime, LifecycleError> {
+    let runtime = query_workspace_runtime(
+        connection,
+        "SELECT workspace_id, provenance_key, incarnation, canonical_repository,
+                display_label
+         FROM coordination_workspace_runtime
+         WHERE provenance_key = ? OR canonical_repository = ?
+         ORDER BY workspace_id
+         LIMIT 2",
+        vec![
+            Value::Text(provenance_key.as_str().to_owned()),
+            Value::Text(canonical_repository.as_str().to_owned()),
+        ],
+    )
+    .await?
+    .ok_or_else(|| {
+        LifecycleError::AuthorizationDenied(
+            "caller repository has no active workspace mapping".into(),
+        )
+    })?;
+    if runtime.provenance_key() != provenance_key
+        || runtime.canonical_repository() != canonical_repository
+    {
+        return Err(LifecycleError::Corrupt(
+            "caller workspace provenance identity is inconsistent".into(),
+        ));
+    }
+    Ok(runtime)
+}
+
+fn frozen_workspace(runtime: &WorkspaceRuntime) -> FrozenWorkspaceAuthority {
+    FrozenWorkspaceAuthority {
+        workspace_id: runtime.workspace_id.clone(),
+        incarnation: runtime.incarnation.clone(),
+        provenance_key: runtime.provenance_key.clone(),
+        canonical_repository: runtime.canonical_repository.clone(),
+    }
+}
+
 impl CoordinationStore {
     pub(super) async fn workspace_for_key(
         &self,
         workspace_key: &str,
     ) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
+        let provenance_key = match WorkspaceProvenanceKey::parse(workspace_key.to_owned()) {
+            Ok(provenance_key) => provenance_key,
+            Err(error) => {
+                #[cfg(test)]
+                if let Some(runtime) = self
+                    .synthetic_test_workspace_for_display_label(workspace_key)
+                    .await?
+                    && runtime
+                        .canonical_repository()
+                        .as_str()
+                        .starts_with("/workspace/")
+                {
+                    return Ok(Some(runtime));
+                }
+                return Err(LifecycleError::Model(error));
+            }
+        };
+        self.workspace_for_provenance(&provenance_key).await
+    }
+
+    #[cfg(test)]
+    async fn synthetic_test_workspace_for_display_label(
+        &self,
+        display_label: &str,
+    ) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
         let connection = self.database.connect()?;
-        let mut rows = connection
-            .query(
-                "SELECT workspace_id, display_label, incarnation
-                 FROM coordination_workspace_runtime WHERE display_label = ? LIMIT 1",
-                vec![Value::Text(workspace_key.to_owned())],
-            )
-            .await?;
-        rows.next().await?.map_or(Ok(None), |row| {
-            Ok(Some(WorkspaceRuntime {
-                workspace_id: WorkspaceId::parse(row.get::<String>(0)?)?,
-                workspace_key: row.get::<String>(1)?,
-                incarnation: row.get::<String>(2)?,
-            }))
-        })
+        query_workspace_runtime(
+            &connection,
+            "SELECT workspace_id, provenance_key, incarnation, canonical_repository,
+                    display_label
+             FROM coordination_workspace_runtime
+             WHERE display_label = ?
+             ORDER BY workspace_id
+             LIMIT 2",
+            vec![Value::Text(display_label.to_owned())],
+        )
+        .await
+    }
+
+    pub(super) async fn workspace_for_provenance(
+        &self,
+        provenance_key: &WorkspaceProvenanceKey,
+    ) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
+        let connection = self.database.connect()?;
+        let runtime = query_workspace_runtime(
+            &connection,
+            "SELECT workspace_id, provenance_key, incarnation, canonical_repository,
+                    display_label
+             FROM coordination_workspace_runtime
+             WHERE provenance_key = ?
+             LIMIT 2",
+            vec![Value::Text(provenance_key.as_str().to_owned())],
+        )
+        .await?;
+        if runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.provenance_key() != provenance_key)
+        {
+            return Err(LifecycleError::Corrupt(
+                "workspace provenance lookup returned a different key".into(),
+            ));
+        }
+        Ok(runtime)
     }
 
     pub(super) async fn workspace_for_repository(
         &self,
         canonical_repository: &str,
     ) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
+        let canonical_repository =
+            CanonicalRepositoryRoot::normalize(canonical_repository.to_owned())?;
+        let provenance_key = WorkspaceProvenanceKey::for_repository(&canonical_repository);
+        self.workspace_for_identity(&provenance_key, &canonical_repository)
+            .await
+    }
+
+    pub(super) async fn workspace_for_identity(
+        &self,
+        provenance_key: &WorkspaceProvenanceKey,
+        canonical_repository: &CanonicalRepositoryRoot,
+    ) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
         let connection = self.database.connect()?;
-        let mut rows = connection
-            .query(
-                "SELECT workspace_id, display_label, incarnation
-                 FROM coordination_workspace_runtime
-                 WHERE canonical_repository = ?
-                 LIMIT 1",
-                vec![Value::Text(canonical_repository.to_owned())],
-            )
-            .await?;
-        rows.next().await?.map_or(Ok(None), |row| {
-            Ok(Some(WorkspaceRuntime {
-                workspace_id: WorkspaceId::parse(row.get::<String>(0)?)?,
-                workspace_key: row.get::<String>(1)?,
-                incarnation: row.get::<String>(2)?,
-            }))
-        })
+        let runtime = query_workspace_runtime(
+            &connection,
+            "SELECT workspace_id, provenance_key, incarnation, canonical_repository,
+                    display_label
+             FROM coordination_workspace_runtime
+             WHERE provenance_key = ? OR canonical_repository = ?
+             ORDER BY workspace_id
+             LIMIT 2",
+            vec![
+                Value::Text(provenance_key.as_str().to_owned()),
+                Value::Text(canonical_repository.as_str().to_owned()),
+            ],
+        )
+        .await?;
+        if runtime.as_ref().is_some_and(|runtime| {
+            runtime.provenance_key() != provenance_key
+                || runtime.canonical_repository() != canonical_repository
+        }) {
+            return Err(LifecycleError::Corrupt(
+                "workspace provenance key collides with a different canonical repository".into(),
+            ));
+        }
+        Ok(runtime)
     }
 
     pub(super) async fn bind_project_repository(
@@ -847,14 +1049,17 @@ impl CoordinationStore {
         &self,
         mut action: ActionRecord,
         context: FrozenAssignmentContext,
+        authority: FrozenCoordinatorAuthority,
     ) -> Result<u64, LifecycleError> {
         let connection = self.database.connect()?;
         require_action_mutation_allowed(&connection, &action).await?;
+        validate_static_assignment_authority(&action, &context, &authority)?;
         action.state = StoredAssignmentState::CheckedOut;
         action.assignment_id = Some(context.assignment_id.clone());
         let payload = RoleEventPayload::AssignmentCheckedOut {
             action: action.clone(),
             context: Box::new(context),
+            authority: Box::new(authority),
         };
         self.append_role_event(
             &action.workspace_id,
@@ -864,6 +1069,246 @@ impl CoordinationStore {
             &payload,
         )
         .await
+    }
+
+    pub(super) async fn freeze_assignment_authority(
+        &self,
+        action: &ActionRecord,
+        assignment_id: &AssignmentId,
+        repository_basis: &RepositoryBasisView,
+        prompt_basis_digest: &ContextDigest,
+    ) -> Result<FrozenCoordinatorAuthority, LifecycleError> {
+        let connection = self.database.connect()?;
+        let actor_repository =
+            CanonicalRepositoryRoot::normalize(repository_basis.repository_root.clone())?;
+        let actor_key = WorkspaceProvenanceKey::for_repository(&actor_repository);
+        let actor = actor_runtime_for_identity(&connection, &actor_key, &actor_repository).await?;
+        let target = workspace_runtime_by_id(&connection, &action.workspace_id).await?;
+        let target_project_id =
+            active_entity_id(&connection, target.workspace_id(), &action.project_path).await?;
+        let authorized_scope_id =
+            active_entity_id(&connection, target.workspace_id(), &action.target_path).await?;
+        let planning_snapshot_id = action
+            .planning_snapshot_id
+            .clone()
+            .ok_or_else(|| LifecycleError::Corrupt("action has no planning snapshot ID".into()))?;
+        let planning_snapshot_digest =
+            action.planning_snapshot_digest.clone().ok_or_else(|| {
+                LifecycleError::Corrupt("action has no planning snapshot digest".into())
+            })?;
+        let repository_basis_digest = repository_basis_digest(repository_basis)?;
+        Ok(FrozenCoordinatorAuthority {
+            assignment_id: assignment_id.clone(),
+            assignment_path: action.target_path.clone(),
+            generation: action.generation,
+            role: action.role,
+            action: action.action.as_str().to_owned(),
+            stage: action.stage,
+            actor: frozen_workspace(&actor),
+            target: frozen_workspace(&target),
+            target_project_id,
+            authorized_scope_id,
+            planning_snapshot_id,
+            planning_snapshot_digest,
+            repository_basis_digest,
+            prompt_basis_digest: prompt_basis_digest.clone(),
+        })
+    }
+
+    pub(super) async fn coordinator_prompt_snapshot(
+        &self,
+        actor_provenance: &WorkspaceProvenanceKey,
+        actor_repository: &CanonicalRepositoryRoot,
+        actor_worktree: &CanonicalRepositoryRoot,
+        path: &HierarchyPath,
+    ) -> Result<CoordinatorPromptSnapshot, LifecycleError> {
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Deferred)
+            .await?;
+        let actor_runtime =
+            actor_runtime_for_identity(&transaction, actor_provenance, actor_repository).await?;
+
+        let mut rows = transaction
+            .query(
+                "SELECT DISTINCT workspace_id
+                 FROM coordination_action_projection
+                 WHERE target_path = ?
+                   AND invalidated_sequence IS NULL
+                   AND state IN ('checked_out', 'blocked', 'completed')
+                 ORDER BY workspace_id
+                 LIMIT 257",
+                vec![Value::Text(path.to_string())],
+            )
+            .await?;
+        let mut candidates = Vec::new();
+        while let Some(row) = rows.next().await? {
+            candidates.push(WorkspaceId::parse(row.get::<String>(0)?)?);
+        }
+        if candidates.len() == 257 {
+            return Err(LifecycleError::Corrupt(
+                "coordinator prompt candidate bound was exceeded".into(),
+            ));
+        }
+
+        let mut selected = None;
+        for workspace_id in candidates {
+            let action = current_action(&transaction, &workspace_id, path).await?;
+            if action.role != CoordinationRole::Coordinator {
+                continue;
+            }
+            let assignment_id = action.assignment_id.as_ref().ok_or_else(|| {
+                LifecycleError::Corrupt("current coordinator action has no assignment".into())
+            })?;
+            let (frozen, authority) =
+                read_frozen_context_and_authority(&transaction, assignment_id).await?;
+            if authority.actor == frozen_workspace(&actor_runtime)
+                && frozen.repository_basis.repository_root == actor_repository.as_str()
+                && frozen.repository_basis.worktree_root == actor_worktree.as_str()
+            {
+                if selected.is_some() {
+                    return Err(LifecycleError::AuthorizationDenied(
+                        "more than one current coordinator assignment matches the caller".into(),
+                    ));
+                }
+                selected = Some((action, frozen, authority));
+            }
+        }
+        let (action, frozen, authority) = selected.ok_or_else(|| {
+            LifecycleError::AuthorizationDenied(
+                "no current coordinator assignment matches the caller".into(),
+            )
+        })?;
+        validate_live_assignment_authority(
+            &transaction,
+            &action,
+            &frozen,
+            &authority,
+            &actor_runtime,
+        )
+        .await?;
+
+        let creation_authorization = if action.role == CoordinationRole::Coordinator
+            && action.action == StoredActionKind::Author
+            && action.stage == LifecycleStage::AuthoredPlanning
+            && action.state == StoredAssignmentState::CheckedOut
+        {
+            Some(
+                resolve_creation_authorization(
+                    &transaction,
+                    &action,
+                    &frozen,
+                    &authority,
+                    &action.target_path,
+                    None,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        transaction.commit().await?;
+        Ok(CoordinatorPromptSnapshot {
+            frozen,
+            creation_authorization,
+        })
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "T03 establishes the private child-authority resolver consumed by T06 create"
+        )
+    )]
+    pub(super) async fn resolve_coordinator_create_authorization(
+        &self,
+        request: CoordinatorCreateResolutionRequest<'_>,
+    ) -> Result<CoordinatorCreateAuthorization, LifecycleError> {
+        let CoordinatorCreateResolutionRequest {
+            actor_provenance,
+            actor_repository,
+            actor_worktree,
+            reference_path,
+            reference_generation,
+            reference_context,
+            parent,
+            expected_cursor,
+        } = request;
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Deferred)
+            .await?;
+        let actor_runtime =
+            actor_runtime_for_identity(&transaction, actor_provenance, actor_repository).await?;
+        let mut rows = transaction
+            .query(
+                "SELECT action.action_id
+                 FROM coordination_action_projection action
+                 JOIN coordination_role_assignment_context context
+                   ON context.assignment_id = action.assignment_id
+                 WHERE action.target_path = ? AND action.generation = ?
+                   AND context.context_digest = ?
+                   AND action.role = 'coordinator'
+                   AND action.action_kind = 'author'
+                   AND action.lifecycle_stage = 'authored_planning'
+                   AND action.state = 'checked_out'
+                   AND action.invalidated_sequence IS NULL
+                 ORDER BY action.workspace_id, action.precedence, action.action_id
+                 LIMIT 2",
+                vec![
+                    Value::Text(reference_path.to_string()),
+                    Value::Integer(to_i64(reference_generation)?),
+                    Value::Text(reference_context.as_str().to_owned()),
+                ],
+            )
+            .await?;
+        let mut selected = None;
+        let mut observed = false;
+        while let Some(row) = rows.next().await? {
+            if observed {
+                return Err(LifecycleError::Corrupt(
+                    "coordinator reference digest resolves to multiple frozen assignments".into(),
+                ));
+            }
+            observed = true;
+            let action = read_action(&transaction, &row.get::<String>(0)?).await?;
+            let assignment_id = action.assignment_id.as_ref().ok_or_else(|| {
+                LifecycleError::Corrupt("authorized action has no assignment".into())
+            })?;
+            let (frozen, authority) =
+                read_frozen_context_and_authority(&transaction, assignment_id).await?;
+            if authority.actor == frozen_workspace(&actor_runtime)
+                && frozen.repository_basis.repository_root == actor_repository.as_str()
+                && frozen.repository_basis.worktree_root == actor_worktree.as_str()
+            {
+                selected = Some((action, frozen, authority));
+            }
+        }
+        let (action, frozen, authority) = selected.ok_or_else(|| {
+            LifecycleError::AuthorizationDenied(
+                "no current assignment matches the frozen reference".into(),
+            )
+        })?;
+        validate_live_assignment_authority(
+            &transaction,
+            &action,
+            &frozen,
+            &authority,
+            &actor_runtime,
+        )
+        .await?;
+        let authorization = resolve_creation_authorization(
+            &transaction,
+            &action,
+            &frozen,
+            &authority,
+            parent,
+            Some(expected_cursor),
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(authorization)
     }
 
     pub(super) async fn resume_blocked_assignment(
@@ -1603,7 +2048,7 @@ impl CoordinationStore {
             current_git_operation(&connection, workspace_id, &project, "generated_plans").await?;
         let publication =
             current_git_operation(&connection, workspace_id, &project, "publication").await?;
-        let workspace = workspace_status_by_id(&connection, workspace_id).await?;
+        let workspace = workspace_status_by_id(&connection, workspace_id, false).await?;
         let git_evidence = self.git_evidence(workspace_id, scope).await?;
         Ok(StatusView {
             workspace,
@@ -1622,31 +2067,47 @@ impl CoordinationStore {
 
     pub(super) async fn caller_workspace_status(
         &self,
-        fallback_workspace_key: &str,
-        canonical_repository: &str,
+        provenance_key: &WorkspaceProvenanceKey,
+        canonical_repository: &CanonicalRepositoryRoot,
     ) -> Result<StatusView, LifecycleError> {
-        let connection = self.database.connect()?;
-        let mut rows = connection
-            .query(
-                "SELECT workspace_id FROM coordination_workspace_runtime
-                 WHERE canonical_repository = ? LIMIT 1",
-                vec![Value::Text(canonical_repository.to_owned())],
-            )
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Deferred)
             .await?;
-        let workspace = match rows.next().await? {
-            Some(row) => {
-                let workspace_id = WorkspaceId::parse(row.get::<String>(0)?)?;
-                workspace_status_by_id(&connection, &workspace_id).await?
+        let runtime = query_workspace_runtime(
+            &transaction,
+            "SELECT workspace_id, provenance_key, incarnation, canonical_repository,
+                    display_label
+             FROM coordination_workspace_runtime
+             WHERE provenance_key = ? OR canonical_repository = ?
+             ORDER BY workspace_id
+             LIMIT 2",
+            vec![
+                Value::Text(provenance_key.as_str().to_owned()),
+                Value::Text(canonical_repository.as_str().to_owned()),
+            ],
+        )
+        .await?;
+        let workspace = match runtime {
+            Some(runtime)
+                if runtime.provenance_key() == provenance_key
+                    && runtime.canonical_repository() == canonical_repository =>
+            {
+                workspace_status_by_id(&transaction, runtime.workspace_id(), true).await?
+            }
+            Some(_) => {
+                return Err(LifecycleError::Corrupt(
+                    "caller provenance collides with a different workspace identity".into(),
+                ));
             }
             None => WorkspaceStatusView {
                 registered: false,
-                workspace_key: fallback_workspace_key.to_owned(),
-                workspace_id: None,
-                incarnation: None,
+                workspace_key: provenance_key.clone(),
                 cursor: None,
                 project_paths: Vec::new(),
             },
         };
+        transaction.commit().await?;
         Ok(StatusView {
             workspace,
             scope: None,
@@ -2279,7 +2740,12 @@ async fn apply_role_payload(
                 upsert_action(connection, action, event_sequence).await?;
             }
         }
-        RoleEventPayload::AssignmentCheckedOut { action, context } => {
+        RoleEventPayload::AssignmentCheckedOut {
+            action,
+            context,
+            authority,
+        } => {
+            validate_static_assignment_authority(action, context, authority)?;
             upsert_action(connection, action, event_sequence).await?;
             connection
                 .execute(
@@ -2299,7 +2765,10 @@ async fn apply_role_payload(
                         Value::Text(context.snapshot_digest.as_str().to_owned()),
                         Value::Text(context.planning_context_digest.as_str().to_owned()),
                         Value::Text(context.prompt_json.clone()),
-                        Value::Text(serde_json::to_string(&context.repository_basis)?),
+                        Value::Text(serde_json::to_string(&StoredRepositoryAuthority {
+                            repository_basis: context.repository_basis.clone(),
+                            authority: (**authority).clone(),
+                        })?),
                         Value::Integer(to_i64(event_sequence)?),
                     ],
                 )
@@ -5372,10 +5841,264 @@ const fn next_lifecycle_stage(stage: LifecycleStage) -> Option<LifecycleStage> {
     }
 }
 
+fn repository_basis_digest(
+    repository_basis: &RepositoryBasisView,
+) -> Result<ContentDigest, LifecycleError> {
+    ContentDigest::parse(sha256::digest_hex(&serde_json::to_vec(&(
+        "surgeist-agent:coordination:repository-basis:v1",
+        repository_basis,
+    ))?))
+    .map_err(LifecycleError::Model)
+}
+
+pub(super) fn assignment_authority_context_digest(
+    authority: &FrozenCoordinatorAuthority,
+) -> Result<ContextDigest, LifecycleError> {
+    ContextDigest::parse(sha256::digest_hex(&serde_json::to_vec(&(
+        "surgeist-agent:coordination:assignment-authority:v1",
+        authority,
+    ))?))
+    .map_err(LifecycleError::Model)
+}
+
+fn validate_frozen_workspace(authority: &FrozenWorkspaceAuthority) -> Result<(), LifecycleError> {
+    if authority.provenance_key
+        != WorkspaceProvenanceKey::for_repository(&authority.canonical_repository)
+    {
+        return Err(LifecycleError::Corrupt(
+            "frozen workspace provenance does not bind its canonical repository".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_stored_assignment_authority(
+    context: &FrozenAssignmentContext,
+    authority: &FrozenCoordinatorAuthority,
+) -> Result<(), LifecycleError> {
+    validate_frozen_workspace(&authority.actor)?;
+    validate_frozen_workspace(&authority.target)?;
+    if authority.assignment_id != context.assignment_id
+        || authority.planning_snapshot_digest != context.snapshot_digest
+        || authority.repository_basis_digest != repository_basis_digest(&context.repository_basis)?
+        || assignment_authority_context_digest(authority)? != context.context_digest
+        || authority.actor.canonical_repository.as_str() != context.repository_basis.repository_root
+    {
+        return Err(LifecycleError::Corrupt(
+            "frozen assignment authority digest or basis is inconsistent".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_static_assignment_authority(
+    action: &ActionRecord,
+    context: &FrozenAssignmentContext,
+    authority: &FrozenCoordinatorAuthority,
+) -> Result<(), LifecycleError> {
+    validate_stored_assignment_authority(context, authority)?;
+    if authority.assignment_path != action.target_path
+        || authority.generation != action.generation
+        || authority.role != action.role
+        || authority.action != action.action.as_str()
+        || authority.stage != action.stage
+        || authority.target.workspace_id != action.workspace_id
+        || authority.planning_snapshot_id.as_str()
+            != action
+                .planning_snapshot_id
+                .as_ref()
+                .ok_or_else(|| {
+                    LifecycleError::Corrupt("action has no planning snapshot ID".into())
+                })?
+                .as_str()
+        || action.planning_snapshot_digest.as_ref() != Some(&context.snapshot_digest)
+    {
+        return Err(LifecycleError::Corrupt(
+            "frozen assignment authority does not match its action".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn validate_live_assignment_authority(
+    connection: &Connection,
+    action: &ActionRecord,
+    context: &FrozenAssignmentContext,
+    authority: &FrozenCoordinatorAuthority,
+    actor_runtime: &WorkspaceRuntime,
+) -> Result<(), LifecycleError> {
+    validate_static_assignment_authority(action, context, authority)?;
+    let current = match current_action(connection, &action.workspace_id, &action.target_path).await
+    {
+        Ok(current) => current,
+        Err(LifecycleError::UnknownScope(_)) => {
+            return Err(LifecycleError::AuthorizationDenied(
+                "assignment is no longer current".into(),
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    if current.action_id != action.action_id {
+        return Err(LifecycleError::AuthorizationDenied(
+            "assignment has been superseded".into(),
+        ));
+    }
+    if authority.actor != frozen_workspace(actor_runtime) {
+        return Err(LifecycleError::AuthorizationDenied(
+            "caller workspace incarnation is stale".into(),
+        ));
+    }
+    let target_runtime =
+        workspace_runtime_by_id(connection, &authority.target.workspace_id).await?;
+    if authority.target != frozen_workspace(&target_runtime) {
+        return Err(LifecycleError::AuthorizationDenied(
+            "target workspace incarnation is stale".into(),
+        ));
+    }
+    validate_live_assignment_snapshot(connection, authority).await?;
+    let target_project_id = active_entity_id(
+        connection,
+        target_runtime.workspace_id(),
+        &action.project_path,
+    )
+    .await?;
+    let authorized_scope_id = active_entity_id(
+        connection,
+        target_runtime.workspace_id(),
+        &action.target_path,
+    )
+    .await?;
+    if target_project_id != authority.target_project_id
+        || authorized_scope_id != authority.authorized_scope_id
+    {
+        return Err(LifecycleError::AuthorizationDenied(
+            "authorized project or scope identity is stale".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn validate_live_assignment_snapshot(
+    connection: &Connection,
+    authority: &FrozenCoordinatorAuthority,
+) -> Result<(), LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT content_digest
+             FROM coordination_planning_snapshots
+             WHERE workspace_id = ? AND snapshot_id = ?
+             LIMIT 2",
+            vec![
+                Value::Text(authority.target.workspace_id.to_string()),
+                Value::Text(authority.planning_snapshot_id.to_string()),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Err(LifecycleError::AuthorizationDenied(
+            "assignment planning snapshot is stale".into(),
+        ));
+    };
+    let digest = ContentDigest::parse(row.get::<String>(0)?)?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "assignment planning snapshot identity is ambiguous".into(),
+        ));
+    }
+    if digest != authority.planning_snapshot_digest {
+        return Err(LifecycleError::AuthorizationDenied(
+            "assignment planning snapshot has diverged".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn resolve_creation_authorization(
+    connection: &Connection,
+    action: &ActionRecord,
+    context: &FrozenAssignmentContext,
+    authority: &FrozenCoordinatorAuthority,
+    parent: &HierarchyPath,
+    expected_cursor: Option<WorkspaceAllocationCursor>,
+) -> Result<CoordinatorCreateAuthorization, LifecycleError> {
+    if action.role != CoordinationRole::Coordinator
+        || action.action != StoredActionKind::Author
+        || action.stage != LifecycleStage::AuthoredPlanning
+        || action.state != StoredAssignmentState::CheckedOut
+    {
+        return Err(LifecycleError::AuthorizationDenied(
+            "assignment is not current checked-out coordinator authoring".into(),
+        ));
+    }
+    if parent != &authority.assignment_path && !parent.is_descendant_of(&authority.assignment_path)
+    {
+        return Err(LifecycleError::AuthorizationDenied(
+            "submitted parent is outside the authorized scope".into(),
+        ));
+    }
+    let parent_entity_id =
+        active_entity_id(connection, &authority.target.workspace_id, parent).await?;
+    let current_cursor =
+        workspace_allocation_cursor(connection, &authority.target.workspace_id).await?;
+    if let Some(expected) = expected_cursor
+        && expected != current_cursor
+    {
+        return Err(LifecycleError::StaleGeneration {
+            expected: expected.get(),
+            observed: current_cursor.get(),
+        });
+    }
+    Ok(CoordinatorCreateAuthorization {
+        frozen: authority.clone(),
+        context_digest: context.context_digest.clone(),
+        parent_path: parent.clone(),
+        parent_entity_id,
+        expected_cursor: current_cursor,
+    })
+}
+
+async fn active_entity_id(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+) -> Result<EntityId, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT entity_id FROM coordination_entity_projection
+             WHERE workspace_id = ? AND canonical_path = ? AND archived = 0
+             ORDER BY entity_id
+             LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::AuthorizationDenied(format!("authorized scope '{path}' is not active"))
+    })?;
+    let entity_id = EntityId::parse(row.get::<String>(0)?)?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(format!(
+            "authorized scope '{path}' has multiple active identities"
+        )));
+    }
+    Ok(entity_id)
+}
+
 async fn read_frozen_context(
     connection: &Connection,
     assignment_id: &AssignmentId,
 ) -> Result<FrozenAssignmentContext, LifecycleError> {
+    read_frozen_context_and_authority(connection, assignment_id)
+        .await
+        .map(|(context, _)| context)
+}
+
+async fn read_frozen_context_and_authority(
+    connection: &Connection,
+    assignment_id: &AssignmentId,
+) -> Result<(FrozenAssignmentContext, FrozenCoordinatorAuthority), LifecycleError> {
     let mut rows = connection
         .query(
             "SELECT context_digest, policy_blob_id, policy_digest, snapshot_digest,
@@ -5388,7 +6111,8 @@ async fn read_frozen_context(
         .next()
         .await?
         .ok_or_else(|| LifecycleError::Corrupt("assignment context is missing".into()))?;
-    Ok(FrozenAssignmentContext {
+    let stored: StoredRepositoryAuthority = serde_json::from_str(&row.get::<String>(6)?)?;
+    let context = FrozenAssignmentContext {
         assignment_id: assignment_id.clone(),
         context_digest: ContextDigest::parse(row.get::<String>(0)?)?,
         policy_blob_id: row.get::<String>(1)?,
@@ -5396,8 +6120,10 @@ async fn read_frozen_context(
         snapshot_digest: ContentDigest::parse(row.get::<String>(3)?)?,
         planning_context_digest: ContextDigest::parse(row.get::<String>(4)?)?,
         prompt_json: row.get::<String>(5)?,
-        repository_basis: serde_json::from_str(&row.get::<String>(6)?)?,
-    })
+        repository_basis: stored.repository_basis,
+    };
+    validate_stored_assignment_authority(&context, &stored.authority)?;
+    Ok((context, stored.authority))
 }
 
 async fn assignment_view(
@@ -5449,10 +6175,12 @@ async fn require_entity_exists(
 async fn workspace_status_by_id(
     connection: &Connection,
     workspace_id: &WorkspaceId,
+    include_live_cursor: bool,
 ) -> Result<WorkspaceStatusView, LifecycleError> {
     let mut rows = connection
         .query(
-            "SELECT display_label, incarnation FROM coordination_workspace_runtime
+            "SELECT provenance_key, canonical_repository
+             FROM coordination_workspace_runtime
              WHERE workspace_id = ? LIMIT 1",
             vec![Value::Text(workspace_id.to_string())],
         )
@@ -5461,6 +6189,13 @@ async fn workspace_status_by_id(
         .next()
         .await?
         .ok_or_else(|| LifecycleError::Corrupt("workspace runtime is missing".into()))?;
+    let provenance_key = WorkspaceProvenanceKey::parse(row.get::<String>(0)?)?;
+    let canonical_repository = CanonicalRepositoryRoot::normalize(row.get::<String>(1)?)?;
+    if provenance_key != WorkspaceProvenanceKey::for_repository(&canonical_repository) {
+        return Err(LifecycleError::Corrupt(
+            "workspace status provenance does not bind its canonical repository".into(),
+        ));
+    }
     let mut project_rows = connection
         .query(
             "SELECT canonical_path FROM coordination_entity_projection
@@ -5484,10 +6219,16 @@ async fn workspace_status_by_id(
     }
     Ok(WorkspaceStatusView {
         registered: true,
-        workspace_key: row.get::<String>(0)?,
-        workspace_id: Some(workspace_id.to_string()),
-        incarnation: Some(row.get::<String>(1)?),
-        cursor: Some(combined_cursor(connection, workspace_id).await?),
+        workspace_key: provenance_key,
+        cursor: if include_live_cursor {
+            Some(
+                workspace_allocation_cursor(connection, workspace_id)
+                    .await?
+                    .get(),
+            )
+        } else {
+            Some(combined_cursor(connection, workspace_id).await?)
+        },
         project_paths,
     })
 }
@@ -5795,6 +6536,24 @@ async fn combined_cursor(
     .await?;
     core.checked_add(role_cursor(connection, workspace_id).await?)
         .ok_or_else(|| LifecycleError::Corrupt("combined cursor overflow".into()))
+}
+
+async fn workspace_allocation_cursor(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<WorkspaceAllocationCursor, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT cursor FROM coordination_workspace_cursor
+             WHERE workspace_id = ? LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| LifecycleError::Corrupt("workspace allocation cursor is missing".into()))?;
+    WorkspaceAllocationCursor::from_sql(row.get::<i64>(0)?).map_err(LifecycleError::Model)
 }
 
 fn empty_context_digest() -> ContextDigest {

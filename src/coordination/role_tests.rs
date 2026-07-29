@@ -9,11 +9,13 @@ use super::{
     bootstrap::{BootstrapPacket, NormalizedBootstrapImport},
     check_policy::{CheckPolicy, CheckProvider, load_accepted_policy},
     domain::{
-        AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, CommandId, ContextDigest,
-        CoordinationRole, GitObjectId, LifecycleStage, NormalizedCommand, WorkspaceId,
+        AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, CanonicalRepositoryRoot,
+        CommandId, ContextDigest, CoordinationRole, GitObjectId, LifecycleStage, NormalizedCommand,
+        WorkspaceId, WorkspaceProvenanceKey,
     },
     lifecycle::{
-        FrozenAssignmentContext, LifecycleError, StoredActionKind, dependency_edges_from_body,
+        FrozenAssignmentContext, LifecycleError, StoredActionKind,
+        assignment_authority_context_digest, dependency_edges_from_body,
     },
     mcp::CoordinationService,
     path::HierarchyPath,
@@ -440,9 +442,12 @@ async fn role_lifecycle_rebuild_selects_the_same_action() {
         .purge_workspace(&workspace_id)
         .await
         .expect("whole-workspace purge");
+    let provenance = WorkspaceProvenanceKey::for_repository(
+        &CanonicalRepositoryRoot::normalize("/tmp/p02-role-replay").expect("canonical repository"),
+    );
     assert!(
         store
-            .workspace_for_key("role-replay")
+            .workspace_for_key(provenance.as_str())
             .await
             .expect("workspace lookup")
             .is_none()
@@ -1039,6 +1044,11 @@ async fn lifecycle_store_with_task_count(
         .await
         .expect("coordination store");
     let workspace_id = WorkspaceId::generate();
+    let canonical_repository = repository
+        .path()
+        .join(".git")
+        .canonicalize()
+        .expect("canonical repository identity");
     store
         .execute(&NormalizedCommand::CreateWorkspace(
             AuthoredCreateWorkspace::for_test_repository(
@@ -1046,7 +1056,7 @@ async fn lifecycle_store_with_task_count(
                 &workspace_id,
                 "Lifecycle table",
                 "lifecycle-table",
-                "/tmp/p02-lifecycle-table",
+                canonical_repository.to_string_lossy(),
             )
             .normalize()
             .expect("workspace command"),
@@ -1126,18 +1136,30 @@ async fn checkout_lifecycle_action(
     action: super::lifecycle::ActionRecord,
     index: usize,
 ) -> ContextDigest {
-    let context = ContextDigest::parse(super::sha256::digest_hex(
+    let prompt_basis_digest = ContextDigest::parse(super::sha256::digest_hex(
         format!("lifecycle-step-{index}").as_bytes(),
     ))
     .expect("context digest");
     let accepted = load_accepted_policy(repository.path(), repository.head())
         .await
         .expect("accepted lifecycle policy");
+    let assignment_id = AssignmentId::generate();
+    let repository_basis = repository_basis(repository);
+    let authority = store
+        .freeze_assignment_authority(
+            &action,
+            &assignment_id,
+            &repository_basis,
+            &prompt_basis_digest,
+        )
+        .await
+        .expect("frozen assignment authority");
+    let context = assignment_authority_context_digest(&authority).expect("authority digest");
     store
         .record_assignment_checkout(
             action.clone(),
             FrozenAssignmentContext {
-                assignment_id: AssignmentId::generate(),
+                assignment_id,
                 context_digest: context.clone(),
                 policy_blob_id: accepted.blob_id().as_str().to_owned(),
                 policy_digest: accepted.digest().clone(),
@@ -1145,10 +1167,11 @@ async fn checkout_lifecycle_action(
                     .planning_snapshot_digest
                     .clone()
                     .expect("snapshot digest"),
-                planning_context_digest: context.clone(),
+                planning_context_digest: prompt_basis_digest,
                 prompt_json: "{}".into(),
-                repository_basis: repository_basis(repository),
+                repository_basis,
             },
+            authority,
         )
         .await
         .expect("assignment checkout");

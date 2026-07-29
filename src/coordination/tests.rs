@@ -6,7 +6,7 @@ use super::{
     domain::{
         AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CanonicalRepositoryRoot, CommandId,
         ContextDigest, GitObjectId, GitReference, NormalizedCommand, RepositoryRelativePath,
-        SectionId, Title, WorkspaceAllocationCursor, WorkspaceId,
+        SectionId, Title, WorkspaceAllocationCursor, WorkspaceId, WorkspaceProvenanceKey,
     },
     path::{EntityKind, HierarchyPath, PathError, RevisionPath},
     planning_store::load_revision_by_path,
@@ -1300,18 +1300,20 @@ fn p04_c01_t01_checked_paths_cover_full_u32_code_domain() {
 async fn p04_c01_t01_runtime_sql_uses_exact_catalog_without_workspace_key() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let workspace_id = WorkspaceId::generate();
-    let workspace_key = format!("test-{}", workspace_id.as_str());
     let repository = format!("/test/repositories/{}", workspace_id.as_str());
     store
         .execute(&create_workspace(&workspace_id, &CommandId::generate()))
         .await
         .expect("workspace");
 
+    let provenance = WorkspaceProvenanceKey::for_repository(
+        &CanonicalRepositoryRoot::normalize(repository.clone()).expect("canonical repository"),
+    );
     let by_key = store
-        .workspace_for_key(&workspace_key)
+        .workspace_for_key(provenance.as_str())
         .await
-        .expect("display-label runtime query")
-        .expect("workspace by display label");
+        .expect("provenance runtime query")
+        .expect("workspace by provenance");
     let by_repository = store
         .workspace_for_repository(&repository)
         .await
@@ -1319,8 +1321,8 @@ async fn p04_c01_t01_runtime_sql_uses_exact_catalog_without_workspace_key() {
         .expect("workspace by repository");
     assert_eq!(by_key.workspace_id(), &workspace_id);
     assert_eq!(by_repository.workspace_id(), &workspace_id);
-    assert_eq!(by_key.workspace_key(), workspace_key);
-    assert_eq!(by_repository.workspace_key(), workspace_key);
+    assert_eq!(by_key.workspace_key(), provenance.as_str());
+    assert_eq!(by_repository.workspace_key(), provenance.as_str());
 
     let connection = store
         .database

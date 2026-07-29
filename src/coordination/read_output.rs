@@ -5,8 +5,8 @@ use rmcp::{
 use serde::Serialize;
 
 use super::role::{
-    AssignmentView, CommitMessageValidationResult, DocumentSearchView, DocumentView,
-    GitEvidenceSetView, GitEvidenceView, PromptEnvelope, ReadFormat, StatusView,
+    AssignmentView, CommitMessageValidationResult, CoordinatorPromptResult, DocumentSearchView,
+    DocumentView, GitEvidenceSetView, GitEvidenceView, PromptEnvelope, ReadFormat, StatusView,
     VerificationBundle,
 };
 use super::tool_registry::ToolHelpView;
@@ -106,6 +106,32 @@ impl CompactRead for PromptEnvelope {
             self.return_contract.exact_context_digest,
             self.return_contract.required_fields.join(", ")
         );
+        output
+    }
+}
+
+impl CompactRead for CoordinatorPromptResult {
+    fn compact(&self) -> String {
+        let mut output = self.prompt.compact();
+        output.push_str("\nCreation context\n");
+        match &self.creation_context {
+            Some(context) => {
+                let _ = write!(
+                    output,
+                    "- authorization.path: {}\n\
+                     - authorization.generation: {}\n\
+                     - authorization.context_digest: {}\n\
+                     - target_workspace: {}\n\
+                     - expected_workspace_cursor: {}\n",
+                    context.authorization.path,
+                    context.authorization.generation,
+                    context.authorization.context_digest,
+                    context.target_workspace,
+                    context.expected_workspace_cursor
+                );
+            }
+            None => output.push_str("- creation_context: null\n"),
+        }
         output
     }
 }
@@ -244,10 +270,9 @@ impl CompactRead for DocumentSearchView {
 impl CompactRead for StatusView {
     fn compact(&self) -> String {
         let mut output = format!(
-            "workspace={} registered={} incarnation={} cursor={}\nprojects={}\n",
+            "workspace={} registered={} cursor={}\nprojects={}\n",
             self.workspace.workspace_key,
             self.workspace.registered,
-            self.workspace.incarnation.as_deref().unwrap_or("-"),
             self.workspace
                 .cursor
                 .map_or_else(|| "-".into(), |cursor| cursor.to_string()),

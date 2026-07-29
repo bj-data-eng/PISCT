@@ -9,9 +9,8 @@ use rmcp::{
 };
 
 use super::{
-    domain::CanonicalRepositoryRoot,
+    domain::{CanonicalRepositoryRoot, WorkspaceDisplayLabel, WorkspaceProvenanceKey},
     git_adapter::{GitAdapterError, RepositoryObservation, inspect_worktree},
-    sha256,
 };
 
 const TURN_METADATA_KEY: &str = "x-codex-turn-metadata";
@@ -44,6 +43,18 @@ impl CallerMetadata {
         Self(Meta::new())
     }
 
+    #[cfg(test)]
+    pub(super) fn with_workspaces(workspaces: serde_json::Value) -> Self {
+        let mut meta = Meta::new();
+        meta.0.insert(
+            TURN_METADATA_KEY.into(),
+            serde_json::json!({
+                WORKSPACES_KEY: workspaces
+            }),
+        );
+        Self(meta)
+    }
+
     pub(super) const fn meta(&self) -> &Meta {
         &self.0
     }
@@ -61,8 +72,9 @@ where
 #[derive(Debug, Clone)]
 pub(super) struct CallerWorkspace {
     observation: RepositoryObservation,
-    workspace_key: String,
     workspace_title: String,
+    provenance_key: WorkspaceProvenanceKey,
+    display_label: WorkspaceDisplayLabel,
 }
 
 impl CallerWorkspace {
@@ -72,11 +84,18 @@ impl CallerWorkspace {
             .await
             .map_err(CallerWorkspaceError::Git)?;
         let workspace_title = workspace_title(&observation)?;
-        let workspace_key = workspace_key(&workspace_title, observation.repository_directory())?;
+        let provenance_key =
+            WorkspaceProvenanceKey::for_repository(observation.repository_directory());
+        let display_label = WorkspaceDisplayLabel::for_repository(
+            &workspace_title,
+            observation.repository_directory(),
+        )
+        .map_err(|_| CallerWorkspaceError::InvalidWorkspaceTitle)?;
         Ok(Self {
             observation,
-            workspace_key,
             workspace_title,
+            provenance_key,
+            display_label,
         })
     }
 
@@ -104,8 +123,16 @@ impl CallerWorkspace {
         self.observation.repository_directory()
     }
 
+    pub(super) const fn provenance_key(&self) -> &WorkspaceProvenanceKey {
+        &self.provenance_key
+    }
+
     pub(super) fn workspace_key(&self) -> &str {
-        &self.workspace_key
+        self.provenance_key.as_str()
+    }
+
+    pub(super) fn display_label(&self) -> &str {
+        self.display_label.as_str()
     }
 
     pub(super) fn workspace_title(&self) -> &str {
@@ -118,9 +145,64 @@ pub(super) enum CallerWorkspaceError {
     MissingTurnMetadata,
     MissingWorkspaces,
     AmbiguousWorkspaces,
+    InvalidTurnMetadata,
+    InvalidWorkspaceDetails,
     InvalidWorktreePath,
     InvalidWorkspaceTitle,
     Git(GitAdapterError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallerWorkspaceFailureClass {
+    Unavailable,
+    Ambiguous,
+    Untrusted,
+    Backend,
+}
+
+impl CallerWorkspaceFailureClass {
+    pub(super) const fn code(self) -> &'static str {
+        match self {
+            Self::Unavailable => "workspace_unavailable",
+            Self::Ambiguous => "workspace_ambiguous",
+            Self::Untrusted => "workspace_untrusted",
+            Self::Backend => "backend_error",
+        }
+    }
+
+    pub(super) const fn retryable(self) -> bool {
+        matches!(self, Self::Unavailable | Self::Ambiguous | Self::Backend)
+    }
+}
+
+impl CallerWorkspaceError {
+    pub(super) const fn failure_class(&self) -> CallerWorkspaceFailureClass {
+        match self {
+            Self::MissingTurnMetadata | Self::MissingWorkspaces => {
+                CallerWorkspaceFailureClass::Unavailable
+            }
+            Self::AmbiguousWorkspaces => CallerWorkspaceFailureClass::Ambiguous,
+            Self::InvalidTurnMetadata
+            | Self::InvalidWorkspaceDetails
+            | Self::InvalidWorktreePath
+            | Self::InvalidWorkspaceTitle => CallerWorkspaceFailureClass::Untrusted,
+            Self::Git(
+                GitAdapterError::Join(_)
+                | GitAdapterError::Canonicalize { .. }
+                | GitAdapterError::Status(_),
+            ) => CallerWorkspaceFailureClass::Backend,
+            Self::Git(
+                GitAdapterError::NonUtf8Path(_)
+                | GitAdapterError::Open(_)
+                | GitAdapterError::BareRepository
+                | GitAdapterError::DetachedHead
+                | GitAdapterError::MissingHead
+                | GitAdapterError::MissingExecutable(_)
+                | GitAdapterError::InvalidExecutable { .. }
+                | GitAdapterError::Model(_),
+            ) => CallerWorkspaceFailureClass::Untrusted,
+        }
+    }
 }
 
 impl fmt::Display for CallerWorkspaceError {
@@ -132,6 +214,12 @@ impl fmt::Display for CallerWorkspaceError {
             Self::MissingWorkspaces => formatter.write_str("request has no active Codex workspace"),
             Self::AmbiguousWorkspaces => {
                 formatter.write_str("request has more than one active Codex workspace")
+            }
+            Self::InvalidTurnMetadata => {
+                formatter.write_str("request turn workspace metadata is malformed")
+            }
+            Self::InvalidWorkspaceDetails => {
+                formatter.write_str("request workspace details are malformed")
             }
             Self::InvalidWorktreePath => formatter.write_str("request workspace path is invalid"),
             Self::InvalidWorkspaceTitle => {
@@ -151,12 +239,14 @@ fn worktree_from_meta(meta: &Meta) -> Result<PathBuf, CallerWorkspaceError> {
     let turn = meta
         .0
         .get(TURN_METADATA_KEY)
-        .and_then(serde_json::Value::as_object)
-        .ok_or(CallerWorkspaceError::MissingTurnMetadata)?;
+        .ok_or(CallerWorkspaceError::MissingTurnMetadata)?
+        .as_object()
+        .ok_or(CallerWorkspaceError::InvalidTurnMetadata)?;
     let workspaces = turn
         .get(WORKSPACES_KEY)
-        .and_then(serde_json::Value::as_object)
-        .ok_or(CallerWorkspaceError::MissingWorkspaces)?;
+        .ok_or(CallerWorkspaceError::MissingWorkspaces)?
+        .as_object()
+        .ok_or(CallerWorkspaceError::InvalidWorkspaceDetails)?;
     if workspaces.is_empty() {
         return Err(CallerWorkspaceError::MissingWorkspaces);
     }
@@ -173,7 +263,11 @@ fn worktree_from_meta(meta: &Meta) -> Result<PathBuf, CallerWorkspaceError> {
         || path.chars().any(char::is_control)
         || !Path::new(path).is_absolute()
     {
-        return Err(CallerWorkspaceError::InvalidWorktreePath);
+        return Err(if details.is_object() {
+            CallerWorkspaceError::InvalidWorktreePath
+        } else {
+            CallerWorkspaceError::InvalidWorkspaceDetails
+        });
     }
     Ok(PathBuf::from(path))
 }
@@ -191,18 +285,6 @@ fn workspace_title(observation: &RepositoryObservation) -> Result<String, Caller
         return Err(CallerWorkspaceError::InvalidWorkspaceTitle);
     }
     Ok(title.to_owned())
-}
-
-fn workspace_key(
-    title: &str,
-    repository_directory: &CanonicalRepositoryRoot,
-) -> Result<String, CallerWorkspaceError> {
-    let digest = sha256::digest_hex(repository_directory.as_str().as_bytes());
-    let suffix = digest
-        .strip_prefix("sha256:")
-        .and_then(|hex| hex.get(..12))
-        .ok_or(CallerWorkspaceError::InvalidWorkspaceTitle)?;
-    Ok(format!("{title}-{suffix}"))
 }
 
 #[cfg(test)]
@@ -243,7 +325,9 @@ mod tests {
             .await
             .expect("caller workspace");
         assert_eq!(caller.worktree_root(), root);
-        assert!(caller.workspace_key().starts_with("surgeist-agent-"));
+        assert_eq!(caller.provenance_key().as_str().len(), 76);
+        assert!(caller.provenance_key().as_str().starts_with("repo-sha256:"));
+        assert!(caller.display_label().starts_with("surgeist-agent-"));
         assert_eq!(caller.workspace_title(), "surgeist-agent");
     }
 

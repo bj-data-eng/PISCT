@@ -237,11 +237,11 @@ const COORDINATOR_NEXT_USAGE: ToolUsage = ToolUsage::new(
 );
 const COORDINATOR_PROMPT_USAGE: ToolUsage = ToolUsage::new(
     "Exact checked-out coordinator P/I/S/C/T action path; never a Vxx revision path.",
-    "One current coordinator assignment exists at the path and its frozen planning and Git basis remain current.",
-    "Returns the immutable coordinator envelope without mutating coordination state.",
-    "Perform only the envelope action, then use coordinator_verify and coordinator_submit as required.",
-    "Return to coordinator_status or coordinator_next for a fresh generation when the envelope is stale or missing.",
-    r#"{"path":"P01/I01/S01/C01"}"#,
+    "Trusted caller metadata resolves one exact current coordinator assignment and its frozen actor, target, incarnation, planning, repository, and Git-worktree authority remains valid.",
+    "Returns CoordinatorPromptResult with the byte-stable frozen prompt plus a live creation_context only for checked-out coordinator authoring; target provenance and allocation cursor are refreshed atomically without mutation.",
+    "Copy the exact authorization and expected_workspace_cursor when creating a child; otherwise perform only the frozen prompt action.",
+    "After a stale cursor, call coordinator_prompt again for byte-stable authorization and the latest target cursor; use coordinator_status or coordinator_next if the assignment is stale.",
+    r#"{"path":"P01/I01/S01/C01","format":"json"}"#,
 );
 const COORDINATOR_EDIT_USAGE: ToolUsage = ToolUsage::new(
     "Existing P/I/S/C/T document path, or one missing I/S/C/T path for standalone creation.",
@@ -278,7 +278,7 @@ const COORDINATOR_SUBMIT_USAGE: ToolUsage = ToolUsage::new(
 const COORDINATOR_STATUS_USAGE: ToolUsage = ToolUsage::new(
     "Optional P/I/S/C/T action scope; omit path for non-creating caller-workspace discovery.",
     "Trusted caller-workspace metadata is present; a supplied path belongs to that registered workspace.",
-    "Returns bounded current lifecycle, planning, assignment, gate, finding, Git, and recovery state without creating data.",
+    "Returns bounded current lifecycle, planning, assignment, gate, finding, Git, and recovery state without creating data; unscoped status exposes the live project-creation allocation cursor or null for an unmapped caller.",
     "Choose the next exact coordinator action from the returned state, usually coordinator_next.",
     "Omit path to diagnose registration, or correct the scope and retry; status itself is safe to repeat.",
     r#"{"path":"P01/I01","format":"summary"}"#,

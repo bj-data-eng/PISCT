@@ -32,13 +32,14 @@ use super::{
         AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CommandId,
         ContentDigest, ContextDigest, CoordinationRole, LifecycleStage, NormalizedCommand,
         RepositoryRelativePath, SectionId, SectionKind, Title, WorkspaceId, WorkspaceIncarnationId,
+        WorkspaceProvenanceKey,
     },
     git_publication::{PublicationTarget, RemoteName},
     git_span::AuthorizedWriteSet,
     git_store::{GitCheckoutRequest, ReservationRelease},
     lifecycle::{
         ActionRecord, FrozenAssignmentContext, LifecycleError, StoredActionKind,
-        StoredAssignmentState, project_of,
+        StoredAssignmentState, assignment_authority_context_digest, project_of,
     },
     mcp_support::{
         WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, inline_tool_router_schemas, read_output_schema,
@@ -47,18 +48,20 @@ use super::{
     path::{EntityKind, HierarchyPath, RevisionPath},
     prompt::compile_prompt,
     read_output::{CompactRead, read_response},
-    request_workspace::{CallerMetadata, CallerWorkspace},
+    request_workspace::{CallerMetadata, CallerWorkspace, CallerWorkspaceError},
     role::{
         AdminCorrectionOperation, AdminCorrectionRequest, AdminImportRequest, AdminPurgeRequest,
-        AssignmentView, CommitMessageValidationResult, CoordinatorEditRequest,
-        CoordinatorGenerateRequest, CoordinatorPublishOperation, CoordinatorPublishRequest,
-        CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
-        DocumentEditInput, DocumentReadRequest, DocumentSearchInput, DocumentSearchView,
-        DocumentSectionView, DocumentView, GenerationMode, GenerationResult, GitEvidenceRequest,
-        GitEvidenceView, ImportResult, OpenDashboardRequest, OperationResult, PathRequest,
-        PromptEnvelope, PromptRequest, PublicationPreparationView, PublicationTargetInput,
-        PurgePreview, RequiredGateOutcome, SectionKindInput, StatusRequest, StatusView,
-        SubmissionOutcome, ValidateCommitMessageRequest, VerificationBundle, VerifyRequest,
+        AssignmentView, CommitMessageValidationResult, CoordinatorCreateReference,
+        CoordinatorCreationContext, CoordinatorEditRequest, CoordinatorGenerateRequest,
+        CoordinatorPromptRequest, CoordinatorPromptResult, CoordinatorPublishOperation,
+        CoordinatorPublishRequest, CoordinatorStartRequest, CoordinatorSubmitRequest,
+        DashboardInfo, DashboardOpenResult, DocumentEditInput, DocumentReadRequest,
+        DocumentSearchInput, DocumentSearchView, DocumentSectionView, DocumentView, GenerationMode,
+        GenerationResult, GitEvidenceRequest, GitEvidenceView, ImportResult, OpenDashboardRequest,
+        OperationResult, PathRequest, PromptEnvelope, PromptRequest, PublicationPreparationView,
+        PublicationTargetInput, PurgePreview, RequiredGateOutcome, SectionKindInput, StatusRequest,
+        StatusView, SubmissionOutcome, ValidateCommitMessageRequest, VerificationBundle,
+        VerifyRequest,
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
@@ -186,9 +189,20 @@ pub(super) struct ToolFailure {
     pub observed_generation: Option<u64>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct AuthorityToolFailure {
+    #[serde(flatten)]
+    failure: ToolFailure,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    actor_workspace: Option<WorkspaceProvenanceKey>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_workspace: Option<WorkspaceProvenanceKey>,
+}
+
 #[derive(Debug)]
 pub(super) enum ToolError {
     Domain(ToolFailure),
+    Authority(Box<AuthorityToolFailure>),
     Protocol(ErrorData),
 }
 
@@ -203,6 +217,14 @@ impl IntoCallToolResult for ToolError {
                         None,
                     )
                 }),
+            Self::Authority(failure) => serde_json::to_value(failure)
+                .map(CallToolResult::structured_error)
+                .map_err(|error| {
+                    ErrorData::internal_error(
+                        format!("failed to serialize an authority failure: {error}"),
+                        None,
+                    )
+                }),
             Self::Protocol(error) => Err(error),
         }
     }
@@ -212,6 +234,7 @@ impl ToolError {
     pub(super) fn into_failure(self) -> ToolFailure {
         match self {
             Self::Domain(failure) => failure,
+            Self::Authority(failure) => failure.failure,
             Self::Protocol(error) => ToolFailure {
                 code: "protocol_error",
                 message: error.message.into_owned(),
@@ -311,7 +334,7 @@ impl CoordinationService {
     ) -> Result<Json<OperationResult>, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         let project = parse_project(&request.path)?;
         let observation = caller.observation();
         let policy =
@@ -365,7 +388,7 @@ impl CoordinationService {
     ) -> Result<Json<AssignmentView>, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         let scope = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(&caller, &scope).await?;
         let _planning_transition = self.store.planning_transition_guard().await;
@@ -413,8 +436,8 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Read the frozen coordinator-role prompt using its canonical P/I/S/C/T assignment path; never append a Vxx document revision.",
-        output_schema = read_output_schema::<PromptEnvelope>(),
+        description = "Read the byte-stable frozen coordinator prompt and atomically refresh its live server-owned creation context when the current assignment is eligible.",
+        output_schema = read_output_schema::<CoordinatorPromptResult>(),
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -424,14 +447,75 @@ impl CoordinationService {
     )]
     async fn coordinator_prompt(
         &self,
-        Parameters(request): Parameters<PromptRequest>,
+        Parameters(request): Parameters<CoordinatorPromptRequest>,
         metadata: CallerMetadata,
     ) -> Result<CallToolResult, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
-        self.role_prompt(request, CoordinationRole::Coordinator, Some(&caller))
+            .map_err(caller_workspace_error)?;
+        let path = parse_path(&request.path)?;
+        let snapshot = self
+            .store
+            .coordinator_prompt_snapshot(
+                caller.provenance_key(),
+                caller.repository_directory(),
+                caller.observation().worktree_root(),
+                &path,
+            )
             .await
+            .map_err(|error| {
+                authority_error(
+                    error,
+                    Some(path.to_string()),
+                    Some(caller.provenance_key().clone()),
+                    None,
+                )
+            })?;
+        let prompt: PromptEnvelope =
+            serde_json::from_str(&snapshot.frozen.prompt_json).map_err(|error| {
+                authority_error(
+                    LifecycleError::Corrupt(format!(
+                        "stored coordinator prompt is malformed: {error}"
+                    )),
+                    Some(path.to_string()),
+                    Some(caller.provenance_key().clone()),
+                    None,
+                )
+            })?;
+        if prompt.path != path.to_string()
+            || prompt.role != super::role::RoleInput::Coordinator
+            || prompt.context_digest != snapshot.frozen.context_digest.as_str()
+            || prompt.return_contract.exact_context_digest != prompt.context_digest
+        {
+            return Err(authority_error(
+                LifecycleError::Corrupt(
+                    "stored coordinator prompt does not match its frozen authority".into(),
+                ),
+                Some(path.to_string()),
+                Some(caller.provenance_key().clone()),
+                None,
+            ));
+        }
+        let creation_context =
+            snapshot
+                .creation_authorization
+                .map(|authorization| CoordinatorCreationContext {
+                    authorization: CoordinatorCreateReference {
+                        path: authorization.frozen.assignment_path.to_string(),
+                        generation: authorization.frozen.generation,
+                        context_digest: authorization.context_digest.as_str().to_owned(),
+                    },
+                    target_workspace: authorization.frozen.target.provenance_key,
+                    expected_workspace_cursor: authorization.expected_cursor.get(),
+                });
+        read_response(
+            request.format,
+            &CoordinatorPromptResult {
+                prompt,
+                creation_context,
+            },
+        )
+        .map_err(ToolError::Protocol)
     }
 
     #[tool(
@@ -450,7 +534,7 @@ impl CoordinationService {
     ) -> Result<Json<OperationResult>, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         CoordinationCommandBoundary::new(self.store.clone())
             .edit(caller.workspace_key(), request)
             .await
@@ -473,7 +557,7 @@ impl CoordinationService {
     ) -> Result<Json<OperationResult>, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         self.publish(request, &caller).await.map(Json)
     }
 
@@ -494,7 +578,7 @@ impl CoordinationService {
     ) -> Result<CallToolResult, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(&caller, &path).await?;
         let _planning_transition = self.store.planning_transition_guard().await;
@@ -555,7 +639,7 @@ impl CoordinationService {
     ) -> Result<Json<OperationResult>, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         self.submit(request, &caller).await.map(Json)
     }
 
@@ -576,7 +660,7 @@ impl CoordinationService {
     ) -> Result<CallToolResult, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         let format = request.format;
         let status = CoordinationCommandBoundary::new(self.store.clone())
             .status(
@@ -604,7 +688,7 @@ impl CoordinationService {
     ) -> Result<Json<GenerationResult>, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         self.generate(request, &caller).await.map(Json)
     }
 
@@ -625,7 +709,7 @@ impl CoordinationService {
     ) -> Result<CallToolResult, ToolError> {
         let caller = CallerWorkspace::resolve_for_role(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         self.role_prompt(request, CoordinationRole::Worker, caller.as_ref())
             .await
     }
@@ -647,7 +731,7 @@ impl CoordinationService {
     ) -> Result<CallToolResult, ToolError> {
         let caller = CallerWorkspace::resolve_for_role(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         self.role_verify(request, CoordinationRole::Worker, caller.as_ref())
             .await
     }
@@ -669,7 +753,7 @@ impl CoordinationService {
     ) -> Result<CallToolResult, ToolError> {
         let caller = CallerWorkspace::resolve_for_role(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         self.role_prompt(request, CoordinationRole::Reviewer, caller.as_ref())
             .await
     }
@@ -691,7 +775,7 @@ impl CoordinationService {
     ) -> Result<CallToolResult, ToolError> {
         let caller = CallerWorkspace::resolve_for_role(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         self.role_verify(request, CoordinationRole::Reviewer, caller.as_ref())
             .await
     }
@@ -713,7 +797,7 @@ impl CoordinationService {
     ) -> Result<CallToolResult, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         let format = request.format;
         let view = CoordinationCommandBoundary::new(self.store.clone())
             .read_document(caller.workspace_key(), request)
@@ -738,7 +822,7 @@ impl CoordinationService {
     ) -> Result<CallToolResult, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         let format = request.format;
         let view = CoordinationCommandBoundary::new(self.store.clone())
             .search(caller.workspace_key(), request)
@@ -763,7 +847,7 @@ impl CoordinationService {
     ) -> Result<CallToolResult, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         let format = request.format;
         let view = CoordinationCommandBoundary::new(self.store.clone())
             .git_evidence(caller.repository_directory().as_str(), request)
@@ -807,7 +891,7 @@ impl CoordinationService {
         let format = request.format;
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         let snapshot = self.store.snapshot().await.map_err(tool_error)?;
         let runtime = self
             .store
@@ -933,7 +1017,7 @@ impl CoordinationService {
     ) -> Result<Json<OperationResult>, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         self.correct(request, &caller).await.map(Json)
     }
 
@@ -953,7 +1037,7 @@ impl CoordinationService {
     ) -> Result<Json<ImportResult>, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         let project_folder =
             canonical_project_folder(caller.worktree_root(), &request.project_folder)?;
         let packet = BootstrapPacket::read(&project_folder).map_err(tool_error)?;
@@ -1000,7 +1084,7 @@ impl CoordinationService {
     ) -> Result<Json<PurgePreview>, ToolError> {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
-            .map_err(tool_error)?;
+            .map_err(caller_workspace_error)?;
         self.purge(request, &caller).await.map(Json)
     }
 
@@ -1115,7 +1199,7 @@ impl CoordinationService {
             command_id: CommandId::generate().to_string(),
             workspace_id: workspace_id.to_string(),
             title: caller.workspace_title().to_owned(),
-            workspace_key: caller.workspace_key().to_owned(),
+            workspace_key: caller.display_label().to_owned(),
             incarnation: WorkspaceIncarnationId::generate().to_string(),
             canonical_repository: caller.repository_directory().as_str().to_owned(),
             expected_workspace_sequence: 0,
@@ -1125,7 +1209,7 @@ impl CoordinationService {
         self.store
             .ensure_repository_workspace(&command)
             .await
-            .map_err(tool_error)
+            .map_err(store_error)
     }
 
     async fn ensure_project(
@@ -1188,7 +1272,14 @@ impl CoordinationService {
             .store
             .workspace_for_repository(caller.repository_directory().as_str())
             .await
-            .map_err(tool_error)?
+            .map_err(|error| {
+                authority_error(
+                    error,
+                    Some(path.to_string()),
+                    Some(caller.provenance_key().clone()),
+                    None,
+                )
+            })?
             .ok_or_else(|| invalid("coordinator_start or admin_import is required"))?;
         let workspace_id = runtime.workspace_id();
         let connection = self.store.database.connect().map_err(tool_error)?;
@@ -1260,8 +1351,21 @@ impl CoordinationService {
         )
         .await
         .map_err(tool_error)?;
-        let prompt = compiled.envelope;
-        let context_digest = parse_context(&prompt.context_digest)?;
+        let mut prompt = compiled.envelope;
+        let prompt_basis_digest = parse_context(&prompt.context_digest)?;
+        let authority = self
+            .store
+            .freeze_assignment_authority(
+                &action,
+                &assignment_id,
+                &prompt.repository_basis,
+                &prompt_basis_digest,
+            )
+            .await
+            .map_err(tool_error)?;
+        let context_digest = assignment_authority_context_digest(&authority).map_err(tool_error)?;
+        prompt.context_digest = context_digest.as_str().to_owned();
+        prompt.return_contract.exact_context_digest = context_digest.as_str().to_owned();
         self.store
             .set_assignment_context_digest(&assignment_id, &context_digest)
             .await
@@ -1281,7 +1385,7 @@ impl CoordinationService {
             repository_basis: prompt.repository_basis.clone(),
         };
         self.store
-            .record_assignment_checkout(action.clone(), frozen)
+            .record_assignment_checkout(action.clone(), frozen, authority)
             .await
             .map_err(tool_error)?;
         let checked_out = self
@@ -2113,6 +2217,103 @@ pub(super) fn tool_error(error: impl ToString) -> ToolError {
     })
 }
 
+pub(super) fn caller_workspace_error(error: CallerWorkspaceError) -> ToolError {
+    let class = error.failure_class();
+    ToolError::Domain(ToolFailure {
+        code: class.code(),
+        message: error.to_string(),
+        retryable: class.retryable(),
+        path: None,
+        expected_generation: None,
+        observed_generation: None,
+    })
+}
+
+pub(super) fn authority_error(
+    error: LifecycleError,
+    path: Option<String>,
+    actor_workspace: Option<WorkspaceProvenanceKey>,
+    target_workspace: Option<WorkspaceProvenanceKey>,
+) -> ToolError {
+    let (code, retryable) = match &error {
+        LifecycleError::Backend(_) | LifecycleError::Store(CoordinationStoreError::Backend(_)) => {
+            ("backend_error", true)
+        }
+        LifecycleError::Corrupt(_)
+        | LifecycleError::Serialize(_)
+        | LifecycleError::Model(_)
+        | LifecycleError::Store(
+            CoordinationStoreError::Serialize(_)
+            | CoordinationStoreError::Model(_)
+            | CoordinationStoreError::CorruptLedger { .. }
+            | CoordinationStoreError::CorruptPlanningData(_)
+            | CoordinationStoreError::ProjectionMismatch { .. },
+        ) => ("corrupt_ledger", false),
+        _ => ("authorization_denied", false),
+    };
+    ToolError::Authority(Box::new(AuthorityToolFailure {
+        failure: ToolFailure {
+            code,
+            message: error.to_string(),
+            retryable,
+            path,
+            expected_generation: None,
+            observed_generation: None,
+        },
+        actor_workspace,
+        target_workspace,
+    }))
+}
+
+pub(super) fn lifecycle_error(error: LifecycleError) -> ToolError {
+    if matches!(
+        &error,
+        LifecycleError::AuthorizationDenied(_)
+            | LifecycleError::Backend(_)
+            | LifecycleError::Corrupt(_)
+            | LifecycleError::Serialize(_)
+            | LifecycleError::Model(_)
+            | LifecycleError::Store(
+                CoordinationStoreError::Backend(_)
+                    | CoordinationStoreError::Serialize(_)
+                    | CoordinationStoreError::Model(_)
+                    | CoordinationStoreError::CorruptLedger { .. }
+                    | CoordinationStoreError::CorruptPlanningData(_)
+                    | CoordinationStoreError::ProjectionMismatch { .. }
+            )
+    ) {
+        authority_error(error, None, None, None)
+    } else {
+        tool_error(error)
+    }
+}
+
+pub(super) fn store_error(error: CoordinationStoreError) -> ToolError {
+    match error {
+        error @ CoordinationStoreError::Backend(_) => ToolError::Domain(ToolFailure {
+            code: "backend_error",
+            message: error.to_string(),
+            retryable: true,
+            path: None,
+            expected_generation: None,
+            observed_generation: None,
+        }),
+        error @ (CoordinationStoreError::Serialize(_)
+        | CoordinationStoreError::Model(_)
+        | CoordinationStoreError::CorruptLedger { .. }
+        | CoordinationStoreError::CorruptPlanningData(_)
+        | CoordinationStoreError::ProjectionMismatch { .. }) => ToolError::Domain(ToolFailure {
+            code: "corrupt_ledger",
+            message: error.to_string(),
+            retryable: false,
+            path: None,
+            expected_generation: None,
+            observed_generation: None,
+        }),
+        error => tool_error(error),
+    }
+}
+
 pub(super) fn command_error(error: CoordinationStoreError) -> ToolError {
     if let CoordinationStoreError::Document(super::document::DocumentError::GenerationMismatch {
         expected,
@@ -2128,7 +2329,7 @@ pub(super) fn command_error(error: CoordinationStoreError) -> ToolError {
             observed_generation: Some(*actual),
         });
     }
-    tool_error(error)
+    store_error(error)
 }
 
 #[expect(
@@ -2170,7 +2371,7 @@ mod tests {
     use super::*;
     use crate::coordination::dashboard::DashboardServer;
     use crate::coordination::document::{NormalizedCreateEntity, NormalizedRecordFinding};
-    use crate::coordination::domain::FindingSeverity;
+    use crate::coordination::domain::{FindingSeverity, WorkspaceAllocationCursor};
     use crate::coordination::git_store::GitStoreError;
     use crate::coordination::lifecycle::StoredActionKind;
     use crate::coordination::role::{
@@ -2206,6 +2407,1068 @@ mod tests {
         CallerWorkspace::resolve(&caller_metadata(worktree_root))
             .await
             .expect("caller workspace")
+    }
+
+    async fn p04_c01_t03_service() -> CoordinationService {
+        CoordinationService::open_memory(CoordinationServiceConfig {
+            dashboard: DashboardInfo {
+                dashboard_url: "http://127.0.0.1:1/dashboard".into(),
+                binding: "127.0.0.1:1".into(),
+                local_only: true,
+            },
+        })
+        .await
+        .expect("coordination service")
+    }
+
+    async fn p04_c01_t03_prompt(
+        service: &CoordinationService,
+        repository: &SubmitRepository,
+        path: &str,
+        format: ReadFormat,
+    ) -> CallToolResult {
+        service
+            .coordinator_prompt(
+                Parameters(CoordinatorPromptRequest {
+                    path: path.to_owned(),
+                    format: Some(format),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("coordinator prompt")
+    }
+
+    async fn p04_c01_t03_caller_failure(
+        service: &CoordinationService,
+        metadata: CallerMetadata,
+    ) -> ToolFailure {
+        let before = service.store.event_count().await.expect("events before");
+        let failure = match service
+            .coordinator_start(
+                Parameters(CoordinatorStartRequest {
+                    path: "P01".into(),
+                    title: None,
+                }),
+                metadata,
+            )
+            .await
+        {
+            Ok(_) => panic!("caller resolution must fail"),
+            Err(error) => error.into_failure(),
+        };
+        assert_eq!(
+            service.store.event_count().await.expect("events after"),
+            before,
+            "caller-resolution failure mutated coordination state"
+        );
+        failure
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t03_linked_worktrees_share_full_provenance_and_repositories_do_not() {
+        let first = SubmitRepository::new();
+        first.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        first.commit_all("first repository");
+        let linked = first.add_worktree();
+        let second = SubmitRepository::new();
+        second.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        second.commit_all("second repository");
+
+        let primary = caller_workspace(&first.canonical_path()).await;
+        let linked_caller = caller_workspace(&linked).await;
+        let distinct = caller_workspace(&second.canonical_path()).await;
+
+        assert_eq!(primary.workspace_key(), linked_caller.workspace_key());
+        assert_ne!(primary.workspace_key(), distinct.workspace_key());
+        assert_eq!(primary.workspace_key().len(), 76);
+        assert!(
+            primary
+                .workspace_key()
+                .strip_prefix("repo-sha256:")
+                .is_some_and(|hex| hex.len() == 64
+                    && hex
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+        );
+
+        first.remove_worktree(&linked);
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t03_full_key_collision_is_corrupt_and_display_label_is_not_authority() {
+        let (repository, service, _workspace_id, _project) =
+            submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let events_before = service.store.event_count().await.expect("events before");
+
+        assert_ne!(caller.display_label(), caller.workspace_key());
+        assert!(matches!(
+            service
+                .store
+                .workspace_for_key(caller.display_label())
+                .await,
+            Err(LifecycleError::Model(_))
+        ));
+        let status = service
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: None,
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("workspace status")
+            .structured_content
+            .expect("structured workspace status");
+        let serialized = serde_json::to_string(&status).expect("status JSON");
+        assert_eq!(status["workspace"]["workspace_key"], caller.workspace_key());
+        assert!(!serialized.contains(caller.display_label()));
+
+        let colliding_repository = SubmitRepository::new();
+        colliding_repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        colliding_repository.commit_all("colliding identity");
+        let colliding_caller = caller_workspace(&colliding_repository.canonical_path()).await;
+        let connection = service
+            .store
+            .database
+            .connect()
+            .expect("collision connection");
+        connection
+            .execute(
+                "UPDATE coordination_workspace_runtime
+                 SET canonical_repository = ?
+                 WHERE provenance_key = ?",
+                vec![
+                    Value::Text(colliding_caller.repository_directory().as_str().to_owned()),
+                    Value::Text(caller.workspace_key().to_owned()),
+                ],
+            )
+            .await
+            .expect("seed same-key/different-identity corruption");
+        assert!(matches!(
+            service
+                .store
+                .workspace_for_repository(caller.repository_directory().as_str())
+                .await,
+            Err(LifecycleError::Corrupt(_))
+        ));
+        assert_eq!(
+            service.store.event_count().await.expect("events after"),
+            events_before,
+            "authority reads must not append events"
+        );
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t03_caller_failures_are_stable_and_have_no_state_effect() {
+        let service = p04_c01_t03_service().await;
+        let missing =
+            p04_c01_t03_caller_failure(&service, CallerMetadata::without_turn_metadata()).await;
+        assert_eq!(
+            (missing.code, missing.retryable),
+            ("workspace_unavailable", true)
+        );
+
+        let empty =
+            p04_c01_t03_caller_failure(&service, CallerMetadata::with_workspaces(json!({}))).await;
+        assert_eq!(
+            (empty.code, empty.retryable),
+            ("workspace_unavailable", true)
+        );
+
+        let ambiguous = p04_c01_t03_caller_failure(
+            &service,
+            CallerMetadata::with_workspaces(json!({
+                "/tmp/one": {},
+                "/tmp/two": {}
+            })),
+        )
+        .await;
+        assert_eq!(
+            (ambiguous.code, ambiguous.retryable),
+            ("workspace_ambiguous", true)
+        );
+
+        let malformed = p04_c01_t03_caller_failure(
+            &service,
+            CallerMetadata::with_workspaces(json!({
+                "/tmp/not-details": false
+            })),
+        )
+        .await;
+        assert_eq!(
+            (malformed.code, malformed.retryable),
+            ("workspace_untrusted", false)
+        );
+
+        let relative = p04_c01_t03_caller_failure(
+            &service,
+            CallerMetadata::with_workspaces(json!({
+                "relative/worktree": {}
+            })),
+        )
+        .await;
+        assert_eq!(
+            (relative.code, relative.retryable),
+            ("workspace_untrusted", false)
+        );
+
+        let non_git = std::env::temp_dir().join(format!(
+            "surgeist-agent-non-git-worktree-{}",
+            uuid::Uuid::now_v7()
+        ));
+        fs::create_dir(&non_git).expect("non-Git worktree");
+        let non_git_failure = p04_c01_t03_caller_failure(
+            &service,
+            CallerMetadata::for_worktree(
+                &non_git.canonicalize().expect("canonical non-Git worktree"),
+            ),
+        )
+        .await;
+        fs::remove_dir_all(&non_git).expect("remove non-Git worktree");
+        assert_eq!(
+            (non_git_failure.code, non_git_failure.retryable),
+            ("workspace_untrusted", false)
+        );
+
+        let bare = std::env::temp_dir().join(format!(
+            "surgeist-agent-bare-worktree-{}",
+            uuid::Uuid::now_v7()
+        ));
+        let bare_output = Command::new("git")
+            .args(["init", "--bare"])
+            .arg(&bare)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("initialize bare repository");
+        assert!(bare_output.status.success());
+        let bare_failure = p04_c01_t03_caller_failure(
+            &service,
+            CallerMetadata::for_worktree(&bare.canonicalize().expect("canonical bare repository")),
+        )
+        .await;
+        fs::remove_dir_all(&bare).expect("remove bare repository");
+        assert_eq!(
+            (bare_failure.code, bare_failure.retryable),
+            ("workspace_untrusted", false)
+        );
+
+        let detached_repository = SubmitRepository::new();
+        detached_repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        detached_repository.commit_all("detached caller");
+        git(&detached_repository.root, &["checkout", "--detach"]);
+        let detached = p04_c01_t03_caller_failure(
+            &service,
+            CallerMetadata::for_worktree(&detached_repository.canonical_path()),
+        )
+        .await;
+        assert_eq!(
+            (detached.code, detached.retryable),
+            ("workspace_untrusted", false)
+        );
+
+        let missing_head_repository = SubmitRepository::new();
+        let missing_head = p04_c01_t03_caller_failure(
+            &service,
+            CallerMetadata::for_worktree(&missing_head_repository.canonical_path()),
+        )
+        .await;
+        assert_eq!(
+            (missing_head.code, missing_head.retryable),
+            ("workspace_untrusted", false)
+        );
+
+        let unavailable_path = std::env::temp_dir().join(format!(
+            "surgeist-agent-missing-worktree-{}",
+            uuid::Uuid::now_v7()
+        ));
+        let transient =
+            p04_c01_t03_caller_failure(&service, CallerMetadata::for_worktree(&unavailable_path))
+                .await;
+        assert_eq!(
+            (transient.code, transient.retryable),
+            ("backend_error", true)
+        );
+
+        for failure in [
+            missing,
+            empty,
+            ambiguous,
+            malformed,
+            relative,
+            non_git_failure,
+            bare_failure,
+            detached,
+            missing_head,
+            transient,
+        ] {
+            let value = serde_json::to_value(failure).expect("failure JSON");
+            assert!(value.get("path").is_none());
+            assert!(value.get("expected_generation").is_none());
+            assert!(value.get("observed_generation").is_none());
+            assert!(value.get("actor_workspace").is_none());
+            assert!(value.get("target_workspace").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t03_coordinator_prompt_wraps_creation_context_and_status_cursor() {
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let action = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("coordinator author action");
+        let assignment = service
+            .checkout_action(action, &caller)
+            .await
+            .expect("coordinator checkout");
+
+        let prompt = service
+            .coordinator_prompt(
+                Parameters(CoordinatorPromptRequest {
+                    path: assignment.path,
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("coordinator prompt")
+            .structured_content
+            .expect("prompt JSON");
+        assert!(prompt.get("prompt").is_some());
+        let creation = prompt
+            .get("creation_context")
+            .and_then(serde_json::Value::as_object)
+            .expect("eligible coordinator creation context");
+        assert_eq!(
+            creation
+                .get("target_workspace")
+                .and_then(serde_json::Value::as_str),
+            Some(caller.workspace_key())
+        );
+
+        let expected_cursor = {
+            let connection = service.store.database.connect().expect("cursor connection");
+            let mut rows = connection
+                .query(
+                    "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
+                    vec![Value::Text(workspace_id.to_string())],
+                )
+                .await
+                .expect("cursor query");
+            u64::try_from(
+                rows.next()
+                    .await
+                    .expect("cursor row")
+                    .expect("active cursor")
+                    .get::<i64>(0)
+                    .expect("cursor value"),
+            )
+            .expect("nonnegative cursor")
+        };
+        assert_eq!(
+            creation
+                .get("expected_workspace_cursor")
+                .and_then(serde_json::Value::as_u64),
+            Some(expected_cursor)
+        );
+
+        let status = service
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: None,
+                    format: Some(crate::ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("parentless status")
+            .structured_content
+            .expect("status JSON");
+        assert_eq!(status["workspace"]["cursor"], expected_cursor);
+        assert_eq!(status["workspace"]["workspace_key"], caller.workspace_key());
+        assert!(status["workspace"].get("workspace_id").is_none());
+        assert!(status["workspace"].get("incarnation").is_none());
+
+        let unmapped = p04_c01_t03_service().await;
+        let unmapped_json = unmapped
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: None,
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("unmapped parentless status")
+            .structured_content
+            .expect("unmapped status JSON");
+        assert_eq!(unmapped_json["workspace"]["registered"], false);
+        assert!(unmapped_json["workspace"]["cursor"].is_null());
+        assert_eq!(
+            unmapped_json["workspace"]["workspace_key"],
+            caller.workspace_key()
+        );
+        let unmapped_compact = unmapped
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: None,
+                    format: Some(ReadFormat::Summary),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("compact unmapped status")
+            .content[0]
+            .as_text()
+            .expect("compact status text")
+            .text
+            .clone();
+        assert!(unmapped_compact.contains("registered=false cursor=-"));
+        assert!(unmapped_compact.contains(caller.workspace_key()));
+        assert_eq!(
+            unmapped.store.event_count().await.expect("unmapped events"),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t03_live_cursor_refresh_preserves_authorization_and_stale_prompt_fails() {
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let action = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("coordinator author action");
+        let action_id = action.action_id.clone();
+        let assignment = service
+            .checkout_action(action, &caller)
+            .await
+            .expect("coordinator checkout");
+
+        let first = p04_c01_t03_prompt(&service, &repository, &assignment.path, ReadFormat::Json)
+            .await
+            .structured_content
+            .expect("first prompt JSON");
+        let first_context = first["creation_context"].clone();
+        let authorization = first_context["authorization"].clone();
+        let first_cursor = first_context["expected_workspace_cursor"]
+            .as_u64()
+            .expect("first target cursor");
+        let reference_path =
+            HierarchyPath::parse(&assignment.path).expect("authorization reference path");
+        let reference_context = ContextDigest::parse(
+            authorization["context_digest"]
+                .as_str()
+                .expect("authorization context"),
+        )
+        .expect("canonical authorization context");
+        let descendant_parent =
+            HierarchyPath::parse("P02/I01").expect("authorized descendant parent");
+        let resolved = service
+            .store
+            .resolve_coordinator_create_authorization(
+                crate::coordination::lifecycle::CoordinatorCreateResolutionRequest {
+                    actor_provenance: caller.provenance_key(),
+                    actor_repository: caller.repository_directory(),
+                    actor_worktree: caller.observation().worktree_root(),
+                    reference_path: &reference_path,
+                    reference_generation: authorization["generation"]
+                        .as_u64()
+                        .expect("authorization generation"),
+                    reference_context: &reference_context,
+                    parent: &descendant_parent,
+                    expected_cursor: WorkspaceAllocationCursor::new(first_cursor)
+                        .expect("first cursor"),
+                },
+            )
+            .await
+            .expect("descendant creation authority");
+        assert_eq!(resolved.parent_path, descendant_parent);
+        assert_ne!(
+            resolved.parent_entity_id,
+            resolved.frozen.authorized_scope_id
+        );
+        assert_eq!(
+            resolved.actor().workspace_id,
+            resolved.target().workspace_id
+        );
+
+        let core_cursor = service
+            .store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("core cursor");
+        service
+            .store
+            .execute(&NormalizedCommand::CreateEntity(
+                NormalizedCreateEntity::new(
+                    CommandId::generate(),
+                    workspace_id.clone(),
+                    core_cursor,
+                    HierarchyPath::parse("P02/I02").expect("refresh initiative"),
+                    Title::normalize("Cursor Refresh").expect("initiative title"),
+                )
+                .expect("entity command"),
+            ))
+            .await
+            .expect("advance allocation cursor");
+        assert!(matches!(
+            service
+                .store
+                .resolve_coordinator_create_authorization(
+                    crate::coordination::lifecycle::CoordinatorCreateResolutionRequest {
+                        actor_provenance: caller.provenance_key(),
+                        actor_repository: caller.repository_directory(),
+                        actor_worktree: caller.observation().worktree_root(),
+                        reference_path: &reference_path,
+                        reference_generation: authorization["generation"]
+                            .as_u64()
+                            .expect("authorization generation"),
+                        reference_context: &reference_context,
+                        parent: &resolved.parent_path,
+                        expected_cursor: WorkspaceAllocationCursor::new(first_cursor)
+                            .expect("stale cursor"),
+                    },
+                )
+                .await,
+            Err(LifecycleError::StaleGeneration {
+                expected,
+                observed
+            }) if expected == first_cursor && observed == first_cursor + 1
+        ));
+
+        let second = p04_c01_t03_prompt(&service, &repository, &assignment.path, ReadFormat::Json)
+            .await
+            .structured_content
+            .expect("second prompt JSON");
+        assert_eq!(second["creation_context"]["authorization"], authorization);
+        assert_eq!(
+            second["prompt"]["context_digest"],
+            first["prompt"]["context_digest"]
+        );
+        assert_eq!(
+            second["creation_context"]["expected_workspace_cursor"],
+            first_cursor + 1
+        );
+
+        let compact =
+            p04_c01_t03_prompt(&service, &repository, &assignment.path, ReadFormat::Summary)
+                .await
+                .content[0]
+                .as_text()
+                .expect("compact prompt")
+                .text
+                .clone();
+        assert!(compact.contains(&format!(
+            "- authorization.path: {}",
+            authorization["path"].as_str().expect("authorization path")
+        )));
+        assert!(compact.contains(&format!(
+            "- authorization.context_digest: {}",
+            authorization["context_digest"]
+                .as_str()
+                .expect("authorization digest")
+        )));
+        assert!(compact.contains(&format!("- target_workspace: {}", caller.workspace_key())));
+        assert!(compact.contains(&format!(
+            "- expected_workspace_cursor: {}",
+            first_cursor + 1
+        )));
+
+        service
+            .submit(
+                CoordinatorSubmitRequest {
+                    path: assignment.path.clone(),
+                    generation: assignment.generation,
+                    context_digest: assignment.context_digest.clone(),
+                    outcome: SubmissionOutcome::Blocked,
+                    summary: Some("waiting".into()),
+                },
+                &caller,
+            )
+            .await
+            .expect("block coordinator assignment");
+        let blocked = p04_c01_t03_prompt(&service, &repository, &assignment.path, ReadFormat::Json)
+            .await
+            .structured_content
+            .expect("blocked prompt JSON");
+        assert!(blocked["creation_context"].is_null());
+
+        let connection = service.store.database.connect().expect("stale connection");
+        connection
+            .execute(
+                "UPDATE coordination_action_projection
+                 SET invalidated_sequence = 999
+                 WHERE action_id = ?",
+                vec![Value::Text(action_id)],
+            )
+            .await
+            .expect("invalidate assignment");
+        let events_before = service
+            .store
+            .event_count()
+            .await
+            .expect("events before stale read");
+        let error = service
+            .coordinator_prompt(
+                Parameters(CoordinatorPromptRequest {
+                    path: assignment.path.clone(),
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect_err("stale coordinator prompt");
+        match error {
+            ToolError::Authority(failure) => {
+                assert_eq!(failure.failure.code, "authorization_denied");
+                assert_eq!(
+                    failure.failure.path.as_deref(),
+                    Some(assignment.path.as_str())
+                );
+                assert_eq!(
+                    failure.actor_workspace.as_ref(),
+                    Some(caller.provenance_key())
+                );
+                assert!(failure.target_workspace.is_none());
+            }
+            other => panic!("unexpected stale-prompt error: {other:?}"),
+        }
+        assert_eq!(
+            service
+                .store
+                .event_count()
+                .await
+                .expect("events after stale read"),
+            events_before
+        );
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t03_same_and_cross_workspace_authority_are_exact_and_ambiguity_is_denied() {
+        let (actor_repository, service, actor_workspace_id, project) =
+            submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
+        let actor = caller_workspace(&actor_repository.canonical_path()).await;
+        let same_action = service
+            .store
+            .next_action(&actor_workspace_id, &project)
+            .await
+            .expect("same-workspace action");
+        let same_assignment = service
+            .checkout_action(same_action, &actor)
+            .await
+            .expect("same-workspace checkout");
+        let same_snapshot = service
+            .store
+            .coordinator_prompt_snapshot(
+                actor.provenance_key(),
+                actor.repository_directory(),
+                actor.observation().worktree_root(),
+                &project,
+            )
+            .await
+            .expect("same-workspace prompt snapshot");
+        let same_authorization = same_snapshot
+            .creation_authorization
+            .expect("same-workspace creation authority");
+        assert_eq!(
+            same_authorization.actor().workspace_id,
+            same_authorization.target().workspace_id
+        );
+        assert_eq!(
+            same_authorization.actor().incarnation,
+            same_authorization.target().incarnation
+        );
+        assert_eq!(
+            same_authorization.actor().provenance_key,
+            same_authorization.target().provenance_key
+        );
+
+        let target_repository = SubmitRepository::new();
+        target_repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        target_repository.commit_all("target repository");
+        let target = caller_workspace(&target_repository.canonical_path()).await;
+        let target_workspace_id = service
+            .ensure_workspace(&target)
+            .await
+            .expect("target workspace");
+        let linked_actor_worktree = actor_repository.add_worktree();
+        let cross_actor = caller_workspace(&linked_actor_worktree).await;
+        import_submit_project_with_entries(
+            &service,
+            &target_workspace_id,
+            &project,
+            bootstrap_entries(),
+            &cross_actor,
+        )
+        .await;
+        service
+            .store
+            .register_git_worktree(&target_workspace_id, &project, &linked_actor_worktree)
+            .await
+            .expect("cross-workspace actor worktree");
+        service
+            .store
+            .start_project_lifecycle(&target_workspace_id, &project)
+            .await
+            .expect("target lifecycle");
+        let cross_action = service
+            .store
+            .next_action(&target_workspace_id, &project)
+            .await
+            .expect("cross-workspace action");
+        let cross_assignment = service
+            .checkout_action(cross_action, &cross_actor)
+            .await
+            .expect("cross-workspace checkout");
+
+        let ambiguous_target_repository = SubmitRepository::new();
+        ambiguous_target_repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+        ambiguous_target_repository.commit_all("ambiguous target repository");
+        let ambiguous_target =
+            caller_workspace(&ambiguous_target_repository.canonical_path()).await;
+        let ambiguous_workspace_id = service
+            .ensure_workspace(&ambiguous_target)
+            .await
+            .expect("ambiguous target workspace");
+        import_submit_project_with_entries(
+            &service,
+            &ambiguous_workspace_id,
+            &project,
+            bootstrap_entries(),
+            &cross_actor,
+        )
+        .await;
+        let connection = service
+            .store
+            .database
+            .connect()
+            .expect("worktree transfer connection");
+        connection
+            .execute(
+                "DELETE FROM coordination_git_worktrees WHERE workspace_id = ?",
+                vec![Value::Text(target_workspace_id.to_string())],
+            )
+            .await
+            .expect("release synthetic cross-workspace registration");
+        service
+            .store
+            .register_git_worktree(&ambiguous_workspace_id, &project, &linked_actor_worktree)
+            .await
+            .expect("second cross-workspace actor worktree");
+        service
+            .store
+            .start_project_lifecycle(&ambiguous_workspace_id, &project)
+            .await
+            .expect("ambiguous target lifecycle");
+        let ambiguous_action = service
+            .store
+            .next_action(&ambiguous_workspace_id, &project)
+            .await
+            .expect("ambiguous cross-workspace action");
+        let ambiguous_action_id = ambiguous_action.action_id.clone();
+        service
+            .checkout_action(ambiguous_action, &cross_actor)
+            .await
+            .expect("ambiguous cross-workspace checkout");
+
+        let ambiguous = service
+            .coordinator_prompt(
+                Parameters(CoordinatorPromptRequest {
+                    path: project.to_string(),
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&linked_actor_worktree),
+            )
+            .await
+            .expect_err("ambiguous actor assignments");
+        assert_eq!(
+            ambiguous.into_failure().code,
+            "authorization_denied",
+            "multiple matching frozen assignments must not be selected by order"
+        );
+
+        connection
+            .execute(
+                "UPDATE coordination_action_projection
+                 SET invalidated_sequence = 999
+                 WHERE action_id = ?",
+                vec![Value::Text(ambiguous_action_id)],
+            )
+            .await
+            .expect("invalidate ambiguous cross-workspace candidate");
+        let cross_snapshot = service
+            .store
+            .coordinator_prompt_snapshot(
+                cross_actor.provenance_key(),
+                cross_actor.repository_directory(),
+                cross_actor.observation().worktree_root(),
+                &project,
+            )
+            .await
+            .expect("cross-workspace prompt snapshot");
+        let cross_authorization = cross_snapshot
+            .creation_authorization
+            .expect("cross-workspace creation authority");
+        assert_ne!(
+            cross_authorization.actor().workspace_id,
+            cross_authorization.target().workspace_id
+        );
+        assert_ne!(
+            cross_authorization.actor().incarnation,
+            cross_authorization.target().incarnation
+        );
+        assert_eq!(
+            cross_authorization.actor().provenance_key,
+            cross_actor.provenance_key().clone()
+        );
+        assert_eq!(
+            cross_authorization.target().provenance_key,
+            target.provenance_key().clone()
+        );
+
+        let public = service
+            .coordinator_prompt(
+                Parameters(CoordinatorPromptRequest {
+                    path: cross_assignment.path.clone(),
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&linked_actor_worktree),
+            )
+            .await
+            .expect("public cross-workspace prompt")
+            .structured_content
+            .expect("cross-workspace prompt JSON");
+        assert_eq!(
+            public["creation_context"]["target_workspace"],
+            target.workspace_key()
+        );
+        assert_eq!(
+            public["prompt"]["repository_basis"]["repository_root"],
+            cross_actor.repository_directory().as_str()
+        );
+        let public_json = serde_json::to_string(&public).expect("public cross-workspace JSON");
+        assert!(!public_json.contains(target.display_label()));
+        assert!(!public_json.contains(cross_actor.display_label()));
+        assert_ne!(
+            same_assignment.context_digest,
+            cross_assignment.context_digest
+        );
+        actor_repository.remove_worktree(&linked_actor_worktree);
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t03_frozen_authority_digest_mismatch_is_corrupt_ledger() {
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let action = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("coordinator action");
+        let assignment = service
+            .checkout_action(action, &caller)
+            .await
+            .expect("coordinator checkout");
+        let connection = service.store.database.connect().expect("frozen connection");
+        let mut rows = connection
+            .query(
+                "SELECT assignment_id, repository_basis_json
+                 FROM coordination_role_assignment_context
+                 WHERE target_path = ?",
+                vec![Value::Text(assignment.path.clone())],
+            )
+            .await
+            .expect("frozen context query");
+        let row = rows
+            .next()
+            .await
+            .expect("frozen row")
+            .expect("stored frozen context");
+        let assignment_id = row.get::<String>(0).expect("assignment ID");
+        let mut stored: serde_json::Value =
+            serde_json::from_str(&row.get::<String>(1).expect("stored authority JSON"))
+                .expect("stored authority object");
+        stored["authority"]["generation"] = json!(assignment.generation + 1);
+        connection
+            .execute(
+                "UPDATE coordination_role_assignment_context
+                 SET repository_basis_json = ?
+                 WHERE assignment_id = ?",
+                vec![
+                    Value::Text(serde_json::to_string(&stored).expect("tampered authority JSON")),
+                    Value::Text(assignment_id),
+                ],
+            )
+            .await
+            .expect("tamper frozen authority");
+        let error = service
+            .coordinator_prompt(
+                Parameters(CoordinatorPromptRequest {
+                    path: assignment.path,
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect_err("tampered frozen authority");
+        match error {
+            ToolError::Authority(failure) => {
+                assert_eq!(failure.failure.code, "corrupt_ledger");
+                assert!(!failure.failure.retryable);
+                assert_eq!(
+                    failure.actor_workspace.as_ref(),
+                    Some(caller.provenance_key())
+                );
+            }
+            other => panic!("unexpected frozen-authority error: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn p04_c01_t03_public_reexports_help_and_inline_closed_schemas_are_final() {
+        fn assert_public_type<T>() {}
+        fn has_cursor_bounds(schema: &serde_json::Value) -> bool {
+            match schema {
+                serde_json::Value::Object(object) => {
+                    (object.get("minimum").and_then(serde_json::Value::as_u64) == Some(0)
+                        && object.get("maximum").and_then(serde_json::Value::as_u64)
+                            == Some(9_223_372_036_854_775_807))
+                        || object.values().any(has_cursor_bounds)
+                }
+                serde_json::Value::Array(values) => values.iter().any(has_cursor_bounds),
+                _ => false,
+            }
+        }
+        fn assert_every_object_is_closed(schema: &serde_json::Value) {
+            match schema {
+                serde_json::Value::Object(object) => {
+                    if object.get("type").and_then(serde_json::Value::as_str) == Some("object")
+                        && object.contains_key("properties")
+                    {
+                        assert_eq!(
+                            object.get("additionalProperties"),
+                            Some(&serde_json::Value::Bool(false)),
+                            "open object schema: {schema}"
+                        );
+                    }
+                    for value in object.values() {
+                        assert_every_object_is_closed(value);
+                    }
+                }
+                serde_json::Value::Array(values) => {
+                    for value in values {
+                        assert_every_object_is_closed(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        assert_public_type::<crate::CoordinatorPromptRequest>();
+        assert_public_type::<crate::CoordinatorPromptResult>();
+        assert_public_type::<crate::CoordinatorCreationContext>();
+        assert_public_type::<crate::CoordinatorCreateReference>();
+        assert_public_type::<crate::WorkspaceProvenanceKey>();
+        assert_public_type::<crate::WorkspaceDisplayLabel>();
+
+        let provenance =
+            crate::WorkspaceProvenanceKey::parse(format!("repo-sha256:{}", "a".repeat(64)))
+                .expect("public provenance parser");
+        assert_eq!(provenance.as_str().len(), 76);
+        assert!(crate::WorkspaceProvenanceKey::parse("example-123456789abc").is_err());
+
+        let prompt_help = CoordinationService::describe_tool(ToolName::CoordinatorPrompt)
+            .expect("coordinator prompt descriptor");
+        let prompt_tool = prompt_help.tool();
+        assert!(prompt_help.compact().contains("byte-stable"));
+        assert!(prompt_help.compact().contains("expected_workspace_cursor"));
+        assert!(
+            prompt_tool
+                .description
+                .as_deref()
+                .is_some_and(|description| description.contains("creation context"))
+        );
+
+        let input = serde_json::Value::Object(prompt_tool.input_schema.as_ref().clone());
+        assert_closed_schema(&input, "coordinator_prompt input");
+        assert_eq!(input["additionalProperties"], false);
+        assert_eq!(
+            input["properties"]
+                .as_object()
+                .expect("prompt input properties")
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["format".into(), "path".into()])
+        );
+
+        let output = serde_json::Value::Object(
+            prompt_tool
+                .output_schema
+                .as_ref()
+                .expect("coordinator prompt output schema")
+                .as_ref()
+                .clone(),
+        );
+        assert_closed_schema(&output, "coordinator_prompt output");
+        assert_every_object_is_closed(&output);
+        assert_eq!(output["additionalProperties"], false);
+        assert_eq!(
+            output["required"]
+                .as_array()
+                .expect("prompt required fields")
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["creation_context", "prompt"])
+        );
+        let creation =
+            object_schema_with_property(&output["properties"]["creation_context"], "authorization")
+                .expect("creation context object");
+        assert_eq!(creation["additionalProperties"], false);
+        let reference =
+            object_schema_with_property(&creation["properties"]["authorization"], "path")
+                .expect("authorization reference object");
+        assert_eq!(reference["additionalProperties"], false);
+        assert!(has_cursor_bounds(
+            &creation["properties"]["expected_workspace_cursor"]
+        ));
+        let target = &creation["properties"]["target_workspace"];
+        assert_eq!(
+            target.get("pattern").and_then(serde_json::Value::as_str),
+            Some("^repo-sha256:[0-9a-f]{64}$")
+        );
+
+        let status_help = CoordinationService::describe_tool(ToolName::CoordinatorStatus)
+            .expect("coordinator status descriptor");
+        assert!(
+            status_help
+                .compact()
+                .contains("project-creation allocation cursor")
+        );
+        let status_output = serde_json::Value::Object(
+            status_help
+                .tool()
+                .output_schema
+                .as_ref()
+                .expect("status output schema")
+                .as_ref()
+                .clone(),
+        );
+        assert_every_object_is_closed(&status_output);
+        assert!(has_cursor_bounds(
+            &status_output["properties"]["workspace"]["properties"]["cursor"]
+        ));
     }
 
     fn required_git_policy(ids: &[&str], roles: &[&str], stages: &[&str]) -> Vec<u8> {
@@ -2301,6 +3564,15 @@ mod tests {
             .await
             .expect("project");
         workspace_id
+    }
+
+    fn test_workspace_provenance(repository: &Path) -> WorkspaceProvenanceKey {
+        WorkspaceProvenanceKey::for_repository(
+            &crate::coordination::domain::CanonicalRepositoryRoot::normalize(
+                repository.to_string_lossy(),
+            )
+            .expect("canonical test repository"),
+        )
     }
 
     async fn register_dashboard_project(
@@ -2437,8 +3709,9 @@ mod tests {
         )
         .expect("coordination service");
         let expected_url = format!(
-            "{}?workspace=target%20%2B%2F%25%3F%26%3D%C3%9F&project=P02&path=P02",
-            dashboard.dashboard_url
+            "{}?workspace={}&project=P02&path=P02",
+            dashboard.dashboard_url,
+            encode_query_value(caller.workspace_key())
         );
 
         let structured = service
@@ -2483,11 +3756,16 @@ mod tests {
             .snapshot()
             .await
             .expect("dashboard snapshot");
-        assert_eq!(snapshot.workspaces[0].workspace_key, "alpha");
+        assert!(
+            snapshot
+                .workspaces
+                .iter()
+                .all(|workspace| { workspace.workspace_key.starts_with("repo-sha256:") })
+        );
         let restored_workspace = snapshot
             .workspaces
             .iter()
-            .find(|workspace| workspace.workspace_key == WORKSPACE_KEY)
+            .find(|workspace| workspace.workspace_key == caller.workspace_key())
             .expect("scoped workspace");
         assert_eq!(restored_workspace.projects[0].path, "P02");
         assert_eq!(
@@ -2573,8 +3851,9 @@ mod tests {
             .await
             .expect("focused dashboard");
         let expected_url = format!(
-            "{}?workspace=multi-project&project=P02&path=P02%2FI01",
-            dashboard.dashboard_url
+            "{}?workspace={}&project=P02&path=P02%2FI01",
+            dashboard.dashboard_url,
+            encode_query_value(caller.workspace_key())
         );
         assert_eq!(
             opened.structured_content,
@@ -2677,7 +3956,7 @@ mod tests {
             .expect("compact workspace discovery text")
             .text
             .clone();
-        assert!(compact.contains("registered=false incarnation=- cursor=-"));
+        assert!(compact.contains("registered=false cursor=-"));
 
         let result = service
             .coordinator_status(
@@ -2874,6 +4153,7 @@ mod tests {
             .expect("canonical worktree");
         register_dashboard_workspace(&store, "authoring", "P02", &worktree_root).await;
         let boundary = CoordinationCommandBoundary::new(store.clone());
+        let workspace_key = test_workspace_provenance(&worktree_root);
 
         for (path, title) in [
             ("P02/I02", "Shared Codex Runtime"),
@@ -2882,7 +4162,10 @@ mod tests {
             ("P02/I02/S01/C01/T01", "Planning Creation"),
         ] {
             let created = boundary
-                .edit("authoring", create_entity_request(path, 0, title))
+                .edit(
+                    workspace_key.as_str(),
+                    create_entity_request(path, 0, title),
+                )
                 .await
                 .expect("entity creation");
             assert_eq!(created.path, path);
@@ -2890,7 +4173,7 @@ mod tests {
 
             let document = boundary
                 .read_document(
-                    "authoring",
+                    workspace_key.as_str(),
                     DocumentReadRequest {
                         path: path.into(),
                         offset: None,
@@ -2917,9 +4200,10 @@ mod tests {
         let workspace_id =
             register_dashboard_workspace(&store, "authoring", "P02", &worktree_root).await;
         let boundary = CoordinationCommandBoundary::new(store.clone());
+        let workspace_key = test_workspace_provenance(&worktree_root);
         boundary
             .edit(
-                "authoring",
+                workspace_key.as_str(),
                 create_entity_request("P02/I02", 0, "Existing Initiative"),
             )
             .await
@@ -2948,7 +4232,10 @@ mod tests {
                 .core_workspace_cursor(&workspace_id)
                 .await
                 .expect("cursor before rejected creation");
-            boundary.edit("authoring", request).await.expect_err(case);
+            boundary
+                .edit(workspace_key.as_str(), request)
+                .await
+                .expect_err(case);
             assert_eq!(
                 store
                     .core_workspace_cursor(&workspace_id)
@@ -2961,7 +4248,7 @@ mod tests {
 
         let combined = boundary
             .edit(
-                "authoring",
+                workspace_key.as_str(),
                 CoordinatorEditRequest {
                     path: "P02/I03".into(),
                     expected_generation: 0,
@@ -2987,7 +4274,7 @@ mod tests {
         assert!(
             boundary
                 .read_document(
-                    "authoring",
+                    workspace_key.as_str(),
                     DocumentReadRequest {
                         path: "P02/I03".into(),
                         offset: None,
@@ -5958,10 +7245,13 @@ mod tests {
             "compact status is {} bytes and complete JSON is {complete_size} bytes",
             compact.len()
         );
-        let incarnation = before["workspace"]["incarnation"]
-            .as_str()
-            .expect("registered workspace incarnation");
-        assert!(compact.contains(&format!("incarnation={incarnation}")));
+        assert!(
+            compact.contains(
+                before["workspace"]["workspace_key"]
+                    .as_str()
+                    .expect("registered workspace provenance")
+            )
+        );
         assert_eq!(before["workspace"]["registered"], true);
         assert!(before["scope"]["planning"]["accepted"].is_object());
         assert_eq!(
@@ -8613,6 +9903,9 @@ mod tests {
                 failure.message,
                 "assignment has no complete passing required verification gate"
             ),
+            ToolError::Authority(failure) => {
+                panic!("unexpected authority error: {}", failure.failure.message)
+            }
             ToolError::Protocol(error) => panic!("unexpected protocol error: {error}"),
         }
     }
