@@ -1352,6 +1352,172 @@ async fn p04_c01_t01_runtime_sql_uses_exact_catalog_without_workspace_key() {
 }
 
 #[tokio::test]
+async fn p04_c01_t01_purge_removes_v5_allocation_state_before_workspace_recreation() {
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let workspace_id = WorkspaceId::generate();
+    let old_incarnation = workspace_id.to_string();
+    store
+        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
+        .await
+        .expect("workspace");
+    store
+        .execute(&register_project(
+            &workspace_id,
+            &CommandId::generate(),
+            1,
+            "P02",
+            "Allocated project",
+            "/workspace/allocated",
+        ))
+        .await
+        .expect("project allocation");
+    let packet = BootstrapPacket::from_entries(
+        "P03-imported".to_owned(),
+        HierarchyPath::parse("P03").expect("import project path"),
+        vec![(
+            "P03-imported-directive.md".to_owned(),
+            b"# P03 Imported\n\n## 01. Objective\n\nImported atomically.\n".to_vec(),
+        )],
+    )
+    .expect("canonical import packet");
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                2,
+                packet,
+            ),
+        ))
+        .await
+        .expect("bootstrap import");
+
+    let other_workspace_id = WorkspaceId::generate();
+    let other_incarnation = other_workspace_id.to_string();
+    store
+        .execute(&create_workspace(
+            &other_workspace_id,
+            &CommandId::generate(),
+        ))
+        .await
+        .expect("other workspace");
+    store
+        .execute(&register_project(
+            &other_workspace_id,
+            &CommandId::generate(),
+            1,
+            "P02",
+            "Other project",
+            "/workspace/other",
+        ))
+        .await
+        .expect("other project allocation");
+
+    let connection = store.database.connect().expect("receipt connection");
+    for (
+        actor_workspace_id,
+        actor_incarnation,
+        request_key,
+        target_workspace_id,
+        target_incarnation,
+    ) in [
+        (
+            workspace_id.to_string(),
+            old_incarnation.clone(),
+            "purged-workspace-is-actor",
+            other_workspace_id.to_string(),
+            other_incarnation.clone(),
+        ),
+        (
+            other_workspace_id.to_string(),
+            other_incarnation.clone(),
+            "purged-workspace-is-target",
+            workspace_id.to_string(),
+            old_incarnation.clone(),
+        ),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO coordination_create_receipts (
+                    actor_workspace_id, actor_incarnation, request_key,
+                    target_workspace_id, target_incarnation, intent_digest,
+                    intent_json, event_id, kind, canonical_path, result_cursor,
+                    result_json, authorization_json
+                 ) VALUES (?, ?, ?, ?, ?, ?, '{}', ?, 'project', 'P99', 1, '{}', NULL)",
+                vec![
+                    Value::Text(actor_workspace_id),
+                    Value::Text(actor_incarnation),
+                    Value::Text(request_key.to_owned()),
+                    Value::Text(target_workspace_id),
+                    Value::Text(target_incarnation),
+                    Value::Text(format!("intent-{request_key}")),
+                    Value::Text(WorkspaceId::generate().to_string()),
+                ],
+            )
+            .await
+            .expect("cross-workspace create receipt fixture");
+    }
+
+    assert_eq!(
+        v5_workspace_state_counts(&connection, &workspace_id, &old_incarnation).await,
+        [1, 2, 1, 2, 2],
+        "fixture must cover cursor, allocation, import, actor receipt, and target receipt state"
+    );
+
+    store
+        .purge_workspace(&workspace_id)
+        .await
+        .expect("guarded whole-workspace purge");
+    let purged_state =
+        v5_workspace_state_counts(&connection, &workspace_id, &old_incarnation).await;
+
+    let replacement_incarnation = WorkspaceId::generate().to_string();
+    let replacement = NormalizedCommand::CreateWorkspace(
+        AuthoredCreateWorkspace {
+            command_id: CommandId::generate().to_string(),
+            workspace_id: workspace_id.to_string(),
+            title: "Replacement workspace".to_owned(),
+            workspace_key: format!("test-{}", workspace_id.as_str()),
+            incarnation: replacement_incarnation.clone(),
+            canonical_repository: format!("/test/repositories/{}", workspace_id.as_str()),
+            expected_workspace_sequence: 0,
+        }
+        .normalize()
+        .expect("replacement workspace command"),
+    );
+    let recreation = store.execute(&replacement).await;
+
+    assert!(
+        purged_state == [0, 0, 0, 0, 0] && recreation.is_ok(),
+        "purge left old v5 state {purged_state:?}; replacement recreation returned {recreation:?}"
+    );
+    assert_eq!(
+        v5_workspace_state_counts(&connection, &workspace_id, &old_incarnation).await,
+        [0, 0, 0, 0, 0],
+        "replacement must not expose old-incarnation state"
+    );
+    assert_eq!(
+        v5_workspace_state_counts(&connection, &workspace_id, &replacement_incarnation).await,
+        [1, 0, 0, 0, 0],
+        "replacement bootstrap must start at cursor one with empty allocation and receipt state"
+    );
+    assert_eq!(
+        optional_i64(
+            &connection,
+            "SELECT COUNT(*) FROM coordination_create_receipts
+             WHERE actor_workspace_id = ? AND target_workspace_id = ?",
+            vec![
+                Value::Text(other_workspace_id.to_string()),
+                Value::Text(other_workspace_id.to_string()),
+            ],
+        )
+        .await,
+        Some(1),
+        "purge must preserve unrelated create receipts"
+    );
+}
+
+#[tokio::test]
 async fn ledger_and_published_records_reject_mutation() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let workspace_id = WorkspaceId::generate();
@@ -1583,6 +1749,53 @@ async fn allocation_cursor(store: &CoordinationStore, workspace_id: &WorkspaceId
             .expect("allocation cursor value"),
     )
     .expect("nonnegative allocation cursor")
+}
+
+async fn v5_workspace_state_counts(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    incarnation: &str,
+) -> [i64; 5] {
+    let mut rows = connection
+        .query(
+            "SELECT
+                (SELECT COUNT(*) FROM coordination_workspace_cursor
+                 WHERE workspace_id = ? AND incarnation = ?),
+                (SELECT COUNT(*) FROM coordination_allocation_history
+                 WHERE workspace_id = ? AND incarnation = ?),
+                (SELECT COUNT(*) FROM coordination_import_receipts
+                 WHERE workspace_id = ? AND incarnation = ?),
+                (SELECT COUNT(*) FROM coordination_create_receipts
+                 WHERE actor_workspace_id = ? AND actor_incarnation = ?),
+                (SELECT COUNT(*) FROM coordination_create_receipts
+                 WHERE target_workspace_id = ? AND target_incarnation = ?)",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(incarnation.to_owned()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(incarnation.to_owned()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(incarnation.to_owned()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(incarnation.to_owned()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(incarnation.to_owned()),
+            ],
+        )
+        .await
+        .expect("v5 workspace state query");
+    let row = rows
+        .next()
+        .await
+        .expect("v5 workspace state row")
+        .expect("v5 workspace state");
+    [
+        row.get::<i64>(0).expect("cursor count"),
+        row.get::<i64>(1).expect("allocation count"),
+        row.get::<i64>(2).expect("import receipt count"),
+        row.get::<i64>(3).expect("actor receipt count"),
+        row.get::<i64>(4).expect("target receipt count"),
+    ]
 }
 
 async fn optional_i64(

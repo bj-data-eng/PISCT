@@ -2026,6 +2026,8 @@ impl CoordinationStore {
             )
             .await?;
         for statement in [
+            "DELETE FROM coordination_create_receipts
+             WHERE actor_workspace_id = ? OR target_workspace_id = ?",
             "DELETE FROM coordination_publication_attestations WHERE operation_id IN (
                 SELECT operation_id FROM coordination_git_operations WHERE workspace_id = ?
             )",
@@ -2059,6 +2061,7 @@ impl CoordinationStore {
                 .await?;
         }
         for table in [
+            "coordination_import_receipts",
             "coordination_verification_evidence",
             "coordination_verification_definitions",
             "coordination_verification_runs",
@@ -2079,10 +2082,12 @@ impl CoordinationStore {
             "coordination_project_planning_projection",
             "coordination_version_decisions",
             "coordination_document_projection",
+            "coordination_allocation_history",
             "coordination_entity_projection",
             "coordination_repository_projection",
             "coordination_projection_metadata",
             "coordination_role_projection_metadata",
+            "coordination_workspace_cursor",
             "coordination_workspace_runtime",
             "coordination_command_receipts",
             "coordination_role_events",
