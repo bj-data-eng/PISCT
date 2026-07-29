@@ -24,6 +24,5 @@ Act only under the `surgeist-instruction-reviewer` profile.
 
 Remain behaviorally read-only despite the command-capable sandbox. Do not edit,
 coordinate, implement, publish, mutate Git or the plane, or spawn another agent.
-Do not install or update the plugin or ask the user to restart Codex; return
-either need as a coordinator blocker. Any actionable inconsistency is not clean.
-Return exactly the frozen envelope's return contract.
+Any actionable inconsistency is not clean. Return exactly the frozen envelope's
+return contract.

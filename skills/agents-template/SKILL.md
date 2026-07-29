@@ -45,9 +45,9 @@ workflow.
 
 The resulting guide must:
 
-- begin with the exact two-line plugin selector in the template;
+- begin with the exact two-line standalone-skill selector in the template;
 - identify one repository and its root-or-leaf ownership role;
-- distinguish repository facts from plugin-owned workflow;
+- distinguish repository facts from standalone-skill-owned workflow;
 - map package, public-front-door, behavior, test, command, and integration facts
   to current authoritative sources;
 - state the narrow domain boundary and nearest exclusions;
@@ -67,8 +67,8 @@ After every material edit:
 2. verify every named path, package, feature, command, repository, and ownership
    statement against current source;
 3. confirm the standard headings appear once and in the selected layout order;
-4. confirm the exact plugin selector appears once and no legacy standalone
-   skill invocation remains;
+4. confirm the exact standalone-skill selector appears once and no legacy
+   plugin selector remains;
 5. check LF endings, one final newline, trailing whitespace, and
    `git diff --check -- AGENTS.md`;
 6. inspect the complete `AGENTS.md` diff and prove no unrelated file was changed.

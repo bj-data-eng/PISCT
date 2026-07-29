@@ -27,19 +27,27 @@ The shared transport has these exact observable bounds:
   state.
 
 If a leader closes an authenticated connection, the follower exits nonzero with
-`shared runtime leader closed the MCP connection`. Codex can then restart it; a
-newly started process replaces the stale generation before opening Turso.
-Leader election therefore preserves one database owner while allowing
-independent Codex agent sessions to receive the same MCP tool surface.
+`shared runtime leader closed the MCP connection`. A later process replaces the
+stale runtime generation before opening Turso. Leader election therefore
+preserves one database owner while allowing independent sessions to receive the
+same MCP tool surface.
 
-The schema identity is `surgeist-agent:coordination:v4`. A non-empty database
-must match the compiled schema definition and identity exactly. Runtime startup
-does not rewrite an unrecognized schema.
+The schema identity is `surgeist-agent:coordination:v5`. Before any
+write-capable open, the primary database and its WAL/SHM sidecars are classified
+as one family. Only a completely absent family can initialize v5, and only an
+exact v5 family with a valid typed ledger can open. Every legacy, partial,
+mismatched, unavailable, or corrupt family fails closed without mutation or
+service startup. There is no compatibility reader or migration path.
 
 The storage model contains:
 
 - `coordination_events` and immutable command receipts for structured coordination
   commands;
+- `coordination_workspace_cursor` and immutable
+  `coordination_allocation_history` for one workspace allocation cursor and
+  owner-scoped non-reusable codes;
+- immutable `coordination_create_receipts` and
+  `coordination_import_receipts` for exact receipt-backed retries;
 - workspace, repository, hierarchy, document, section, immutable revision, and
   planning-snapshot projections;
 - action, dependency, assignment, frozen role-context, finding, verification,
@@ -48,16 +56,27 @@ The storage model contains:
   records; and
 - projection metadata and bounded purge guards.
 
-Workspace runtime identity stores one unique canonical Git common directory,
-not a launch directory or worktree. Project-repository links and independently
-registered worktrees model the repository and execution resources separately.
-The `workspace_created` event and runtime binding commit in one transaction;
-there is no separate workspace-binding role event.
+Workspace runtime identity stores the full `WorkspaceProvenanceKey` and its
+unique canonical Git common directory, not a process directory, display label,
+project code, or worktree. Project-repository links and independently
+registered worktrees model repository and execution resources separately.
+Parentless `coordinator_create` commits workspace bootstrap and P01 allocation
+inside one `entity_created` event; strict import uses one
+`bootstrap_imported` event. P01 is the first allocation, not a privileged
+selector or authority value.
 
 Coordination events and Git events are append-only. Ordinary writes update the
 ledger and current projection inside one Turso transaction. Replay tests reduce
 the persisted ledgers and compare the rebuilt projections with the live
-projection without consulting the filesystem or Git.
+projection without consulting the filesystem or Git. Only `entity_created` and
+`bootstrap_imported` carry the next allocation cursor; every other event leaves
+that cursor unchanged. Revision identity is scoped by workspace.
+
+`admin_import` accepts only canonical generated-plans manifest v2. Validation
+proves active and retired owner history before one atomic import advances the
+allocation cursor and records its immutable receipt. Any parse, validation,
+collision, stale-state, or pre-commit failure leaves no partial workspace,
+history, receipt, or projection.
 
 `admin_purge` is the only hard-delete boundary. A canonical project path selects
 its owning whole workspace; deletion is previewed, cursor- and

@@ -29,9 +29,9 @@ A logical project is independent from repository and worktree identity. Multiple
 projects may target one repository. One canonical worktree may have only one
 active assignment; concurrent work in that repository requires distinct
 registered worktrees, independent dependencies, and disjoint write scopes.
-The installed MCP process directory is plugin-cache infrastructure, never the
-target repository; normal operations resolve the caller's canonical worktree
-from per-request workspace context.
+The MCP process directory is infrastructure, never the target repository;
+normal operations resolve the caller's canonical worktree from per-request
+workspace context and derive its full workspace provenance key.
 
 The coordinator is the sole plane writer. Workers and reviewers read frozen
 prompts and run read-only role verification. No role edits Turso or generated

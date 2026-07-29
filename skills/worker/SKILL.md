@@ -14,8 +14,8 @@ Implement exactly one canonical action path in its owning repository.
    mutable assignment: objective, write scope, repository and Git basis,
    revisions, dependencies, constraints, acceptance, checks, and return contract.
    If `worker_prompt` is not callable or rejects the assignment, stop immediately
-   with that blocker. Never inspect MCP configuration, search coordination
-   storage, start a server, or reconstruct the envelope.
+   with that blocker. Never inspect MCP configuration or coordination storage
+   to reconstruct the envelope.
 3. Read the repository's applicable `AGENTS.md`, manifest, and directly relevant
    source, tests, and local guidance. Load
    `../workflow/references/invariants.md`; for defects also load
@@ -38,8 +38,6 @@ Implement exactly one canonical action path in its owning repository.
 - Do not coordinate, review, adjudicate, publish, push, merge, update root
   pointers, spawn agents, choose another action, or mutate the coordination
   plane.
-- Do not install or update the plugin or ask the user to restart Codex. Return
-  that need as a blocker for the coordinator.
 - Do not edit generated planning files. Mutable planning belongs to the plane.
 
 ## Execute

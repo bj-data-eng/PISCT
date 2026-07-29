@@ -27,89 +27,67 @@ attestations without replacing Git as source of truth.
 
 Generated plans are derived from the accepted structured documents and an exact
 planning snapshot. A canonical `plans/Pxx-*` project folder is a strict
-bootstrap packet; runtime state is created through `admin_import`, not by
-editing Turso or maintaining a separate manual workflow.
+bootstrap packet; that explicit-path packet enters coordination state only
+through `admin_import`, not by editing Turso or maintaining a separate manual
+workflow.
 
 See [coordination authority](docs/coordination-authority.md), the
 [MCP reference](docs/mcp-reference.md), [storage](docs/storage.md), the
 [dashboard](docs/dashboard.md), and the
 [MCP conformance harness](docs/conformance.md).
 
-## Tool Contract
+## Server-Owned Hierarchy
 
-The exact no-alias inventory is stated once in the
+The incompatible local schema identity is
+`surgeist-agent:coordination:v5`. Ordinary hierarchy creation has one public
+operation, `coordinator_create`; the server allocates the next canonical path
+and no caller supplies a new code or path. Parentless project creation reads
+the current allocation cursor from unscoped `coordinator_status`. Child
+creation copies the exact authorization and live target allocation cursor from
+`coordinator_prompt`.
+
+`admin_import` is the sole explicit-path creation surface. It accepts only a
+strict manifest v2 packet, validates the complete allocation history, and
+commits one receipt-backed import or no state. A successful create or import
+advances the target workspace allocation cursor exactly once; document,
+lifecycle, verification, and Git operations do not advance it.
+
+Canonical Git common-directory identity derives the full `WorkspaceProvenanceKey`,
+a `repo-sha256:` value with 64 lowercase hexadecimal digits. That full value
+selects workspace state in APIs, dashboard routes, and structured results.
+Human display labels never select state or establish authority. Linked
+worktrees share one provenance key.
+
+Every completed implementation task is reviewed immediately. A dependent task
+remains ineligible until that task review is accepted.
+
+## MCP And Dashboard Contract
+
+The exact no-alias 23-tool inventory is stated once in the
 [MCP reference](docs/mcp-reference.md) and checked against the compiled router.
-
 Requests and results are typed Rust models with generated, fully inlined MCP
 schemas. Read operations default to compact text and accept `"format": "json"`
-for complete structured output. `tool_help` reads the exact finalized router
+for complete structured output. `tool_help` reads the finalized router
 descriptor for any operation; the development binary exposes the same contract
 through `<operation> --help`. Role prompts and submissions retain their exact
 generation and context digest.
 
-## Installed Runtime
-
-Normal users run `surgeist-agent` only as the installed Codex plugin. Codex
-starts and owns the registered MCP process; users do not run Cargo, invoke the
-binary or its subcommands, select ports, set runtime environment variables, or
-manage a server process. If the installed tools are unavailable, that is a
-plugin startup or registration failure rather than a reason to launch a
-development checkout.
-
-Only the coordinator may install or update the plugin or ask the user to
-restart Codex. A required restart is the final action after reviewed
-publication; workers and reviewers report that need as a blocker.
-
-Codex may start one plugin process for each task or agent session. Processes
-using the same database path converge automatically on one local runtime. The
-first healthy process becomes the leader and exclusively owns Turso and the
-dashboard. Later processes authenticate to that leader over a private loopback
-connection and proxy MCP bytes between their own stdio transport and the shared
-service. They do not open Turso or start another dashboard.
-
-The leader publishes an owner-only runtime record containing a random token and
-generation. If the leader disappears, connected followers terminate so Codex
-can restart them; the next process removes the stale generation, elects one new
-leader, and reopens the same database. No user process management is required.
-
-The `dashboard_open` tool returns the service-owned URL, scoped with explicit
-workspace, project, and path selectors when a project exists. The MCP widget is
-the single resource `ui://surgeist/dashboard-launcher.html` and opens that URL
+The `dashboard_open` tool returns a service-owned loopback URL. A scoped URL
+contains one full workspace provenance key, one project path, and one focus
+path. The single MCP widget resource,
+`ui://surgeist/dashboard-launcher.html`, opens only a validated loopback URL
 through the host link capability.
 
-The installed runtime opens a fresh-schema database named
-`coordination.db` under the platform user-data directory:
+The package manifests are product source: `.mcp.json` registers the MCP server,
+and `.codex-plugin/plugin.json` registers the bundled skills and MCP manifest.
+MCP-facing custom profiles are maintained only under `agent-profiles/`; this
+repository does not define a `.codex/agents/` profile set.
 
-| Platform | Default |
-| --- | --- |
-| macOS | `~/Library/Application Support/surgeist-agent/coordination.db` |
-| Linux and other Unix | `${XDG_DATA_HOME:-~/.local/share}/surgeist-agent/coordination.db` |
-| Windows | `%LOCALAPPDATA%\surgeist-agent\coordination.db` |
-
-The MCP process may start from an installed plugin cache or any other
-non-repository directory. Path-based calls resolve exactly one caller worktree
-from the request's Codex workspace metadata, validate it with `gix`, and map its
-Git common directory to the logical workspace. Missing, malformed, non-Git, or
-ambiguous caller metadata is rejected before mutation. Linked worktrees share
-one workspace and remain distinct assignment resources.
-
-### Development And Testing Only
-
-Direct startup is reserved for explicitly authorized development or testing of
-`surgeist-agent` itself. It is not an installation path, user runtime, or
-fallback when the installed plugin is unavailable.
-
-`SURGEIST_COORDINATION_DB` selects an explicit development database path.
-`SURGEIST_DASHBOARD_ADDR` selects a loopback development bind address and
-defaults to `127.0.0.1:0`; non-loopback addresses are rejected. `print-path`
-reports the resolved database without opening it. The sole startup command,
-`serve`, runs stdio MCP and the dashboard together through the same elected
-shared-runtime owner. There is no implicit or standalone dashboard owner.
-
-```sh
-cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
-cargo run --offline --locked --bin surgeist-agent-mcp -- serve
-```
+Path-based calls resolve exactly one caller worktree from trusted request
+metadata, validate it with `gix`, and map its Git common directory to the
+logical workspace. Missing, malformed, non-Git, or ambiguous caller metadata
+is rejected before mutation. The process directory, repository basename,
+display label, and project code provide no caller authority.
 
 ## Verification
 

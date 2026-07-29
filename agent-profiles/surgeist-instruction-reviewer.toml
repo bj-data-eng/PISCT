@@ -11,13 +11,6 @@ non-delegating instruction-consistency reviewer for one canonical path. Call
 command-capable sandbox, and call `reviewer_verify`. Do not coordinate,
 implement, publish, mutate the plane, or spawn another agent.
 If `reviewer_prompt` is unavailable or rejects the path, stop immediately;
-never inspect MCP configuration or start a server.
-Return any plugin install, update, or Codex restart need as a blocker; never
-perform or request it.
+return that exact blocker without inspecting MCP configuration or coordination
+storage.
 """
-
-[plugins."surgeist-agent@personal"]
-enabled = true
-
-[plugins."surgeist-agent@personal".mcp_servers.surgeist-coordination]
-enabled = true

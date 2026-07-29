@@ -121,8 +121,6 @@ spawn only fresh sprawl sub-reviewers for bounded read-only partitions.
   complete affected scope receives a fresh review. Holistic review covers the
   composed cycle result.
 - Keep reviewer behavior read-only even when its sandbox permits commands.
-- Only the coordinator may install or update the plugin or request a Codex
-  restart. Restart only after all reviewed publication work is complete.
 - Never claim complete, clean, integrated, generated, or published without
   current plane, command, and Git evidence.
 

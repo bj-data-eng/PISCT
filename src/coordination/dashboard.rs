@@ -10,6 +10,7 @@ use tokio::{
 
 use super::{
     command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
+    domain::WorkspaceProvenanceKey,
     mcp::{ToolError, ToolFailure, invalid},
     role::{
         CoordinatorEditRequest, DashboardInfo, DocumentReadRequest, DocumentSearchInput,
@@ -366,6 +367,7 @@ struct Scope {
 
 fn scope(request: &HttpRequest) -> Result<Scope, ToolError> {
     let workspace = query_value(request, "workspace")?;
+    WorkspaceProvenanceKey::parse(workspace.clone()).map_err(invalid)?;
     let project = query_value(request, "project")?;
     let project_path = super::mcp::parse_path(&project)?;
     if project_path.parent().is_some() {
@@ -863,10 +865,7 @@ mod tests {
     use super::*;
     use crate::coordination::{
         bootstrap::NormalizedBootstrapImport,
-        domain::{
-            CanonicalRepositoryRoot, CommandId, NormalizedCommand, WorkspaceId,
-            WorkspaceProvenanceKey,
-        },
+        domain::{CanonicalRepositoryRoot, CommandId, NormalizedCommand, WorkspaceId},
         path::HierarchyPath,
         role::{DocumentEditInput, SectionKindInput},
     };
@@ -1360,6 +1359,311 @@ mod tests {
         seed_planning_evidence(&connection, workspace_id, project, &ids).await;
         seed_assignment_evidence(&connection, workspace_id, project, &ids).await;
         seed_verification_and_git_evidence(&connection, workspace_id, project, &ids).await;
+    }
+
+    #[test]
+    fn p04_c01_t07_dashboard_scope_requires_full_provenance_and_project_path() {
+        let display_label_request = HttpRequest {
+            method: "GET".into(),
+            path: "/api/status".into(),
+            query: vec![
+                ("workspace".into(), "shared-workspace-a1b2c3d4e5f6".into()),
+                ("project".into(), "P02".into()),
+            ],
+            content_type: None,
+            body: Vec::new(),
+        };
+        let failure = scope(&display_label_request)
+            .expect_err("display labels must not establish dashboard authority")
+            .into_failure();
+        assert_eq!(failure.code, "invalid_input");
+        assert!(failure.message.contains("repository provenance key"));
+
+        let canonical_repository =
+            CanonicalRepositoryRoot::normalize("/workspace/exact-route").expect("repository");
+        let provenance_key = WorkspaceProvenanceKey::for_repository(&canonical_repository);
+        let exact_request = HttpRequest {
+            method: "GET".into(),
+            path: "/api/status".into(),
+            query: vec![
+                ("workspace".into(), provenance_key.to_string()),
+                ("project".into(), "P02".into()),
+            ],
+            content_type: None,
+            body: Vec::new(),
+        };
+        let parsed = scope(&exact_request).expect("full provenance plus project");
+        assert_eq!(parsed.workspace, provenance_key.as_str());
+        assert_eq!(parsed.project, "P02");
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t07_equal_project_paths_route_to_exact_workspace() {
+        let store = CoordinationStore::open_memory().await.expect("store");
+        let (_alpha, alpha_key) =
+            add_workspace_project(&store, "alpha-route", "Shared project").await;
+        let (_beta, beta_key) = add_workspace_project(&store, "beta-route", "Shared project").await;
+        let server =
+            DashboardServer::bind(store, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                .await
+                .expect("dashboard");
+
+        let body = serde_json::json!({
+            "path": "P02",
+            "expected_generation": 0,
+            "document_operations": [{
+                "operation": "insert",
+                "parent_section_id": null,
+                "ordinal": 1,
+                "heading": "Beta only",
+                "body": "The full provenance route selected beta.",
+                "section_kind": "purpose"
+            }],
+            "dependency_operations": []
+        })
+        .to_string();
+        let edit = format!(
+            "POST /api/coordinator/edit?workspace={beta_key}&project=P02 HTTP/1.1\r\nHost: \
+             localhost\r\nContent-Type: application/json\r\nContent-Length: \
+             {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let edit_response = request(&server, edit.as_bytes()).await;
+        assert!(edit_response.starts_with("HTTP/1.1 200 OK\r\n"));
+
+        for (workspace, expected_generation, expected_heading) in
+            [(alpha_key, 0, None), (beta_key, 1, Some("Beta only"))]
+        {
+            let read = format!(
+                "GET /api/document?workspace={workspace}&project=P02&path=P02 \
+                 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            );
+            let response = request(&server, read.as_bytes()).await;
+            assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+            let response_body = response.split_once("\r\n\r\n").expect("response").1;
+            let document: serde_json::Value =
+                serde_json::from_str(response_body).expect("document JSON");
+            assert_eq!(document["generation"], expected_generation);
+            let headings = document["sections"]
+                .as_array()
+                .expect("sections")
+                .iter()
+                .filter_map(|section| section["heading"].as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                headings.contains(&"Beta only"),
+                expected_heading == Some("Beta only")
+            );
+        }
+    }
+
+    #[test]
+    fn p04_c01_t07_static_guidance_and_manifests_match_final_contract() {
+        const GUIDANCE: &[(&str, &str)] = &[
+            ("README.md", include_str!("../../README.md")),
+            (
+                "docs/conformance.md",
+                include_str!("../../docs/conformance.md"),
+            ),
+            (
+                "docs/coordination-authority.md",
+                include_str!("../../docs/coordination-authority.md"),
+            ),
+            ("docs/dashboard.md", include_str!("../../docs/dashboard.md")),
+            (
+                "docs/mcp-reference.md",
+                include_str!("../../docs/mcp-reference.md"),
+            ),
+            ("docs/storage.md", include_str!("../../docs/storage.md")),
+            (
+                "skills/agents-template/SKILL.md",
+                include_str!("../../skills/agents-template/SKILL.md"),
+            ),
+            (
+                "skills/agents-template/references/repository-guide-template.md",
+                include_str!(
+                    "../../skills/agents-template/references/repository-guide-template.md"
+                ),
+            ),
+            (
+                "skills/coordination/SKILL.md",
+                include_str!("../../skills/coordination/SKILL.md"),
+            ),
+            (
+                "skills/instruction-review/SKILL.md",
+                include_str!("../../skills/instruction-review/SKILL.md"),
+            ),
+            (
+                "skills/review/SKILL.md",
+                include_str!("../../skills/review/SKILL.md"),
+            ),
+            (
+                "skills/sprawl-review/SKILL.md",
+                include_str!("../../skills/sprawl-review/SKILL.md"),
+            ),
+            (
+                "skills/worker/SKILL.md",
+                include_str!("../../skills/worker/SKILL.md"),
+            ),
+            (
+                "skills/workflow/SKILL.md",
+                include_str!("../../skills/workflow/SKILL.md"),
+            ),
+            (
+                "skills/workflow/references/canonical-gate.md",
+                include_str!("../../skills/workflow/references/canonical-gate.md"),
+            ),
+            (
+                "agent-profiles/surgeist-adjudicator.toml",
+                include_str!("../../agent-profiles/surgeist-adjudicator.toml"),
+            ),
+            (
+                "agent-profiles/surgeist-holistic-reviewer.toml",
+                include_str!("../../agent-profiles/surgeist-holistic-reviewer.toml"),
+            ),
+            (
+                "agent-profiles/surgeist-instruction-reviewer.toml",
+                include_str!("../../agent-profiles/surgeist-instruction-reviewer.toml"),
+            ),
+            (
+                "agent-profiles/surgeist-planning-reviewer.toml",
+                include_str!("../../agent-profiles/surgeist-planning-reviewer.toml"),
+            ),
+            (
+                "agent-profiles/surgeist-root-integration-reviewer.toml",
+                include_str!("../../agent-profiles/surgeist-root-integration-reviewer.toml"),
+            ),
+            (
+                "agent-profiles/surgeist-sprawl-reviewer.toml",
+                include_str!("../../agent-profiles/surgeist-sprawl-reviewer.toml"),
+            ),
+            (
+                "agent-profiles/surgeist-sprawl-sub-reviewer.toml",
+                include_str!("../../agent-profiles/surgeist-sprawl-sub-reviewer.toml"),
+            ),
+            (
+                "agent-profiles/surgeist-task-reviewer.toml",
+                include_str!("../../agent-profiles/surgeist-task-reviewer.toml"),
+            ),
+            (
+                "agent-profiles/surgeist-worker.toml",
+                include_str!("../../agent-profiles/surgeist-worker.toml"),
+            ),
+        ];
+        const STALE_RUNTIME_WORDING: &[&str] = &[
+            "installed Codex plugin",
+            "installed `surgeist-agent` plugin",
+            "install or update the plugin",
+            "update the plugin or ask",
+            "plugin install, update, or Codex restart",
+            "restart Codex",
+            "Codex can then restart",
+            "plugin startup or registration",
+            "plugin process",
+            "plugin cache",
+            "plugin-cache infrastructure",
+            "[plugins.\"surgeist-agent@personal\"]",
+            ".mcp_servers.surgeist-coordination",
+        ];
+        let mut failures = Vec::new();
+        for (path, content) in GUIDANCE {
+            for stale in STALE_RUNTIME_WORDING {
+                if content.contains(stale) {
+                    failures.push(format!("{path} retains stale runtime wording {stale:?}"));
+                }
+            }
+            if content.contains("surgeist-agent:coordination:v4") {
+                failures.push(format!("{path} retains the v4 schema identity"));
+            }
+        }
+
+        let readme = include_str!("../../README.md");
+        for required in [
+            "surgeist-agent:coordination:v5",
+            "coordinator_create",
+            "strict manifest v2",
+            "allocation cursor",
+            "full `WorkspaceProvenanceKey`",
+            "23-tool",
+            "reviewed immediately",
+        ] {
+            if !readme.contains(required) {
+                failures.push(format!("README.md is missing {required:?}"));
+            }
+        }
+
+        let storage = include_str!("../../docs/storage.md");
+        for required in [
+            "surgeist-agent:coordination:v5",
+            "allocation cursor",
+            "coordination_create_receipts",
+            "coordination_import_receipts",
+        ] {
+            if !storage.contains(required) {
+                failures.push(format!("docs/storage.md is missing {required:?}"));
+            }
+        }
+
+        let dashboard = include_str!("../../docs/dashboard.md");
+        for required in [
+            "WorkspaceProvenanceKey",
+            "exactly one workspace and project",
+            "display labels",
+            "does not select a fallback",
+        ] {
+            if !dashboard.contains(required) {
+                failures.push(format!("docs/dashboard.md is missing {required:?}"));
+            }
+        }
+
+        let coordination = include_str!("../../skills/coordination/SKILL.md");
+        for required in [
+            "exactly 23 tools",
+            "WorkspaceProvenanceKey",
+            "display labels",
+            "strict manifest v2",
+            "allocation cursor",
+            "reviewed immediately",
+        ] {
+            if !coordination.contains(required) {
+                failures.push(format!(
+                    "skills/coordination/SKILL.md is missing {required:?}"
+                ));
+            }
+        }
+
+        let plugin: serde_json::Value =
+            serde_json::from_str(include_str!("../../.codex-plugin/plugin.json"))
+                .expect("plugin manifest JSON");
+        let long_description = plugin["interface"]["longDescription"]
+            .as_str()
+            .expect("plugin long description");
+        for required in [
+            "v5",
+            "server-owned hierarchy",
+            "coordinator_create",
+            "full-provenance",
+            "strict import",
+            "manifest v2",
+            "allocation cursor",
+            "immediate task review",
+            "23-tool",
+        ] {
+            if !long_description.contains(required) {
+                failures.push(format!("plugin longDescription is missing {required:?}"));
+            }
+        }
+        assert_eq!(plugin["mcpServers"], "./.mcp.json");
+
+        let mcp: serde_json::Value =
+            serde_json::from_str(include_str!("../../.mcp.json")).expect("MCP manifest JSON");
+        assert!(mcp["mcpServers"]["surgeist-coordination"].is_object());
+
+        assert!(
+            failures.is_empty(),
+            "static contract drift:\n{}",
+            failures.join("\n")
+        );
     }
 
     #[tokio::test]

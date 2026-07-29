@@ -9,6 +9,8 @@ const html = fs.readFileSync(
   require.resolve("../assets/dashboard.html"),
   "utf8"
 );
+const WORKSPACE_A = `repo-sha256:${"a".repeat(64)}`;
+const WORKSPACE_B = `repo-sha256:${"b".repeat(64)}`;
 
 function applicationScript() {
   const scripts = [...html.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g)];
@@ -131,10 +133,10 @@ class FakeDocument {
 }
 
 function dashboardSnapshot() {
-  const project = (path, entityPath = path) => ({
+  const project = (workspace, path, entityPath = path) => ({
     path,
     title: `${path} project`,
-    repository_root: `/tmp/${path}`,
+    repository_root: `/tmp/${workspace}/${path}`,
     lifecycle_stage: null,
     entities: [
       {
@@ -162,14 +164,19 @@ function dashboardSnapshot() {
   return {
     workspaces: [
       {
-        workspace_key: "workspace-a",
-        title: "Workspace A",
-        projects: [project("P07"), project("P02", "P02/I01/S01/C01/T06")]
+        workspace_key: WORKSPACE_A,
+        title: "Shared workspace",
+        projects: [
+          project("workspace-a", "P07"),
+          project("workspace-a", "P02", "P02/I01/S01/C01/T06")
+        ]
       },
       {
-        workspace_key: "workspace-b",
-        title: "Workspace B",
-        projects: [project("P02", "P02/I01/S01/C01/T07")]
+        workspace_key: WORKSPACE_B,
+        title: "Shared workspace",
+        projects: [
+          project("workspace-b", "P02", "P02/I01/S01/C01/T07")
+        ]
       }
     ]
   };
@@ -210,6 +217,16 @@ async function runDashboard(href, snapshot = dashboardSnapshot()) {
   return { document, location };
 }
 
+function descendants(root, predicate) {
+  const matches = [];
+  const visit = (node) => {
+    if (predicate(node)) matches.push(node);
+    node.children.forEach(visit);
+  };
+  visit(root);
+  return matches;
+}
+
 test("coordination dashboard application script is syntactically valid", () => {
   assert.doesNotThrow(() => new vm.Script(applicationScript()));
 });
@@ -217,8 +234,10 @@ test("coordination dashboard application script is syntactically valid", () => {
 test("dense coordination navigation has unambiguous workspace/project routes and collapse all", () => {
   assert.match(html, /id="collapseAll"/);
   assert.match(html, /workspace\.workspace_key/);
-  assert.match(html, /url\.searchParams\.set\("workspace", state\.workspace\.workspace_key\)/);
-  assert.match(html, /url\.searchParams\.set\("project", state\.project\.path\)/);
+  assert.match(html, /routing\.isWorkspaceProvenanceKey\(state\.workspace\.workspace_key\)/);
+  assert.match(html, /routing\.isCanonicalProjectPath\(state\.project\.path\)/);
+  assert.match(html, /url\.searchParams\.set\("workspace", scope\.workspace\)/);
+  assert.match(html, /url\.searchParams\.set\("project", scope\.project\)/);
   assert.match(html, /project\.entities/);
   assert.doesNotMatch(html, /workspace\/project mode/i);
   assert.doesNotMatch(html, /Next Eligible Work/i);
@@ -273,9 +292,28 @@ test("responsive dimensions and focus treatment cover desktop and mobile", () =>
   assert.match(html, /minmax\(0, 1fr\)/);
 });
 
+test("workspace provenance and project rows have stable non-overlapping constraints", () => {
+  assert.match(
+    html,
+    /\.workspace > summary \{[^}]*min-height: 48px;[^}]*display: grid;[^}]*grid-template-columns: 12px minmax\(0, 1fr\)/u
+  );
+  assert.match(
+    html,
+    /\.workspace-meta \{[^}]*display: grid;[^}]*grid-template-rows: auto auto/u
+  );
+  assert.match(
+    html,
+    /\.workspace-key \{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap/u
+  );
+  assert.match(
+    html,
+    /\.project \{[^}]*position: relative;[^}]*background: var\(--panel\)/u
+  );
+});
+
 test("tab activation atomically selects and labels one visible panel", async () => {
   const { document } = await runDashboard(
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&project=P02&path=P02"
+    `http://127.0.0.1:4100/dashboard?workspace=${WORKSPACE_A}&project=P02&path=P02`
   );
   const tabs = document.getElementById("tabs");
   const content = document.getElementById("content");
@@ -297,7 +335,7 @@ test("tab activation atomically selects and labels one visible panel", async () 
 
 test("tab keyboard movement roves, activates, wraps, and scrolls focused tabs", async () => {
   const { document } = await runDashboard(
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&project=P02&path=P02"
+    `http://127.0.0.1:4100/dashboard?workspace=${WORKSPACE_A}&project=P02&path=P02`
   );
   const tabs = document.getElementById("tabs");
 
@@ -347,36 +385,98 @@ test("only exact routes select scope and invalid routes remain untouched", async
   );
 
   const invalidProject = await runDashboard(
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-b&project=P99&path=P99"
+    `http://127.0.0.1:4100/dashboard?workspace=${WORKSPACE_B}&project=P99&path=P99`
   );
   assert.equal(
     invalidProject.location.href,
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-b&project=P99&path=P99"
+    `http://127.0.0.1:4100/dashboard?workspace=${WORKSPACE_B}&project=P99&path=P99`
   );
 
   const invalidPath = await runDashboard(
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&project=P02&path=P02%2Fmissing"
+    `http://127.0.0.1:4100/dashboard?workspace=${WORKSPACE_A}&project=P02&path=P02%2Fmissing`
   );
   assert.equal(
     invalidPath.location.href,
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&project=P02&path=P02%2Fmissing"
+    `http://127.0.0.1:4100/dashboard?workspace=${WORKSPACE_A}&project=P02&path=P02%2Fmissing`
   );
 
   const duplicate = await runDashboard(
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&workspace=workspace-b&project=P02&path=P02"
+    `http://127.0.0.1:4100/dashboard?workspace=${WORKSPACE_A}&workspace=${WORKSPACE_B}&project=P02&path=P02`
   );
   assert.equal(
     duplicate.location.href,
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-a&workspace=workspace-b&project=P02&path=P02"
+    `http://127.0.0.1:4100/dashboard?workspace=${WORKSPACE_A}&workspace=${WORKSPACE_B}&project=P02&path=P02`
   );
 
   const explicit = await runDashboard(
-    "http://127.0.0.1:4100/dashboard?workspace=workspace-b&project=P02&path=P02%2FI01%2FS01%2FC01%2FT07"
+    `http://127.0.0.1:4100/dashboard?workspace=${WORKSPACE_B}&project=P02&path=P02%2FI01%2FS01%2FC01%2FT07`
   );
   const explicitUrl = new URL(explicit.location.href);
-  assert.equal(explicitUrl.searchParams.get("workspace"), "workspace-b");
+  assert.equal(explicitUrl.searchParams.get("workspace"), WORKSPACE_B);
   assert.equal(explicitUrl.searchParams.get("project"), "P02");
   assert.equal(explicitUrl.searchParams.get("path"), "P02/I01/S01/C01/T07");
+});
+
+test("equal project paths select one full-provenance workspace through navigation and refresh", async () => {
+  const initial = await runDashboard("http://127.0.0.1:4100/dashboard");
+  const navigation = initial.document.getElementById("workspaceNav");
+  const workspaceGroups = navigation.children;
+  assert.equal(workspaceGroups.length, 2);
+  assert.equal(workspaceGroups[0].children[0].textContent.includes("Shared workspace"), true);
+  assert.equal(workspaceGroups[1].children[0].textContent.includes("Shared workspace"), true);
+
+  const betaProject = descendants(
+    workspaceGroups[1],
+    (node) => node.className.split(/\s+/u).includes("project-button")
+  ).find((node) => node.textContent.includes("P02"));
+  assert.ok(betaProject);
+  betaProject.dispatch("click");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const selectedUrl = new URL(initial.location.href);
+  assert.equal(selectedUrl.searchParams.get("workspace"), WORKSPACE_B);
+  assert.equal(selectedUrl.searchParams.get("project"), "P02");
+  assert.equal(selectedUrl.searchParams.get("path"), "P02");
+  assert.equal(initial.document.getElementById("pageSubtitle").textContent, "/tmp/workspace-b/P02");
+
+  const activeBeforeRefresh = descendants(
+    navigation,
+    (node) => node.className.split(/\s+/u).includes("active")
+      && node.className.split(/\s+/u).includes("project-button")
+  );
+  assert.equal(activeBeforeRefresh.length, 1);
+  assert.equal(navigation.children[0].open, false);
+  assert.equal(navigation.children[1].open, true);
+
+  const refreshed = await runDashboard(
+    initial.location.href,
+    structuredClone(dashboardSnapshot())
+  );
+  const refreshedNavigation = refreshed.document.getElementById("workspaceNav");
+  const activeAfterRefresh = descendants(
+    refreshedNavigation,
+    (node) => node.className.split(/\s+/u).includes("active")
+      && node.className.split(/\s+/u).includes("project-button")
+  );
+  assert.equal(activeAfterRefresh.length, 1);
+  assert.equal(refreshedNavigation.children[0].open, false);
+  assert.equal(refreshedNavigation.children[1].open, true);
+  assert.equal(
+    refreshed.document.getElementById("pageSubtitle").textContent,
+    "/tmp/workspace-b/P02"
+  );
+});
+
+test("display labels never restore workspace state", async () => {
+  const labelRoute = await runDashboard(
+    "http://127.0.0.1:4100/dashboard?workspace=Shared%20workspace&project=P02&path=P02"
+  );
+  const active = descendants(
+    labelRoute.document.getElementById("workspaceNav"),
+    (node) => node.className.split(/\s+/u).includes("active")
+  );
+  assert.equal(active.length, 0);
+  assert.equal(labelRoute.document.getElementById("pageTitle").textContent, "No project selected");
 });
 
 test("mobile header constrains brand and crumbs without stealing tab overflow", () => {

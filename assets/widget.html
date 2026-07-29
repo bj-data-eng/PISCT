@@ -49,6 +49,33 @@
         return value !== null && typeof value === "object" && !Array.isArray(value);
       }
 
+      function isCanonicalCode(segment, prefix) {
+        if (typeof segment !== "string" || segment[0] !== prefix) return false;
+        const digits = segment.slice(1);
+        if (!/^(?:0[1-9]|[1-9]\d+)$/.test(digits)) return false;
+        const code = Number(digits);
+        return Number.isSafeInteger(code) && code >= 1 && code <= 4294967295;
+      }
+
+      function hasCanonicalScope(url) {
+        const names = ["workspace", "project", "path"];
+        const counts = names.map((name) => url.searchParams.getAll(name).length);
+        if (counts.every((count) => count === 0)) return true;
+        if (!counts.every((count) => count === 1)) return false;
+
+        const workspace = url.searchParams.get("workspace");
+        const project = url.searchParams.get("project");
+        const path = url.searchParams.get("path");
+        if (!/^repo-sha256:[0-9a-f]{64}$/.test(workspace)
+            || !isCanonicalCode(project, "P")) return false;
+        const segments = path.split("/");
+        const prefixes = ["P", "I", "S", "C", "T"];
+        return segments.length >= 1
+          && segments.length <= prefixes.length
+          && segments[0] === project
+          && segments.every((segment, index) => isCanonicalCode(segment, prefixes[index]));
+      }
+
       function normalizeLoopbackUrl(value) {
         if (typeof value !== "string" || !value.trim()) return null;
         try {
@@ -64,6 +91,7 @@
             && url.username === ""
             && url.password === ""
             && loopback
+            && hasCanonicalScope(url)
             ? url.href
             : null;
         } catch (_error) {

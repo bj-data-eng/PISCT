@@ -19,7 +19,7 @@ the coordinator.
    and return contract.
    If `reviewer_prompt` is not callable or rejects the assignment, stop
    immediately with that blocker. Never inspect MCP configuration, search
-   coordination storage, start a server, or reconstruct the envelope.
+   coordination storage, or reconstruct the envelope.
 3. Read applicable repository policy and
    `../workflow/references/review-rubrics.md`. Apply only the universal protocol
    and the section selected by the profile:
@@ -38,8 +38,6 @@ the coordinator.
 - Remain behaviorally read-only despite a command-capable sandbox. Do not edit,
   format, generate, install, commit, mutate Git, mutate the plane, publish, or
   spawn another agent.
-- Do not update the plugin or ask the user to restart Codex. Return either need
-  as a blocker for the coordinator.
 - Use Git as authority for objects, ancestry, parents, ranges, and diffs. Verify
   the envelope's derived evidence against the repository; do not accept narrative
   summaries.

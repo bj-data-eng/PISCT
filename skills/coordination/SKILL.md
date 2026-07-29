@@ -13,6 +13,9 @@ publication, purge, or direct-database authority.
 
 - Turso documents and their immutable revisions own planning semantics.
 - The append-only command ledger owns accepted coordination history.
+- The local store accepts only exact
+  `surgeist-agent:coordination:v5`; it provides no compatibility or migration
+  surface.
 - Rebuildable projections own current lifecycle, assignment, evidence, and
   dashboard views.
 - Git owns source objects, topology, repository history, and commit identity.
@@ -27,33 +30,13 @@ The coordinator is the sole plane writer. Workers and reviewers are transient
 read-only plane clients. Use MCP operations exclusively; never query or edit the
 Turso file directly.
 
-## User Runtime Boundary
+## MCP Surface Boundary
 
-For user-facing operation, `surgeist-agent` exists only as the installed Codex
-plugin. Codex starts and owns its MCP process from the plugin registration. Open
-the visual interface by calling `dashboard_open` against that process.
-
-Codex may start a plugin process for each coordinator, worker, or reviewer
-session. Processes for the same database converge automatically: one leader
-owns Turso and the dashboard, and authenticated followers proxy their stdio MCP
-transport to it. A follower never opens another database or dashboard. On
-leader loss, followers exit so Codex can restart them against the surviving or
-newly elected runtime. This requires no coordinator or user action.
-
-Never ask or instruct a user to run Cargo, invoke the MCP binary or its
-subcommands, set `SURGEIST_*` environment variables, choose a port, or manage a
-server process. Direct Cargo, binary, and subcommand startup is permitted only
-inside an explicitly authorized task developing or testing `surgeist-agent`
-itself. It is development instrumentation, never a user runtime or fallback.
-
-If the installed plugin process or tools are unavailable, report the exact
-plugin startup or registration blocker. Do not start another process or
-substitute a development checkout.
-
-Only the coordinator may install or update the plugin or ask the user to restart
-Codex. A worker or reviewer must return that requirement as a blocker. Install
-only the reviewed, published artifact; make a required Codex restart the final
-remaining action rather than continuing work against mixed plugin generations.
+This skill begins with the finalized coordination tools already callable in the
+current host context. It configures no MCP server, process, database, transport,
+or host registration. If a required operation is absent, return the exact
+tool-unavailable blocker without reconstructing the contract from source or
+storage. Open the visual interface only through `dashboard_open`.
 
 ## Identity And Isolation
 
@@ -71,23 +54,28 @@ evidence returned by the plane. Never dispatch, infer, or call a role tool with
 a document revision path. Internal UUIDs, section numbers, runtime record keys,
 and repository paths are not the addressing surface.
 
-A workspace is a local coordination and concurrency partition. A project is a
-logical planning and review scope independent from repository, branch, worktree,
-task, thread, or Codex-project identity. The installed MCP process runs from the
-plugin cache; its process directory is never the target repository. Coordinator,
-document, dashboard, and administrative operations resolve the caller's current
-canonical Git worktree from per-request Codex workspace context. A worker or
-reviewer call without that context resolves only one exact active assignment
-matching its path and role across the shared plane; zero or multiple matches fail
-closed. Its frozen assignment supplies the canonical worktree and Git basis.
-Multiple projects may target one Git repository. One canonical worktree may have
-only one active assignment; concurrent assignments in one repository require
+A workspace is a local coordination and concurrency partition. Its canonical
+Git common directory derives the full `WorkspaceProvenanceKey`,
+`repo-sha256:<64-lowercase-hex>`. APIs, structured results, dashboard routes,
+receipts, and authorization use that full value. Workspace display labels are
+human text only and never authority or selectors.
+
+A project is a logical planning and review scope independent from repository,
+branch, worktree, task, thread, or Codex-project identity. The MCP process
+directory is never the target repository. Coordinator, document, dashboard,
+and administrative operations resolve the caller's current canonical Git
+worktree from per-request Codex workspace context. A worker or reviewer call
+without that context resolves only one exact active assignment matching its
+path and role across the shared plane; zero or multiple matches fail closed.
+Its frozen assignment supplies the canonical worktree and Git basis. Multiple
+projects may target one Git repository. One canonical worktree may have only
+one active assignment; concurrent assignments in one repository require
 distinct registered worktrees.
 
 ## Tool Discovery
 
-The finalized router and `tools/list` own the exact no-alias operation inventory.
-Treat any mismatch between discovery and an expected operation as a registration
+The finalized router and `tools/list` own exactly 23 tools with no aliases.
+Treat any mismatch between discovery and an expected operation as a contract
 failure. Compact text is the default for reads; request typed JSON only when the
 current decision requires fields omitted from the compact view.
 
@@ -95,16 +83,16 @@ When an operation or parameter is unclear, call `tool_help` with its exact tool
 name before acting. Its compact response states parameters, accepted path kinds,
 preconditions, effects, next action, recovery, and a minimal example;
 `format: "json"` returns the exact finalized descriptor exposed by `tools/list`.
-Never inspect the plugin cache, repository source, or database to discover an
-MCP contract.
+Never inspect repository source or the database to discover an MCP contract.
 
 ## Normal Coordinator Flow
 
 1. For a new project, call `coordinator_create` with no parent or authorization
-   and the exact current workspace cursor; then call `coordinator_start` with
-   the allocated project path. For an existing or imported project, call
-   `coordinator_start` with only its path. Start validates the accepted-tree
-   check declaration and never creates a project.
+   and the exact current allocation cursor from unscoped
+   `coordinator_status`; then call `coordinator_start` with the allocated
+   project path. For an existing or imported project, call `coordinator_start`
+   with only its path. Start validates the accepted-tree check declaration and
+   never creates a project.
 2. Call `coordinator_status` at the smallest sufficient canonical scope for a
    status-only decision.
 3. Call `coordinator_next` with the intended scope. It returns the existing
@@ -116,7 +104,8 @@ MCP contract.
    child calls its own prompt tool. Finding locations and `Vxx` revision evidence
    never replace that assignment path.
 5. Perform only the operation authorized by the envelope:
-   `coordinator_create` with the prompt's exact creation context for one child,
+   `coordinator_create` with the prompt's exact authorization and live target
+   allocation cursor for one child,
    `coordinator_edit` for a typed document/dependency batch,
    `coordinator_publish` for an immutable revision, snapshot, or externally
    attested publication, `coordinator_verify` for persisted
@@ -135,6 +124,11 @@ A stale result fails closed and returns to the coordinator for a fresh action.
 A returned result releases its reservation; the next `coordinator_next`
 automatically creates and checks out a fresh generation. Do not use
 administrative recovery for an ordinary worker or reviewer return.
+
+After a child `stale_generation`, call `coordinator_prompt` again and retain its
+exact frozen authorization while using the refreshed live target allocation
+cursor. After a parentless stale result, re-read unscoped
+`coordinator_status`. Never guess a cursor.
 
 Every completed implementation task is reviewed immediately. Its task-review
 action must be accepted before any dependent task becomes eligible; never defer
@@ -162,9 +156,6 @@ reviewer role resolve the assignment or return an ambiguity blocker.
 The coordinator dispatches every child with the exact checked-in custom profile
 required by the prompt and uses a fresh context. A role result is evidence for
 `coordinator_submit`; it is not a plane mutation by the child.
-
-Workers and reviewers return any required plugin install, update, or Codex
-restart as a blocker. Only the coordinator performs or requests that action.
 
 ## Documents, Verification, And Git
 
@@ -200,10 +191,11 @@ from the task path, repository layout, prior work, or source implementation.
 
 - `admin_correct` performs only a modeled recovery transition guarded by exact
   path, generation, and context. It exposes no raw database mutation.
-- `admin_import` accepts one strict canonical PISCT project folder as an atomic
-  bootstrap. It validates the complete packet before writing, creates the
-  hierarchy and immutable initial revisions in one transaction, and writes
-  nothing on any error. It is not ordinary authoring or a history migration.
+- `admin_import` accepts one canonical PISCT project folder with strict manifest v2
+  as an atomic bootstrap. It validates complete active and retired allocation
+  history before writing, creates the hierarchy and immutable initial revisions
+  in one receipt-backed transaction, and writes nothing on any error. It is not
+  ordinary authoring or a history migration.
 - `admin_purge` is destructive whole-workspace administration. Use it only when
   the user explicitly names the exact target and the tool's preview and
   confirmation contract is satisfied.

@@ -33,8 +33,9 @@ inlined before discovery.
 | `admin_import` | Validate and atomically import the canonical bootstrap packet. |
 | `admin_purge` | Preview or execute one confirmation-bound whole-workspace purge selected by project path. |
 
-The inventory is fixed at twenty-three. This table is the sole human-maintained
-inventory and is checked against the compiled `ToolName::ALL` registry.
+The inventory is fixed at exactly twenty-three (23) tools. This table is the
+sole human-maintained inventory and is checked against the compiled
+`ToolName::ALL` registry.
 
 ## Operation Help
 
@@ -51,39 +52,50 @@ operation name without `--help` is rejected.
 ## Structured Authoring
 
 `coordinator_create` allocates the next canonical path; callers never choose its
-numeric code. Omit `parent` and `authorization` only for project creation. Child
-creation uses the exact cursor and frozen reference from the current eligible
-coordinator prompt:
+numeric code. Omit `parent` and `authorization` only for project creation and
+copy the current allocation cursor from unscoped `coordinator_status`. Child
+creation uses the exact authorization and live target allocation cursor from
+the current eligible `coordinator_prompt` creation context:
 
 ```json
 {
-  "parent": "P01/I02/S01/C01",
+  "parent": "P07/I02/S01/C01",
   "title": "Incremental Authoring",
   "expected_workspace_cursor": 7,
   "authorization": {
-    "path": "P01",
+    "path": "P07",
     "generation": 1,
     "context_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   }
 }
 ```
 
-An exact retry returns the same five-field result. A later `coordinator_edit`
-authors the new document sections as one generation-guarded batch. An
-authored-planning assignment may publish a replacement snapshot and submit
-against that snapshot; all worker and reviewer assignments reject a changed
-planning snapshot.
+After `stale_generation`, refresh only through the same unscoped status or
+eligible coordinator prompt and retry with the newly observed cursor; no caller
+guesses it. An exact retry returns the same five-field result: inferred kind,
+allocated path, resulting cursor, full actor `WorkspaceProvenanceKey`, and full
+target `WorkspaceProvenanceKey`. A later `coordinator_edit` authors the new
+document sections as one generation-guarded batch. An authored-planning
+assignment may publish a replacement snapshot and submit against that snapshot;
+all worker and reviewer assignments reject a changed planning snapshot.
+
+`admin_import` is the sole explicit-path creation surface. It accepts strict
+generated-plans manifest v2, including retired allocation history, and applies
+one receipt-backed transaction or no state.
 
 ## Request Repository Identity
 
 Every path-based tool resolves the caller repository from
 `_meta["x-codex-turn-metadata"]["workspaces"]`. The metadata must identify
 exactly one absolute trusted Git worktree. The server validates it through
-`gix`; it never treats the MCP process directory, plugin cache, repository
-basename, project path, or reported metadata commit as repository authority.
+`gix`; it never treats the MCP process directory, repository basename, display
+label, project path, or reported metadata commit as repository authority.
 
-The Git common directory selects the logical workspace. Assignment-bound calls
-also require the exact caller worktree recorded in the frozen assignment basis.
+The canonical Git common directory derives the full
+`repo-sha256:<64-lowercase-hex>` `WorkspaceProvenanceKey` that selects the
+logical workspace. Display labels remain human text only. Assignment-bound
+calls also require the exact caller worktree recorded in the frozen assignment
+basis.
 Every assignment prompt exposes the enforced repository-relative write roots as
 `repository_basis.authorized_write_paths`; compact prompts render the same list.
 Workers must choose changed paths from that field, and submission rejects every
@@ -106,6 +118,8 @@ Submitting `returned` preserves the completed attempt in the ledger and releases
 its worktree reservation. The next `coordinator_next` at that scope atomically
 creates a new assignment generation and compiles a fresh prompt. Ordinary
 worker or reviewer iteration therefore requires no administrative correction.
+Every completed implementation task is reviewed immediately; a dependent task
+cannot become eligible from an unreviewed completion.
 
 ## Widget Resource
 
@@ -117,4 +131,5 @@ ui://surgeist/dashboard-launcher.html
 
 Its MIME type is `text/html;profile=mcp-app`. `dashboard_open` carries the
 resource metadata and returns only a canonical loopback URL owned by the
-runtime.
+service. A scoped URL contains one full workspace provenance key, one canonical
+project path, and one owned focus path.

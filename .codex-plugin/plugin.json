@@ -1,7 +1,7 @@
 {
   "name": "surgeist-agent",
   "version": "0.8.0+codex.20260728184404",
-  "description": "Path-driven coordination, role prompts, verification, and disciplined Surgeist delivery.",
+  "description": "Server-owned hierarchy coordination, role prompts, verification, and disciplined Surgeist delivery.",
   "author": {
     "name": "bj-data-eng",
     "url": "https://github.com/bj-data-eng"
@@ -19,8 +19,8 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Surgeist Agent",
-    "shortDescription": "Coordinate Surgeist work by canonical path",
-    "longDescription": "Use the local coordination plane for structured planning, frozen role prompts, registered verification, derived Git evidence, deterministic plan generation, and publication discipline.",
+    "shortDescription": "Coordinate server-owned canonical paths",
+    "longDescription": "Use the local v5 coordination plane for the server-owned hierarchy through canonical coordinator_create, strict import of manifest v2, full-provenance workspace selection, allocation cursor refresh, frozen role prompts, immediate task review, and the exact 23-tool contract.",
     "developerName": "bj-data-eng",
     "category": "Developer Tools",
     "capabilities": [

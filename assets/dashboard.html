@@ -40,14 +40,14 @@
     .sidebar-head { position: sticky; top: 0; z-index: 2; min-height: 44px; padding: 7px 10px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); background: var(--panel); }
     .eyebrow { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: 0; text-transform: uppercase; }
     .workspace { border-bottom: 1px solid var(--line); }
-    .workspace > summary { min-height: 39px; padding: 6px 10px; display: flex; align-items: center; gap: 7px; cursor: pointer; list-style: none; font-weight: 650; }
+    .workspace > summary { min-height: 48px; padding: 6px 10px; display: grid; grid-template-columns: 12px minmax(0, 1fr); align-items: center; gap: 7px; cursor: pointer; list-style: none; font-weight: 650; }
     .workspace > summary::-webkit-details-marker { display: none; }
     .chevron { width: 12px; color: var(--muted); transition: transform .14s; }
     details[open] > summary .chevron { transform: rotate(90deg); }
-    .workspace-meta { min-width: 0; flex: 1; }
+    .workspace-meta { min-width: 0; display: grid; grid-template-rows: auto auto; gap: 1px; }
     .workspace-title, .project-title, .tree-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .workspace-key { color: var(--muted); font: 10px var(--font-mono); }
-    .project { border-top: 1px solid var(--line); }
+    .workspace-key { color: var(--muted); font: 10px var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .project { position: relative; border-top: 1px solid var(--line); background: var(--panel); }
     .project-button { width: 100%; min-height: 40px; padding: 6px 10px 6px 29px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; border: 0; border-radius: 0; text-align: left; }
     .project-button.active { background: #ededed; box-shadow: inset 2px 0 #111; }
     .code, .revision, .mono { font-family: var(--font-mono); }
@@ -203,8 +203,22 @@
 
       function projectKey() {
         return state.workspace && state.project
+          && routing.isWorkspaceProvenanceKey(state.workspace.workspace_key)
+          && routing.isCanonicalProjectPath(state.project.path)
           ? { workspace: state.workspace.workspace_key, project: state.project.path }
           : null;
+      }
+
+      function authoritativeWorkspaces() {
+        return state.snapshot.workspaces.filter(
+          (workspace) => routing.isWorkspaceProvenanceKey(workspace.workspace_key)
+        );
+      }
+
+      function authoritativeProjects(workspace) {
+        return workspace.projects.filter(
+          (project) => routing.isCanonicalProjectPath(project.path)
+        );
       }
 
       function endpoint(path, extra) {
@@ -251,17 +265,23 @@
       }
 
       function replaceRoute() {
-        if (!state.workspace || !state.project || !state.entityPath) return;
+        const scope = projectKey();
+        if (!scope || !state.entityPath) return;
         const url = new URL(location.href);
-        url.searchParams.set("workspace", state.workspace.workspace_key);
-        url.searchParams.set("project", state.project.path);
+        url.searchParams.set("workspace", scope.workspace);
+        url.searchParams.set("project", scope.project);
         url.searchParams.set("path", state.entityPath);
         history.replaceState(null, "", url);
       }
 
       function selectProject(workspace, project, entityPath) {
+        if (!routing.isWorkspaceProvenanceKey(workspace.workspace_key)
+            || !routing.isCanonicalProjectPath(project.path)) return;
+        const selectedPath = entityPath || project.path;
+        if (selectedPath !== project.path
+            && !project.entities.some((entity) => entity.path === selectedPath)) return;
         state.workspace = workspace; state.project = project;
-        state.entityPath = entityPath || project.path; state.document = null; state.editor = null;
+        state.entityPath = selectedPath; state.document = null; state.editor = null;
         replaceRoute();
         render();
         loadDocument(state.entityPath);
@@ -269,21 +289,25 @@
 
       function renderNavigation() {
         refs.nav.replaceChildren();
-        if (!state.snapshot.workspaces.length) {
+        const workspaces = authoritativeWorkspaces();
+        if (!workspaces.length) {
           refs.nav.append(el("div", "empty-inline", "No registered workspaces"));
           return;
         }
-        state.snapshot.workspaces.forEach((workspace) => {
+        workspaces.forEach((workspace) => {
+          const projects = authoritativeProjects(workspace);
           const group = el("details", "workspace");
           group.open = workspace === state.workspace;
           const summary = el("summary");
           summary.append(el("span", "chevron", "›"));
           const meta = el("span", "workspace-meta");
           meta.append(el("div", "workspace-title", workspace.title));
-          meta.append(el("div", "workspace-key", workspace.workspace_key + " · " + workspace.projects.length + " projects"));
+          const key = el("div", "workspace-key", workspace.workspace_key + " · " + projects.length + " projects");
+          key.setAttribute("title", workspace.workspace_key);
+          meta.append(key);
           summary.append(meta);
           group.append(summary);
-          workspace.projects.forEach((project) => {
+          projects.forEach((project) => {
             const wrapper = el("div", "project");
             const button = el("button", "project-button" + (project === state.project ? " active" : ""));
             button.type = "button";
@@ -317,7 +341,9 @@
 
       function renderHeader() {
         if (!state.project) {
-          const hasProjects = state.snapshot.workspaces.some((workspace) => workspace.projects.length);
+          const hasProjects = authoritativeWorkspaces().some(
+            (workspace) => authoritativeProjects(workspace).length
+          );
           refs.crumbs.textContent = hasProjects ? "Coordination / select project" : "Coordination / empty";
           refs.title.textContent = hasProjects ? "No project selected" : "Empty coordination plane";
           refs.subtitle.textContent = hasProjects
@@ -565,7 +591,10 @@
         else state.search.matches.forEach((match) => {
           const row = el("button", "search-result"); row.type = "button"; row.style.width = "100%"; row.style.textAlign = "left"; row.style.border = "0";
           row.append(el("strong", "", match.heading), el("div", "code", match.path + (match.revision_path ? " · " + match.revision_path.split("/").at(-1) : " · draft")), el("p", "", match.excerpt));
-          row.addEventListener("click", () => { state.tab = "Document"; state.entityPath = match.path; render(); loadDocument(match.revision_path || match.path); });
+          row.addEventListener("click", () => {
+            state.tab = "Document"; state.entityPath = match.path; replaceRoute();
+            render(); loadDocument(match.revision_path || match.path);
+          });
           results.append(row);
         });
         bar.addEventListener("submit", async (event) => {
@@ -649,7 +678,9 @@
       function renderContent() {
         refs.content.replaceChildren();
         if (!state.project) {
-          const hasProjects = state.snapshot.workspaces.some((workspace) => workspace.projects.length);
+          const hasProjects = authoritativeWorkspaces().some(
+            (workspace) => authoritativeProjects(workspace).length
+          );
           refs.content.append(stateView(hasProjects ? "No project selected" : "Empty coordination plane", ""));
           return;
         }
@@ -673,8 +704,16 @@
         const workspaceKey = url.searchParams.get("workspace");
         const projectPath = url.searchParams.get("project");
         const requestedPath = url.searchParams.get("path");
-        const workspace = state.snapshot.workspaces.find((item) => item.workspace_key === workspaceKey) || null;
-        const project = workspace ? workspace.projects.find((item) => item.path === projectPath) || null : null;
+        if (!routing.isWorkspaceProvenanceKey(workspaceKey)
+            || !routing.isCanonicalProjectPath(projectPath)) {
+          state.workspace = null; state.project = null; state.entityPath = null;
+          return;
+        }
+        const workspace = authoritativeWorkspaces()
+          .find((item) => item.workspace_key === workspaceKey) || null;
+        const project = workspace
+          ? authoritativeProjects(workspace).find((item) => item.path === projectPath) || null
+          : null;
         const validPath = project && (
           requestedPath === project.path
           || project.entities.some((item) => item.path === requestedPath)

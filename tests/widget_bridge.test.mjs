@@ -5,6 +5,7 @@ import vm from "node:vm";
 
 const widgetHtml = readFileSync(new URL("../assets/widget.html", import.meta.url), "utf8");
 const inlineScript = widgetHtml.match(/<script>([\s\S]*?)<\/script>/u)?.[1];
+const WORKSPACE_A = `repo-sha256:${"a".repeat(64)}`;
 
 class EventTarget {
   #listeners = new Map();
@@ -94,7 +95,7 @@ test("launcher is a visible host-recognized link and never calls an MCP alias", 
 test("nested coordination structured output hydrates the link and opens through ui/open-link", async () => {
   const host = createHost();
   const url =
-    "http://127.0.0.1:4317/dashboard?workspace=target%20%2B%2F%25%3F%26%3D%C3%9F&project=P02&path=P02";
+    `http://127.0.0.1:4317/dashboard?workspace=${WORKSPACE_A}&project=P02&path=P02`;
   await initialize(host);
   host.receive({
     jsonrpc: "2.0",
@@ -107,7 +108,7 @@ test("nested coordination structured output hydrates the link and opens through 
     }
   });
   assert.equal(host.link.href, url);
-  assert.equal(new URL(host.link.href).searchParams.get("workspace"), "target +/%?&=ß");
+  assert.equal(new URL(host.link.href).searchParams.get("workspace"), WORKSPACE_A);
   assert.equal(new URL(host.link.href).searchParams.get("path"), "P02");
   assert.equal(host.link.getAttribute("aria-disabled"), "false");
   host.link.click();
@@ -121,6 +122,25 @@ test("nested coordination structured output hydrates the link and opens through 
   host.receive({ jsonrpc: "2.0", id: 2, result: {} });
   await flush();
   assert.equal(host.status.textContent, "Dashboard opened");
+});
+
+test("scoped launcher output rejects display-label authority", async () => {
+  const host = createHost();
+  await initialize(host);
+  host.receive({
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: {
+        dashboard: {
+          dashboard_url:
+            "http://127.0.0.1:4317/dashboard?workspace=shared-label&project=P02&path=P02"
+        }
+      }
+    }
+  });
+  assert.notEqual(host.link.getAttribute("aria-disabled"), "false");
+  assert.equal(host.status.textContent, "Waiting for dashboard URL");
 });
 
 test("compact markdown/URL output remains a working preview link", async () => {

@@ -33,7 +33,7 @@ SURGEIST_CONFORMANCE_CASE=replanning cargo test --offline --locked --test mcp_co
 ```
 
 Stress conformance is also ignored by the ordinary gate. It starts seventeen
-production plugin processes against one database, contends on one idempotent
+production server processes against one database, contends on one idempotent
 project start, compares public status and dashboard ownership, and closes every
 process:
 
@@ -94,6 +94,11 @@ the MCP `isError` boundary because parameter decoding intentionally precedes
 domain dispatch. Invalid commit text is a typed `valid: false` result. A stale
 document edit specifically proves retryable expected and observed generations
 without matching incidental prose.
+
+Dashboard and widget Node cases independently hold equal project paths in
+distinct full-provenance workspaces, preserve the selected workspace/project
+through navigation and refresh, constrain hierarchy labels, and reject
+label-based or non-loopback launcher routes.
 
 ## Existing Parity
 
