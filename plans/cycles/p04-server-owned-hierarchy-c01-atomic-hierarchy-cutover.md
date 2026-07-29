@@ -81,24 +81,29 @@ This cycle does not:
 
 ### T01 V5 Allocation Ledger And Valid Replay
 
-- Files/area: `src/coordination/{domain.rs,path.rs,schema.rs,store.rs,planning_store.rs,document.rs,tests.rs,document_tests.rs}`.
+- Files/area: `src/coordination/{domain.rs,path.rs,schema.rs,store.rs,planning_store.rs,document.rs,lifecycle.rs,command_boundary.rs,mcp.rs,tests.rs,document_tests.rs}`. Changes in `lifecycle.rs`, `command_boundary.rs`, and `mcp.rs` are limited to runtime-table SQL call sites and test fixtures made invalid by removal of the v4 `workspace_key` column.
 - Outcome: implement `SCHEMA_V5` and its exact catalog contract, the bounded
   allocation cursor, owner-scoped immutable history, allocation/create/import
   receipt storage models, monotonic checked paths, workspace-scoped revision
   identity, and valid-ledger projection rebuilding that preserves both textual
-  and internal parent identity.
+  and internal parent identity. Remove direct runtime-table use of the deleted
+  v4 column without an alias, view, generated column, or query-rewriting layer.
 - RED evidence: add focused tests with the common prefix `p04_c01_t01_` for the
   exact v5 catalog/storage model, parent-scoped non-reuse, allocation-only cursor
   movement, equal revision paths in distinct workspaces, and valid
-  parent-identity round trips. Run the prefix command below before implementation
-  and record the expected v4 or missing-model failures for every new test.
+  parent-identity round trips, including exact-catalog runtime queries. Run the
+  prefix command below before implementation and record the expected v4,
+  missing-model, or removed-column failures for every new test.
 - Acceptance: Section 5, Section 9.1, the DDL and `SchemaContract` storage
   portion of Section 9.3, and Section 10 storage invariants are encoded without
   a legacy decoder; normal create/import effects use one cursor value across
   event, projection, history, and receipt; all non-allocation events leave that
   cursor unchanged; valid replay preserves both parent identities. No database-
   family startup classification, corrupt replay, lost response, exact-retry
-  recovery, restart, or concurrency claim is made.
+  recovery, restart, concurrency, public authority redesign, or dashboard
+  presentation claim is made. T03 and T07 retain those later semantics, while
+  T01 leaves no SQL call site or fixture that requires a compatibility
+  `workspace_key` catalog object.
 - Commands:
   `cargo test --offline --locked --all-targets p04_c01_t01_ -- --nocapture`;
   `cargo fmt --check`;
