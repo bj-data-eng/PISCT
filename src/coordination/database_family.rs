@@ -13,7 +13,10 @@ use turso::{
     },
 };
 
-use super::schema::{SCHEMA_IDENTITY, SchemaContract, SchemaContractError};
+use super::{
+    schema::{SCHEMA_IDENTITY, SchemaContract, SchemaContractError},
+    store::{CoordinationStoreError, validate_core_ledger_read_only},
+};
 
 const INSPECT_RECOVERY: &str = "inspect_database_family";
 const DELETE_RECOVERY: &str = "stop_and_delete_database_family";
@@ -53,61 +56,124 @@ impl DatabaseFamilyState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DatabaseFamilyClassification {
-    state: DatabaseFamilyState,
-    observed_schema: Option<String>,
+pub(super) enum DatabaseFamilyClassification {
+    Family {
+        state: DatabaseFamilyState,
+        observed_schema: Option<String>,
+    },
+    CorruptLedger {
+        sequence: u64,
+        reason: String,
+    },
 }
 
 impl DatabaseFamilyClassification {
     const fn new(state: DatabaseFamilyState) -> Self {
-        Self {
+        Self::Family {
             state,
             observed_schema: None,
         }
     }
 
     fn observed(state: DatabaseFamilyState, observed_schema: String) -> Self {
-        Self {
+        Self::Family {
             state,
             observed_schema: Some(observed_schema),
         }
     }
 
-    pub(super) const fn state(&self) -> DatabaseFamilyState {
-        self.state
+    fn corrupt_ledger(sequence: u64, reason: impl Into<String>) -> Self {
+        Self::CorruptLedger {
+            sequence,
+            reason: reason.into(),
+        }
+    }
+
+    fn from_validation_error(error: CoordinationStoreError) -> Self {
+        match error {
+            CoordinationStoreError::CorruptLedger { sequence, reason } => {
+                Self::corrupt_ledger(sequence, reason)
+            }
+            error => Self::corrupt_ledger(
+                0,
+                format!("read-only typed ledger validation failed: {error}"),
+            ),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) const fn state(&self) -> Option<DatabaseFamilyState> {
+        match self {
+            Self::Family { state, .. } => Some(*state),
+            Self::CorruptLedger { .. } => None,
+        }
+    }
+
+    pub(super) fn validated_state(&self) -> Result<DatabaseFamilyState, CoordinationStoreError> {
+        match self {
+            Self::Family { state, .. } => Ok(*state),
+            Self::CorruptLedger { sequence, reason } => {
+                Err(CoordinationStoreError::CorruptLedger {
+                    sequence: *sequence,
+                    reason: reason.clone(),
+                })
+            }
+        }
     }
 
     pub(super) fn diagnostic(&self, database_path: &Path) -> Option<DatabaseFamilyDiagnostic> {
         let database_path = database_path.to_string_lossy().into_owned();
-        match self.state {
-            DatabaseFamilyState::FamilyAbsent | DatabaseFamilyState::ExactV5 => None,
-            DatabaseFamilyState::FamilyUnavailable => {
-                Some(DatabaseFamilyDiagnostic::Backend(BackendDiagnostic {
-                    code: "backend_error",
-                    message: "coordination database family is unavailable",
-                    retryable: true,
-                    database_state: self.state.as_str(),
-                    database_path,
-                    recovery: INSPECT_RECOVERY,
-                }))
+        match self {
+            Self::CorruptLedger { sequence, reason } => {
+                let message = CoordinationStoreError::CorruptLedger {
+                    sequence: *sequence,
+                    reason: reason.clone(),
+                }
+                .to_string();
+                Some(DatabaseFamilyDiagnostic::CorruptLedger(
+                    CorruptLedgerDiagnostic {
+                        code: "corrupt_ledger",
+                        message,
+                        retryable: false,
+                    },
+                ))
             }
-            DatabaseFamilyState::FamilyUnsafe => {
-                Some(DatabaseFamilyDiagnostic::Backend(BackendDiagnostic {
-                    code: "backend_error",
-                    message: "coordination database family is unsafe",
-                    retryable: false,
-                    database_state: self.state.as_str(),
-                    database_path,
-                    recovery: INSPECT_RECOVERY,
-                }))
-            }
-            _ => Some(DatabaseFamilyDiagnostic::Schema(SchemaDiagnostic {
+            Self::Family {
+                state: DatabaseFamilyState::FamilyAbsent | DatabaseFamilyState::ExactV5,
+                ..
+            } => None,
+            Self::Family {
+                state: DatabaseFamilyState::FamilyUnavailable,
+                ..
+            } => Some(DatabaseFamilyDiagnostic::Backend(BackendDiagnostic {
+                code: "backend_error",
+                message: "coordination database family is unavailable",
+                retryable: true,
+                database_state: DatabaseFamilyState::FamilyUnavailable.as_str(),
+                database_path,
+                recovery: INSPECT_RECOVERY,
+            })),
+            Self::Family {
+                state: DatabaseFamilyState::FamilyUnsafe,
+                ..
+            } => Some(DatabaseFamilyDiagnostic::Backend(BackendDiagnostic {
+                code: "backend_error",
+                message: "coordination database family is unsafe",
+                retryable: false,
+                database_state: DatabaseFamilyState::FamilyUnsafe.as_str(),
+                database_path,
+                recovery: INSPECT_RECOVERY,
+            })),
+            Self::Family {
+                state,
+                observed_schema,
+            } => Some(DatabaseFamilyDiagnostic::Schema(SchemaDiagnostic {
                 code: "schema_mismatch",
                 message: "coordination database family is not the exact v5 schema",
                 retryable: false,
                 expected_schema: SCHEMA_IDENTITY,
-                observed_schema: self.observed_schema.clone(),
-                database_state: self.state.as_str(),
+                observed_schema: observed_schema.clone(),
+                database_state: state.as_str(),
                 database_path,
                 recovery: DELETE_RECOVERY,
             })),
@@ -120,6 +186,7 @@ impl DatabaseFamilyClassification {
 pub(super) enum DatabaseFamilyDiagnostic {
     Backend(BackendDiagnostic),
     Schema(SchemaDiagnostic),
+    CorruptLedger(CorruptLedgerDiagnostic),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -142,6 +209,13 @@ pub(super) struct SchemaDiagnostic {
     database_state: &'static str,
     database_path: String,
     recovery: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct CorruptLedgerDiagnostic {
+    code: &'static str,
+    message: String,
+    retryable: bool,
 }
 
 impl fmt::Display for DatabaseFamilyDiagnostic {
@@ -303,10 +377,24 @@ async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassif
     }
 
     match replay_invariants_hold(&connection).await {
-        Ok(true) => DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV5),
-        Ok(false) | Err(_) => {
-            DatabaseFamilyClassification::observed(DatabaseFamilyState::StructureMismatch, identity)
+        Ok(true) => {}
+        Ok(false) => {
+            return DatabaseFamilyClassification::corrupt_ledger(
+                0,
+                "relational ledger invariants do not hold",
+            );
         }
+        Err(error) => {
+            return DatabaseFamilyClassification::corrupt_ledger(
+                0,
+                format!("read-only relational ledger validation failed: {error}"),
+            );
+        }
+    }
+
+    match validate_core_ledger_read_only(&connection).await {
+        Ok(()) => DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV5),
+        Err(error) => DatabaseFamilyClassification::from_validation_error(error),
     }
 }
 
@@ -627,10 +715,16 @@ mod tests {
     use uuid::Uuid;
 
     use super::super::{
+        document::NormalizedCreateEntity,
+        domain::{
+            AuthoredCreateWorkspace, AuthoredRegisterProject, CommandId, EntityId,
+            NormalizedCommand, Title, WorkspaceId,
+        },
+        path::HierarchyPath,
         runtime::{CoordinationRuntimeConfig, DEFAULT_DASHBOARD_ADDRESS},
         schema::{SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract, SchemaObject},
         shared_runtime,
-        store::CoordinationStore,
+        store::{CoordinationStore, CoordinationStoreError},
     };
 
     const V4_IDENTITY: &str = "surgeist-agent:coordination:v4";
@@ -756,6 +850,28 @@ mod tests {
         })
     }
 
+    fn assert_corrupt_ledger_diagnostic(rendered: &str, sequence: u64, reason_fragment: &str) {
+        let diagnostic = parse_diagnostic(rendered);
+        assert_eq!(diagnostic["code"], "corrupt_ledger");
+        assert_eq!(diagnostic["retryable"], false);
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .expect("corrupt-ledger message")
+                .contains(&format!("coordination event {sequence} is corrupt"))
+        );
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .expect("corrupt-ledger message")
+                .contains(reason_fragment)
+        );
+        assert!(
+            diagnostic.get("database_state").is_none(),
+            "ledger corruption must not become a database-family state"
+        );
+    }
+
     fn expected_oversized_observed_schema(identity: &str) -> String {
         assert!(identity.len() > TEST_MAX_OBSERVED_SCHEMA_BYTES);
         let marker = format!("...[truncated; original_bytes={}]", identity.len());
@@ -821,7 +937,7 @@ mod tests {
         let classification = super::classify(&database).await;
         assert_eq!(
             classification.state(),
-            super::DatabaseFamilyState::IdentityMismatch
+            Some(super::DatabaseFamilyState::IdentityMismatch)
         );
         let diagnostic = classification
             .diagnostic(&database)
@@ -1003,6 +1119,88 @@ mod tests {
         assert_cli_rejection(root, database, state, observed_schema).await;
     }
 
+    async fn assert_corrupt_ledger_rejection(
+        root: &TestRoot,
+        database: &Path,
+        sequence: u64,
+        reason_fragment: &str,
+    ) {
+        let before = tree_snapshot(&root.path);
+
+        let classification = super::classify(database).await;
+        assert_eq!(
+            classification.state(),
+            None,
+            "typed ledger corruption must not have a database-family state"
+        );
+        let diagnostic = classification
+            .diagnostic(database)
+            .expect("typed ledger corruption must not classify as exact-v5");
+        assert_corrupt_ledger_diagnostic(&diagnostic.to_string(), sequence, reason_fragment);
+        assert_eq!(tree_snapshot(&root.path), before);
+
+        let store_error = CoordinationStore::open(database)
+            .await
+            .expect_err("typed ledger corruption must reject write-capable open");
+        assert!(
+            matches!(
+                store_error,
+                CoordinationStoreError::CorruptLedger {
+                    sequence: observed,
+                    ref reason,
+                } if observed == sequence && reason.contains(reason_fragment)
+            ),
+            "unexpected store error: {store_error}"
+        );
+        assert_eq!(tree_snapshot(&root.path), before);
+
+        let runtime_address = unbound_loopback_address();
+        let runtime_error = shared_runtime::elect_for_test(CoordinationRuntimeConfig {
+            database_path: database.to_path_buf(),
+            dashboard_address: runtime_address,
+        })
+        .await
+        .expect_err("typed ledger corruption must stop shared runtime election");
+        assert_corrupt_ledger_diagnostic(&runtime_error.to_string(), sequence, reason_fragment);
+        let runtime_probe =
+            TcpListener::bind(runtime_address).expect("runtime rejection leaked no listener");
+        drop(runtime_probe);
+        assert!(!runtime_sidecar(database, ".runtime.lock").exists());
+        assert!(!runtime_sidecar(database, ".runtime.json").exists());
+        assert_eq!(tree_snapshot(&root.path), before);
+
+        let cli_address = unbound_loopback_address();
+        let output = Command::new(binary_path())
+            .arg("serve")
+            .env("SURGEIST_COORDINATION_DB", database)
+            .env("SURGEIST_DASHBOARD_ADDR", cli_address.to_string())
+            .stdin(Stdio::null())
+            .output()
+            .expect("rejected corrupt-ledger server process");
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            output.stdout.is_empty(),
+            "corrupt ledger emitted an MCP frame"
+        );
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8 startup diagnostic");
+        let diagnostic = stderr
+            .strip_prefix("surgeist-agent: ")
+            .expect("single startup diagnostic prefix")
+            .strip_suffix('\n')
+            .expect("single startup diagnostic line");
+        assert!(!diagnostic.contains('\n'));
+        assert_corrupt_ledger_diagnostic(diagnostic, sequence, reason_fragment);
+        let cli_probe = TcpListener::bind(cli_address).expect("CLI rejection leaked no listener");
+        drop(cli_probe);
+        assert!(!runtime_sidecar(database, ".runtime.lock").exists());
+        assert!(!runtime_sidecar(database, ".runtime.json").exists());
+        assert_eq!(
+            tree_snapshot(&root.path),
+            before,
+            "corrupt-ledger rejection changed database-family bytes or leaked artifacts"
+        );
+    }
+
     fn binary_path() -> PathBuf {
         let test_binary = std::env::current_exe().expect("current test executable");
         let profile = test_binary
@@ -1101,6 +1299,97 @@ mod tests {
         )
         .await;
         drop(database);
+    }
+
+    async fn create_hierarchy_ledger(path: &Path) -> CoordinationStore {
+        let store = CoordinationStore::open(path)
+            .await
+            .expect("file-backed exact-v5 store");
+        let workspace_id = WorkspaceId::generate();
+        store
+            .execute(&NormalizedCommand::CreateWorkspace(
+                AuthoredCreateWorkspace::for_test(
+                    &CommandId::generate(),
+                    &workspace_id,
+                    "Typed replay workspace",
+                )
+                .normalize()
+                .expect("workspace command"),
+            ))
+            .await
+            .expect("workspace event");
+        store
+            .execute(&NormalizedCommand::RegisterProject(
+                AuthoredRegisterProject {
+                    command_id: CommandId::generate().to_string(),
+                    workspace_id: workspace_id.to_string(),
+                    expected_workspace_sequence: 1,
+                    path: "P02".to_owned(),
+                    title: "Typed replay project".to_owned(),
+                    repository_root: "/workspace/typed-replay".to_owned(),
+                }
+                .normalize()
+                .expect("project command"),
+            ))
+            .await
+            .expect("project event");
+        store
+            .execute(&NormalizedCommand::CreateEntity(
+                NormalizedCreateEntity::new(
+                    CommandId::generate(),
+                    workspace_id,
+                    2,
+                    HierarchyPath::parse("P02/I01").expect("initiative path"),
+                    Title::normalize("Typed replay initiative").expect("initiative title"),
+                )
+                .expect("initiative command"),
+            ))
+            .await
+            .expect("initiative event");
+        store
+    }
+
+    async fn replace_payload_preserving_schema(
+        store: &CoordinationStore,
+        sequence: u64,
+        payload_json: String,
+    ) {
+        let connection = store.database.connect().expect("corruption connection");
+        let mut rows = connection
+            .query(
+                "SELECT sql
+                 FROM sqlite_schema
+                 WHERE type = 'trigger' AND name = 'coordination_events_no_update'
+                 LIMIT 1",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("event trigger query");
+        let trigger_sql = rows
+            .next()
+            .await
+            .expect("event trigger row")
+            .expect("event update trigger")
+            .get::<String>(0)
+            .expect("event trigger SQL");
+        connection
+            .execute_batch("DROP TRIGGER coordination_events_no_update;")
+            .await
+            .expect("drop immutable-event trigger");
+        connection
+            .execute(
+                "UPDATE coordination_events SET payload_json = ? WHERE sequence = ?",
+                vec![
+                    Value::Text(payload_json),
+                    Value::Integer(i64::try_from(sequence).expect("fixture sequence")),
+                ],
+            )
+            .await
+            .expect("replace event payload");
+        connection
+            .execute_batch(&trigger_sql)
+            .await
+            .expect("restore exact immutable-event trigger");
     }
 
     async fn create_identity_fixture(path: &Path, identity: Option<&str>) {
@@ -1294,6 +1583,47 @@ mod tests {
             .await
             .expect("exact-v5 family opens");
         assert_exact_store(&store).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_malformed_event_payload_is_corrupt_before_open_without_artifacts() {
+        let root = TestRoot::new("p04-t02-malformed-event-payload");
+        let database = root.database();
+        let store = create_hierarchy_ledger(&database).await;
+        replace_payload_preserving_schema(&store, 3, "{malformed".to_owned()).await;
+        drop(store);
+
+        assert_corrupt_ledger_rejection(&root, &database, 3, "invalid payload_json").await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_parent_path_uuid_mismatch_is_corrupt_before_open_without_artifacts() {
+        let root = TestRoot::new("p04-t02-parent-identity-mismatch");
+        let database = root.database();
+        let store = create_hierarchy_ledger(&database).await;
+        let mut payload = serde_json::from_str::<JsonValue>(
+            &store
+                .event_payload(3)
+                .await
+                .expect("initiative event payload"),
+        )
+        .expect("initiative payload JSON");
+        payload["parent_entity_id"] = json!(EntityId::generate().to_string());
+        replace_payload_preserving_schema(
+            &store,
+            3,
+            serde_json::to_string(&payload).expect("mismatched parent payload"),
+        )
+        .await;
+        drop(store);
+
+        assert_corrupt_ledger_rejection(
+            &root,
+            &database,
+            3,
+            "parent path 'P02' does not resolve to UUID",
+        )
+        .await;
     }
 
     #[tokio::test]

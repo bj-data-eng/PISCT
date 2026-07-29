@@ -543,7 +543,7 @@ impl CoordinationStore {
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, CoordinationStoreError> {
         let path = path.as_ref();
         let classification = database_family::classify(path).await;
-        match classification.state() {
+        match classification.validated_state()? {
             DatabaseFamilyState::FamilyAbsent => Self::initialize_path(path).await,
             DatabaseFamilyState::ExactV5 => Self::open_exact_path(path).await,
             _ => Err(CoordinationStoreError::DatabaseFamily(Box::new(
@@ -929,39 +929,7 @@ impl CoordinationStore {
                  DELETE FROM coordination_workspace_projection;",
             )
             .await?;
-        for event in events {
-            let previous_allocation_cursor = event
-                .envelope
-                .allocation_cursor
-                .map(|cursor| {
-                    cursor
-                        .get()
-                        .checked_sub(1)
-                        .ok_or_else(|| CoordinationStoreError::CorruptLedger {
-                            sequence: event.envelope.sequence,
-                            reason: "allocation cursor starts below one".to_owned(),
-                        })
-                        .and_then(|value| {
-                            WorkspaceAllocationCursor::new(value)
-                                .map_err(CoordinationStoreError::Model)
-                        })
-                })
-                .transpose()?;
-            let application = EventApplication {
-                event_id: &event.envelope.event_id,
-                incarnation: &event.envelope.incarnation,
-                previous_allocation_cursor,
-                allocation_cursor: event.envelope.allocation_cursor,
-            };
-            apply_payload(
-                &transaction,
-                &event.payload,
-                event.envelope.workspace_sequence,
-                event.envelope.sequence,
-                &application,
-            )
-            .await?;
-        }
+        apply_replay_events(&transaction, &events).await?;
         validate_specialized_receipts(&transaction).await?;
         super::lifecycle::apply_role_events(&transaction, role_events)
             .await
@@ -1946,15 +1914,36 @@ fn is_unique_violation(error: &TursoError) -> bool {
     rendered.contains("unique") || rendered.contains("constraint")
 }
 
-#[cfg(test)]
 struct ReplayEvent {
     envelope: StoredEvent,
     payload: StoredEventPayload,
+    #[cfg(test)]
+    command: NormalizedCommand,
 }
 
 #[cfg(test)]
 async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, CoordinationStoreError> {
     let connection = database.connect()?;
+    let events = decode_all_events(&connection).await?;
+    for event in &events {
+        validate_replay_payload(event.envelope.sequence, &event.command, &event.payload)?;
+    }
+    Ok(events)
+}
+
+pub(super) async fn validate_core_ledger_read_only(
+    source: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    let events = decode_all_events(source).await?;
+    let scratch = Builder::new_local(":memory:").build().await?;
+    let scratch_connection = scratch.connect()?;
+    scratch_connection.execute_batch(SCHEMA_V5).await?;
+    apply_replay_events(&scratch_connection, &events).await
+}
+
+async fn decode_all_events(
+    connection: &Connection,
+) -> Result<Vec<ReplayEvent>, CoordinationStoreError> {
     let mut rows = connection
         .query(
             "SELECT sequence, workspace_sequence, event_id, workspace_id,
@@ -2036,7 +2025,7 @@ async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, Coordi
             kind,
             subject_path,
         };
-        validate_replay_event(&envelope, &command, &payload)?;
+        validate_replay_envelope(&envelope, &command, &payload)?;
 
         match &payload {
             StoredEventPayload::BootstrapImported { incarnation, .. } => {
@@ -2104,7 +2093,12 @@ async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, Coordi
             ));
         }
         workspace_sequences.insert(envelope.workspace_id.clone(), workspace_sequence);
-        events.push(ReplayEvent { envelope, payload });
+        events.push(ReplayEvent {
+            envelope,
+            payload,
+            #[cfg(test)]
+            command,
+        });
         expected_event_sequence = expected_event_sequence
             .checked_add(1)
             .ok_or_else(|| corrupt_ledger(sequence, "global event sequence overflow"))?;
@@ -2112,17 +2106,6 @@ async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, Coordi
     Ok(events)
 }
 
-#[cfg(test)]
-fn validate_replay_event(
-    envelope: &StoredEvent,
-    command: &NormalizedCommand,
-    payload: &StoredEventPayload,
-) -> Result<(), CoordinationStoreError> {
-    validate_replay_envelope(envelope, command, payload)?;
-    validate_replay_payload(envelope.sequence, command, payload)
-}
-
-#[cfg(test)]
 fn validate_replay_envelope(
     envelope: &StoredEvent,
     command: &NormalizedCommand,
@@ -2168,6 +2151,50 @@ fn validate_replay_envelope(
             sequence,
             "command expectation does not precede event workspace sequence",
         ));
+    }
+    Ok(())
+}
+
+async fn apply_replay_events(
+    connection: &Connection,
+    events: &[ReplayEvent],
+) -> Result<(), CoordinationStoreError> {
+    for event in events {
+        let sequence = event.envelope.sequence;
+        let previous_allocation_cursor = event
+            .envelope
+            .allocation_cursor
+            .map(|cursor| {
+                cursor
+                    .get()
+                    .checked_sub(1)
+                    .ok_or_else(|| corrupt_ledger(sequence, "allocation cursor starts below one"))
+                    .and_then(|value| {
+                        WorkspaceAllocationCursor::new(value)
+                            .map_err(|error| corrupt_ledger(sequence, error))
+                    })
+            })
+            .transpose()?;
+        let application = EventApplication {
+            event_id: &event.envelope.event_id,
+            incarnation: &event.envelope.incarnation,
+            previous_allocation_cursor,
+            allocation_cursor: event.envelope.allocation_cursor,
+        };
+        if let Err(error) = apply_payload(
+            connection,
+            &event.payload,
+            event.envelope.workspace_sequence,
+            sequence,
+            &application,
+        )
+        .await
+        {
+            return Err(match error {
+                error @ CoordinationStoreError::CorruptLedger { .. } => error,
+                _ => corrupt_ledger(sequence, error),
+            });
+        }
     }
     Ok(())
 }
@@ -2264,7 +2291,6 @@ fn validate_replay_payload(
     Ok(())
 }
 
-#[cfg(test)]
 fn replay_text(
     row: &turso::Row,
     index: usize,
@@ -2275,7 +2301,6 @@ fn replay_text(
         .map_err(|error| corrupt_ledger(sequence, format!("invalid {field}: {error}")))
 }
 
-#[cfg(test)]
 fn corrupt_ledger(sequence: u64, reason: impl fmt::Display) -> CoordinationStoreError {
     CoordinationStoreError::CorruptLedger {
         sequence,
