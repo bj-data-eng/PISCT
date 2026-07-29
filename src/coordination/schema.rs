@@ -1,4 +1,7 @@
+use std::fmt;
+
 use serde::Serialize;
+use turso::{Builder, Connection, Error as TursoError, Value};
 
 use super::sha256;
 
@@ -13,6 +16,7 @@ pub(super) struct SchemaObject {
 }
 
 impl SchemaObject {
+    #[cfg(test)]
     pub(super) fn diagnostic(&self) -> String {
         format!(
             "{}:{}:{}:{}",
@@ -42,6 +46,100 @@ impl SchemaContract {
     pub(super) fn digest(&self) -> &str {
         &self.digest
     }
+
+    pub(super) async fn compiled() -> Result<Self, SchemaContractError> {
+        let database = Builder::new_local(":memory:").build().await?;
+        let connection = database.connect()?;
+        connection.execute_batch(SCHEMA_V5).await?;
+        Self::from_sorted_objects(read_schema_objects(&connection).await?).map_err(Into::into)
+    }
+
+    pub(super) async fn read(
+        connection: &Connection,
+    ) -> Result<Vec<SchemaObject>, SchemaContractError> {
+        read_schema_objects(connection).await
+    }
+
+    pub(super) fn metadata(&self) -> Vec<(String, String)> {
+        vec![
+            (
+                "schema_contract_digest".to_owned(),
+                self.digest().to_owned(),
+            ),
+            ("schema_identity".to_owned(), SCHEMA_IDENTITY.to_owned()),
+        ]
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum SchemaContractError {
+    Backend(TursoError),
+    Serialize(serde_json::Error),
+}
+
+impl SchemaContractError {
+    pub(super) const fn backend(&self) -> Option<&TursoError> {
+        match self {
+            Self::Backend(error) => Some(error),
+            Self::Serialize(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for SchemaContractError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Backend(error) => write!(formatter, "schema catalog query failed: {error}"),
+            Self::Serialize(error) => {
+                write!(formatter, "schema contract serialization failed: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SchemaContractError {}
+
+impl From<TursoError> for SchemaContractError {
+    fn from(error: TursoError) -> Self {
+        Self::Backend(error)
+    }
+}
+
+impl From<serde_json::Error> for SchemaContractError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Serialize(error)
+    }
+}
+
+async fn read_schema_objects(
+    connection: &Connection,
+) -> Result<Vec<SchemaObject>, SchemaContractError> {
+    let mut rows = connection
+        .query(
+            "SELECT type, name, tbl_name, COALESCE(sql, '')
+             FROM sqlite_schema
+             WHERE name NOT LIKE 'sqlite_%'",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let mut objects = Vec::new();
+    while let Some(row) = rows.next().await? {
+        objects.push(SchemaObject {
+            object_type: row.get::<String>(0)?,
+            name: row.get::<String>(1)?,
+            table: row.get::<String>(2)?,
+            sql: row.get::<String>(3)?,
+        });
+    }
+    objects.sort_by(|left, right| {
+        (&left.object_type, &left.name, &left.table, &left.sql).cmp(&(
+            &right.object_type,
+            &right.name,
+            &right.table,
+            &right.sql,
+        ))
+    });
+    Ok(objects)
 }
 
 #[cfg(test)]

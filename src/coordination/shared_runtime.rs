@@ -22,6 +22,7 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
+    database_family::{self, DatabaseFamilyDiagnostic},
     mcp::CoordinationService,
     runtime::{CoordinationRuntime, CoordinationRuntimeConfig},
     sha256,
@@ -42,6 +43,13 @@ pub(super) async fn serve(config: CoordinationRuntimeConfig) -> Result<(), Share
     RuntimeRole::elect(config).await?.serve_stdio().await
 }
 
+#[cfg(test)]
+pub(super) async fn elect_for_test(
+    config: CoordinationRuntimeConfig,
+) -> Result<(), SharedRuntimeError> {
+    RuntimeRole::elect(config).await.map(drop)
+}
+
 #[derive(Debug)]
 enum RuntimeRole {
     Leader(Box<LeaderRuntime>),
@@ -50,6 +58,15 @@ enum RuntimeRole {
 
 impl RuntimeRole {
     async fn elect(mut config: CoordinationRuntimeConfig) -> Result<Self, SharedRuntimeError> {
+        if config.database_path == Path::new(":memory:") {
+            return Err(SharedRuntimeError::InvalidConfiguration(
+                "shared plugin runtime requires a file-backed database".into(),
+            ));
+        }
+        let classification = database_family::classify(&config.database_path).await;
+        if let Some(diagnostic) = classification.diagnostic(&config.database_path) {
+            return Err(SharedRuntimeError::DatabaseFamily(Box::new(diagnostic)));
+        }
         config.database_path = normalize_database_path(&config.database_path)?;
         let paths = RuntimePaths::for_database(&config.database_path);
         let identity = RuntimeIdentity::for_database(&config.database_path);
@@ -245,6 +262,9 @@ impl LeaderRuntime {
             )));
         }
 
+        let runtime = CoordinationRuntime::open(config, &lease)
+            .await
+            .map_err(|error| SharedRuntimeError::Unavailable(error.to_string()))?;
         remove_if_exists(&lease.paths.record)?;
         let listener =
             TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)).await?;
@@ -252,9 +272,6 @@ impl LeaderRuntime {
         let record = RuntimeRecord::new(&identity, lease.generation, endpoint);
         record.publish(&lease.paths)?;
 
-        let runtime = CoordinationRuntime::open(config, &lease)
-            .await
-            .map_err(|error| SharedRuntimeError::Unavailable(error.to_string()))?;
         let service = runtime.service().clone();
         let accept_record = record.clone();
         let accept_task = tokio::spawn(async move {
@@ -809,6 +826,7 @@ fn secure_create_new(path: &Path) -> Result<fs::File, io::Error> {
 pub(super) enum SharedRuntimeError {
     InvalidConfiguration(String),
     InvalidRecord(String),
+    DatabaseFamily(Box<DatabaseFamilyDiagnostic>),
     Unavailable(String),
     Handshake(String),
     Mcp(String),
@@ -823,6 +841,7 @@ impl fmt::Display for SharedRuntimeError {
                 write!(formatter, "invalid shared runtime configuration: {message}")
             }
             Self::InvalidRecord(message) => write!(formatter, "invalid runtime record: {message}"),
+            Self::DatabaseFamily(diagnostic) => diagnostic.fmt(formatter),
             Self::Unavailable(message) => {
                 write!(formatter, "shared runtime unavailable: {message}")
             }

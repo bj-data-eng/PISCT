@@ -1,0 +1,1324 @@
+use std::{
+    fmt, fs,
+    io::Read as _,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use serde::Serialize;
+use turso::{
+    Builder, Connection, Error as TursoError, Value,
+    core::{
+        Clock, File, IO, LimboError, MonotonicInstant, OpenFlags, PlatformIO, WallClockInstant,
+    },
+};
+
+use super::schema::{SCHEMA_IDENTITY, SchemaContract, SchemaContractError};
+
+const INSPECT_RECOVERY: &str = "inspect_database_family";
+const DELETE_RECOVERY: &str = "stop_and_delete_database_family";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DatabaseFamilyState {
+    FamilyAbsent,
+    FamilyUnavailable,
+    FamilyUnsafe,
+    OrphanSidecar,
+    ZeroLength,
+    Malformed,
+    EmptySchema,
+    MissingIdentity,
+    IdentityMismatch,
+    StructureMismatch,
+    ExactV5,
+}
+
+impl DatabaseFamilyState {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::FamilyAbsent => "family_absent",
+            Self::FamilyUnavailable => "family_unavailable",
+            Self::FamilyUnsafe => "family_unsafe",
+            Self::OrphanSidecar => "orphan_sidecar",
+            Self::ZeroLength => "zero_length",
+            Self::Malformed => "malformed",
+            Self::EmptySchema => "empty_schema",
+            Self::MissingIdentity => "missing_identity",
+            Self::IdentityMismatch => "identity_mismatch",
+            Self::StructureMismatch => "structure_mismatch",
+            Self::ExactV5 => "exact_v5",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DatabaseFamilyClassification {
+    state: DatabaseFamilyState,
+    observed_schema: Option<String>,
+}
+
+impl DatabaseFamilyClassification {
+    const fn new(state: DatabaseFamilyState) -> Self {
+        Self {
+            state,
+            observed_schema: None,
+        }
+    }
+
+    fn observed(state: DatabaseFamilyState, observed_schema: String) -> Self {
+        Self {
+            state,
+            observed_schema: Some(observed_schema),
+        }
+    }
+
+    pub(super) const fn state(&self) -> DatabaseFamilyState {
+        self.state
+    }
+
+    pub(super) fn diagnostic(&self, database_path: &Path) -> Option<DatabaseFamilyDiagnostic> {
+        let database_path = database_path.to_string_lossy().into_owned();
+        match self.state {
+            DatabaseFamilyState::FamilyAbsent | DatabaseFamilyState::ExactV5 => None,
+            DatabaseFamilyState::FamilyUnavailable => {
+                Some(DatabaseFamilyDiagnostic::Backend(BackendDiagnostic {
+                    code: "backend_error",
+                    message: "coordination database family is unavailable",
+                    retryable: true,
+                    database_state: self.state.as_str(),
+                    database_path,
+                    recovery: INSPECT_RECOVERY,
+                }))
+            }
+            DatabaseFamilyState::FamilyUnsafe => {
+                Some(DatabaseFamilyDiagnostic::Backend(BackendDiagnostic {
+                    code: "backend_error",
+                    message: "coordination database family is unsafe",
+                    retryable: false,
+                    database_state: self.state.as_str(),
+                    database_path,
+                    recovery: INSPECT_RECOVERY,
+                }))
+            }
+            _ => Some(DatabaseFamilyDiagnostic::Schema(SchemaDiagnostic {
+                code: "schema_mismatch",
+                message: "coordination database family is not the exact v5 schema",
+                retryable: false,
+                expected_schema: SCHEMA_IDENTITY,
+                observed_schema: self.observed_schema.clone(),
+                database_state: self.state.as_str(),
+                database_path,
+                recovery: DELETE_RECOVERY,
+            })),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub(super) enum DatabaseFamilyDiagnostic {
+    Backend(BackendDiagnostic),
+    Schema(SchemaDiagnostic),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct BackendDiagnostic {
+    code: &'static str,
+    message: &'static str,
+    retryable: bool,
+    database_state: &'static str,
+    database_path: String,
+    recovery: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct SchemaDiagnostic {
+    code: &'static str,
+    message: &'static str,
+    retryable: bool,
+    expected_schema: &'static str,
+    observed_schema: Option<String>,
+    database_state: &'static str,
+    database_path: String,
+    recovery: &'static str,
+}
+
+impl fmt::Display for DatabaseFamilyDiagnostic {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        serde_json::to_string(self)
+            .map_err(|_| fmt::Error)
+            .and_then(|diagnostic| formatter.write_str(&diagnostic))
+    }
+}
+
+impl std::error::Error for DatabaseFamilyDiagnostic {}
+
+#[derive(Debug)]
+struct FamilyPaths {
+    primary: PathBuf,
+    wal: PathBuf,
+    shm: PathBuf,
+}
+
+impl FamilyPaths {
+    fn for_database(database: &Path) -> Self {
+        Self {
+            primary: database.to_path_buf(),
+            wal: append_suffix(database, "-wal"),
+            shm: append_suffix(database, "-shm"),
+        }
+    }
+
+    fn entries(&self) -> [&Path; 3] {
+        [&self.primary, &self.wal, &self.shm]
+    }
+}
+
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(suffix);
+    PathBuf::from(value)
+}
+
+pub(super) async fn classify(database_path: &Path) -> DatabaseFamilyClassification {
+    if database_path.to_str().is_none() {
+        return DatabaseFamilyClassification::new(DatabaseFamilyState::FamilyUnavailable);
+    }
+
+    let paths = FamilyPaths::for_database(database_path);
+    let mut metadata = Vec::with_capacity(3);
+    for path in paths.entries() {
+        match fs::symlink_metadata(path) {
+            Ok(found) => metadata.push(Some(found)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => metadata.push(None),
+            Err(_) => {
+                return DatabaseFamilyClassification::new(DatabaseFamilyState::FamilyUnavailable);
+            }
+        }
+    }
+
+    if metadata.iter().all(Option::is_none) {
+        return DatabaseFamilyClassification::new(DatabaseFamilyState::FamilyAbsent);
+    }
+
+    for (path, found) in paths.entries().into_iter().zip(&metadata) {
+        let Some(found) = found else {
+            continue;
+        };
+        if found.is_file() {
+            let mut file = match fs::File::open(path) {
+                Ok(file) => file,
+                Err(_) => {
+                    return DatabaseFamilyClassification::new(
+                        DatabaseFamilyState::FamilyUnavailable,
+                    );
+                }
+            };
+            let mut probe = [0_u8; 1];
+            if file.read(&mut probe).is_err() {
+                return DatabaseFamilyClassification::new(DatabaseFamilyState::FamilyUnavailable);
+            }
+        }
+    }
+
+    if metadata
+        .iter()
+        .flatten()
+        .any(|found| found.file_type().is_symlink() || !found.is_file())
+    {
+        return DatabaseFamilyClassification::new(DatabaseFamilyState::FamilyUnsafe);
+    }
+
+    let Some(primary_metadata) = metadata[0].as_ref() else {
+        return DatabaseFamilyClassification::new(DatabaseFamilyState::OrphanSidecar);
+    };
+    if primary_metadata.len() == 0 {
+        return DatabaseFamilyClassification::new(DatabaseFamilyState::ZeroLength);
+    }
+
+    classify_readable_family(database_path).await
+}
+
+async fn classify_readable_family(database_path: &Path) -> DatabaseFamilyClassification {
+    let database = match read_only_database(database_path).await {
+        Ok(database) => database,
+        Err(error) => {
+            return DatabaseFamilyClassification::new(classify_open_error(&error));
+        }
+    };
+    let connection = match database.connect() {
+        Ok(connection) => connection,
+        Err(error) => {
+            return DatabaseFamilyClassification::new(classify_open_error(&error));
+        }
+    };
+    let objects = match SchemaContract::read(&connection).await {
+        Ok(objects) => objects,
+        Err(error) => {
+            return DatabaseFamilyClassification::new(classify_schema_error(&error));
+        }
+    };
+    if objects.is_empty() {
+        return DatabaseFamilyClassification::new(DatabaseFamilyState::EmptySchema);
+    }
+
+    let identity = match schema_identity(&connection, &objects).await {
+        Ok(Some(identity)) => identity,
+        Ok(None) | Err(_) => {
+            return DatabaseFamilyClassification::new(DatabaseFamilyState::MissingIdentity);
+        }
+    };
+    if identity != SCHEMA_IDENTITY {
+        return DatabaseFamilyClassification::observed(
+            DatabaseFamilyState::IdentityMismatch,
+            identity,
+        );
+    }
+
+    let contract = match SchemaContract::compiled().await {
+        Ok(contract) => contract,
+        Err(_) => {
+            return DatabaseFamilyClassification::observed(
+                DatabaseFamilyState::StructureMismatch,
+                identity,
+            );
+        }
+    };
+    if objects.as_slice() != contract.objects() {
+        return DatabaseFamilyClassification::observed(
+            DatabaseFamilyState::StructureMismatch,
+            identity,
+        );
+    }
+
+    match schema_metadata(&connection).await {
+        Ok(metadata) if metadata == contract.metadata() => {}
+        Ok(_) | Err(_) => {
+            return DatabaseFamilyClassification::observed(
+                DatabaseFamilyState::StructureMismatch,
+                identity,
+            );
+        }
+    }
+
+    match replay_invariants_hold(&connection).await {
+        Ok(true) => DatabaseFamilyClassification::new(DatabaseFamilyState::ExactV5),
+        Ok(false) | Err(_) => {
+            DatabaseFamilyClassification::observed(DatabaseFamilyState::StructureMismatch, identity)
+        }
+    }
+}
+
+async fn schema_identity(
+    connection: &Connection,
+    objects: &[super::schema::SchemaObject],
+) -> Result<Option<String>, TursoError> {
+    if !objects.iter().any(|object| {
+        object.object_type == "table" && object.name == "coordination_schema_metadata"
+    }) {
+        return Ok(None);
+    }
+    let mut rows = connection
+        .query(
+            "SELECT value
+             FROM coordination_schema_metadata
+             WHERE key = 'schema_identity'
+             LIMIT 1",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    rows.next()
+        .await?
+        .map_or(Ok(None), |row| row.get::<String>(0).map(Some))
+}
+
+async fn schema_metadata(connection: &Connection) -> Result<Vec<(String, String)>, TursoError> {
+    let mut rows = connection
+        .query(
+            "SELECT key, value
+             FROM coordination_schema_metadata
+             ORDER BY key",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let mut metadata = Vec::new();
+    while let Some(row) = rows.next().await? {
+        metadata.push((row.get::<String>(0)?, row.get::<String>(1)?));
+    }
+    Ok(metadata)
+}
+
+async fn replay_invariants_hold(connection: &Connection) -> Result<bool, TursoError> {
+    let mut integrity = connection
+        .query("PRAGMA quick_check", Vec::<Value>::new())
+        .await?;
+    while let Some(row) = integrity.next().await? {
+        if row.get::<String>(0)? != "ok" {
+            return Ok(false);
+        }
+    }
+
+    for query in [
+        "SELECT 1
+         FROM coordination_workspace_runtime runtime
+         LEFT JOIN coordination_workspace_cursor cursor
+           ON cursor.workspace_id = runtime.workspace_id
+          AND cursor.incarnation = runtime.incarnation
+         WHERE cursor.workspace_id IS NULL
+         LIMIT 1",
+        "SELECT 1
+         FROM coordination_workspace_cursor cursor
+         LEFT JOIN coordination_workspace_runtime runtime
+           ON runtime.workspace_id = cursor.workspace_id
+          AND runtime.incarnation = cursor.incarnation
+         LEFT JOIN coordination_events event
+           ON event.event_id = cursor.last_event_id
+          AND event.workspace_id = cursor.workspace_id
+          AND event.incarnation = cursor.incarnation
+          AND event.allocation_cursor = cursor.cursor
+         WHERE runtime.workspace_id IS NULL
+            OR event.event_id IS NULL
+            OR cursor.cursor <> (
+                SELECT MAX(allocation_cursor)
+                FROM coordination_events candidate
+                WHERE candidate.workspace_id = cursor.workspace_id
+                  AND candidate.incarnation = cursor.incarnation
+            )
+         LIMIT 1",
+        "SELECT 1
+         FROM coordination_events event
+         WHERE event.allocation_cursor IS NOT NULL
+           AND event.allocation_cursor <> (
+               SELECT COUNT(*)
+               FROM coordination_events preceding
+               WHERE preceding.workspace_id = event.workspace_id
+                 AND preceding.incarnation = event.incarnation
+                 AND preceding.allocation_cursor IS NOT NULL
+                 AND preceding.allocation_cursor <= event.allocation_cursor
+           )
+         LIMIT 1",
+        "SELECT 1
+         FROM coordination_allocation_history history
+         LEFT JOIN coordination_events event
+           ON event.event_id = history.event_id
+          AND event.workspace_id = history.workspace_id
+          AND event.incarnation = history.incarnation
+          AND event.allocation_cursor = history.cursor
+         LEFT JOIN coordination_entity_projection entity
+           ON entity.entity_id = history.entity_id
+          AND entity.workspace_id = history.workspace_id
+          AND entity.canonical_path = history.canonical_path
+          AND entity.owner_key = history.owner_key
+          AND entity.kind = history.kind
+          AND entity.numeric_code = history.numeric_code
+         WHERE event.event_id IS NULL OR entity.entity_id IS NULL
+         LIMIT 1",
+        "SELECT 1
+         FROM coordination_create_receipts receipt
+         LEFT JOIN coordination_events event ON event.event_id = receipt.event_id
+         LEFT JOIN coordination_allocation_history history
+           ON history.event_id = receipt.event_id
+          AND history.workspace_id = receipt.target_workspace_id
+          AND history.incarnation = receipt.target_incarnation
+          AND history.canonical_path = receipt.canonical_path
+         WHERE event.event_id IS NULL
+            OR event.workspace_id <> receipt.target_workspace_id
+            OR event.incarnation <> receipt.target_incarnation
+            OR event.kind <> 'entity_created'
+            OR event.subject_path <> receipt.canonical_path
+            OR event.allocation_cursor <> receipt.result_cursor
+            OR history.entity_id IS NULL
+            OR history.kind <> receipt.kind
+            OR history.cursor <> receipt.result_cursor
+         LIMIT 1",
+        "SELECT 1
+         FROM coordination_import_receipts receipt
+         LEFT JOIN coordination_events event ON event.event_id = receipt.event_id
+         LEFT JOIN coordination_workspace_runtime runtime
+           ON runtime.workspace_id = receipt.workspace_id
+          AND runtime.incarnation = receipt.incarnation
+         WHERE event.event_id IS NULL
+            OR event.workspace_id <> receipt.workspace_id
+            OR event.incarnation <> receipt.incarnation
+            OR event.kind <> 'bootstrap_imported'
+            OR event.allocation_cursor <> receipt.result_cursor
+            OR runtime.provenance_key <> receipt.provenance_key
+            OR runtime.canonical_repository <> receipt.canonical_repository
+         LIMIT 1",
+        "SELECT 1
+         FROM coordination_document_revisions revision
+         LEFT JOIN coordination_document_projection document
+           ON document.document_id = revision.document_id
+          AND document.workspace_id = revision.workspace_id
+         LEFT JOIN coordination_entity_projection entity
+           ON entity.entity_id = document.entity_id
+          AND entity.workspace_id = revision.workspace_id
+          AND entity.canonical_path = revision.entity_path
+         WHERE document.document_id IS NULL OR entity.entity_id IS NULL
+         LIMIT 1",
+        "SELECT 1
+         FROM coordination_entity_projection entity
+         LEFT JOIN coordination_entity_projection parent
+           ON parent.entity_id = entity.parent_entity_id
+          AND parent.workspace_id = entity.workspace_id
+         WHERE (
+             entity.kind = 'project'
+             AND (entity.parent_entity_id IS NOT NULL OR entity.owner_key <> 'workspace')
+         ) OR (
+             entity.kind <> 'project'
+             AND (
+                 parent.entity_id IS NULL
+                 OR entity.owner_key <> entity.parent_entity_id
+                 OR parent.kind <> CASE entity.kind
+                     WHEN 'initiative' THEN 'project'
+                     WHEN 'sequence' THEN 'initiative'
+                     WHEN 'cycle' THEN 'sequence'
+                     WHEN 'task' THEN 'cycle'
+                 END
+             )
+         )
+         LIMIT 1",
+    ] {
+        if query_has_row(connection, query).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn query_has_row(connection: &Connection, query: &str) -> Result<bool, TursoError> {
+    let mut rows = connection.query(query, Vec::<Value>::new()).await?;
+    Ok(rows.next().await?.is_some())
+}
+
+fn classify_open_error(error: &TursoError) -> DatabaseFamilyState {
+    match error {
+        TursoError::IoError(
+            std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::NotADirectory
+            | std::io::ErrorKind::PermissionDenied,
+            _,
+        ) => DatabaseFamilyState::FamilyUnavailable,
+        _ => DatabaseFamilyState::Malformed,
+    }
+}
+
+fn classify_schema_error(error: &SchemaContractError) -> DatabaseFamilyState {
+    error
+        .backend()
+        .map_or(DatabaseFamilyState::Malformed, classify_open_error)
+}
+
+async fn read_only_database(database_path: &Path) -> Result<turso::Database, TursoError> {
+    let path = database_path.to_str().ok_or_else(|| {
+        TursoError::IoError(
+            std::io::ErrorKind::InvalidInput,
+            "database path is not UTF-8",
+        )
+    })?;
+    let io = ReadOnlyIo::new().map_err(|error| TursoError::Error(error.to_string()))?;
+    Builder::new_local(path)
+        .with_io_impl(Arc::new(io))
+        .build()
+        .await
+}
+
+struct ReadOnlyIo {
+    inner: PlatformIO,
+}
+
+impl ReadOnlyIo {
+    fn new() -> Result<Self, LimboError> {
+        PlatformIO::new().map(|inner| Self { inner })
+    }
+}
+
+impl Clock for ReadOnlyIo {
+    fn current_time_monotonic(&self) -> MonotonicInstant {
+        self.inner.current_time_monotonic()
+    }
+
+    fn current_time_wall_clock(&self) -> WallClockInstant {
+        self.inner.current_time_wall_clock()
+    }
+}
+
+impl IO for ReadOnlyIo {
+    fn open_file(
+        &self,
+        path: &str,
+        flags: OpenFlags,
+        direct: bool,
+    ) -> Result<Arc<dyn File>, LimboError> {
+        let flags = (flags | OpenFlags::ReadOnly) & !OpenFlags::Create;
+        self.inner.open_file(path, flags, direct)
+    }
+
+    fn remove_file(&self, _path: &str) -> Result<(), LimboError> {
+        Err(LimboError::ReadOnly)
+    }
+
+    fn supports_shared_wal_coordination(&self) -> bool {
+        false
+    }
+
+    fn step(&self) -> Result<(), LimboError> {
+        self.inner.step()
+    }
+
+    fn cancel(&self, completions: &[turso::core::Completion]) -> Result<(), LimboError> {
+        self.inner.cancel(completions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::BTreeMap,
+        ffi::OsString,
+        fs,
+        net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
+        path::{Path, PathBuf},
+        process::{Command, Stdio},
+    };
+
+    use serde_json::{Value as JsonValue, json};
+    use turso::{Builder, Connection, Value};
+    use uuid::Uuid;
+
+    use super::super::{
+        runtime::{CoordinationRuntimeConfig, DEFAULT_DASHBOARD_ADDRESS},
+        schema::{SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract, SchemaObject},
+        shared_runtime,
+        store::CoordinationStore,
+    };
+
+    const V4_IDENTITY: &str = "surgeist-agent:coordination:v4";
+    const BACKEND_ERROR: &str = "backend_error";
+    const SCHEMA_MISMATCH: &str = "schema_mismatch";
+    const INSPECT_RECOVERY: &str = "inspect_database_family";
+    const DELETE_RECOVERY: &str = "stop_and_delete_database_family";
+
+    #[derive(Debug)]
+    struct TestRoot {
+        path: PathBuf,
+    }
+
+    impl TestRoot {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("surgeist-{label}-{}", Uuid::now_v7()));
+            fs::create_dir(&path).expect("database-family test root");
+            Self { path }
+        }
+
+        fn database(&self) -> PathBuf {
+            self.path.join("coordination.db")
+        }
+    }
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum EntrySnapshot {
+        Directory,
+        Regular(Vec<u8>),
+        Symlink(PathBuf),
+        Other,
+    }
+
+    fn tree_snapshot(root: &Path) -> BTreeMap<PathBuf, EntrySnapshot> {
+        fn collect(root: &Path, directory: &Path, entries: &mut BTreeMap<PathBuf, EntrySnapshot>) {
+            let mut children = fs::read_dir(directory)
+                .expect("snapshot directory")
+                .map(|entry| entry.expect("snapshot entry").path())
+                .collect::<Vec<_>>();
+            children.sort();
+            for path in children {
+                let relative = path
+                    .strip_prefix(root)
+                    .expect("snapshot path below root")
+                    .to_path_buf();
+                let metadata = fs::symlink_metadata(&path).expect("snapshot metadata");
+                let snapshot = if metadata.file_type().is_symlink() {
+                    EntrySnapshot::Symlink(fs::read_link(&path).expect("snapshot symlink"))
+                } else if metadata.is_dir() {
+                    EntrySnapshot::Directory
+                } else if metadata.is_file() {
+                    EntrySnapshot::Regular(fs::read(&path).expect("snapshot bytes"))
+                } else {
+                    EntrySnapshot::Other
+                };
+                entries.insert(relative, snapshot);
+                if metadata.is_dir() {
+                    collect(root, &path, entries);
+                }
+            }
+        }
+
+        let mut entries = BTreeMap::new();
+        collect(root, root, &mut entries);
+        entries
+    }
+
+    fn family_sidecar(database: &Path, suffix: &str) -> PathBuf {
+        let mut path = database.as_os_str().to_os_string();
+        path.push(suffix);
+        PathBuf::from(path)
+    }
+
+    fn runtime_sidecar(database: &Path, suffix: &str) -> PathBuf {
+        family_sidecar(database, suffix)
+    }
+
+    fn expected_diagnostic(
+        state: &str,
+        database: &Path,
+        observed_schema: Option<&str>,
+    ) -> JsonValue {
+        match state {
+            "family_unavailable" => json!({
+                "code": BACKEND_ERROR,
+                "message": "coordination database family is unavailable",
+                "retryable": true,
+                "database_state": state,
+                "database_path": database.to_string_lossy(),
+                "recovery": INSPECT_RECOVERY,
+            }),
+            "family_unsafe" => json!({
+                "code": BACKEND_ERROR,
+                "message": "coordination database family is unsafe",
+                "retryable": false,
+                "database_state": state,
+                "database_path": database.to_string_lossy(),
+                "recovery": INSPECT_RECOVERY,
+            }),
+            _ => json!({
+                "code": SCHEMA_MISMATCH,
+                "message": "coordination database family is not the exact v5 schema",
+                "retryable": false,
+                "expected_schema": SCHEMA_IDENTITY,
+                "observed_schema": observed_schema,
+                "database_state": state,
+                "database_path": database.to_string_lossy(),
+                "recovery": DELETE_RECOVERY,
+            }),
+        }
+    }
+
+    fn parse_diagnostic(rendered: &str) -> JsonValue {
+        serde_json::from_str(rendered).unwrap_or_else(|error| {
+            panic!("startup diagnostic is not structured: {error}: {rendered}")
+        })
+    }
+
+    async fn assert_store_rejection(
+        root: &TestRoot,
+        database: &Path,
+        state: &str,
+        observed_schema: Option<&str>,
+    ) {
+        let before = tree_snapshot(&root.path);
+        let error = CoordinationStore::open(database)
+            .await
+            .expect_err("database family must be rejected before opening");
+        assert_eq!(
+            parse_diagnostic(&error.to_string()),
+            expected_diagnostic(state, database, observed_schema)
+        );
+        assert_eq!(
+            tree_snapshot(&root.path),
+            before,
+            "{state} rejection changed database-family bytes"
+        );
+    }
+
+    async fn assert_runtime_rejection(
+        root: &TestRoot,
+        database: &Path,
+        state: &str,
+        observed_schema: Option<&str>,
+    ) {
+        let before = tree_snapshot(&root.path);
+        let occupied_dashboard =
+            TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                .expect("occupied dashboard fixture");
+        let error = shared_runtime::elect_for_test(CoordinationRuntimeConfig {
+            database_path: database.to_path_buf(),
+            dashboard_address: occupied_dashboard
+                .local_addr()
+                .expect("occupied dashboard address"),
+        })
+        .await
+        .expect_err("database family must stop shared runtime election");
+        assert_eq!(
+            parse_diagnostic(&error.to_string()),
+            expected_diagnostic(state, database, observed_schema)
+        );
+        assert_eq!(
+            tree_snapshot(&root.path),
+            before,
+            "{state} startup leaked a runtime or database artifact"
+        );
+        assert!(!runtime_sidecar(database, ".runtime.lock").exists());
+        assert!(!runtime_sidecar(database, ".runtime.json").exists());
+    }
+
+    async fn assert_cli_rejection(
+        root: &TestRoot,
+        database: &Path,
+        state: &str,
+        observed_schema: Option<&str>,
+    ) {
+        let before = tree_snapshot(&root.path);
+        let occupied_dashboard =
+            TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                .expect("occupied dashboard fixture");
+        let output = Command::new(binary_path())
+            .arg("serve")
+            .env("SURGEIST_COORDINATION_DB", database)
+            .env(
+                "SURGEIST_DASHBOARD_ADDR",
+                occupied_dashboard
+                    .local_addr()
+                    .expect("occupied dashboard address")
+                    .to_string(),
+            )
+            .stdin(Stdio::null())
+            .output()
+            .expect("rejected server process");
+        assert_eq!(output.status.code(), Some(1), "{state} exit status");
+        assert!(output.stdout.is_empty(), "{state} emitted an MCP frame");
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8 startup diagnostic");
+        let diagnostic = stderr
+            .strip_prefix("surgeist-agent: ")
+            .expect("single startup diagnostic prefix")
+            .strip_suffix('\n')
+            .expect("single startup diagnostic line");
+        assert!(!diagnostic.contains('\n'));
+        assert_eq!(
+            parse_diagnostic(diagnostic),
+            expected_diagnostic(state, database, observed_schema)
+        );
+        assert_eq!(
+            tree_snapshot(&root.path),
+            before,
+            "{state} process startup changed bytes or leaked artifacts"
+        );
+    }
+
+    async fn assert_rejection(
+        root: &TestRoot,
+        database: &Path,
+        state: &str,
+        observed_schema: Option<&str>,
+    ) {
+        assert_store_rejection(root, database, state, observed_schema).await;
+        assert_runtime_rejection(root, database, state, observed_schema).await;
+        assert_cli_rejection(root, database, state, observed_schema).await;
+    }
+
+    fn binary_path() -> PathBuf {
+        let test_binary = std::env::current_exe().expect("current test executable");
+        let profile = test_binary
+            .parent()
+            .and_then(Path::parent)
+            .expect("Cargo target profile");
+        profile.join(format!(
+            "surgeist-agent-mcp{}",
+            std::env::consts::EXE_SUFFIX
+        ))
+    }
+
+    async fn schema_objects(connection: &Connection) -> Vec<SchemaObject> {
+        let mut rows = connection
+            .query(
+                "SELECT type, name, tbl_name, COALESCE(sql, '')
+                 FROM sqlite_schema
+                 WHERE name NOT LIKE 'sqlite_%'",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("schema catalog query");
+        let mut objects = Vec::new();
+        while let Some(row) = rows.next().await.expect("schema catalog row") {
+            objects.push(SchemaObject {
+                object_type: row.get::<String>(0).expect("schema object type"),
+                name: row.get::<String>(1).expect("schema object name"),
+                table: row.get::<String>(2).expect("schema owning table"),
+                sql: row.get::<String>(3).expect("schema SQL"),
+            });
+        }
+        objects.sort_by(|left, right| {
+            (&left.object_type, &left.name, &left.table, &left.sql).cmp(&(
+                &right.object_type,
+                &right.name,
+                &right.table,
+                &right.sql,
+            ))
+        });
+        objects
+    }
+
+    async fn compiled_contract() -> SchemaContract {
+        let database = Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("contract database");
+        let connection = database.connect().expect("contract connection");
+        connection
+            .execute_batch(SCHEMA_V5)
+            .await
+            .expect("compiled v5 schema");
+        SchemaContract::from_sorted_objects(schema_objects(&connection).await)
+            .expect("compiled schema contract")
+    }
+
+    async fn create_schema_family(path: &Path, schema: &str) -> turso::Database {
+        let database = Builder::new_local(path.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("fixture database");
+        database
+            .connect()
+            .expect("fixture connection")
+            .execute_batch(schema)
+            .await
+            .expect("fixture schema");
+        database
+    }
+
+    async fn insert_metadata(database: &turso::Database, rows: &[(&str, &str)]) {
+        let connection = database.connect().expect("metadata connection");
+        for (key, value) in rows {
+            connection
+                .execute(
+                    "INSERT INTO coordination_schema_metadata (key, value) VALUES (?, ?)",
+                    vec![
+                        Value::Text((*key).to_owned()),
+                        Value::Text((*value).to_owned()),
+                    ],
+                )
+                .await
+                .expect("fixture metadata row");
+        }
+    }
+
+    async fn create_exact_v5(path: &Path) {
+        let contract = compiled_contract().await;
+        let database = create_schema_family(path, SCHEMA_V5).await;
+        insert_metadata(
+            &database,
+            &[
+                ("schema_identity", SCHEMA_IDENTITY),
+                ("schema_contract_digest", contract.digest()),
+            ],
+        )
+        .await;
+        drop(database);
+    }
+
+    async fn create_identity_fixture(path: &Path, identity: Option<&str>) {
+        let contract = compiled_contract().await;
+        let database = create_schema_family(path, SCHEMA_V5).await;
+        if let Some(identity) = identity {
+            insert_metadata(&database, &[("schema_identity", identity)]).await;
+        }
+        insert_metadata(&database, &[("schema_contract_digest", contract.digest())]).await;
+        drop(database);
+    }
+
+    async fn assert_exact_store(store: &CoordinationStore) {
+        let connection = store.database.connect().expect("exact-v5 connection");
+        let contract = compiled_contract().await;
+        assert_eq!(schema_objects(&connection).await, contract.objects());
+        let mut rows = connection
+            .query(
+                "SELECT key, value
+                 FROM coordination_schema_metadata
+                 ORDER BY key",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("exact-v5 metadata query");
+        let mut metadata = Vec::new();
+        while let Some(row) = rows.next().await.expect("exact-v5 metadata row") {
+            metadata.push((
+                row.get::<String>(0).expect("metadata key"),
+                row.get::<String>(1).expect("metadata value"),
+            ));
+        }
+        assert_eq!(
+            metadata,
+            vec![
+                (
+                    "schema_contract_digest".to_owned(),
+                    contract.digest().to_owned()
+                ),
+                ("schema_identity".to_owned(), SCHEMA_IDENTITY.to_owned()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_family_absent_initializes_atomically_as_exact_v5() {
+        let root = TestRoot::new("p04-t02-family-absent");
+        let database = root.database();
+        assert!(tree_snapshot(&root.path).is_empty());
+
+        let store = CoordinationStore::open(&database)
+            .await
+            .expect("absent family initializes");
+        assert_exact_store(&store).await;
+        drop(store);
+
+        let reopened = CoordinationStore::open(&database)
+            .await
+            .expect("initialized exact-v5 family reopens");
+        assert_exact_store(&reopened).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_family_unavailable_has_retryable_backend_diagnostic() {
+        let root = TestRoot::new("p04-t02-family-unavailable");
+        let blocker = root.path.join("not-a-directory");
+        fs::write(&blocker, b"preserve unavailable ancestor").expect("path blocker");
+        let database = blocker.join("coordination.db");
+        assert_rejection(&root, &database, "family_unavailable", None).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_family_unsafe_rejects_non_regular_family_entry() {
+        let root = TestRoot::new("p04-t02-family-unsafe");
+        let database = root.database();
+        fs::create_dir(&database).expect("unsafe primary directory");
+        assert_rejection(&root, &database, "family_unsafe", None).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_orphan_sidecar_is_not_initialized() {
+        let root = TestRoot::new("p04-t02-orphan-sidecar");
+        let database = root.database();
+        fs::write(family_sidecar(&database, "-wal"), b"orphan wal").expect("orphan WAL fixture");
+        assert_rejection(&root, &database, "orphan_sidecar", None).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_zero_length_primary_is_not_initialized() {
+        let root = TestRoot::new("p04-t02-zero-length");
+        let database = root.database();
+        fs::write(&database, []).expect("zero-length primary");
+        assert_rejection(&root, &database, "zero_length", None).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_malformed_family_is_byte_preserved() {
+        let root = TestRoot::new("p04-t02-malformed");
+        let database = root.database();
+        fs::write(&database, b"not a local Turso database").expect("malformed primary");
+        assert_rejection(&root, &database, "malformed", None).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_empty_schema_database_is_not_initialized() {
+        let root = TestRoot::new("p04-t02-empty-schema");
+        let database = root.database();
+        let fixture = create_schema_family(&database, "PRAGMA user_version = 1;").await;
+        drop(fixture);
+        assert_rejection(&root, &database, "empty_schema", None).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_missing_identity_is_not_treated_as_empty() {
+        let root = TestRoot::new("p04-t02-missing-identity");
+        let database = root.database();
+        create_identity_fixture(&database, None).await;
+        assert_rejection(&root, &database, "missing_identity", None).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_identity_mismatch_reports_exact_stored_identity() {
+        let root = TestRoot::new("p04-t02-identity-mismatch");
+        let database = root.database();
+        create_identity_fixture(&database, Some(V4_IDENTITY)).await;
+        assert_rejection(&root, &database, "identity_mismatch", Some(V4_IDENTITY)).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_structure_mismatch_reports_v5_identity() {
+        let root = TestRoot::new("p04-t02-structure-mismatch");
+        let database = root.database();
+        create_exact_v5(&database).await;
+        let altered = Builder::new_local(database.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("altered database");
+        altered
+            .connect()
+            .expect("altered connection")
+            .execute_batch("CREATE TABLE unexpected_v5_object (value TEXT NOT NULL);")
+            .await
+            .expect("unexpected catalog object");
+        drop(altered);
+        assert_rejection(
+            &root,
+            &database,
+            "structure_mismatch",
+            Some(SCHEMA_IDENTITY),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_exact_v5_opens_without_initialization_effect() {
+        let root = TestRoot::new("p04-t02-exact-v5");
+        let database = root.database();
+        create_exact_v5(&database).await;
+        let store = CoordinationStore::open(&database)
+            .await
+            .expect("exact-v5 family opens");
+        assert_exact_store(&store).await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_changed_column_is_structure_mismatch_without_mutation() {
+        let root = TestRoot::new("p04-t02-changed-column");
+        let database = root.database();
+        let altered_schema = SCHEMA_V5.replace(
+            "display_label TEXT NOT NULL CHECK (length(display_label) > 0)",
+            "display_label BLOB NOT NULL CHECK (length(display_label) > 0)",
+        );
+        let contract = compiled_contract().await;
+        let fixture = create_schema_family(&database, &altered_schema).await;
+        insert_metadata(
+            &fixture,
+            &[
+                ("schema_identity", SCHEMA_IDENTITY),
+                ("schema_contract_digest", contract.digest()),
+            ],
+        )
+        .await;
+        drop(fixture);
+        assert_store_rejection(
+            &root,
+            &database,
+            "structure_mismatch",
+            Some(SCHEMA_IDENTITY),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_changed_index_is_structure_mismatch_without_mutation() {
+        let root = TestRoot::new("p04-t02-changed-index");
+        let database = root.database();
+        create_exact_v5(&database).await;
+        let altered = Builder::new_local(database.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("altered database");
+        altered
+            .connect()
+            .expect("altered connection")
+            .execute_batch(
+                "DROP INDEX coordination_events_workspace_sequence;
+                 CREATE INDEX coordination_events_workspace_sequence
+                     ON coordination_events (workspace_sequence, workspace_id);",
+            )
+            .await
+            .expect("changed index");
+        drop(altered);
+        assert_store_rejection(
+            &root,
+            &database,
+            "structure_mismatch",
+            Some(SCHEMA_IDENTITY),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_changed_trigger_is_structure_mismatch_without_mutation() {
+        let root = TestRoot::new("p04-t02-changed-trigger");
+        let database = root.database();
+        create_exact_v5(&database).await;
+        let altered = Builder::new_local(database.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("altered database");
+        altered
+            .connect()
+            .expect("altered connection")
+            .execute_batch(
+                "DROP TRIGGER coordination_events_no_update;
+                 CREATE TRIGGER coordination_events_no_update
+                 BEFORE UPDATE ON coordination_events
+                 BEGIN
+                     SELECT RAISE(ABORT, 'changed trigger');
+                 END;",
+            )
+            .await
+            .expect("changed trigger");
+        drop(altered);
+        assert_store_rejection(
+            &root,
+            &database,
+            "structure_mismatch",
+            Some(SCHEMA_IDENTITY),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_unexpected_metadata_is_structure_mismatch_without_mutation() {
+        let root = TestRoot::new("p04-t02-extra-metadata");
+        let database = root.database();
+        create_exact_v5(&database).await;
+        let altered = Builder::new_local(database.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("altered database");
+        altered
+            .connect()
+            .expect("altered connection")
+            .execute(
+                "INSERT INTO coordination_schema_metadata (key, value) VALUES ('extra', 'row')",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("extra metadata");
+        drop(altered);
+        assert_store_rejection(
+            &root,
+            &database,
+            "structure_mismatch",
+            Some(SCHEMA_IDENTITY),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_digest_metadata_mismatch_is_structure_mismatch_without_mutation() {
+        let root = TestRoot::new("p04-t02-digest-metadata");
+        let database = root.database();
+        create_exact_v5(&database).await;
+        let altered = Builder::new_local(database.to_str().expect("UTF-8 fixture path"))
+            .build()
+            .await
+            .expect("altered database");
+        altered
+            .connect()
+            .expect("altered connection")
+            .execute(
+                "UPDATE coordination_schema_metadata
+                 SET value = ?
+                 WHERE key = 'schema_contract_digest'",
+                vec![Value::Text(format!("sha256:{}", "0".repeat(64)))],
+            )
+            .await
+            .expect("changed metadata digest");
+        drop(altered);
+        assert_store_rejection(
+            &root,
+            &database,
+            "structure_mismatch",
+            Some(SCHEMA_IDENTITY),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_print_path_does_not_open_or_change_family() {
+        let root = TestRoot::new("p04-t02-print-path");
+        let database = root.database();
+        fs::write(&database, b"preserve malformed primary").expect("print-path primary");
+        fs::write(family_sidecar(&database, "-wal"), b"preserve wal").expect("print-path WAL");
+        fs::write(family_sidecar(&database, "-shm"), b"preserve shm").expect("print-path SHM");
+        let before = tree_snapshot(&root.path);
+
+        let output = Command::new(binary_path())
+            .arg("print-path")
+            .env("SURGEIST_COORDINATION_DB", &database)
+            .output()
+            .expect("print-path process");
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).expect("UTF-8 print-path output"),
+            format!("{}\n", database.display())
+        );
+        assert!(output.stderr.is_empty());
+        assert_eq!(tree_snapshot(&root.path), before);
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t02_stopped_v4_deletion_recreates_clean_exact_v5() {
+        let root = TestRoot::new("p04-t02-v4-recreation");
+        let database = root.database();
+        let v4 = create_schema_family(
+            &database,
+            "CREATE TABLE coordination_schema_metadata (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );
+             CREATE TABLE coordination_workspace_runtime (
+                 workspace_id TEXT PRIMARY KEY,
+                 workspace_key TEXT NOT NULL UNIQUE
+             );",
+        )
+        .await;
+        insert_metadata(
+            &v4,
+            &[
+                ("schema_identity", V4_IDENTITY),
+                ("schema_contract_digest", "sha256:v4-fixture"),
+            ],
+        )
+        .await;
+        drop(v4);
+
+        assert_store_rejection(&root, &database, "identity_mismatch", Some(V4_IDENTITY)).await;
+
+        fs::write(family_sidecar(&database, "-wal"), b"stopped v4 wal").expect("stopped v4 WAL");
+        fs::write(family_sidecar(&database, "-shm"), b"stopped v4 shm").expect("stopped v4 SHM");
+        for path in [
+            database.clone(),
+            family_sidecar(&database, "-wal"),
+            family_sidecar(&database, "-shm"),
+        ] {
+            fs::remove_file(path).expect("documented stopped-server family deletion");
+        }
+        assert!(tree_snapshot(&root.path).is_empty());
+
+        let store = CoordinationStore::open(&database)
+            .await
+            .expect("deleted v4 family recreates as exact v5");
+        assert_exact_store(&store).await;
+    }
+
+    #[test]
+    fn p04_c01_t02_configured_dashboard_fixture_is_loopback() {
+        let address: SocketAddr = DEFAULT_DASHBOARD_ADDRESS
+            .parse()
+            .expect("dashboard fixture address");
+        assert_eq!(address.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+
+    #[test]
+    fn p04_c01_t02_sidecars_append_to_exact_filename() {
+        let database = Path::new("/tmp/archive.data/coordination.db");
+        assert_eq!(
+            family_sidecar(database, "-wal"),
+            Path::new("/tmp/archive.data/coordination.db-wal")
+        );
+        assert_eq!(
+            family_sidecar(database, "-shm"),
+            Path::new("/tmp/archive.data/coordination.db-shm")
+        );
+        let mut expected = OsString::from(database.as_os_str());
+        expected.push("-wal");
+        assert_eq!(family_sidecar(database, "-wal").as_os_str(), expected);
+    }
+}

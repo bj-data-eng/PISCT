@@ -11,6 +11,7 @@ use turso::{Builder, Connection, Database, Error as TursoError, Value};
 
 use super::{
     bootstrap::BootstrapError,
+    database_family::{self, DatabaseFamilyDiagnostic, DatabaseFamilyState},
     document::DocumentError,
     domain::{
         CanonicalRepositoryRoot, CommandId, ContentDigest, DocumentId, EntityId, EventId,
@@ -24,7 +25,7 @@ use super::{
         PlanningEventPayload, apply_planning_event, prepare_planning_event,
         record_planning_allocations,
     },
-    schema::{SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract, SchemaObject},
+    schema::{SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract, SchemaContractError},
     sha256,
 };
 
@@ -32,6 +33,7 @@ use super::{
 use super::{
     git_journal::{apply_snapshot as apply_git_snapshot, reduce_events as reduce_git_events},
     planning_store::validate_planning_replay,
+    schema::SchemaObject,
 };
 
 #[derive(Debug)]
@@ -44,9 +46,13 @@ pub enum CoordinationStoreError {
     Backend(TursoError),
     Serialize(serde_json::Error),
     Model(ModelError),
+    DatabaseFamily(Box<DatabaseFamilyDiagnostic>),
+    SchemaContract(SchemaContractError),
+    #[cfg(test)]
     UnsupportedSchema {
         found: Vec<String>,
     },
+    #[cfg(test)]
     SchemaIdentityMismatch {
         found: Option<String>,
     },
@@ -119,12 +125,16 @@ impl fmt::Display for CoordinationStoreError {
                 write!(formatter, "coordination serialization failed: {error}")
             }
             Self::Model(error) => error.fmt(formatter),
+            Self::DatabaseFamily(diagnostic) => diagnostic.fmt(formatter),
+            Self::SchemaContract(error) => error.fmt(formatter),
+            #[cfg(test)]
             Self::UnsupportedSchema { found } => {
                 write!(
                     formatter,
                     "database is not the exact coordination schema: {found:?}"
                 )
             }
+            #[cfg(test)]
             Self::SchemaIdentityMismatch { found } => {
                 write!(
                     formatter,
@@ -258,6 +268,12 @@ impl std::error::Error for CoordinationStoreError {}
 impl From<TursoError> for CoordinationStoreError {
     fn from(error: TursoError) -> Self {
         Self::Backend(error)
+    }
+}
+
+impl From<SchemaContractError> for CoordinationStoreError {
+    fn from(error: SchemaContractError) -> Self {
+        Self::SchemaContract(error)
     }
 }
 
@@ -526,6 +542,19 @@ impl fmt::Debug for CoordinationStore {
 impl CoordinationStore {
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, CoordinationStoreError> {
         let path = path.as_ref();
+        let classification = database_family::classify(path).await;
+        match classification.state() {
+            DatabaseFamilyState::FamilyAbsent => Self::initialize_path(path).await,
+            DatabaseFamilyState::ExactV5 => Self::open_exact_path(path).await,
+            _ => Err(CoordinationStoreError::DatabaseFamily(Box::new(
+                classification
+                    .diagnostic(path)
+                    .expect("rejected database family has a diagnostic"),
+            ))),
+        }
+    }
+
+    async fn initialize_path(path: &Path) -> Result<Self, CoordinationStoreError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| {
                 CoordinationStoreError::CreateDirectory {
@@ -538,64 +567,75 @@ impl CoordinationStore {
             .to_str()
             .ok_or_else(|| CoordinationStoreError::InvalidPath(path.to_path_buf()))?;
         let database = Builder::new_local(path_text).build().await?;
-        Self::initialize(database).await
+        Self::initialize_fresh(database).await
+    }
+
+    async fn open_exact_path(path: &Path) -> Result<Self, CoordinationStoreError> {
+        let path_text = path
+            .to_str()
+            .ok_or_else(|| CoordinationStoreError::InvalidPath(path.to_path_buf()))?;
+        let database = Builder::new_local(path_text).build().await?;
+        Ok(Self::from_open_database(database))
     }
 
     pub async fn open_memory() -> Result<Self, CoordinationStoreError> {
         let database = Builder::new_local(":memory:").build().await?;
-        Self::initialize(database).await
+        Self::initialize_fresh(database).await
     }
 
-    async fn initialize(database: Database) -> Result<Self, CoordinationStoreError> {
-        let connection = database.connect()?;
-        let found_schema = schema_description(&connection).await?;
-        let contract = compiled_schema_contract().await?;
-        if found_schema.is_empty() {
-            let mut connection = database.connect()?;
-            let transaction = connection
-                .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-                .await?;
-            transaction.execute_batch(SCHEMA_V5).await?;
-            transaction
-                .execute(
-                    "INSERT INTO coordination_schema_metadata (key, value)
-                     VALUES ('schema_identity', ?), ('schema_contract_digest', ?)",
-                    vec![
-                        Value::Text(SCHEMA_IDENTITY.to_owned()),
-                        Value::Text(contract.digest().to_owned()),
-                    ],
-                )
-                .await?;
-            transaction.commit().await?;
-        } else {
-            if found_schema.as_slice() != contract.objects() {
-                return Err(CoordinationStoreError::UnsupportedSchema {
-                    found: found_schema.iter().map(SchemaObject::diagnostic).collect(),
-                });
-            }
-            let metadata = schema_metadata(&connection).await?;
-            let expected = vec![
-                (
-                    "schema_contract_digest".to_owned(),
-                    contract.digest().to_owned(),
-                ),
-                ("schema_identity".to_owned(), SCHEMA_IDENTITY.to_owned()),
-            ];
-            if metadata != expected {
-                return Err(CoordinationStoreError::SchemaIdentityMismatch {
-                    found: metadata
-                        .iter()
-                        .find(|(key, _)| key == "schema_identity")
-                        .map(|(_, value)| value.clone()),
-                });
-            }
-        }
-        Ok(Self {
+    async fn initialize_fresh(database: Database) -> Result<Self, CoordinationStoreError> {
+        let contract = SchemaContract::compiled().await?;
+        let mut connection = database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        transaction.execute_batch(SCHEMA_V5).await?;
+        transaction
+            .execute(
+                "INSERT INTO coordination_schema_metadata (key, value)
+                 VALUES ('schema_identity', ?), ('schema_contract_digest', ?)",
+                vec![
+                    Value::Text(SCHEMA_IDENTITY.to_owned()),
+                    Value::Text(contract.digest().to_owned()),
+                ],
+            )
+            .await?;
+        transaction.commit().await?;
+        Ok(Self::from_open_database(database))
+    }
+
+    fn from_open_database(database: Database) -> Self {
+        Self {
             database,
             writer: Arc::new(Mutex::new(())),
             planning_transitions: Arc::new(Mutex::new(())),
             repository_mutations: Arc::new(Mutex::new(BTreeMap::new())),
-        })
+        }
+    }
+
+    #[cfg(test)]
+    async fn initialize_or_validate(database: Database) -> Result<Self, CoordinationStoreError> {
+        let connection = database.connect()?;
+        let found_schema = SchemaContract::read(&connection).await?;
+        if found_schema.is_empty() {
+            return Self::initialize_fresh(database).await;
+        }
+        let contract = SchemaContract::compiled().await?;
+        if found_schema.as_slice() != contract.objects() {
+            return Err(CoordinationStoreError::UnsupportedSchema {
+                found: found_schema.iter().map(SchemaObject::diagnostic).collect(),
+            });
+        }
+        let metadata = schema_metadata(&connection).await?;
+        if metadata != contract.metadata() {
+            return Err(CoordinationStoreError::SchemaIdentityMismatch {
+                found: metadata
+                    .iter()
+                    .find(|(key, _)| key == "schema_identity")
+                    .map(|(_, value)| value.clone()),
+            });
+        }
+        Ok(Self::from_open_database(database))
     }
 
     pub(super) async fn planning_transition_guard(&self) -> OwnedMutexGuard<()> {
@@ -1083,7 +1123,7 @@ impl CoordinationStore {
 
     #[cfg(test)]
     pub(super) async fn from_database(database: Database) -> Result<Self, CoordinationStoreError> {
-        Self::initialize(database).await
+        Self::initialize_or_validate(database).await
     }
 }
 
@@ -1105,38 +1145,7 @@ async fn table_names(connection: &Connection) -> Result<Vec<String>, Coordinatio
     Ok(names)
 }
 
-async fn schema_description(
-    connection: &Connection,
-) -> Result<Vec<SchemaObject>, CoordinationStoreError> {
-    let mut rows = connection
-        .query(
-            "SELECT type, name, tbl_name, COALESCE(sql, '')
-             FROM sqlite_schema
-             WHERE name NOT LIKE 'sqlite_%'
-             ORDER BY type, name, tbl_name, sql",
-            Vec::<Value>::new(),
-        )
-        .await?;
-    let mut description = Vec::new();
-    while let Some(row) = rows.next().await? {
-        description.push(SchemaObject {
-            object_type: row.get::<String>(0)?,
-            name: row.get::<String>(1)?,
-            table: row.get::<String>(2)?,
-            sql: row.get::<String>(3)?,
-        });
-    }
-    Ok(description)
-}
-
-async fn compiled_schema_contract() -> Result<SchemaContract, CoordinationStoreError> {
-    let database = Builder::new_local(":memory:").build().await?;
-    let connection = database.connect()?;
-    connection.execute_batch(SCHEMA_V5).await?;
-    SchemaContract::from_sorted_objects(schema_description(&connection).await?)
-        .map_err(CoordinationStoreError::Serialize)
-}
-
+#[cfg(test)]
 async fn schema_metadata(
     connection: &Connection,
 ) -> Result<Vec<(String, String)>, CoordinationStoreError> {
