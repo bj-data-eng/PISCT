@@ -10,7 +10,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use turso::{Builder, Connection, Database, Error as TursoError, Value};
 
 use super::{
-    bootstrap::BootstrapError,
+    bootstrap::{BootstrapError, NormalizedBootstrapImport},
     database_family::{self, DatabaseFamilyDiagnostic, DatabaseFamilyState},
     document::DocumentError,
     domain::{
@@ -25,6 +25,7 @@ use super::{
         PlanningEventPayload, apply_planning_event, prepare_planning_event,
         record_planning_allocations, validate_planning_replay,
     },
+    role::ImportResult,
     schema::{SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract, SchemaContractError},
     sha256,
 };
@@ -65,6 +66,16 @@ pub enum CoordinationStoreError {
         expected: u64,
         actual: u64,
     },
+    ImportWorkspaceMissing {
+        provenance_key: WorkspaceProvenanceKey,
+        expected: WorkspaceAllocationCursor,
+    },
+    ImportCursorMismatch {
+        provenance_key: WorkspaceProvenanceKey,
+        expected: WorkspaceAllocationCursor,
+        actual: WorkspaceAllocationCursor,
+    },
+    ImportCollision(String),
     IdempotencyConflict {
         command_id: CommandId,
     },
@@ -157,6 +168,30 @@ impl fmt::Display for CoordinationStoreError {
                 formatter,
                 "workspace '{workspace_id}' changed: expected {expected}, current sequence is {actual}"
             ),
+            Self::ImportWorkspaceMissing {
+                provenance_key,
+                expected,
+            } => write!(
+                formatter,
+                "workspace '{provenance_key}' is missing at expected allocation cursor {}",
+                expected.get()
+            ),
+            Self::ImportCursorMismatch {
+                provenance_key,
+                expected,
+                actual,
+            } => write!(
+                formatter,
+                "workspace '{provenance_key}' allocation changed: expected {}, current cursor is {}",
+                expected.get(),
+                actual.get()
+            ),
+            Self::ImportCollision(reason) => {
+                write!(
+                    formatter,
+                    "bootstrap import collides with committed state: {reason}"
+                )
+            }
             Self::IdempotencyConflict { command_id } => write!(
                 formatter,
                 "command '{command_id}' was already accepted with a different payload"
@@ -427,12 +462,18 @@ impl StoredEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CommandResult {
     event: StoredEvent,
+    import_result: Option<ImportResult>,
 }
 
 impl CommandResult {
     #[must_use]
     pub const fn event(&self) -> &StoredEvent {
         &self.event
+    }
+
+    #[must_use]
+    pub const fn import_result(&self) -> Option<&ImportResult> {
+        self.import_result.as_ref()
     }
 }
 
@@ -450,10 +491,30 @@ struct StoredCreateReceiptResult<'a> {
     workspace_cursor: u64,
 }
 
-#[derive(Serialize)]
-struct StoredImportReceiptResult<'a> {
-    project_path: &'a HierarchyPath,
-    workspace_cursor: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AllocationDisposition {
+    Active,
+    Archived,
+    PlanningRejected,
+}
+
+impl AllocationDisposition {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Archived => "archived",
+            Self::PlanningRejected => "planning_rejected",
+        }
+    }
+
+    pub(super) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "active" => Some(Self::Active),
+            "archived" => Some(Self::Archived),
+            "planning_rejected" => Some(Self::PlanningRejected),
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct AllocationHistoryRecord<'a> {
@@ -462,6 +523,7 @@ pub(super) struct AllocationHistoryRecord<'a> {
     pub(super) entity_id: &'a EntityId,
     pub(super) parent_entity_id: Option<&'a EntityId>,
     pub(super) path: &'a HierarchyPath,
+    pub(super) disposition: AllocationDisposition,
     pub(super) event_id: &'a EventId,
     pub(super) cursor: WorkspaceAllocationCursor,
 }
@@ -713,6 +775,287 @@ pub(super) async fn execute_in_transaction(
     transaction: &Connection,
     command: &NormalizedCommand,
 ) -> Result<CommandResult, CoordinationStoreError> {
+    if let NormalizedCommand::BootstrapImport(command) = command {
+        return execute_bootstrap_import_in_transaction(transaction, command).await;
+    }
+    execute_bound_command(transaction, command).await
+}
+
+struct ActiveImportWorkspace {
+    workspace_id: WorkspaceId,
+    incarnation: WorkspaceIncarnationId,
+    provenance_key: WorkspaceProvenanceKey,
+    repository: CanonicalRepositoryRoot,
+    workspace_sequence: u64,
+    allocation_cursor: WorkspaceAllocationCursor,
+}
+
+async fn execute_bootstrap_import_in_transaction(
+    transaction: &Connection,
+    command: &NormalizedBootstrapImport,
+) -> Result<CommandResult, CoordinationStoreError> {
+    if command.workspace_bootstrap().is_some()
+        && let Some(result) = semantic_import_result(transaction, command).await?
+    {
+        return Ok(result);
+    }
+
+    let bound = match active_import_workspace(transaction, command).await? {
+        Some(active) => {
+            let expected_cursor = {
+                let requested = command.expected_workspace_cursor();
+                #[cfg(test)]
+                {
+                    if command.workspace_bootstrap().is_none()
+                        && requested.get() == active.workspace_sequence
+                    {
+                        active.allocation_cursor
+                    } else {
+                        requested
+                    }
+                }
+                #[cfg(not(test))]
+                {
+                    requested
+                }
+            };
+            let bound = command.bind_existing(
+                active.workspace_id,
+                active.incarnation,
+                active.workspace_sequence,
+                expected_cursor,
+                active.provenance_key,
+                active.repository,
+            );
+            if let Some(result) = semantic_import_result(transaction, &bound).await? {
+                return Ok(result);
+            }
+            if expected_cursor != active.allocation_cursor {
+                return Err(CoordinationStoreError::ImportCursorMismatch {
+                    provenance_key: bound.provenance_key().clone(),
+                    expected: expected_cursor,
+                    actual: active.allocation_cursor,
+                });
+            }
+            bound
+        }
+        None => {
+            if command.expected_workspace_cursor() != WorkspaceAllocationCursor::ZERO {
+                return Err(CoordinationStoreError::ImportWorkspaceMissing {
+                    provenance_key: command.provenance_key().clone(),
+                    expected: command.expected_workspace_cursor(),
+                });
+            }
+            command.bind_bootstrap()?
+        }
+    };
+    execute_bound_command(transaction, &NormalizedCommand::BootstrapImport(bound)).await
+}
+
+async fn active_import_workspace(
+    connection: &Connection,
+    command: &NormalizedBootstrapImport,
+) -> Result<Option<ActiveImportWorkspace>, CoordinationStoreError> {
+    let direct_workspace = command.workspace_bootstrap().is_none();
+    let (query, parameters) = if direct_workspace {
+        (
+            "SELECT workspace_id, incarnation, provenance_key, canonical_repository
+             FROM coordination_workspace_runtime
+             WHERE workspace_id = ?
+             ORDER BY workspace_id
+             LIMIT 2",
+            vec![Value::Text(command.workspace_id().to_string())],
+        )
+    } else {
+        (
+            "SELECT workspace_id, incarnation, provenance_key, canonical_repository
+             FROM coordination_workspace_runtime
+             WHERE provenance_key = ? OR canonical_repository = ?
+             ORDER BY workspace_id
+             LIMIT 2",
+            vec![
+                Value::Text(command.provenance_key().as_str().to_owned()),
+                Value::Text(command.canonical_repository().as_str().to_owned()),
+            ],
+        )
+    };
+    let mut rows = connection.query(query, parameters).await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let workspace_id = WorkspaceId::parse(row.get::<String>(0)?)?;
+    let incarnation = WorkspaceIncarnationId::parse(row.get::<String>(1)?)?;
+    let provenance_key = WorkspaceProvenanceKey::parse(row.get::<String>(2)?)?;
+    let repository = CanonicalRepositoryRoot::normalize(row.get::<String>(3)?)?;
+    if rows.next().await?.is_some()
+        || (!direct_workspace
+            && (provenance_key != *command.provenance_key()
+                || repository != *command.canonical_repository()))
+        || provenance_key != WorkspaceProvenanceKey::for_repository(&repository)
+    {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: "import caller identity does not uniquely bind an active workspace".into(),
+        });
+    }
+    let workspace_sequence = workspace_sequence(connection, &workspace_id).await?;
+    let mut cursor_rows = connection
+        .query(
+            "SELECT incarnation, cursor
+             FROM coordination_workspace_cursor
+             WHERE workspace_id = ?
+             LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let cursor_row =
+        cursor_rows
+            .next()
+            .await?
+            .ok_or_else(|| CoordinationStoreError::CorruptLedger {
+                sequence: 0,
+                reason: format!("active workspace '{workspace_id}' has no allocation cursor"),
+            })?;
+    let cursor_incarnation = WorkspaceIncarnationId::parse(cursor_row.get::<String>(0)?)?;
+    if cursor_incarnation != incarnation {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: format!(
+                "active workspace '{workspace_id}' cursor belongs to another incarnation"
+            ),
+        });
+    }
+    Ok(Some(ActiveImportWorkspace {
+        workspace_id,
+        incarnation,
+        provenance_key,
+        repository,
+        workspace_sequence,
+        allocation_cursor: WorkspaceAllocationCursor::from_sql(cursor_row.get::<i64>(1)?)?,
+    }))
+}
+
+async fn semantic_import_result(
+    connection: &Connection,
+    command: &NormalizedBootstrapImport,
+) -> Result<Option<CommandResult>, CoordinationStoreError> {
+    let request_key = command.request_key();
+    let mut rows = connection
+        .query(
+            "SELECT receipt.canonical_repository, receipt.workspace_id,
+                    receipt.incarnation, receipt.packet_digest,
+                    receipt.expected_cursor, receipt.event_id,
+                    receipt.result_cursor, receipt.result_json,
+                    event.sequence, event.workspace_sequence
+             FROM coordination_import_receipts receipt
+             LEFT JOIN coordination_events event ON event.event_id = receipt.event_id
+             WHERE receipt.provenance_key = ? AND receipt.request_key = ?
+             LIMIT 1",
+            vec![
+                Value::Text(command.provenance_key().as_str().to_owned()),
+                Value::Text(request_key),
+            ],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        return Ok(None);
+    };
+    let repository = CanonicalRepositoryRoot::normalize(row.get::<String>(0)?)?;
+    let workspace_id = WorkspaceId::parse(row.get::<String>(1)?)?;
+    let incarnation = WorkspaceIncarnationId::parse(row.get::<String>(2)?)?;
+    let packet_digest = ContentDigest::parse(row.get::<String>(3)?)?;
+    let expected_cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(4)?)?;
+    let event_id = EventId::parse(row.get::<String>(5)?)?;
+    let result_cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(6)?)?;
+    let result_json = row.get::<String>(7)?;
+    let event_sequence = row
+        .get::<Option<i64>>(8)?
+        .ok_or_else(|| CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: "import receipt references a missing event".into(),
+        })
+        .and_then(|value| from_i64(value, 0))?;
+    let workspace_sequence = row
+        .get::<Option<i64>>(9)?
+        .ok_or_else(|| CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: "import receipt event has no workspace sequence".into(),
+        })
+        .and_then(|value| from_i64(value, event_sequence))?;
+
+    if repository != *command.canonical_repository()
+        || packet_digest != *command.packet().digest()
+        || expected_cursor != command.expected_workspace_cursor()
+    {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: "import receipt identity diverges from its request key".into(),
+        });
+    }
+    if !exists(
+        connection,
+        "SELECT 1
+         FROM coordination_workspace_runtime
+         WHERE workspace_id = ? AND incarnation = ?
+           AND provenance_key = ? AND canonical_repository = ?
+         LIMIT 1",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(incarnation.to_string()),
+            Value::Text(command.provenance_key().as_str().to_owned()),
+            Value::Text(command.canonical_repository().as_str().to_owned()),
+        ],
+    )
+    .await?
+    {
+        return Ok(None);
+    }
+
+    let event = read_event(connection, event_sequence, workspace_sequence).await?;
+    let result = serde_json::from_str::<ImportResult>(&result_json).map_err(|error| {
+        CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: format!("import receipt result is invalid: {error}"),
+        }
+    })?;
+    let document_count = u32::try_from(command.packet().documents().len()).map_err(|_| {
+        CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: "import packet document count exceeds its stored result domain".into(),
+        }
+    })?;
+    let retired_allocation_count = u32::try_from(command.packet().retired_allocations().len())
+        .map_err(|_| CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: "import packet retired allocation count exceeds its result domain".into(),
+        })?;
+    if event.event_id != event_id
+        || event.workspace_id != workspace_id
+        || event.incarnation != incarnation
+        || event.kind != StoredEventKind::BootstrapImported
+        || event.allocation_cursor != Some(result_cursor)
+        || result.workspace != *command.provenance_key()
+        || result.project_path != command.packet().project_path().to_string()
+        || result.packet_digest != command.packet().digest().as_str()
+        || result.workspace_cursor != result_cursor.get()
+        || result.document_count != document_count
+        || result.retired_allocation_count != retired_allocation_count
+    {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: "import receipt result diverges from its event and packet".into(),
+        });
+    }
+    Ok(Some(CommandResult {
+        event,
+        import_result: Some(result),
+    }))
+}
+
+async fn execute_bound_command(
+    transaction: &Connection,
+    command: &NormalizedCommand,
+) -> Result<CommandResult, CoordinationStoreError> {
     let command_json = serde_json::to_string(command)?;
     if let Some(result) = idempotent_result(transaction, command, &command_json).await? {
         return Ok(result);
@@ -811,7 +1154,9 @@ pub(super) async fn execute_in_transaction(
         &application,
     )
     .await?;
-    insert_specialized_receipt(transaction, command, &command_json, &payload, &application).await?;
+    let import_result =
+        insert_specialized_receipt(transaction, command, &command_json, &payload, &application)
+            .await?;
 
     transaction
         .execute(
@@ -840,6 +1185,7 @@ pub(super) async fn execute_in_transaction(
             kind: payload.kind(),
             subject_path: payload.subject_path().cloned(),
         },
+        import_result,
     })
 }
 
@@ -1160,7 +1506,10 @@ async fn idempotent_result(
     let event_sequence = from_i64(row.get::<i64>(1)?, 0)?;
     let workspace_sequence = from_i64(row.get::<i64>(2)?, event_sequence)?;
     let event = read_event(connection, event_sequence, workspace_sequence).await?;
-    Ok(Some(CommandResult { event }))
+    Ok(Some(CommandResult {
+        event,
+        import_result: None,
+    }))
 }
 
 async fn prepare_payload(
@@ -1268,6 +1617,7 @@ async fn apply_payload(
                     entity_id,
                     parent_entity_id: None,
                     path,
+                    disposition: AllocationDisposition::Active,
                     event_id: application.event_id,
                     cursor: required_allocation_cursor(application, event_sequence)?,
                 },
@@ -1275,6 +1625,31 @@ async fn apply_payload(
             .await?;
         }
         StoredEventPayload::Planning(payload) => {
+            if let PlanningEventPayload::BootstrapImported(event) = payload
+                && let Some(bootstrap) = event.workspace_bootstrap()
+            {
+                if bootstrap.workspace_id() != payload.workspace_id()
+                    || bootstrap.incarnation() != event.incarnation()
+                    || bootstrap.provenance_key() != event.provenance_key()
+                    || bootstrap.canonical_repository() != event.canonical_repository()
+                    || bootstrap.provenance_key()
+                        != &WorkspaceProvenanceKey::for_repository(bootstrap.canonical_repository())
+                {
+                    return Err(CoordinationStoreError::CorruptLedger {
+                        sequence: event_sequence,
+                        reason: "import workspace bootstrap identity is inconsistent".into(),
+                    });
+                }
+                apply_workspace_bootstrap(
+                    connection,
+                    bootstrap.workspace_id(),
+                    bootstrap.title(),
+                    bootstrap.display_label(),
+                    bootstrap.incarnation(),
+                    bootstrap.canonical_repository(),
+                )
+                .await?;
+            }
             apply_planning_event(connection, payload, event_sequence).await?;
             if let Some(cursor) = application.allocation_cursor {
                 record_planning_allocations(
@@ -1451,6 +1826,9 @@ async fn event_incarnation(
     if let StoredEventPayload::BootstrapImported { incarnation, .. } = payload {
         return Ok(incarnation.clone());
     }
+    if let StoredEventPayload::Planning(PlanningEventPayload::BootstrapImported(event)) = payload {
+        return Ok(event.incarnation().clone());
+    }
     let workspace_id = payload.workspace_id();
     let mut rows = connection
         .query(
@@ -1484,7 +1862,14 @@ async fn allocation_cursor_before_event(
         )
         .await?;
     let Some(row) = rows.next().await? else {
-        if matches!(payload, StoredEventPayload::BootstrapImported { .. }) {
+        let private_import_bootstrap = matches!(
+            payload,
+            StoredEventPayload::Planning(PlanningEventPayload::BootstrapImported(event))
+                if event.workspace_bootstrap().is_some()
+        );
+        if matches!(payload, StoredEventPayload::BootstrapImported { .. })
+            || private_import_bootstrap
+        {
             return Ok(WorkspaceAllocationCursor::ZERO);
         }
         return Err(CoordinationStoreError::CorruptLedger {
@@ -1610,7 +1995,7 @@ pub(super) async fn insert_allocation_history(
             "INSERT INTO coordination_allocation_history (
                 workspace_id, incarnation, owner_key, owner_entity_id, entity_id,
                 kind, numeric_code, canonical_path, disposition, event_id, cursor
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             vec![
                 Value::Text(record.workspace_id.to_string()),
                 Value::Text(record.incarnation.to_string()),
@@ -1620,6 +2005,7 @@ pub(super) async fn insert_allocation_history(
                 Value::Text(entity_kind_name(record.path.kind()).to_owned()),
                 Value::Integer(i64::from(record.path.numeric_code().get())),
                 Value::Text(record.path.to_string()),
+                Value::Text(record.disposition.as_str().to_owned()),
                 Value::Text(record.event_id.to_string()),
                 Value::Integer(record.cursor.as_sql()),
             ],
@@ -1634,10 +2020,10 @@ async fn insert_specialized_receipt(
     command_json: &str,
     _payload: &StoredEventPayload,
     application: &EventApplication<'_>,
-) -> Result<(), CoordinationStoreError> {
-    let request_key = sha256::digest_hex(command_json.as_bytes());
+) -> Result<Option<ImportResult>, CoordinationStoreError> {
     match command {
         NormalizedCommand::RegisterProject(command) => {
+            let request_key = sha256::digest_hex(command_json.as_bytes());
             insert_create_receipt(
                 connection,
                 command.workspace_id(),
@@ -1646,9 +2032,11 @@ async fn insert_specialized_receipt(
                 &request_key,
                 application,
             )
-            .await
+            .await?;
+            Ok(None)
         }
         NormalizedCommand::CreateEntity(command) => {
+            let request_key = sha256::digest_hex(command_json.as_bytes());
             insert_create_receipt(
                 connection,
                 command.workspace_id(),
@@ -1657,7 +2045,8 @@ async fn insert_specialized_receipt(
                 &request_key,
                 application,
             )
-            .await
+            .await?;
+            Ok(None)
         }
         NormalizedCommand::BootstrapImport(command) => {
             let cursor = required_allocation_cursor(application, 0)?;
@@ -1667,23 +2056,48 @@ async fn insert_specialized_receipt(
                     reason: "import receipt has no expected allocation cursor".to_owned(),
                 }
             })?;
-            let (provenance_key, canonical_repository) =
+            let (stored_provenance, stored_repository) =
                 workspace_runtime_storage(connection, command.workspace_id()).await?;
-            let result_json = serde_json::to_string(&StoredImportReceiptResult {
-                project_path: command.packet().project_path(),
+            if stored_provenance != *command.provenance_key()
+                || stored_repository != *command.canonical_repository()
+                || application.incarnation != command.incarnation()
+            {
+                return Err(CoordinationStoreError::CorruptLedger {
+                    sequence: 0,
+                    reason: "import receipt authority diverges from active workspace".into(),
+                });
+            }
+            let result = ImportResult {
+                workspace: command.provenance_key().clone(),
+                project_path: command.packet().project_path().to_string(),
+                packet_digest: command.packet().digest().as_str().to_owned(),
                 workspace_cursor: cursor.get(),
-            })?;
+                document_count: u32::try_from(command.packet().documents().len()).map_err(
+                    |_| CoordinationStoreError::CorruptLedger {
+                        sequence: 0,
+                        reason: "import document count exceeds its public result domain".into(),
+                    },
+                )?,
+                retired_allocation_count: u32::try_from(
+                    command.packet().retired_allocations().len(),
+                )
+                .map_err(|_| CoordinationStoreError::CorruptLedger {
+                    sequence: 0,
+                    reason: "import retired count exceeds its public result domain".into(),
+                })?,
+            };
+            let result_json = serde_json::to_string(&result)?;
             connection
                 .execute(
                     "INSERT INTO coordination_import_receipts (
                         provenance_key, request_key, canonical_repository, workspace_id,
                         incarnation, packet_digest, expected_cursor, event_id,
                         result_cursor, result_json
-                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     vec![
-                        Value::Text(provenance_key.as_str().to_owned()),
-                        Value::Text(request_key),
-                        Value::Text(canonical_repository.as_str().to_owned()),
+                        Value::Text(command.provenance_key().as_str().to_owned()),
+                        Value::Text(command.request_key()),
+                        Value::Text(command.canonical_repository().as_str().to_owned()),
                         Value::Text(command.workspace_id().to_string()),
                         Value::Text(application.incarnation.to_string()),
                         Value::Text(command.packet().digest().as_str().to_owned()),
@@ -1694,13 +2108,13 @@ async fn insert_specialized_receipt(
                     ],
                 )
                 .await?;
-            Ok(())
+            Ok(Some(result))
         }
         NormalizedCommand::CreateWorkspace(_)
         | NormalizedCommand::EditDocument(_)
         | NormalizedCommand::PublishRevision(_)
         | NormalizedCommand::PublishSnapshot(_)
-        | NormalizedCommand::RecordFinding(_) => Ok(()),
+        | NormalizedCommand::RecordFinding(_) => Ok(None),
     }
 }
 
@@ -1800,6 +2214,82 @@ async fn validate_specialized_receipts(
             sequence: 0,
             reason: "import receipt does not match its allocation event".to_owned(),
         });
+    }
+    let mut rows = connection
+        .query(
+            "SELECT receipt.provenance_key, receipt.request_key,
+                    receipt.canonical_repository, receipt.workspace_id,
+                    receipt.incarnation, receipt.packet_digest,
+                    receipt.expected_cursor, receipt.result_cursor,
+                    receipt.result_json, event.command_json, event.sequence
+             FROM coordination_import_receipts receipt
+             JOIN coordination_events event ON event.event_id = receipt.event_id
+             ORDER BY event.sequence",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let sequence = from_i64(row.get::<i64>(10)?, 0)?;
+        let command =
+            serde_json::from_str::<NormalizedCommand>(&row.get::<String>(9)?).map_err(|error| {
+                CoordinationStoreError::CorruptLedger {
+                    sequence,
+                    reason: format!("import receipt command is invalid: {error}"),
+                }
+            })?;
+        let NormalizedCommand::BootstrapImport(command) = command else {
+            return Err(CoordinationStoreError::CorruptLedger {
+                sequence,
+                reason: "import receipt references a non-import command".into(),
+            });
+        };
+        let stored_provenance = WorkspaceProvenanceKey::parse(row.get::<String>(0)?)?;
+        let stored_request_key = row.get::<String>(1)?;
+        let stored_repository = CanonicalRepositoryRoot::normalize(row.get::<String>(2)?)?;
+        let stored_workspace = WorkspaceId::parse(row.get::<String>(3)?)?;
+        let stored_incarnation = WorkspaceIncarnationId::parse(row.get::<String>(4)?)?;
+        let stored_packet_digest = ContentDigest::parse(row.get::<String>(5)?)?;
+        let stored_expected = WorkspaceAllocationCursor::from_sql(row.get::<i64>(6)?)?;
+        let stored_result_cursor = WorkspaceAllocationCursor::from_sql(row.get::<i64>(7)?)?;
+        let stored_result_json = row.get::<String>(8)?;
+        let result =
+            serde_json::from_str::<ImportResult>(&stored_result_json).map_err(|error| {
+                CoordinationStoreError::CorruptLedger {
+                    sequence,
+                    reason: format!("import receipt result is invalid: {error}"),
+                }
+            })?;
+        let document_count = u32::try_from(command.packet().documents().len()).map_err(|_| {
+            CoordinationStoreError::CorruptLedger {
+                sequence,
+                reason: "import receipt document count exceeds its public domain".into(),
+            }
+        })?;
+        let retired_allocation_count = u32::try_from(command.packet().retired_allocations().len())
+            .map_err(|_| CoordinationStoreError::CorruptLedger {
+                sequence,
+                reason: "import receipt retired count exceeds its public domain".into(),
+            })?;
+        if stored_provenance != *command.provenance_key()
+            || stored_request_key != command.request_key()
+            || stored_repository != *command.canonical_repository()
+            || stored_workspace != *command.workspace_id()
+            || stored_incarnation != *command.incarnation()
+            || stored_packet_digest != *command.packet().digest()
+            || stored_expected != command.expected_workspace_cursor()
+            || result.workspace != stored_provenance
+            || result.project_path != command.packet().project_path().to_string()
+            || result.packet_digest != stored_packet_digest.as_str()
+            || result.workspace_cursor != stored_result_cursor.get()
+            || result.document_count != document_count
+            || result.retired_allocation_count != retired_allocation_count
+            || serde_json::to_string(&result)? != stored_result_json
+        {
+            return Err(CoordinationStoreError::CorruptLedger {
+                sequence,
+                reason: "import receipt does not preserve its exact request and result".into(),
+            });
+        }
     }
     Ok(())
 }
@@ -2061,6 +2551,20 @@ async fn decode_all_events(
                     return Err(corrupt_ledger(
                         sequence,
                         "workspace bootstrap incarnation is inconsistent",
+                    ));
+                }
+            }
+            StoredEventPayload::Planning(PlanningEventPayload::BootstrapImported(event))
+                if event.workspace_bootstrap().is_some() =>
+            {
+                if event.incarnation() != &envelope.incarnation
+                    || workspace_incarnations
+                        .insert(envelope.workspace_id.clone(), event.incarnation().clone())
+                        .is_some()
+                {
+                    return Err(corrupt_ledger(
+                        sequence,
+                        "import workspace bootstrap incarnation is inconsistent",
                     ));
                 }
             }

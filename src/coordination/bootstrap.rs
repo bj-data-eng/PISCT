@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt, fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -10,11 +11,25 @@ use super::sha256;
 
 use super::{
     document::{
-        CanonicalMarkdownSection, SectionContent, SectionKind, SectionPlacement, canonical_markdown,
+        CanonicalMarkdownSection, DocumentDraft, SectionContent, SectionKind, SectionPlacement,
+        SectionSnapshot, canonical_markdown, display_numbers,
     },
-    domain::{Body, CanonicalRepositoryRoot, CommandId, ContentDigest, Title, WorkspaceId},
-    path::{EntityKind, HierarchyPath},
+    domain::{
+        Body, CanonicalRepositoryRoot, CommandId, ContentDigest, SectionId, Title,
+        WorkspaceAllocationCursor, WorkspaceDisplayLabel, WorkspaceId, WorkspaceIncarnationId,
+        WorkspaceProvenanceKey,
+    },
+    path::{EntityKind, HierarchyPath, RevisionPath},
 };
+
+pub(super) const MANIFEST_SCHEMA_VERSION: &str =
+    "surgeist-agent:coordination:generated-plans-manifest:v2";
+pub(super) const RENDERER_VERSION: &str = "surgeist-agent:coordination:planning-renderer:v1";
+const SNAPSHOT_DIGEST_FRAME: &[u8] = b"surgeist-agent:coordination:planning-snapshot:v1";
+const MAX_PACKET_ENTRIES: usize = 4_096;
+const MAX_PACKET_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PACKET_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_RELATIVE_PATH_BYTES: usize = 4_096;
 
 #[derive(Debug)]
 pub(super) enum BootstrapError {
@@ -31,10 +46,15 @@ pub(super) enum BootstrapError {
     InvalidUtf8(String),
     DuplicatePath(String),
     DuplicateEntity(HierarchyPath),
+    MissingManifest,
+    InvalidManifest(String),
+    ManifestMismatch(String),
+    TooManyEntries,
+    FileTooLarge(String),
+    PacketTooLarge,
     GeneratedTreeMismatch(String),
     MissingProject,
     MultipleProjects,
-    MissingAncestor(HierarchyPath),
     H1Mismatch {
         relative_path: String,
         expected: HierarchyPath,
@@ -46,6 +66,7 @@ pub(super) enum BootstrapError {
     NonContiguousOrdinal(String),
     EmptySections(String),
     NonCanonicalMarkdown(String),
+    AllocationContinuity(String),
 }
 
 impl fmt::Display for BootstrapError {
@@ -86,6 +107,25 @@ impl fmt::Display for BootstrapError {
             Self::DuplicateEntity(path) => {
                 write!(formatter, "duplicate bootstrap entity: {path}")
             }
+            Self::MissingManifest => {
+                formatter.write_str("bootstrap packet is missing required manifest.json")
+            }
+            Self::InvalidManifest(reason) => {
+                write!(formatter, "bootstrap manifest is invalid: {reason}")
+            }
+            Self::ManifestMismatch(reason) => {
+                write!(
+                    formatter,
+                    "bootstrap manifest does not match its packet: {reason}"
+                )
+            }
+            Self::TooManyEntries => formatter.write_str("bootstrap packet has too many entries"),
+            Self::FileTooLarge(path) => {
+                write!(formatter, "bootstrap file exceeds its byte bound: {path}")
+            }
+            Self::PacketTooLarge => {
+                formatter.write_str("bootstrap packet exceeds its total byte bound")
+            }
             Self::GeneratedTreeMismatch(reason) => {
                 write!(
                     formatter,
@@ -95,12 +135,6 @@ impl fmt::Display for BootstrapError {
             Self::MissingProject => formatter.write_str("bootstrap packet has no project document"),
             Self::MultipleProjects => {
                 formatter.write_str("bootstrap packet must contain exactly one project document")
-            }
-            Self::MissingAncestor(path) => {
-                write!(
-                    formatter,
-                    "bootstrap entity '{path}' is missing its ancestor"
-                )
             }
             Self::H1Mismatch {
                 relative_path,
@@ -142,11 +176,141 @@ impl fmt::Display for BootstrapError {
                     "bootstrap Markdown is not in canonical LF form in '{path}'"
                 )
             }
+            Self::AllocationContinuity(reason) => {
+                write!(
+                    formatter,
+                    "bootstrap allocations do not form a complete allocation prefix: {reason}"
+                )
+            }
         }
     }
 }
 
 impl std::error::Error for BootstrapError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RetiredDisposition {
+    Archived,
+    PlanningRejected,
+}
+
+impl RetiredDisposition {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Archived => "archived",
+            Self::PlanningRejected => "planning_rejected",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RetiredAllocation {
+    path: HierarchyPath,
+    disposition: RetiredDisposition,
+}
+
+impl RetiredAllocation {
+    pub(super) const fn new(path: HierarchyPath, disposition: RetiredDisposition) -> Self {
+        Self { path, disposition }
+    }
+
+    pub(super) const fn path(&self) -> &HierarchyPath {
+        &self.path
+    }
+
+    pub(super) const fn disposition(&self) -> RetiredDisposition {
+        self.disposition
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GeneratedPlansManifest {
+    pub(super) schema_version: String,
+    pub(super) renderer_version: String,
+    pub(super) project_path: HierarchyPath,
+    pub(super) project_folder: String,
+    pub(super) snapshot_content_digest: ContentDigest,
+    pub(super) retired_allocations: Vec<RetiredAllocation>,
+    pub(super) documents: Vec<ManifestDocument>,
+    pub(super) files: Vec<ManifestFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ManifestDocument {
+    pub(super) path: HierarchyPath,
+    pub(super) revision_path: RevisionPath,
+    pub(super) revision_content_digest: ContentDigest,
+    pub(super) generated_path: String,
+    pub(super) generated_digest: ContentDigest,
+    pub(super) sections: Vec<ManifestSection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ManifestSection {
+    pub(super) number: String,
+    pub(super) kind: SectionKind,
+    pub(super) heading: String,
+    pub(super) body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ManifestFile {
+    pub(super) path: String,
+    pub(super) digest: ContentDigest,
+}
+
+impl GeneratedPlansManifest {
+    fn parse(bytes: &[u8]) -> Result<Self, BootstrapError> {
+        let manifest = serde_json::from_slice::<Self>(bytes)
+            .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))?;
+        if manifest.schema_version != MANIFEST_SCHEMA_VERSION {
+            return Err(BootstrapError::InvalidManifest(format!(
+                "schema_version must be exactly '{MANIFEST_SCHEMA_VERSION}'"
+            )));
+        }
+        if manifest.renderer_version != RENDERER_VERSION {
+            return Err(BootstrapError::InvalidManifest(format!(
+                "renderer_version must be exactly '{RENDERER_VERSION}'"
+            )));
+        }
+        if !manifest
+            .retired_allocations
+            .windows(2)
+            .all(|entries| entries[0].path < entries[1].path)
+        {
+            return Err(BootstrapError::InvalidManifest(
+                "retired_allocations must be strictly sorted by canonical path".into(),
+            ));
+        }
+        if !manifest.documents.windows(2).all(|documents| {
+            documents[0].generated_path.as_bytes() < documents[1].generated_path.as_bytes()
+        }) {
+            return Err(BootstrapError::InvalidManifest(
+                "documents must be strictly sorted by generated_path".into(),
+            ));
+        }
+        if !manifest
+            .files
+            .windows(2)
+            .all(|files| files[0].path.as_bytes() < files[1].path.as_bytes())
+        {
+            return Err(BootstrapError::InvalidManifest(
+                "files must be strictly sorted by path".into(),
+            ));
+        }
+        Ok(manifest)
+    }
+
+    pub(super) fn retired_allocations(&self) -> &[RetiredAllocation] {
+        &self.retired_allocations
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct BootstrapSection {
@@ -226,7 +390,12 @@ pub(super) struct BootstrapPacket {
     project_folder_name: String,
     packet_digest: ContentDigest,
     documents: Vec<BootstrapDocument>,
-    manifest_content: Option<String>,
+    manifest_content: String,
+    manifest: GeneratedPlansManifest,
+    // Only the legacy unit-fixture constructor can set this; production packets
+    // always arrive through strict manifest-v2 normalization.
+    #[cfg(test)]
+    synthesized_test_manifest: bool,
 }
 
 impl BootstrapPacket {
@@ -248,11 +417,49 @@ impl BootstrapPacket {
             .ok_or(BootstrapError::InvalidRoot)?;
         let (project_path, _) = parse_project_folder(folder_name)?;
         let mut entries = Vec::new();
-        collect_entries(project_folder, project_folder, &mut entries)?;
-        Self::from_entries(folder_name.to_owned(), project_path, entries)
+        let mut total_bytes = 0;
+        collect_entries(
+            project_folder,
+            project_folder,
+            &mut entries,
+            &mut total_bytes,
+        )?;
+        Self::normalize_entries(folder_name.to_owned(), project_path, entries)
     }
 
+    #[cfg(test)]
     pub(super) fn from_entries(
+        project_folder_name: String,
+        project_path: HierarchyPath,
+        mut entries: Vec<(String, Vec<u8>)>,
+    ) -> Result<Self, BootstrapError> {
+        let synthesized_test_manifest = !entries
+            .iter()
+            .any(|(relative_path, _)| relative_path == "manifest.json");
+        if synthesized_test_manifest {
+            let documents = normalize_documents_for_manifest(
+                &project_folder_name,
+                &project_path,
+                entries.clone(),
+            )?;
+            let manifest = manifest_for_bootstrap_documents(
+                &project_folder_name,
+                &project_path,
+                &documents,
+                Vec::new(),
+            )?;
+            entries.push((
+                "manifest.json".to_owned(),
+                serde_json::to_vec(&manifest)
+                    .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))?,
+            ));
+        }
+        let mut packet = Self::normalize_entries(project_folder_name, project_path, entries)?;
+        packet.synthesized_test_manifest = synthesized_test_manifest;
+        Ok(packet)
+    }
+
+    fn normalize_entries(
         project_folder_name: String,
         project_path: HierarchyPath,
         mut entries: Vec<(String, Vec<u8>)>,
@@ -261,6 +468,23 @@ impl BootstrapPacket {
         if parsed_project != project_path {
             return Err(BootstrapError::InvalidRoot);
         }
+        if entries.len() > MAX_PACKET_ENTRIES {
+            return Err(BootstrapError::TooManyEntries);
+        }
+        entries.iter().try_fold(0_u64, |total, (path, bytes)| {
+            if path.len() > MAX_RELATIVE_PATH_BYTES {
+                return Err(BootstrapError::InvalidRelativePath(path.clone()));
+            }
+            let file_bytes = u64::try_from(bytes.len())
+                .map_err(|_| BootstrapError::FileTooLarge(path.clone()))?;
+            if file_bytes > MAX_PACKET_FILE_BYTES {
+                return Err(BootstrapError::FileTooLarge(path.clone()));
+            }
+            total
+                .checked_add(file_bytes)
+                .filter(|value| *value <= MAX_PACKET_BYTES)
+                .ok_or(BootstrapError::PacketTooLarge)
+        })?;
         entries.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
         let mut seen_paths = BTreeSet::new();
         let mut seen_entities = BTreeSet::new();
@@ -320,22 +544,29 @@ impl BootstrapPacket {
             1 => {}
             _ => return Err(BootstrapError::MultipleProjects),
         }
+        let manifest_content = manifest_content.ok_or(BootstrapError::MissingManifest)?;
+        let manifest = GeneratedPlansManifest::parse(manifest_content.as_bytes())?;
         let all_paths = documents
             .iter()
             .map(|document| document.entity_path.clone())
             .collect::<BTreeSet<_>>();
-        for document in &documents {
-            if document.entity_path != project_path
-                && document
-                    .entity_path
-                    .parent()
-                    .is_none_or(|parent| !all_paths.contains(&parent))
-            {
-                return Err(BootstrapError::MissingAncestor(
-                    document.entity_path.clone(),
-                ));
-            }
+        let retired_paths = manifest
+            .retired_allocations
+            .iter()
+            .map(|allocation| allocation.path.clone())
+            .collect::<BTreeSet<_>>();
+        if let Some(path) = all_paths.intersection(&retired_paths).next() {
+            return Err(BootstrapError::InvalidManifest(format!(
+                "path '{path}' is both an active document and a retired allocation"
+            )));
         }
+        validate_packet_manifest(
+            &project_folder_name,
+            &project_path,
+            &documents,
+            &manifest_content,
+            &manifest,
+        )?;
         Ok(Self {
             project_path,
             project_folder_name,
@@ -343,6 +574,9 @@ impl BootstrapPacket {
                 .expect("sha256 helper emits a canonical digest"),
             documents,
             manifest_content,
+            manifest,
+            #[cfg(test)]
+            synthesized_test_manifest: false,
         })
     }
 
@@ -373,27 +607,283 @@ impl BootstrapPacket {
                 )
             })
             .collect::<Vec<_>>();
-        if let Some(manifest_content) = &self.manifest_content {
-            entries.push((
-                "manifest.json".to_owned(),
-                manifest_content.as_bytes().to_vec(),
-            ));
-        }
+        entries.push((
+            "manifest.json".to_owned(),
+            self.manifest_content.as_bytes().to_vec(),
+        ));
         entries.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
         entries
     }
 
-    pub(super) fn manifest_bytes(&self) -> Option<&[u8]> {
-        self.manifest_content.as_deref().map(str::as_bytes)
+    #[cfg(test)]
+    pub(super) fn manifest_bytes(&self) -> &[u8] {
+        self.manifest_content.as_bytes()
+    }
+
+    pub(super) fn retired_allocations(&self) -> &[RetiredAllocation] {
+        self.manifest.retired_allocations()
+    }
+
+    #[cfg(test)]
+    pub(super) const fn has_synthesized_test_manifest(&self) -> bool {
+        self.synthesized_test_manifest
     }
 
     pub(super) fn reparse_canonical(&self) -> Result<Self, BootstrapError> {
-        Self::from_entries(
+        let packet = Self::normalize_entries(
             self.project_folder_name.clone(),
             self.project_path.clone(),
             self.entries(),
-        )
+        )?;
+        #[cfg(test)]
+        let packet = {
+            let mut packet = packet;
+            packet.synthesized_test_manifest = self.synthesized_test_manifest;
+            packet
+        };
+        Ok(packet)
     }
+}
+
+fn validate_packet_manifest(
+    project_folder_name: &str,
+    project_path: &HierarchyPath,
+    documents: &[BootstrapDocument],
+    manifest_content: &str,
+    manifest: &GeneratedPlansManifest,
+) -> Result<(), BootstrapError> {
+    let expected = manifest_for_bootstrap_documents(
+        project_folder_name,
+        project_path,
+        documents,
+        manifest.retired_allocations.clone(),
+    )?;
+    if manifest != &expected {
+        return Err(BootstrapError::ManifestMismatch(
+            "typed document, revision, section, file, path, digest, or snapshot evidence differs"
+                .into(),
+        ));
+    }
+    let canonical = serde_json::to_vec(&expected)
+        .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))?;
+    if canonical != manifest_content.as_bytes() {
+        return Err(BootstrapError::ManifestMismatch(
+            "manifest JSON is not in canonical generated form".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn manifest_for_snapshot(
+    project_path: &HierarchyPath,
+    project_folder: String,
+    snapshot_content_digest: ContentDigest,
+    retired_allocations: Vec<RetiredAllocation>,
+    documents: Vec<ManifestDocument>,
+) -> GeneratedPlansManifest {
+    let files = documents
+        .iter()
+        .map(|document| ManifestFile {
+            path: document.generated_path.clone(),
+            digest: document.generated_digest.clone(),
+        })
+        .collect();
+    GeneratedPlansManifest {
+        schema_version: MANIFEST_SCHEMA_VERSION.to_owned(),
+        renderer_version: RENDERER_VERSION.to_owned(),
+        project_path: project_path.clone(),
+        project_folder,
+        snapshot_content_digest,
+        retired_allocations,
+        documents,
+        files,
+    }
+}
+
+fn manifest_for_bootstrap_documents(
+    project_folder_name: &str,
+    project_path: &HierarchyPath,
+    documents: &[BootstrapDocument],
+    retired_allocations: Vec<RetiredAllocation>,
+) -> Result<GeneratedPlansManifest, BootstrapError> {
+    let project_document = documents
+        .iter()
+        .find(|document| document.entity_path == *project_path)
+        .ok_or(BootstrapError::MissingProject)?;
+    let expected_slug = project_title_slug(project_document.title.as_str())?;
+    let expected_folder_name = format!("{project_path}-{expected_slug}");
+    if project_folder_name != expected_folder_name {
+        return Err(BootstrapError::ManifestMismatch(format!(
+            "project folder is '{project_folder_name}', expected '{expected_folder_name}'"
+        )));
+    }
+    let project_folder = format!("plans/{project_folder_name}");
+    let mut manifest_documents = Vec::with_capacity(documents.len());
+    let mut selections = Vec::with_capacity(documents.len());
+    for document in documents {
+        let draft = bootstrap_document_draft(document, 0)?;
+        let revision_path = RevisionPath::parse(&format!("{}/V01", document.entity_path))
+            .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))?;
+        let revision_content_digest = draft
+            .content_digest()
+            .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))?;
+        let generated_path = format!("{project_folder}/{}", document.relative_path);
+        let generated_digest =
+            ContentDigest::parse(sha256::digest_hex(document.normalized_content.as_bytes()))
+                .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))?;
+        let numbers = display_numbers(draft.sections())
+            .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))?;
+        let sections = draft
+            .ordered_sections()
+            .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))?
+            .into_iter()
+            .map(|section| ManifestSection {
+                number: numbers
+                    .get(section.section_id())
+                    .cloned()
+                    .expect("display numbers cover every ordered section"),
+                kind: section.kind(),
+                heading: section.heading().as_str().to_owned(),
+                body: section.body().as_str().to_owned(),
+            })
+            .collect();
+        selections.push((
+            document.entity_path.clone(),
+            revision_path.clone(),
+            revision_content_digest.clone(),
+        ));
+        manifest_documents.push(ManifestDocument {
+            path: document.entity_path.clone(),
+            revision_path,
+            revision_content_digest,
+            generated_path,
+            generated_digest,
+            sections,
+        });
+    }
+    manifest_documents.sort_by(|left, right| {
+        left.generated_path
+            .as_bytes()
+            .cmp(right.generated_path.as_bytes())
+    });
+    let snapshot_content_digest = planning_snapshot_digest(project_path, &mut selections);
+    Ok(manifest_for_snapshot(
+        project_path,
+        project_folder,
+        snapshot_content_digest,
+        retired_allocations,
+        manifest_documents,
+    ))
+}
+
+pub(super) fn planning_snapshot_digest(
+    scope: &HierarchyPath,
+    revisions: &mut [(HierarchyPath, RevisionPath, ContentDigest)],
+) -> ContentDigest {
+    revisions
+        .sort_by(|left, right| (&left.0, &left.1, &left.2).cmp(&(&right.0, &right.1, &right.2)));
+    let mut framed = Vec::new();
+    append_digest_part(&mut framed, SNAPSHOT_DIGEST_FRAME);
+    append_digest_part(&mut framed, scope.to_string().as_bytes());
+    framed.extend_from_slice(
+        &u64::try_from(revisions.len())
+            .unwrap_or(u64::MAX)
+            .to_be_bytes(),
+    );
+    for (entity_path, revision_path, content_digest) in revisions {
+        append_digest_part(&mut framed, entity_path.to_string().as_bytes());
+        append_digest_part(&mut framed, revision_path.to_string().as_bytes());
+        append_digest_part(&mut framed, content_digest.as_str().as_bytes());
+    }
+    ContentDigest::parse(sha256::digest_hex(&framed))
+        .expect("sha256 helper emits a canonical digest")
+}
+
+fn bootstrap_document_draft(
+    document: &BootstrapDocument,
+    event_sequence: u64,
+) -> Result<DocumentDraft, BootstrapError> {
+    let mut section_ids = Vec::with_capacity(document.sections.len());
+    let mut sections = Vec::with_capacity(document.sections.len());
+    for section in &document.sections {
+        let section_id = SectionId::generate();
+        let parent_id = section
+            .parent_index
+            .and_then(|index| section_ids.get(index).cloned());
+        sections.push(SectionSnapshot::new(
+            section_id.clone(),
+            section
+                .placement(parent_id)
+                .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))?,
+            section.content(),
+            false,
+            event_sequence,
+        ));
+        section_ids.push(section_id);
+    }
+    DocumentDraft::from_parts(document.title.clone(), 0, sections)
+        .map_err(|error| BootstrapError::InvalidManifest(error.to_string()))
+}
+
+fn project_title_slug(title: &str) -> Result<String, BootstrapError> {
+    let title = title
+        .strip_suffix(" Directive")
+        .or_else(|| (title == "Directive").then_some(""))
+        .unwrap_or(title);
+    let slug = slugify(title);
+    if slug.is_empty() {
+        return Err(BootstrapError::ManifestMismatch(
+            "project title has no canonical folder slug".into(),
+        ));
+    }
+    Ok(slug)
+}
+
+#[cfg(test)]
+fn normalize_documents_for_manifest(
+    project_folder_name: &str,
+    project_path: &HierarchyPath,
+    mut entries: Vec<(String, Vec<u8>)>,
+) -> Result<Vec<BootstrapDocument>, BootstrapError> {
+    entries.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
+    let mut seen_paths = BTreeSet::new();
+    let mut seen_entities = BTreeSet::new();
+    let mut documents = Vec::new();
+    for (relative_path, bytes) in entries {
+        validate_relative_path(&relative_path)?;
+        if relative_path == "manifest.json" {
+            continue;
+        }
+        if !seen_paths.insert(relative_path.clone()) {
+            return Err(BootstrapError::DuplicatePath(relative_path));
+        }
+        let entity_path = parse_document_file(project_folder_name, project_path, &relative_path)?;
+        if !seen_entities.insert(entity_path.clone()) {
+            return Err(BootstrapError::DuplicateEntity(entity_path));
+        }
+        let content = String::from_utf8(bytes)
+            .map_err(|_| BootstrapError::InvalidUtf8(relative_path.clone()))?;
+        let (title, sections) = parse_markdown_document(&relative_path, &entity_path, &content)?;
+        if entity_path.kind() != EntityKind::Project
+            && file_slug(&relative_path, entity_path.kind())? != slugify(title.as_str())
+        {
+            return Err(BootstrapError::InvalidFileName(relative_path));
+        }
+        let document = BootstrapDocument {
+            relative_path,
+            entity_path,
+            title,
+            sections,
+            normalized_content: content,
+        };
+        if document.normalized_content != document.canonical_markdown() {
+            return Err(BootstrapError::NonCanonicalMarkdown(
+                document.relative_path.clone(),
+            ));
+        }
+        documents.push(document);
+    }
+    Ok(documents)
 }
 
 fn append_digest_part(output: &mut Vec<u8>, value: &[u8]) {
@@ -405,7 +895,34 @@ fn collect_entries(
     root: &Path,
     directory: &Path,
     output: &mut Vec<(String, Vec<u8>)>,
+    total_bytes: &mut u64,
 ) -> Result<(), BootstrapError> {
+    let directory_metadata =
+        fs::symlink_metadata(directory).map_err(|source| BootstrapError::Read {
+            path: directory.to_path_buf(),
+            source,
+        })?;
+    if directory_metadata.file_type().is_symlink() {
+        return Err(BootstrapError::Symlink(directory.to_path_buf()));
+    }
+    if !directory_metadata.is_dir() {
+        return Err(BootstrapError::InvalidRoot);
+    }
+    #[cfg(unix)]
+    let directory_handle = {
+        let handle = fs::File::open(directory).map_err(|source| BootstrapError::Read {
+            path: directory.to_path_buf(),
+            source,
+        })?;
+        let opened = handle.metadata().map_err(|source| BootstrapError::Read {
+            path: directory.to_path_buf(),
+            source,
+        })?;
+        if !same_file_identity(&directory_metadata, &opened) {
+            return Err(changed_path(directory));
+        }
+        handle
+    };
     let entries = fs::read_dir(directory).map_err(|source| BootstrapError::Read {
         path: directory.to_path_buf(),
         source,
@@ -431,6 +948,9 @@ fn collect_entries(
             .ok_or_else(|| BootstrapError::NonUtf8Path(relative.to_path_buf()))?
             .replace(std::path::MAIN_SEPARATOR, "/");
         validate_relative_path(&relative)?;
+        if relative.len() > MAX_RELATIVE_PATH_BYTES {
+            return Err(BootstrapError::InvalidRelativePath(relative));
+        }
         if metadata.is_dir() {
             if !matches!(
                 relative.as_str(),
@@ -438,24 +958,114 @@ fn collect_entries(
             ) {
                 return Err(BootstrapError::UnknownEntry(relative));
             }
-            collect_entries(root, &path, output)?;
+            collect_entries(root, &path, output, total_bytes)?;
         } else if metadata.is_file() {
-            let bytes = fs::read(&path).map_err(|source| BootstrapError::Read {
+            if output.len() == MAX_PACKET_ENTRIES {
+                return Err(BootstrapError::TooManyEntries);
+            }
+            if metadata.len() > MAX_PACKET_FILE_BYTES {
+                return Err(BootstrapError::FileTooLarge(relative));
+            }
+            let file = fs::File::open(&path).map_err(|source| BootstrapError::Read {
                 path: path.clone(),
                 source,
             })?;
+            let opened_metadata = file.metadata().map_err(|source| BootstrapError::Read {
+                path: path.clone(),
+                source,
+            })?;
+            if !opened_metadata.is_file() || !same_file_identity(&metadata, &opened_metadata) {
+                return Err(changed_path(&path));
+            }
+            let remaining_packet_bytes = MAX_PACKET_BYTES.saturating_sub(*total_bytes);
+            let read_bound = MAX_PACKET_FILE_BYTES
+                .min(remaining_packet_bytes)
+                .saturating_add(1);
+            let initial_capacity = usize::try_from(metadata.len().min(read_bound))
+                .map_err(|_| BootstrapError::FileTooLarge(relative.clone()))?;
+            let mut bytes = Vec::with_capacity(initial_capacity);
+            file.take(read_bound)
+                .read_to_end(&mut bytes)
+                .map_err(|source| BootstrapError::Read {
+                    path: path.clone(),
+                    source,
+                })?;
+            let bytes_read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            if bytes_read > MAX_PACKET_FILE_BYTES {
+                return Err(BootstrapError::FileTooLarge(relative));
+            }
+            if bytes_read > remaining_packet_bytes {
+                return Err(BootstrapError::PacketTooLarge);
+            }
+            let final_metadata =
+                fs::symlink_metadata(&path).map_err(|source| BootstrapError::Read {
+                    path: path.clone(),
+                    source,
+                })?;
+            if final_metadata.file_type().is_symlink()
+                || !same_file_identity(&metadata, &final_metadata)
+                || bytes_read != metadata.len()
+            {
+                return Err(changed_path(&path));
+            }
+            *total_bytes += bytes_read;
             output.push((relative, bytes));
         } else {
             return Err(BootstrapError::UnknownEntry(relative));
         }
     }
+    let final_directory_metadata =
+        fs::symlink_metadata(directory).map_err(|source| BootstrapError::Read {
+            path: directory.to_path_buf(),
+            source,
+        })?;
+    if final_directory_metadata.file_type().is_symlink()
+        || !same_file_identity(&directory_metadata, &final_directory_metadata)
+    {
+        return Err(changed_path(directory));
+    }
+    #[cfg(unix)]
+    if !same_file_identity(
+        &directory_handle
+            .metadata()
+            .map_err(|source| BootstrapError::Read {
+                path: directory.to_path_buf(),
+                source,
+            })?,
+        &final_directory_metadata,
+    ) {
+        return Err(changed_path(directory));
+    }
     Ok(())
+}
+
+#[cfg(unix)]
+fn same_file_identity(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file_identity(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+    left.file_type() == right.file_type()
+        && left.len() == right.len()
+        && left.modified().ok() == right.modified().ok()
+}
+
+fn changed_path(path: &Path) -> BootstrapError {
+    BootstrapError::Read {
+        path: path.to_path_buf(),
+        source: std::io::Error::other("bootstrap path changed while it was being read"),
+    }
 }
 
 fn validate_relative_path(path: &str) -> Result<(), BootstrapError> {
     if path.is_empty()
+        || path.len() > MAX_RELATIVE_PATH_BYTES
         || path.starts_with('/')
         || path.contains('\\')
+        || path.chars().any(char::is_control)
         || path.split('/').any(|component| {
             component.is_empty() || matches!(component, "." | "..") || component.contains('\0')
         })
@@ -771,28 +1381,124 @@ fn infer_section_kind(heading: &str) -> SectionKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct ImportWorkspaceBootstrap {
+    workspace_id: WorkspaceId,
+    title: Title,
+    display_label: WorkspaceDisplayLabel,
+    incarnation: WorkspaceIncarnationId,
+    provenance_key: WorkspaceProvenanceKey,
+    canonical_repository: CanonicalRepositoryRoot,
+}
+
+impl ImportWorkspaceBootstrap {
+    pub(super) fn new(
+        title: Title,
+        display_label: WorkspaceDisplayLabel,
+        provenance_key: WorkspaceProvenanceKey,
+        canonical_repository: CanonicalRepositoryRoot,
+    ) -> Self {
+        Self {
+            workspace_id: WorkspaceId::generate(),
+            title,
+            display_label,
+            incarnation: WorkspaceIncarnationId::generate(),
+            provenance_key,
+            canonical_repository,
+        }
+    }
+
+    pub(super) const fn workspace_id(&self) -> &WorkspaceId {
+        &self.workspace_id
+    }
+
+    pub(super) const fn title(&self) -> &Title {
+        &self.title
+    }
+
+    pub(super) const fn display_label(&self) -> &WorkspaceDisplayLabel {
+        &self.display_label
+    }
+
+    pub(super) const fn incarnation(&self) -> &WorkspaceIncarnationId {
+        &self.incarnation
+    }
+
+    pub(super) const fn provenance_key(&self) -> &WorkspaceProvenanceKey {
+        &self.provenance_key
+    }
+
+    pub(super) const fn canonical_repository(&self) -> &CanonicalRepositoryRoot {
+        &self.canonical_repository
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct NormalizedBootstrapImport {
     command_id: CommandId,
     workspace_id: WorkspaceId,
+    incarnation: WorkspaceIncarnationId,
     expected_workspace_sequence: u64,
-    packet: BootstrapPacket,
+    expected_workspace_cursor: WorkspaceAllocationCursor,
+    packet: Box<BootstrapPacket>,
+    provenance_key: WorkspaceProvenanceKey,
+    canonical_repository: CanonicalRepositoryRoot,
     repository_root: CanonicalRepositoryRoot,
+    workspace_bootstrap: Option<Box<ImportWorkspaceBootstrap>>,
 }
 
 impl NormalizedBootstrapImport {
-    pub(super) const fn new(
+    #[cfg(test)]
+    pub(super) fn new(
         command_id: CommandId,
         workspace_id: WorkspaceId,
-        expected_workspace_sequence: u64,
+        expected_workspace_cursor: u64,
         packet: BootstrapPacket,
         repository_root: CanonicalRepositoryRoot,
     ) -> Self {
+        let incarnation = WorkspaceIncarnationId::parse(workspace_id.to_string())
+            .expect("workspace and incarnation identities use the same UUID representation");
         Self {
             command_id,
             workspace_id,
-            expected_workspace_sequence,
-            packet,
+            incarnation,
+            expected_workspace_sequence: expected_workspace_cursor,
+            expected_workspace_cursor: WorkspaceAllocationCursor::new(expected_workspace_cursor)
+                .expect("normalized import cursor is in the public domain"),
+            packet: Box::new(packet),
+            provenance_key: WorkspaceProvenanceKey::for_repository(&repository_root),
+            canonical_repository: repository_root.clone(),
             repository_root,
+            workspace_bootstrap: None,
+        }
+    }
+
+    pub(super) fn for_caller(
+        command_id: CommandId,
+        expected_workspace_cursor: WorkspaceAllocationCursor,
+        packet: BootstrapPacket,
+        title: Title,
+        display_label: WorkspaceDisplayLabel,
+        provenance_key: WorkspaceProvenanceKey,
+        repository_root: CanonicalRepositoryRoot,
+    ) -> Self {
+        let bootstrap = ImportWorkspaceBootstrap::new(
+            title,
+            display_label,
+            provenance_key.clone(),
+            repository_root.clone(),
+        );
+        Self {
+            command_id,
+            workspace_id: bootstrap.workspace_id.clone(),
+            incarnation: bootstrap.incarnation.clone(),
+            expected_workspace_sequence: 0,
+            expected_workspace_cursor,
+            packet: Box::new(packet),
+            provenance_key,
+            canonical_repository: repository_root.clone(),
+            repository_root,
+            workspace_bootstrap: Some(Box::new(bootstrap)),
         }
     }
 
@@ -805,11 +1511,14 @@ impl NormalizedBootstrapImport {
     ) -> Self {
         Self::new(
             command_id,
-            workspace_id,
+            workspace_id.clone(),
             expected_workspace_sequence,
             packet,
-            CanonicalRepositoryRoot::normalize("/test/surgeist-repository")
-                .expect("test repository root"),
+            CanonicalRepositoryRoot::normalize(format!(
+                "/test/repositories/{}",
+                workspace_id.as_str()
+            ))
+            .expect("test repository root"),
         )
     }
 
@@ -821,15 +1530,91 @@ impl NormalizedBootstrapImport {
         &self.workspace_id
     }
 
+    pub(super) const fn incarnation(&self) -> &WorkspaceIncarnationId {
+        &self.incarnation
+    }
+
     pub(super) const fn expected_workspace_sequence(&self) -> u64 {
         self.expected_workspace_sequence
     }
 
-    pub(super) const fn packet(&self) -> &BootstrapPacket {
-        &self.packet
+    pub(super) const fn expected_workspace_cursor(&self) -> WorkspaceAllocationCursor {
+        self.expected_workspace_cursor
+    }
+
+    pub(super) fn packet(&self) -> &BootstrapPacket {
+        self.packet.as_ref()
+    }
+
+    pub(super) const fn provenance_key(&self) -> &WorkspaceProvenanceKey {
+        &self.provenance_key
     }
 
     pub(super) const fn repository_root(&self) -> &CanonicalRepositoryRoot {
         &self.repository_root
+    }
+
+    pub(super) const fn canonical_repository(&self) -> &CanonicalRepositoryRoot {
+        &self.canonical_repository
+    }
+
+    pub(super) fn workspace_bootstrap(&self) -> Option<&ImportWorkspaceBootstrap> {
+        self.workspace_bootstrap.as_deref()
+    }
+
+    pub(super) fn bind_existing(
+        &self,
+        workspace_id: WorkspaceId,
+        incarnation: WorkspaceIncarnationId,
+        expected_workspace_sequence: u64,
+        expected_workspace_cursor: WorkspaceAllocationCursor,
+        provenance_key: WorkspaceProvenanceKey,
+        canonical_repository: CanonicalRepositoryRoot,
+    ) -> Self {
+        Self {
+            command_id: self.command_id.clone(),
+            workspace_id,
+            incarnation,
+            expected_workspace_sequence,
+            expected_workspace_cursor,
+            packet: self.packet.clone(),
+            provenance_key,
+            canonical_repository,
+            repository_root: self.repository_root.clone(),
+            workspace_bootstrap: None,
+        }
+    }
+
+    pub(super) fn bind_bootstrap(&self) -> Result<Self, BootstrapError> {
+        let bootstrap = self.workspace_bootstrap.as_deref().ok_or_else(|| {
+            BootstrapError::InvalidManifest(
+                "missing workspace import has no private bootstrap".into(),
+            )
+        })?;
+        Ok(Self {
+            command_id: self.command_id.clone(),
+            workspace_id: bootstrap.workspace_id.clone(),
+            incarnation: bootstrap.incarnation.clone(),
+            expected_workspace_sequence: 0,
+            expected_workspace_cursor: self.expected_workspace_cursor,
+            packet: self.packet.clone(),
+            provenance_key: self.provenance_key.clone(),
+            canonical_repository: self.canonical_repository.clone(),
+            repository_root: self.repository_root.clone(),
+            workspace_bootstrap: Some(Box::new(bootstrap.clone())),
+        })
+    }
+
+    pub(super) fn request_key(&self) -> String {
+        let mut framed = Vec::new();
+        append_digest_part(
+            &mut framed,
+            b"surgeist-agent:coordination:import-request:v1",
+        );
+        append_digest_part(&mut framed, self.provenance_key.as_str().as_bytes());
+        append_digest_part(&mut framed, self.canonical_repository.as_str().as_bytes());
+        append_digest_part(&mut framed, self.packet.digest().as_str().as_bytes());
+        framed.extend_from_slice(&self.expected_workspace_cursor.get().to_be_bytes());
+        sha256::digest_hex(&framed)
     }
 }

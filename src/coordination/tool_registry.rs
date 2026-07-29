@@ -380,12 +380,12 @@ const ADMIN_CORRECT_USAGE: ToolUsage = ToolUsage::new(
     r#"{"correction":{"operation":"release_reservation","path":"P01/I01/S01/C01/T01","generation":1,"reason":"agent exited"}}"#,
 );
 const ADMIN_IMPORT_USAGE: ToolUsage = ToolUsage::new(
-    "No hierarchy argument; project_folder is one canonical plans/Pxx-* folder inside the caller worktree.",
-    "The caller workspace is trusted and the complete canonical bootstrap packet is valid and internally consistent.",
-    "Validates the full packet, then imports its hierarchy, V01 revisions, snapshot, and repository binding atomically.",
+    "project_folder is one normalized repository-relative plans/Pxx-* folder; expected_workspace_cursor is the exact current allocation cursor or bootstrap zero.",
+    "The caller workspace is trusted and the complete strict manifest-v2 packet, including sorted retired allocation evidence, is valid and internally consistent.",
+    "Validates read-only first, then imports workspace bootstrap when needed, full hierarchy/history, V01 revisions, candidate snapshot, and repository binding in one atomic transaction.",
     "Call coordinator_start or coordinator_status for the imported project.",
-    "Correct the packet and retry; any failed import writes nothing.",
-    r#"{"project_folder":"plans/P01-example"}"#,
+    "Exact retries are idempotent and return the original result; correct invalid packets or re-read status after a stale cursor. Any failed import writes nothing.",
+    r#"{"project_folder":"plans/P01-example","expected_workspace_cursor":0}"#,
 );
 const ADMIN_PURGE_USAGE: ToolUsage = ToolUsage::new(
     "Project action path only: Pxx.",

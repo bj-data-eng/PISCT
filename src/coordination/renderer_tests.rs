@@ -25,10 +25,7 @@ const PROJECT_FOLDER: &str = "plans/P02-coordination-plane";
 async fn committed_bootstrap_snapshot_renders_all_markdown_byte_for_byte() {
     let packet = committed_packet();
     assert_eq!(packet.documents().len(), 11);
-    let expected_manifest = packet
-        .manifest_bytes()
-        .expect("committed generated manifest")
-        .to_vec();
+    let expected_manifest = packet.manifest_bytes().to_vec();
     let expected = packet
         .documents()
         .iter()
@@ -282,40 +279,14 @@ async fn resolver_recomputes_revision_and_snapshot_content_digests() {
 
 #[tokio::test]
 async fn renderer_rejects_empty_title_slugs_path_collisions_and_folder_escape() {
-    let packet = BootstrapPacket::from_entries(
-        "P02-coordination-plane".to_owned(),
-        path("P02"),
-        minimal_entries("Directive"),
-    )
-    .expect("root Directive packet");
-    let store = CoordinationStore::open_memory().await.expect("store");
-    let workspace_id = WorkspaceId::generate();
-    store
-        .execute(&NormalizedCommand::CreateWorkspace(
-            AuthoredCreateWorkspace::for_test(
-                &CommandId::generate(),
-                &workspace_id,
-                "Renderer workspace",
-            )
-            .normalize()
-            .expect("workspace command"),
-        ))
-        .await
-        .expect("workspace");
     assert!(matches!(
-        store
-            .execute(&NormalizedCommand::BootstrapImport(
-                NormalizedBootstrapImport::for_test(
-                    CommandId::generate(),
-                    workspace_id,
-                    1,
-                    packet,
-                ),
-            ))
-            .await,
-        Err(CoordinationStoreError::Bootstrap(
-            BootstrapError::GeneratedTreeMismatch(message)
-        )) if message.contains("project title has no content")
+        BootstrapPacket::from_entries(
+            "P02-coordination-plane".to_owned(),
+            path("P02"),
+            minimal_entries("Directive"),
+        ),
+        Err(BootstrapError::ManifestMismatch(message))
+            if message.contains("canonical folder slug")
     ));
 
     let duplicate = format!("{PROJECT_FOLDER}/manifest.json");
@@ -351,8 +322,9 @@ async fn manifest_is_typed_path_ordered_and_excludes_internal_identity_and_runti
 
     assert_eq!(
         manifest["schema_version"],
-        "surgeist-agent:coordination:generated-plans-manifest:v1"
+        "surgeist-agent:coordination:generated-plans-manifest:v2"
     );
+    assert_eq!(manifest["retired_allocations"], serde_json::json!([]));
     assert_eq!(
         manifest["renderer_version"],
         "surgeist-agent:coordination:planning-renderer:v1"
@@ -417,6 +389,39 @@ async fn manifest_is_typed_path_ordered_and_excludes_internal_identity_and_runti
         file_paths
             .windows(2)
             .all(|paths| paths[0].as_bytes() < paths[1].as_bytes())
+    );
+}
+
+#[tokio::test]
+async fn p04_c01_t04_renderer_emits_exact_v2_with_sorted_retired_allocations() {
+    let packet = super::bootstrap_tests::strict_packet(
+        "P04",
+        vec![super::bootstrap_tests::project_entry("P04")],
+        vec![
+            ("P01", "archived"),
+            ("P02", "planning_rejected"),
+            ("P03", "archived"),
+        ],
+    );
+    let (store, workspace_id) = imported_store(packet).await;
+    let candidate = store
+        .render_latest_project_candidate(&workspace_id, &path("P04"))
+        .await
+        .expect("manifest-v2 candidate");
+    let manifest =
+        serde_json::from_slice::<serde_json::Value>(manifest_bytes(&candidate)).expect("manifest");
+
+    assert_eq!(
+        manifest["schema_version"],
+        "surgeist-agent:coordination:generated-plans-manifest:v2"
+    );
+    assert_eq!(
+        manifest["retired_allocations"],
+        serde_json::json!([
+            {"path": "P01", "disposition": "archived"},
+            {"path": "P02", "disposition": "planning_rejected"},
+            {"path": "P03", "disposition": "archived"}
+        ])
     );
 }
 

@@ -324,8 +324,12 @@ pub enum AdminCorrectionOperation {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AdminImportRequest {
-    /// Exact canonical bootstrap project folder.
+    /// Exact normalized repository-relative plans/Pxx-* bootstrap project folder.
     pub project_folder: String,
+    /// Exact current workspace allocation cursor; zero is the only bootstrap value.
+    #[serde(deserialize_with = "deserialize_public_cursor")]
+    #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
+    pub expected_workspace_cursor: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -831,13 +835,30 @@ pub struct GenerationResult {
     pub resulting_commit: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ImportResult {
+    pub workspace: WorkspaceProvenanceKey,
     pub project_path: String,
     pub packet_digest: String,
+    #[serde(deserialize_with = "deserialize_public_cursor")]
     #[schemars(range(min = 0, max = 9_223_372_036_854_775_807_u64))]
     pub workspace_cursor: u64,
     pub document_count: u32,
+    pub retired_allocation_count: u32,
+}
+
+fn deserialize_public_cursor<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = u64::deserialize(deserializer)?;
+    if value > i64::MAX as u64 {
+        return Err(serde::de::Error::custom(
+            "workspace cursor exceeds the public integer bound",
+        ));
+    }
+    Ok(value)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]

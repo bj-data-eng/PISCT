@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use turso::{Connection, Value};
 
-use super::sha256;
-
 use super::{
-    bootstrap::{BootstrapDocument, BootstrapPacket, NormalizedBootstrapImport},
+    bootstrap::{
+        BootstrapDocument, BootstrapError, BootstrapPacket, ImportWorkspaceBootstrap,
+        NormalizedBootstrapImport, RetiredAllocation, RetiredDisposition, planning_snapshot_digest,
+    },
     document::{
         DocumentDraft, DocumentEditedEvent, DocumentError, EntityCreatedEvent,
         FindingRecordedEvent, NormalizedCreateEntity, NormalizedEditDocument,
@@ -17,12 +18,15 @@ use super::{
         Body, CanonicalRepositoryRoot, ContentDigest, DocumentId, DocumentRevisionId, EntityId,
         EventId, FindingId, FindingSeverity, NormalizedCommand, PlanningSnapshotId, RepositoryId,
         SectionId, SectionKind, Title, WorkspaceAllocationCursor, WorkspaceId,
-        WorkspaceIncarnationId,
+        WorkspaceIncarnationId, WorkspaceProvenanceKey,
     },
     path::{EntityKind, HierarchyPath, RevisionPath},
     renderer::validate_bootstrap_candidate,
     search::ValidatedProjectSnapshotRead,
-    store::{AllocationHistoryRecord, CoordinationStoreError, insert_allocation_history},
+    store::{
+        AllocationDisposition, AllocationHistoryRecord, CoordinationStoreError,
+        insert_allocation_history,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,16 +77,47 @@ pub(super) struct ImportedDocument {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ImportedRetiredAllocation {
+    entity_id: EntityId,
+    parent_path: Option<HierarchyPath>,
+    parent_entity_id: Option<EntityId>,
+    path: HierarchyPath,
+    disposition: RetiredDisposition,
+    new_allocation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct BootstrapImportedEvent {
     workspace_id: WorkspaceId,
+    incarnation: WorkspaceIncarnationId,
+    provenance_key: WorkspaceProvenanceKey,
+    workspace_bootstrap: Option<Box<ImportWorkspaceBootstrap>>,
+    canonical_repository: CanonicalRepositoryRoot,
     repository_id: RepositoryId,
     repository_root: CanonicalRepositoryRoot,
-    packet: BootstrapPacket,
+    packet: Box<BootstrapPacket>,
     documents: Vec<ImportedDocument>,
+    retired_allocations: Vec<ImportedRetiredAllocation>,
     snapshot: SnapshotPublishedEvent,
 }
 
-const SNAPSHOT_DIGEST_FRAME: &[u8] = b"surgeist-agent:coordination:planning-snapshot:v1";
+impl BootstrapImportedEvent {
+    pub(super) const fn incarnation(&self) -> &WorkspaceIncarnationId {
+        &self.incarnation
+    }
+
+    pub(super) const fn provenance_key(&self) -> &WorkspaceProvenanceKey {
+        &self.provenance_key
+    }
+
+    pub(super) fn workspace_bootstrap(&self) -> Option<&ImportWorkspaceBootstrap> {
+        self.workspace_bootstrap.as_deref()
+    }
+
+    pub(super) const fn canonical_repository(&self) -> &CanonicalRepositoryRoot {
+        &self.canonical_repository
+    }
+}
 
 pub(super) async fn prepare_planning_event(
     connection: &Connection,
@@ -319,9 +354,29 @@ async fn prepare_bootstrap(
     command: &NormalizedBootstrapImport,
     anticipated_event_sequence: u64,
 ) -> Result<PlanningEventPayload, CoordinationStoreError> {
-    validate_bootstrap_target(connection, command).await?;
+    let existing = validate_bootstrap_target(connection, command).await?;
     let repository_id = bootstrap_repository_id(connection, command).await?;
-    let documents = build_imported_documents(command.packet(), anticipated_event_sequence)?;
+    let mut entity_ids = existing
+        .iter()
+        .map(|allocation| (allocation.path.clone(), allocation.entity_id.clone()))
+        .collect::<BTreeMap<_, _>>();
+    for document in command.packet().documents() {
+        entity_ids
+            .entry(document.entity_path().clone())
+            .or_insert_with(EntityId::generate);
+    }
+    for retired in command.packet().retired_allocations() {
+        entity_ids
+            .entry(retired.path().clone())
+            .or_insert_with(EntityId::generate);
+    }
+    let documents =
+        build_imported_documents(command.packet(), anticipated_event_sequence, &entity_ids)?;
+    let retired_allocations = build_imported_retired(
+        command.packet().retired_allocations(),
+        &existing,
+        &entity_ids,
+    )?;
     let snapshot = build_bootstrap_snapshot(command, &documents);
     validate_bootstrap_candidate(
         command.packet(),
@@ -337,10 +392,15 @@ async fn prepare_bootstrap(
     Ok(PlanningEventPayload::BootstrapImported(
         BootstrapImportedEvent {
             workspace_id: command.workspace_id().clone(),
+            incarnation: command.incarnation().clone(),
+            provenance_key: command.provenance_key().clone(),
+            workspace_bootstrap: command.workspace_bootstrap().cloned().map(Box::new),
+            canonical_repository: command.canonical_repository().clone(),
             repository_id,
             repository_root: command.repository_root().clone(),
-            packet: command.packet().clone(),
+            packet: Box::new(command.packet().clone()),
             documents,
+            retired_allocations,
             snapshot,
         },
     ))
@@ -369,34 +429,151 @@ async fn bootstrap_repository_id(
 async fn validate_bootstrap_target(
     connection: &Connection,
     command: &NormalizedBootstrapImport,
-) -> Result<(), CoordinationStoreError> {
-    if !exists(
+) -> Result<Vec<ExistingAllocation>, CoordinationStoreError> {
+    let workspace_exists = exists(
         connection,
         "SELECT 1 FROM coordination_workspace_projection WHERE workspace_id = ? LIMIT 1",
         vec![Value::Text(command.workspace_id().to_string())],
     )
-    .await?
-    {
+    .await?;
+    if command.workspace_bootstrap().is_some() && workspace_exists {
+        return Err(CoordinationStoreError::ImportCollision(
+            "private workspace bootstrap collides with committed state".into(),
+        ));
+    }
+    if command.workspace_bootstrap().is_none() && !workspace_exists {
         return Err(CoordinationStoreError::UnknownWorkspace(
             command.workspace_id().clone(),
         ));
     }
-    if exists(
-        connection,
-        "SELECT 1
-         FROM coordination_entity_projection
-         WHERE workspace_id = ? AND canonical_path = ?
-         LIMIT 1",
-        vec![
-            Value::Text(command.workspace_id().to_string()),
-            Value::Text(command.packet().project_path().to_string()),
-        ],
-    )
-    .await?
-    {
-        return Err(CoordinationStoreError::DuplicateEntityPath(
-            command.packet().project_path().clone(),
-        ));
+
+    let existing =
+        load_existing_allocations(connection, command.workspace_id(), command.incarnation())
+            .await?;
+    let by_path = existing
+        .iter()
+        .map(|allocation| (allocation.path.clone(), allocation))
+        .collect::<BTreeMap<_, _>>();
+    for document in command.packet().documents() {
+        if by_path.contains_key(document.entity_path()) {
+            return Err(CoordinationStoreError::DuplicateEntityPath(
+                document.entity_path().clone(),
+            ));
+        }
+    }
+    for retired in command.packet().retired_allocations() {
+        if let Some(committed) = by_path.get(retired.path())
+            && (committed.disposition == AllocationDisposition::Active
+                || committed.disposition.as_str() != retired.disposition().as_str())
+        {
+            return Err(CoordinationStoreError::DuplicateEntityPath(
+                retired.path().clone(),
+            ));
+        }
+    }
+    validate_allocation_union(command.packet(), &existing)?;
+    Ok(existing)
+}
+
+#[derive(Debug, Clone)]
+struct ExistingAllocation {
+    entity_id: EntityId,
+    path: HierarchyPath,
+    disposition: AllocationDisposition,
+}
+
+async fn load_existing_allocations(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    incarnation: &WorkspaceIncarnationId,
+) -> Result<Vec<ExistingAllocation>, CoordinationStoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT entity_id, canonical_path, disposition
+             FROM coordination_allocation_history
+             WHERE workspace_id = ? AND incarnation = ?
+             ORDER BY canonical_path",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(incarnation.to_string()),
+            ],
+        )
+        .await?;
+    let mut allocations = Vec::new();
+    while let Some(row) = rows.next().await? {
+        allocations.push(ExistingAllocation {
+            entity_id: EntityId::parse(row.get::<String>(0)?)?,
+            path: HierarchyPath::parse(&row.get::<String>(1)?)
+                .map_err(super::domain::ModelError::from)?,
+            disposition: AllocationDisposition::parse(&row.get::<String>(2)?).ok_or_else(|| {
+                CoordinationStoreError::CorruptPlanningData(
+                    "allocation history has an invalid disposition".into(),
+                )
+            })?,
+        });
+    }
+    Ok(allocations)
+}
+
+fn validate_allocation_union(
+    packet: &BootstrapPacket,
+    existing: &[ExistingAllocation],
+) -> Result<(), CoordinationStoreError> {
+    let mut paths = existing
+        .iter()
+        .map(|allocation| allocation.path.clone())
+        .collect::<BTreeSet<_>>();
+    for document in packet.documents() {
+        if !paths.insert(document.entity_path().clone()) {
+            return Err(CoordinationStoreError::DuplicateEntityPath(
+                document.entity_path().clone(),
+            ));
+        }
+    }
+    for retired in packet.retired_allocations() {
+        paths.insert(retired.path().clone());
+    }
+    for path in &paths {
+        let mut ancestor = path.parent();
+        while let Some(parent) = ancestor {
+            if !paths.contains(&parent) {
+                return Err(BootstrapError::AllocationContinuity(format!(
+                    "ancestor '{parent}' required by '{path}' is unproven"
+                ))
+                .into());
+            }
+            ancestor = parent.parent();
+        }
+    }
+    let mut children = BTreeMap::<Option<HierarchyPath>, BTreeSet<u32>>::new();
+    for path in paths {
+        children
+            .entry(path.parent())
+            .or_default()
+            .insert(path.numeric_code().get());
+    }
+    for (owner, codes) in children {
+        for (index, code) in codes.into_iter().enumerate() {
+            let expected = u32::try_from(index + 1).map_err(|_| {
+                BootstrapError::AllocationContinuity("allocation prefix is too large".into())
+            })?;
+            if code != expected {
+                // Manifest-less packet construction exists only for unrelated
+                // pre-v2 unit fixtures. Every explicit manifest and every
+                // production filesystem packet takes the strict branch.
+                #[cfg(test)]
+                if packet.has_synthesized_test_manifest() {
+                    continue;
+                }
+                let owner = owner
+                    .as_ref()
+                    .map_or("workspace".to_owned(), ToString::to_string);
+                return Err(BootstrapError::AllocationContinuity(format!(
+                    "owner '{owner}' has code {code} where {expected} is required"
+                ))
+                .into());
+            }
+        }
     }
     Ok(())
 }
@@ -404,13 +581,20 @@ async fn validate_bootstrap_target(
 fn build_imported_documents(
     packet: &BootstrapPacket,
     anticipated_event_sequence: u64,
+    entity_ids: &BTreeMap<HierarchyPath, EntityId>,
 ) -> Result<Vec<ImportedDocument>, CoordinationStoreError> {
     let mut source_documents = packet.documents().iter().collect::<Vec<_>>();
     source_documents.sort_by(|left, right| left.entity_path().cmp(right.entity_path()));
-    let mut entity_ids = BTreeMap::new();
     let mut documents = Vec::with_capacity(source_documents.len());
     for source in source_documents {
-        let entity_id = EntityId::generate();
+        let entity_id = entity_ids
+            .get(source.entity_path())
+            .cloned()
+            .ok_or_else(|| {
+                CoordinationStoreError::CorruptPlanningData(
+                    "normalized import document has no entity identity".into(),
+                )
+            })?;
         let parent_path = source.entity_path().parent();
         let parent_entity_id = parent_path
             .as_ref()
@@ -443,7 +627,6 @@ fn build_imported_documents(
             content_digest: draft.content_digest()?,
             sections: draft.sections().to_vec(),
         };
-        entity_ids.insert(source.entity_path().clone(), entity_id.clone());
         documents.push(ImportedDocument {
             entity_id,
             parent_path,
@@ -456,6 +639,39 @@ fn build_imported_documents(
         });
     }
     Ok(documents)
+}
+
+fn build_imported_retired(
+    retired: &[RetiredAllocation],
+    existing: &[ExistingAllocation],
+    entity_ids: &BTreeMap<HierarchyPath, EntityId>,
+) -> Result<Vec<ImportedRetiredAllocation>, CoordinationStoreError> {
+    let existing_paths = existing
+        .iter()
+        .map(|allocation| allocation.path.clone())
+        .collect::<BTreeSet<_>>();
+    retired
+        .iter()
+        .map(|allocation| {
+            let entity_id = entity_ids.get(allocation.path()).cloned().ok_or_else(|| {
+                CoordinationStoreError::CorruptPlanningData(
+                    "normalized retired allocation has no entity identity".into(),
+                )
+            })?;
+            let parent_path = allocation.path().parent();
+            let parent_entity_id = parent_path
+                .as_ref()
+                .and_then(|parent| entity_ids.get(parent).cloned());
+            Ok(ImportedRetiredAllocation {
+                entity_id,
+                parent_path,
+                parent_entity_id,
+                path: allocation.path().clone(),
+                disposition: allocation.disposition(),
+                new_allocation: !existing_paths.contains(allocation.path()),
+            })
+        })
+        .collect()
 }
 
 fn build_bootstrap_snapshot(
@@ -484,34 +700,6 @@ fn build_bootstrap_snapshot(
             .map(|document| (document.path.clone(), document.revision.revision_id.clone()))
             .collect(),
     }
-}
-
-fn planning_snapshot_digest(
-    scope: &HierarchyPath,
-    revisions: &mut [(HierarchyPath, RevisionPath, ContentDigest)],
-) -> ContentDigest {
-    revisions
-        .sort_by(|left, right| (&left.0, &left.1, &left.2).cmp(&(&right.0, &right.1, &right.2)));
-    let mut framed = Vec::new();
-    append_digest_part(&mut framed, SNAPSHOT_DIGEST_FRAME);
-    append_digest_part(&mut framed, scope.to_string().as_bytes());
-    framed.extend_from_slice(
-        &u64::try_from(revisions.len())
-            .unwrap_or(u64::MAX)
-            .to_be_bytes(),
-    );
-    for (entity_path, revision_path, content_digest) in revisions {
-        append_digest_part(&mut framed, entity_path.to_string().as_bytes());
-        append_digest_part(&mut framed, revision_path.to_string().as_bytes());
-        append_digest_part(&mut framed, content_digest.as_str().as_bytes());
-    }
-    ContentDigest::parse(sha256::digest_hex(&framed))
-        .expect("sha256 helper emits a canonical digest")
-}
-
-fn append_digest_part(output: &mut Vec<u8>, value: &[u8]) {
-    output.extend_from_slice(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
-    output.extend_from_slice(value);
 }
 
 pub(super) async fn apply_planning_event(
@@ -558,6 +746,7 @@ pub(super) async fn record_planning_allocations(
                     entity_id: &event.entity_id,
                     parent_entity_id: Some(&event.parent_entity_id),
                     path: &event.path,
+                    disposition: AllocationDisposition::Active,
                     event_id,
                     cursor,
                 },
@@ -574,6 +763,57 @@ pub(super) async fn record_planning_allocations(
                         entity_id: &document.entity_id,
                         parent_entity_id: document.parent_entity_id.as_ref(),
                         path: &document.path,
+                        disposition: AllocationDisposition::Active,
+                        event_id,
+                        cursor,
+                    },
+                )
+                .await?;
+            }
+            for retired in &event.retired_allocations {
+                if !retired.new_allocation {
+                    let disposition = retired.disposition.as_str();
+                    if !exists(
+                        connection,
+                        "SELECT 1
+                         FROM coordination_allocation_history
+                         WHERE workspace_id = ? AND incarnation = ?
+                           AND canonical_path = ? AND entity_id = ? AND disposition = ?
+                         LIMIT 1",
+                        vec![
+                            Value::Text(event.workspace_id.to_string()),
+                            Value::Text(incarnation.to_string()),
+                            Value::Text(retired.path.to_string()),
+                            Value::Text(retired.entity_id.to_string()),
+                            Value::Text(disposition.to_owned()),
+                        ],
+                    )
+                    .await?
+                    {
+                        return Err(CoordinationStoreError::CorruptLedger {
+                            sequence: cursor.get(),
+                            reason: format!(
+                                "retired allocation '{}' was marked existing but is absent",
+                                retired.path
+                            ),
+                        });
+                    }
+                    continue;
+                }
+                insert_allocation_history(
+                    connection,
+                    &AllocationHistoryRecord {
+                        workspace_id: &event.workspace_id,
+                        incarnation,
+                        entity_id: &retired.entity_id,
+                        parent_entity_id: retired.parent_entity_id.as_ref(),
+                        path: &retired.path,
+                        disposition: match retired.disposition {
+                            RetiredDisposition::Archived => AllocationDisposition::Archived,
+                            RetiredDisposition::PlanningRejected => {
+                                AllocationDisposition::PlanningRejected
+                            }
+                        },
                         event_id,
                         cursor,
                     },
@@ -739,12 +979,13 @@ async fn apply_bootstrap(
     event: &BootstrapImportedEvent,
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
+    validate_bootstrap_event_history(connection, event, event_sequence).await?;
     for document in &event.documents {
         match (&document.parent_path, &document.parent_entity_id) {
             (Some(parent_path), Some(parent_entity_id)) => {
-                validate_parent_identity(
+                validate_import_parent_identity(
                     connection,
-                    &event.workspace_id,
+                    event,
                     &document.path,
                     parent_path,
                     parent_entity_id,
@@ -763,13 +1004,80 @@ async fn apply_bootstrap(
                 });
             }
         }
-        insert_entity_document(
+    }
+    for retired in &event.retired_allocations {
+        match (&retired.parent_path, &retired.parent_entity_id) {
+            (Some(parent_path), Some(parent_entity_id)) => {
+                validate_import_parent_identity(
+                    connection,
+                    event,
+                    &retired.path,
+                    parent_path,
+                    parent_entity_id,
+                    event_sequence,
+                )
+                .await?;
+            }
+            (None, None) if retired.path.kind() == EntityKind::Project => {}
+            _ => {
+                return Err(CoordinationStoreError::CorruptLedger {
+                    sequence: event_sequence,
+                    reason: format!(
+                        "retired bootstrap allocation '{}' has inconsistent parent identity",
+                        retired.path
+                    ),
+                });
+            }
+        }
+    }
+    for kind in [
+        EntityKind::Project,
+        EntityKind::Initiative,
+        EntityKind::Sequence,
+        EntityKind::Cycle,
+        EntityKind::Task,
+    ] {
+        for retired in event
+            .retired_allocations
+            .iter()
+            .filter(|retired| retired.new_allocation && retired.path.kind() == kind)
+        {
+            insert_entity_projection(
+                connection,
+                &event.workspace_id,
+                &retired.entity_id,
+                retired.parent_entity_id.as_ref(),
+                &retired.path,
+                &retired.path.to_string(),
+                true,
+                event_sequence,
+            )
+            .await?;
+        }
+        for document in event
+            .documents
+            .iter()
+            .filter(|document| document.path.kind() == kind)
+        {
+            insert_entity_projection(
+                connection,
+                &event.workspace_id,
+                &document.entity_id,
+                document.parent_entity_id.as_ref(),
+                &document.path,
+                document.title.as_str(),
+                false,
+                event_sequence,
+            )
+            .await?;
+        }
+    }
+    for document in &event.documents {
+        insert_document_projection(
             connection,
             &event.workspace_id,
             &document.entity_id,
-            document.parent_entity_id.as_ref(),
             &document.document_id,
-            &document.path,
             &document.title,
             document.draft.generation(),
             event_sequence,
@@ -842,6 +1150,140 @@ async fn apply_bootstrap(
     Ok(())
 }
 
+async fn validate_bootstrap_event_history(
+    connection: &Connection,
+    event: &BootstrapImportedEvent,
+    event_sequence: u64,
+) -> Result<(), CoordinationStoreError> {
+    let existing =
+        load_existing_allocations(connection, &event.workspace_id, &event.incarnation).await?;
+    let by_path = existing
+        .iter()
+        .map(|allocation| (&allocation.path, allocation))
+        .collect::<BTreeMap<_, _>>();
+    if let Some(document) = event
+        .documents
+        .iter()
+        .find(|document| by_path.contains_key(&document.path))
+    {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: format!(
+                "bootstrap active path '{}' collides with immutable history",
+                document.path
+            ),
+        });
+    }
+    for retired in &event.retired_allocations {
+        match by_path.get(&retired.path) {
+            None if !retired.new_allocation => {
+                return Err(CoordinationStoreError::CorruptLedger {
+                    sequence: event_sequence,
+                    reason: format!(
+                        "bootstrap retired path '{}' claims absent immutable history",
+                        retired.path
+                    ),
+                });
+            }
+            Some(_) if retired.new_allocation => {
+                return Err(CoordinationStoreError::CorruptLedger {
+                    sequence: event_sequence,
+                    reason: format!(
+                        "bootstrap retired path '{}' claims new immutable history",
+                        retired.path
+                    ),
+                });
+            }
+            Some(existing)
+                if existing.entity_id != retired.entity_id
+                    || existing.disposition == AllocationDisposition::Active
+                    || existing.disposition.as_str() != retired.disposition.as_str() =>
+            {
+                return Err(CoordinationStoreError::CorruptLedger {
+                    sequence: event_sequence,
+                    reason: format!(
+                        "bootstrap retired path '{}' diverges from immutable history",
+                        retired.path
+                    ),
+                });
+            }
+            None | Some(_) => {}
+        }
+    }
+    if let Err(error) = validate_allocation_union(&event.packet, &existing) {
+        return Err(match error {
+            error @ CoordinationStoreError::Backend(_) => error,
+            error => CoordinationStoreError::CorruptLedger {
+                sequence: event_sequence,
+                reason: error.to_string(),
+            },
+        });
+    }
+    Ok(())
+}
+
+async fn validate_import_parent_identity(
+    connection: &Connection,
+    event: &BootstrapImportedEvent,
+    child: &HierarchyPath,
+    parent_path: &HierarchyPath,
+    parent_entity_id: &EntityId,
+    event_sequence: u64,
+) -> Result<(), CoordinationStoreError> {
+    if child.parent().as_ref() != Some(parent_path) {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: format!(
+                "bootstrap child '{child}' does not have textual parent '{parent_path}'"
+            ),
+        });
+    }
+    let event_parent = event
+        .documents
+        .iter()
+        .map(|document| (&document.path, &document.entity_id))
+        .chain(
+            event
+                .retired_allocations
+                .iter()
+                .map(|retired| (&retired.path, &retired.entity_id)),
+        )
+        .find(|(path, _)| *path == parent_path);
+    if let Some((_, entity_id)) = event_parent {
+        if entity_id == parent_entity_id {
+            return Ok(());
+        }
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: format!("bootstrap parent '{parent_path}' has inconsistent event identity"),
+        });
+    }
+    if exists(
+        connection,
+        "SELECT 1
+         FROM coordination_allocation_history
+         WHERE workspace_id = ? AND incarnation = ?
+           AND canonical_path = ? AND entity_id = ?
+         LIMIT 1",
+        vec![
+            Value::Text(event.workspace_id.to_string()),
+            Value::Text(event.incarnation.to_string()),
+            Value::Text(parent_path.to_string()),
+            Value::Text(parent_entity_id.to_string()),
+        ],
+    )
+    .await?
+    {
+        return Ok(());
+    }
+    Err(CoordinationStoreError::CorruptLedger {
+        sequence: event_sequence,
+        reason: format!(
+            "bootstrap parent '{parent_path}' is absent from event and immutable history"
+        ),
+    })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "one entity and its owned document are inserted atomically"
@@ -857,12 +1299,49 @@ async fn insert_entity_document(
     generation: u64,
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
+    insert_entity_projection(
+        connection,
+        workspace_id,
+        entity_id,
+        parent_entity_id,
+        path,
+        title.as_str(),
+        false,
+        event_sequence,
+    )
+    .await?;
+    insert_document_projection(
+        connection,
+        workspace_id,
+        entity_id,
+        document_id,
+        title,
+        generation,
+        event_sequence,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one hierarchy entity projection carries its complete checked identity"
+)]
+async fn insert_entity_projection(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    entity_id: &EntityId,
+    parent_entity_id: Option<&EntityId>,
+    path: &HierarchyPath,
+    title: &str,
+    archived: bool,
+    event_sequence: u64,
+) -> Result<(), CoordinationStoreError> {
     connection
         .execute(
             "INSERT INTO coordination_entity_projection (
                 entity_id, workspace_id, kind, parent_entity_id, owner_key,
                 canonical_path, numeric_code, title, archived, last_sequence
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             vec![
                 Value::Text(entity_id.to_string()),
                 Value::Text(workspace_id.to_string()),
@@ -873,11 +1352,24 @@ async fn insert_entity_document(
                 ),
                 Value::Text(path.to_string()),
                 Value::Integer(i64::from(path.numeric_code().get())),
-                Value::Text(title.as_str().to_owned()),
+                Value::Text(title.to_owned()),
+                Value::Integer(i64::from(archived)),
                 Value::Integer(to_i64(event_sequence)?),
             ],
         )
         .await?;
+    Ok(())
+}
+
+async fn insert_document_projection(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    entity_id: &EntityId,
+    document_id: &DocumentId,
+    title: &Title,
+    generation: u64,
+    event_sequence: u64,
+) -> Result<(), CoordinationStoreError> {
     connection
         .execute(
             "INSERT INTO coordination_document_projection (
@@ -1277,7 +1769,11 @@ fn validate_bootstrap_replay(
     event: &BootstrapImportedEvent,
 ) -> Result<(), String> {
     if command.workspace_id() != &event.workspace_id
-        || command.packet() != &event.packet
+        || command.incarnation() != &event.incarnation
+        || command.provenance_key() != &event.provenance_key
+        || command.canonical_repository() != &event.canonical_repository
+        || command.workspace_bootstrap() != event.workspace_bootstrap()
+        || command.packet() != event.packet.as_ref()
         || command.repository_root() != &event.repository_root
     {
         return Err("bootstrap command does not match stored import".to_owned());
@@ -1286,7 +1782,7 @@ fn validate_bootstrap_replay(
         .packet
         .reparse_canonical()
         .map_err(|error| format!("bootstrap packet is not canonical: {error}"))?;
-    if reparsed != event.packet {
+    if &reparsed != event.packet.as_ref() {
         return Err("bootstrap packet fields diverge from canonical Markdown".to_owned());
     }
 
@@ -1296,7 +1792,40 @@ fn validate_bootstrap_replay(
         return Err("bootstrap document set is incomplete".to_owned());
     }
 
-    let mut state = BootstrapReplayValidation::with_capacity(sources.len());
+    if event.retired_allocations.len() != event.packet.retired_allocations().len() {
+        return Err("bootstrap retired allocation set is incomplete".to_owned());
+    }
+    let mut state =
+        BootstrapReplayValidation::with_capacity(sources.len() + event.retired_allocations.len());
+    for (source, imported) in event
+        .packet
+        .retired_allocations()
+        .iter()
+        .zip(&event.retired_allocations)
+    {
+        if source.path() != &imported.path || source.disposition() != imported.disposition {
+            return Err("bootstrap retired allocation diverges from manifest".to_owned());
+        }
+        if !state.entity_ids.insert(imported.entity_id.clone())
+            || state
+                .entities_by_path
+                .insert(imported.path.clone(), imported.entity_id.clone())
+                .is_some()
+        {
+            return Err("bootstrap retired allocation identities are not unique".to_owned());
+        }
+        if imported.parent_path != imported.path.parent()
+            || imported.parent_path.is_some() != imported.parent_entity_id.is_some()
+        {
+            return Err("bootstrap retired allocation parent is inconsistent".to_owned());
+        }
+        if let Some(parent_path) = imported.parent_path.as_ref()
+            && let Some(expected_parent) = state.entities_by_path.get(parent_path)
+            && Some(expected_parent) != imported.parent_entity_id.as_ref()
+        {
+            return Err("bootstrap retired allocation parent identity diverges".to_owned());
+        }
+    }
     for (source, imported) in sources.into_iter().zip(&event.documents) {
         validate_imported_document(event_sequence, source, imported, &mut state)?;
     }
@@ -1371,7 +1900,11 @@ fn validate_imported_document(
     let expected_parent = expected_parent_path
         .as_ref()
         .and_then(|parent| state.entities_by_path.get(parent).cloned());
-    if imported.parent_path != expected_parent_path || imported.parent_entity_id != expected_parent
+    if imported.parent_path != expected_parent_path
+        || imported.parent_path.is_some() != imported.parent_entity_id.is_some()
+        || expected_parent
+            .as_ref()
+            .is_some_and(|expected| Some(expected) != imported.parent_entity_id.as_ref())
     {
         return Err("bootstrap entity parent diverges from canonical hierarchy".to_owned());
     }

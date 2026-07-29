@@ -31,7 +31,7 @@ const fn expected_tool(
 
 pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 22] = [
     expected_tool("admin_correct", false, true, false, false),
-    expected_tool("admin_import", false, false, false, false),
+    expected_tool("admin_import", false, false, true, false),
     expected_tool("admin_purge", false, true, false, false),
     expected_tool("commit_validate", true, false, true, false),
     expected_tool("coordinator_edit", false, false, false, false),

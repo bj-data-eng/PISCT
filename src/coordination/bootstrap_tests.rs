@@ -1,12 +1,489 @@
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
+use serde::Serialize;
+
 use super::{
     bootstrap::{BootstrapError, BootstrapPacket, NormalizedBootstrapImport},
-    domain::{AuthoredCreateWorkspace, CommandId, NormalizedCommand, WorkspaceId},
+    document::{DocumentDraft, SectionSnapshot, display_numbers},
+    domain::{
+        AuthoredCreateWorkspace, CommandId, ContentDigest, NormalizedCommand, SectionId,
+        SectionKind, WorkspaceId,
+    },
     path::{HierarchyPath, RevisionPath},
     planning_store::load_revision_by_path,
+    sha256,
     store::CoordinationStore,
 };
+
+#[test]
+fn p04_c01_t04_v1_manifest_is_rejected_without_a_compatibility_path() {
+    let mut entries = strict_entries("P01", vec![project_entry("P01")], Vec::new());
+    mutate_manifest(&mut entries, |manifest| {
+        manifest["schema_version"] =
+            serde_json::json!("surgeist-agent:coordination:generated-plans-manifest:v1");
+    });
+
+    assert!(
+        BootstrapPacket::from_entries("P01-strict-import".into(), path("P01"), entries).is_err(),
+        "manifest v1 must be rejected during read-only packet normalization"
+    );
+}
+
+#[test]
+fn p04_c01_t04_retired_allocations_are_required_sorted_and_closed() {
+    let base = strict_entries(
+        "P04",
+        vec![project_entry("P04")],
+        vec![
+            ("P01", "archived"),
+            ("P02", "planning_rejected"),
+            ("P03", "archived"),
+        ],
+    );
+
+    let mut missing = base.clone();
+    mutate_manifest(&mut missing, |manifest| {
+        manifest
+            .as_object_mut()
+            .expect("manifest object")
+            .remove("retired_allocations");
+    });
+    assert!(
+        BootstrapPacket::from_entries("P04-strict-import".into(), path("P04"), missing).is_err(),
+        "retired_allocations must be present even when empty"
+    );
+
+    let mut unsorted = base.clone();
+    mutate_manifest(&mut unsorted, |manifest| {
+        manifest["retired_allocations"]
+            .as_array_mut()
+            .expect("retired array")
+            .swap(0, 2);
+    });
+    assert!(
+        BootstrapPacket::from_entries("P04-strict-import".into(), path("P04"), unsorted).is_err(),
+        "retired allocations must be sorted canonically"
+    );
+
+    let mut unknown = base.clone();
+    mutate_manifest(&mut unknown, |manifest| {
+        manifest["retired_allocations"][0]["reason"] = serde_json::json!("legacy");
+    });
+    assert!(
+        BootstrapPacket::from_entries("P04-strict-import".into(), path("P04"), unknown).is_err(),
+        "retired allocation entries must deny unknown fields"
+    );
+
+    let mut malformed = base;
+    mutate_manifest(&mut malformed, |manifest| {
+        manifest["retired_allocations"][0]["disposition"] = serde_json::json!("deleted");
+    });
+    assert!(
+        BootstrapPacket::from_entries("P04-strict-import".into(), path("P04"), malformed).is_err(),
+        "retired dispositions form a closed two-value enum"
+    );
+}
+
+#[tokio::test]
+async fn p04_c01_t04_fresh_p04_packet_rejects_unproven_workspace_prefix() {
+    let (store, workspace_id) = workspace_store().await;
+    let packet = strict_packet("P04", vec![project_entry("P04")], vec![("P01", "archived")]);
+    let command = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::for_test(
+        CommandId::generate(),
+        workspace_id,
+        1,
+        packet,
+    ));
+
+    let error = store
+        .execute(&command)
+        .await
+        .expect_err("P02 and P03 cannot be synthesized");
+    assert!(
+        error.to_string().contains("complete allocation prefix"),
+        "unexpected gap diagnostic: {error}"
+    );
+    assert_eq!(store.event_count().await.expect("event count"), 1);
+}
+
+#[tokio::test]
+async fn p04_c01_t04_retired_p01_through_p03_prove_fresh_p04_continuity() {
+    let (store, workspace_id) = workspace_store().await;
+    let packet = strict_packet(
+        "P04",
+        vec![project_entry("P04")],
+        vec![
+            ("P01", "archived"),
+            ("P02", "planning_rejected"),
+            ("P03", "archived"),
+        ],
+    );
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                1,
+                packet,
+            ),
+        ))
+        .await
+        .expect("retired project prefix");
+
+    assert_eq!(
+        allocation_paths(&store, &workspace_id).await,
+        [
+            ("P01".into(), "archived".into()),
+            ("P02".into(), "planning_rejected".into()),
+            ("P03".into(), "archived".into()),
+            ("P04".into(), "active".into()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn p04_c01_t04_existing_ancestors_are_valid_but_active_collisions_are_rejected() {
+    let (store, workspace_id) = workspace_store().await;
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                1,
+                strict_packet(
+                    "P01",
+                    vec![
+                        project_entry("P01"),
+                        child_entry("P01/I01", "Committed Ancestor"),
+                    ],
+                    Vec::new(),
+                ),
+            ),
+        ))
+        .await
+        .expect("existing immutable ancestor fixture");
+
+    let collision = store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                2,
+                strict_packet(
+                    "P02",
+                    vec![project_entry("P02")],
+                    vec![("P01/I01", "archived")],
+                ),
+            ),
+        ))
+        .await
+        .expect_err("retired evidence cannot collide with an active allocation");
+    assert!(matches!(
+        collision,
+        super::store::CoordinationStoreError::DuplicateEntityPath(_)
+    ));
+    assert_eq!(store.event_count().await.expect("collision events"), 2);
+
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                2,
+                strict_packet(
+                    "P02",
+                    vec![project_entry("P02")],
+                    vec![("P01/I01/S01", "planning_rejected")],
+                ),
+            ),
+        ))
+        .await
+        .expect("retired child may rely on an existing immutable ancestor");
+    assert!(
+        allocation_paths(&store, &workspace_id)
+            .await
+            .contains(&("P01/I01/S01".into(), "planning_rejected".into()))
+    );
+}
+
+#[tokio::test]
+async fn p04_c01_t04_retired_packet_ancestor_projects_before_an_active_descendant() {
+    let (store, workspace_id) = workspace_store().await;
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                1,
+                strict_packet(
+                    "P01",
+                    vec![
+                        project_entry("P01"),
+                        child_entry("P01/I01/S01", "Active Descendant"),
+                    ],
+                    vec![("P01/I01", "archived")],
+                ),
+            ),
+        ))
+        .await
+        .expect("retired ancestor and active descendant import");
+
+    let connection = store.database.connect().expect("connection");
+    assert_eq!(
+        scalar_count(
+            &connection,
+            "SELECT COUNT(*) FROM coordination_entity_projection
+             WHERE workspace_id = ? AND canonical_path = 'P01/I01' AND archived = 1",
+            &workspace_id,
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        scalar_count(
+            &connection,
+            "SELECT COUNT(*) FROM coordination_entity_projection
+             WHERE workspace_id = ? AND canonical_path = 'P01/I01/S01' AND archived = 0",
+            &workspace_id,
+        )
+        .await,
+        1
+    );
+    store
+        .rebuild_projections()
+        .await
+        .expect("retired ancestor replay");
+}
+
+#[tokio::test]
+async fn p04_c01_t04_each_nested_parent_requires_its_own_complete_prefix() {
+    let (store, workspace_id) = workspace_store().await;
+    let packet = strict_packet(
+        "P01",
+        vec![
+            project_entry("P01"),
+            child_entry("P01/I01", "First Initiative"),
+            child_entry("P01/I03", "Third Initiative"),
+        ],
+        Vec::new(),
+    );
+    let error = store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(CommandId::generate(), workspace_id, 1, packet),
+        ))
+        .await
+        .expect_err("I02 cannot be inferred independently beneath P01");
+    assert!(
+        error.to_string().contains("complete allocation prefix"),
+        "unexpected nested-gap diagnostic: {error}"
+    );
+}
+
+#[tokio::test]
+async fn p04_c01_t04_duplicate_retired_packet_collision_and_missing_ancestor_are_rejected() {
+    let duplicate = strict_entries(
+        "P03",
+        vec![project_entry("P03")],
+        vec![("P01", "archived"), ("P01", "archived")],
+    );
+    assert!(
+        BootstrapPacket::from_entries("P03-strict-import".into(), path("P03"), duplicate).is_err(),
+        "duplicate retired paths must be rejected"
+    );
+
+    let packet_collision =
+        strict_entries("P01", vec![project_entry("P01")], vec![("P01", "archived")]);
+    assert!(
+        BootstrapPacket::from_entries("P01-strict-import".into(), path("P01"), packet_collision,)
+            .is_err(),
+        "one path cannot be both active and retired"
+    );
+
+    let (store, workspace_id) = workspace_store().await;
+    let missing_ancestor = strict_packet(
+        "P01",
+        vec![
+            project_entry("P01"),
+            child_entry("P01/I01/S01", "Orphan Sequence"),
+        ],
+        Vec::new(),
+    );
+    let error = store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id,
+                1,
+                missing_ancestor,
+            ),
+        ))
+        .await
+        .expect_err("every imported path must have represented ancestors");
+    assert!(matches!(
+        error,
+        super::store::CoordinationStoreError::Bootstrap(_)
+    ));
+    assert_eq!(store.event_count().await.expect("event count"), 1);
+}
+
+#[tokio::test]
+async fn p04_c01_t04_exact_retry_precedes_later_state_and_changed_packets_are_new_intents() {
+    let (store, workspace_id) = workspace_store().await;
+    let first_packet = strict_packet("P01", vec![project_entry("P01")], Vec::new());
+    let first = store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                1,
+                first_packet.clone(),
+            ),
+        ))
+        .await
+        .expect("first import");
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                2,
+                strict_packet("P02", vec![project_entry("P02")], Vec::new()),
+            ),
+        ))
+        .await
+        .expect("later import");
+
+    let retry = store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                1,
+                first_packet,
+            ),
+        ))
+        .await
+        .expect("semantic exact retry after later state");
+    assert_eq!(retry, first);
+    assert_eq!(store.event_count().await.expect("event count"), 3);
+
+    let changed = strict_packet(
+        "P01",
+        vec![
+            project_entry("P01"),
+            child_entry("P01/I01", "Changed Intent"),
+        ],
+        Vec::new(),
+    );
+    assert!(
+        store
+            .execute(&NormalizedCommand::BootstrapImport(
+                NormalizedBootstrapImport::for_test(
+                    CommandId::generate(),
+                    workspace_id,
+                    1,
+                    changed,
+                ),
+            ))
+            .await
+            .is_err(),
+        "changed packet bytes must not reuse the first receipt"
+    );
+}
+
+#[tokio::test]
+async fn p04_c01_t04_active_import_advances_once_writes_v01_candidate_without_actions() {
+    let (store, workspace_id) = workspace_store().await;
+    let before_cursor = allocation_cursor(&store, &workspace_id).await;
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                before_cursor,
+                strict_packet(
+                    "P01",
+                    vec![
+                        project_entry("P01"),
+                        child_entry("P01/I01", "Imported Initiative"),
+                    ],
+                    Vec::new(),
+                ),
+            ),
+        ))
+        .await
+        .expect("active-workspace import");
+
+    assert_eq!(
+        allocation_cursor(&store, &workspace_id).await,
+        before_cursor + 1
+    );
+    let connection = store.database.connect().expect("connection");
+    assert_eq!(
+        scalar_count(
+            &connection,
+            "SELECT COUNT(*) FROM coordination_document_revisions
+             WHERE workspace_id = ? AND revision_path LIKE '%/V01'",
+            &workspace_id,
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        scalar_count(
+            &connection,
+            "SELECT COUNT(*) FROM coordination_planning_snapshots
+             WHERE workspace_id = ? AND scope_path = 'P01'",
+            &workspace_id,
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        scalar_count(
+            &connection,
+            "SELECT COUNT(*) FROM coordination_action_projection WHERE workspace_id = ?",
+            &workspace_id,
+        )
+        .await,
+        0,
+        "T05 owns lifecycle action seeding; import stores only a candidate"
+    );
+}
+
+#[tokio::test]
+async fn p04_c01_t04_second_project_import_preserves_prior_immutable_state() {
+    let (store, workspace_id) = workspace_store().await;
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                1,
+                strict_packet("P01", vec![project_entry("P01")], Vec::new()),
+            ),
+        ))
+        .await
+        .expect("first project");
+    let before = immutable_project_rows(&store, &workspace_id, "P01").await;
+
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                2,
+                strict_packet("P02", vec![project_entry("P02")], Vec::new()),
+            ),
+        ))
+        .await
+        .expect("second noncolliding project");
+
+    assert_eq!(
+        immutable_project_rows(&store, &workspace_id, "P01").await,
+        before
+    );
+}
 
 #[test]
 fn packet_digest_is_stable_under_input_order_and_strict_grammar_rejects_extras() {
@@ -42,23 +519,25 @@ fn packet_digest_is_stable_under_input_order_and_strict_grammar_rejects_extras()
 #[tokio::test]
 async fn generated_manifest_mismatch_leaves_bootstrap_store_unchanged() {
     let (store, workspace_id) = workspace_store().await;
-    let mut entries = canonical_entries();
-    entries.push(("manifest.json".to_owned(), b"{}".to_vec()));
-    let packet = packet(entries).expect("manifest-bearing packet");
-    let command = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::for_test(
-        CommandId::generate(),
-        workspace_id,
-        1,
-        packet,
-    ));
+    let valid = packet(canonical_entries()).expect("manifest-bearing packet");
+    let mut entries = valid.entries();
+    mutate_manifest(&mut entries, |manifest| {
+        manifest["documents"][0]["generated_digest"] = serde_json::json!(
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+    });
 
     assert!(matches!(
-        store.execute(&command).await,
-        Err(super::store::CoordinationStoreError::Bootstrap(
-            BootstrapError::GeneratedTreeMismatch(_)
-        ))
+        packet(entries),
+        Err(BootstrapError::ManifestMismatch(_))
     ));
     assert_eq!(store.event_count().await.expect("event count"), 1);
+    assert!(
+        store
+            .latest_snapshot(&workspace_id, &path("P02"))
+            .await
+            .is_err()
+    );
 }
 
 #[test]
@@ -101,10 +580,12 @@ fn committed_coordination_markdown_remains_accepted() {
 
 #[test]
 fn coordination_core_correction_packet_is_canonical() {
-    BootstrapPacket::read(std::path::Path::new(
-        "plans/P03-coordination-core-correction",
-    ))
-    .expect("coordination core correction packet");
+    assert!(matches!(
+        BootstrapPacket::read(std::path::Path::new(
+            "plans/P03-coordination-core-correction",
+        )),
+        Err(BootstrapError::MissingManifest)
+    ));
 }
 
 #[test]
@@ -176,7 +657,7 @@ async fn bootstrap_import_is_atomic_and_produces_complete_v01_snapshot() {
             .expect("repository binding")
             .get::<String>(0)
             .expect("repository root"),
-        "/test/surgeist-repository"
+        format!("/test/repositories/{}", workspace_id.as_str())
     );
 }
 
@@ -430,11 +911,25 @@ async fn identical_bootstrap_packets_have_content_stable_revision_and_snapshot_d
 #[tokio::test]
 async fn malformed_packet_and_missing_ancestor_leave_store_unchanged() {
     let (store, workspace_id) = workspace_store().await;
-    let mut entries = canonical_entries();
-    entries.retain(|(path, _)| !path.starts_with("sequences/"));
+    let orphan_packet = strict_packet(
+        "P01",
+        vec![
+            project_entry("P01"),
+            child_entry("P01/I01/S01", "Missing Initiative"),
+        ],
+        Vec::new(),
+    );
+    let missing_ancestor = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::for_test(
+        CommandId::generate(),
+        workspace_id.clone(),
+        1,
+        orphan_packet,
+    ));
     assert!(matches!(
-        packet(entries),
-        Err(BootstrapError::MissingAncestor(_))
+        store.execute(&missing_ancestor).await,
+        Err(super::store::CoordinationStoreError::Bootstrap(
+            BootstrapError::AllocationContinuity(_)
+        ))
     ));
     assert_eq!(store.event_count().await.expect("event count"), 1);
 
@@ -478,6 +973,338 @@ fn filesystem_packet_reader_rejects_symlinks() {
     assert!(matches!(result, Err(BootstrapError::Symlink(_))));
 }
 
+#[derive(Serialize)]
+struct TestManifest {
+    schema_version: &'static str,
+    renderer_version: &'static str,
+    project_path: HierarchyPath,
+    project_folder: String,
+    snapshot_content_digest: ContentDigest,
+    retired_allocations: Vec<TestRetiredAllocation>,
+    documents: Vec<TestManifestDocument>,
+    files: Vec<TestManifestFile>,
+}
+
+#[derive(Serialize)]
+struct TestRetiredAllocation {
+    path: HierarchyPath,
+    disposition: String,
+}
+
+#[derive(Serialize)]
+struct TestManifestDocument {
+    path: HierarchyPath,
+    revision_path: RevisionPath,
+    revision_content_digest: ContentDigest,
+    generated_path: String,
+    generated_digest: ContentDigest,
+    sections: Vec<TestManifestSection>,
+}
+
+#[derive(Serialize)]
+struct TestManifestSection {
+    number: String,
+    kind: SectionKind,
+    heading: String,
+    body: String,
+}
+
+#[derive(Serialize)]
+struct TestManifestFile {
+    path: String,
+    digest: ContentDigest,
+}
+
+pub(super) fn strict_packet(
+    project: &str,
+    documents: Vec<(String, Vec<u8>)>,
+    retired: Vec<(&str, &str)>,
+) -> BootstrapPacket {
+    BootstrapPacket::from_entries(
+        format!("{project}-strict-import"),
+        path(project),
+        strict_entries(project, documents, retired),
+    )
+    .expect("strict manifest-v2 packet")
+}
+
+pub(super) fn strict_entries(
+    project: &str,
+    documents: Vec<(String, Vec<u8>)>,
+    retired: Vec<(&str, &str)>,
+) -> Vec<(String, Vec<u8>)> {
+    let folder = format!("{project}-strict-import");
+    let packet = BootstrapPacket::from_entries(folder.clone(), path(project), documents.clone())
+        .expect("test documents");
+    let manifest = test_manifest(&packet, retired);
+    let mut entries = documents;
+    entries.push((
+        "manifest.json".into(),
+        serde_json::to_vec(&manifest).expect("test manifest JSON"),
+    ));
+    entries
+}
+
+fn test_manifest(packet: &BootstrapPacket, retired: Vec<(&str, &str)>) -> TestManifest {
+    let project_folder = format!("plans/{}", packet.project_folder_name());
+    let mut documents = Vec::new();
+    let mut selections = Vec::new();
+    for source in packet.documents() {
+        let mut section_ids = Vec::new();
+        let mut snapshots = Vec::new();
+        for section in source.sections() {
+            let section_id = SectionId::generate();
+            let parent_id = section
+                .parent_index()
+                .and_then(|index| section_ids.get(index).cloned());
+            snapshots.push(SectionSnapshot::new(
+                section_id.clone(),
+                section.placement(parent_id).expect("section placement"),
+                section.content(),
+                false,
+                0,
+            ));
+            section_ids.push(section_id);
+        }
+        let draft =
+            DocumentDraft::from_parts(source.title().clone(), 0, snapshots).expect("test draft");
+        let revision_content_digest = draft.content_digest().expect("document digest");
+        let revision_path =
+            RevisionPath::parse(&format!("{}/V01", source.entity_path())).expect("V01 path");
+        let generated_path = format!("{project_folder}/{}", source.relative_path());
+        let generated_digest =
+            ContentDigest::parse(sha256::digest_hex(source.canonical_markdown().as_bytes()))
+                .expect("generated digest");
+        let numbers = display_numbers(draft.sections()).expect("display numbers");
+        let sections = draft
+            .ordered_sections()
+            .expect("ordered sections")
+            .into_iter()
+            .map(|section| TestManifestSection {
+                number: numbers
+                    .get(section.section_id())
+                    .expect("section number")
+                    .clone(),
+                kind: section.kind(),
+                heading: section.heading().as_str().to_owned(),
+                body: section.body().as_str().to_owned(),
+            })
+            .collect();
+        selections.push((
+            source.entity_path().clone(),
+            revision_path.clone(),
+            revision_content_digest.clone(),
+        ));
+        documents.push(TestManifestDocument {
+            path: source.entity_path().clone(),
+            revision_path,
+            revision_content_digest,
+            generated_path,
+            generated_digest,
+            sections,
+        });
+    }
+    documents.sort_by(|left, right| {
+        left.generated_path
+            .as_bytes()
+            .cmp(right.generated_path.as_bytes())
+    });
+    let files = documents
+        .iter()
+        .map(|document| TestManifestFile {
+            path: document.generated_path.clone(),
+            digest: document.generated_digest.clone(),
+        })
+        .collect();
+    let retired_allocations = retired
+        .into_iter()
+        .map(|(retired_path, disposition)| TestRetiredAllocation {
+            path: path(retired_path),
+            disposition: disposition.to_owned(),
+        })
+        .collect();
+    TestManifest {
+        schema_version: "surgeist-agent:coordination:generated-plans-manifest:v2",
+        renderer_version: "surgeist-agent:coordination:planning-renderer:v1",
+        project_path: packet.project_path().clone(),
+        project_folder,
+        snapshot_content_digest: test_snapshot_digest(packet.project_path(), &mut selections),
+        retired_allocations,
+        documents,
+        files,
+    }
+}
+
+fn test_snapshot_digest(
+    scope: &HierarchyPath,
+    selections: &mut [(HierarchyPath, RevisionPath, ContentDigest)],
+) -> ContentDigest {
+    selections
+        .sort_by(|left, right| (&left.0, &left.1, &left.2).cmp(&(&right.0, &right.1, &right.2)));
+    let mut framed = Vec::new();
+    append_test_digest_part(
+        &mut framed,
+        b"surgeist-agent:coordination:planning-snapshot:v1",
+    );
+    append_test_digest_part(&mut framed, scope.to_string().as_bytes());
+    framed.extend_from_slice(
+        &u64::try_from(selections.len())
+            .expect("selection count")
+            .to_be_bytes(),
+    );
+    for (entity_path, revision_path, content_digest) in selections {
+        append_test_digest_part(&mut framed, entity_path.to_string().as_bytes());
+        append_test_digest_part(&mut framed, revision_path.to_string().as_bytes());
+        append_test_digest_part(&mut framed, content_digest.as_str().as_bytes());
+    }
+    ContentDigest::parse(sha256::digest_hex(&framed)).expect("snapshot digest")
+}
+
+fn append_test_digest_part(output: &mut Vec<u8>, value: &[u8]) {
+    output.extend_from_slice(
+        &u64::try_from(value.len())
+            .expect("digest part length")
+            .to_be_bytes(),
+    );
+    output.extend_from_slice(value);
+}
+
+fn mutate_manifest(entries: &mut [(String, Vec<u8>)], mutate: impl FnOnce(&mut serde_json::Value)) {
+    let (_, bytes) = entries
+        .iter_mut()
+        .find(|(relative, _)| relative == "manifest.json")
+        .expect("manifest entry");
+    let mut manifest = serde_json::from_slice(bytes).expect("manifest JSON");
+    mutate(&mut manifest);
+    *bytes = serde_json::to_vec(&manifest).expect("mutated manifest JSON");
+}
+
+pub(super) fn project_entry(project: &str) -> (String, Vec<u8>) {
+    (
+        format!("{project}-strict-import-directive.md"),
+        format!("# {project} Strict Import\n\n## 01. Objective\n\nImport {project}.\n")
+            .into_bytes(),
+    )
+}
+
+fn child_entry(entity: &str, title: &str) -> (String, Vec<u8>) {
+    let path = path(entity);
+    let directory = match path.kind() {
+        super::path::EntityKind::Project => unreachable!("project helper is separate"),
+        super::path::EntityKind::Initiative => "initiatives",
+        super::path::EntityKind::Sequence => "sequences",
+        super::path::EntityKind::Cycle => "cycles",
+        super::path::EntityKind::Task => "tasks",
+    };
+    let file_path = entity.replace('/', "-");
+    let slug = super::bootstrap::slugify(title);
+    (
+        format!("{directory}/{file_path}-{slug}.md"),
+        format!("# {entity} {title}\n\n## 01. Objective\n\nImport {entity}.\n").into_bytes(),
+    )
+}
+
+async fn allocation_cursor(store: &CoordinationStore, workspace_id: &WorkspaceId) -> u64 {
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .query(
+            "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
+            vec![turso::Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("cursor query");
+    u64::try_from(
+        rows.next()
+            .await
+            .expect("cursor row")
+            .expect("cursor exists")
+            .get::<i64>(0)
+            .expect("cursor value"),
+    )
+    .expect("nonnegative cursor")
+}
+
+async fn allocation_paths(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+) -> Vec<(String, String)> {
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .query(
+            "SELECT canonical_path, disposition
+             FROM coordination_allocation_history
+             WHERE workspace_id = ?
+             ORDER BY canonical_path",
+            vec![turso::Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("allocation query");
+    let mut allocations = Vec::new();
+    while let Some(row) = rows.next().await.expect("allocation row") {
+        allocations.push((
+            row.get::<String>(0).expect("allocation path"),
+            row.get::<String>(1).expect("allocation disposition"),
+        ));
+    }
+    allocations
+}
+
+async fn scalar_count(
+    connection: &turso::Connection,
+    sql: &str,
+    workspace_id: &WorkspaceId,
+) -> u64 {
+    let mut rows = connection
+        .query(sql, vec![turso::Value::Text(workspace_id.to_string())])
+        .await
+        .expect("count query");
+    u64::try_from(
+        rows.next()
+            .await
+            .expect("count row")
+            .expect("count exists")
+            .get::<i64>(0)
+            .expect("count value"),
+    )
+    .expect("nonnegative count")
+}
+
+async fn immutable_project_rows(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    project: &str,
+) -> Vec<(String, String, String)> {
+    let connection = store.database.connect().expect("connection");
+    let mut rows = connection
+        .query(
+            "SELECT entity.entity_id, revision.revision_id, revision.content_digest
+             FROM coordination_entity_projection entity
+             JOIN coordination_document_projection document
+               ON document.entity_id = entity.entity_id
+              AND document.workspace_id = entity.workspace_id
+             JOIN coordination_document_revisions revision
+               ON revision.document_id = document.document_id
+              AND revision.workspace_id = document.workspace_id
+             WHERE entity.workspace_id = ? AND entity.canonical_path = ?
+             ORDER BY revision.revision_number",
+            vec![
+                turso::Value::Text(workspace_id.to_string()),
+                turso::Value::Text(project.to_owned()),
+            ],
+        )
+        .await
+        .expect("immutable project query");
+    let mut values = Vec::new();
+    while let Some(row) = rows.next().await.expect("immutable project row") {
+        values.push((
+            row.get::<String>(0).expect("entity id"),
+            row.get::<String>(1).expect("revision id"),
+            row.get::<String>(2).expect("revision digest"),
+        ));
+    }
+    values
+}
+
 fn packet(entries: Vec<(String, Vec<u8>)>) -> Result<BootstrapPacket, BootstrapError> {
     BootstrapPacket::from_entries("P02-coordination-plane".to_owned(), path("P02"), entries)
 }
@@ -499,7 +1326,6 @@ pub(super) fn committed_p02_packet() -> BootstrapPacket {
             entry!("P02-coordination-plane-directive.md"),
             entry!("cycles/P02-I01-S01-C01-coordination-plane-replacement.md"),
             entry!("initiatives/P02-I01-path-driven-coordination-plane.md"),
-            entry!("manifest.json"),
             entry!("sequences/P02-I01-S01-coordination-plane-replacement.md"),
             entry!("tasks/P02-I01-S01-C01-T01-domain-and-schema.md"),
             entry!("tasks/P02-I01-S01-C01-T02-document-authority.md"),

@@ -21,7 +21,7 @@ use serde_json::json;
 use turso::Value;
 
 use super::{
-    bootstrap::BootstrapPacket,
+    bootstrap::{BootstrapError, BootstrapPacket, NormalizedBootstrapImport},
     check_policy::load_accepted_policy,
     command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
     commit_message::validate_commit_message,
@@ -31,8 +31,8 @@ use super::{
     domain::{
         AssignmentId, AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CommandId,
         ContentDigest, ContextDigest, CoordinationRole, LifecycleStage, NormalizedCommand,
-        RepositoryRelativePath, SectionId, SectionKind, Title, WorkspaceId, WorkspaceIncarnationId,
-        WorkspaceProvenanceKey,
+        RepositoryRelativePath, SectionId, SectionKind, Title, WorkspaceAllocationCursor,
+        WorkspaceDisplayLabel, WorkspaceId, WorkspaceIncarnationId, WorkspaceProvenanceKey,
     },
     git_publication::{PublicationTarget, RemoteName},
     git_span::AuthorizedWriteSet,
@@ -1022,11 +1022,12 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Apply one strict canonical bootstrap packet from the caller worktree atomically into its repository workspace.",
+        description = "Idempotently validate and apply one strict manifest-v2 packet plus retired allocation evidence in one atomic transaction, using the exact caller workspace allocation cursor.",
+        output_schema = read_output_schema::<ImportResult>(),
         annotations(
             read_only_hint = false,
             destructive_hint = false,
-            idempotent_hint = false,
+            idempotent_hint = true,
             open_world_hint = false
         )
     )]
@@ -1040,32 +1041,32 @@ impl CoordinationService {
             .map_err(caller_workspace_error)?;
         let project_folder =
             canonical_project_folder(caller.worktree_root(), &request.project_folder)?;
-        let packet = BootstrapPacket::read(&project_folder).map_err(tool_error)?;
-        let project = packet.project_path().clone();
-        let document_count = u32::try_from(packet.documents().len())
-            .map_err(|_| invalid("bootstrap document count is too large"))?;
-        let digest = packet.digest().as_str().to_owned();
-        let workspace_id = self.ensure_workspace(&caller).await?;
-        let cursor = self
+        let packet = BootstrapPacket::read(&project_folder).map_err(import_packet_error)?;
+        let expected_workspace_cursor =
+            WorkspaceAllocationCursor::new(request.expected_workspace_cursor).map_err(invalid)?;
+        let title = Title::normalize(caller.workspace_title()).map_err(invalid)?;
+        let display_label =
+            WorkspaceDisplayLabel::parse(caller.display_label()).map_err(invalid)?;
+        let command = NormalizedCommand::BootstrapImport(NormalizedBootstrapImport::for_caller(
+            CommandId::generate(),
+            expected_workspace_cursor,
+            packet,
+            title,
+            display_label,
+            caller.provenance_key().clone(),
+            caller.repository_directory().clone(),
+        ));
+        let result = self
             .store
-            .core_workspace_cursor(&workspace_id)
+            .execute(&command)
             .await
-            .map_err(tool_error)?;
-        let command =
-            NormalizedCommand::BootstrapImport(super::bootstrap::NormalizedBootstrapImport::new(
-                CommandId::generate(),
-                workspace_id,
-                cursor,
-                packet,
-                caller.repository_directory().clone(),
-            ));
-        let result = self.store.execute(&command).await.map_err(tool_error)?;
-        Ok(Json(ImportResult {
-            project_path: project.to_string(),
-            packet_digest: digest,
-            workspace_cursor: result.event().workspace_sequence(),
-            document_count,
-        }))
+            .map_err(import_store_error)?;
+        result.import_result().cloned().map(Json).ok_or_else(|| {
+            store_error(CoordinationStoreError::CorruptLedger {
+                sequence: result.event().workspace_sequence(),
+                reason: "bootstrap import command returned no import result".into(),
+            })
+        })
     }
 
     #[tool(
@@ -1997,30 +1998,57 @@ fn require_repository_basis_worktree(
 }
 
 fn canonical_project_folder(worktree_root: &Path, authored: &str) -> Result<PathBuf, ToolError> {
-    if authored.is_empty() || authored.chars().any(char::is_control) {
+    const MAX_PROJECT_FOLDER_BYTES: usize = 4_096;
+
+    if authored.is_empty()
+        || authored.len() > MAX_PROJECT_FOLDER_BYTES
+        || authored.chars().any(char::is_control)
+        || authored.contains('\\')
+    {
         return Err(invalid("bootstrap project folder is invalid"));
     }
     let authored_path = Path::new(authored);
-    let candidate = if authored_path.is_absolute() {
-        authored_path.to_path_buf()
-    } else {
-        worktree_root.join(authored_path)
-    };
-    let metadata = std::fs::symlink_metadata(&candidate).map_err(tool_error)?;
-    if metadata.file_type().is_symlink() {
-        return Err(invalid("bootstrap project folder must not be a symlink"));
-    }
-    let canonical = candidate.canonicalize().map_err(tool_error)?;
-    let plans = worktree_root
-        .join("plans")
-        .canonicalize()
-        .map_err(tool_error)?;
-    if canonical.parent() != Some(plans.as_path()) || !canonical.starts_with(worktree_root) {
+    if authored_path.is_absolute() {
         return Err(invalid(
             "bootstrap project folder must be a direct child of caller plans/",
         ));
     }
-    Ok(canonical)
+    let mut components = authored_path.components();
+    let Some(std::path::Component::Normal(plans_component)) = components.next() else {
+        return Err(invalid(
+            "bootstrap project folder must be a direct child of caller plans/",
+        ));
+    };
+    let Some(std::path::Component::Normal(folder_component)) = components.next() else {
+        return Err(invalid(
+            "bootstrap project folder must be a direct child of caller plans/",
+        ));
+    };
+    if plans_component != "plans" || components.next().is_some() {
+        return Err(invalid(
+            "bootstrap project folder must be a direct child of caller plans/",
+        ));
+    }
+    let folder = folder_component
+        .to_str()
+        .ok_or_else(|| invalid("bootstrap project folder is not UTF-8"))?;
+    if authored != format!("plans/{folder}") {
+        return Err(invalid(
+            "bootstrap project folder must be lexically normalized",
+        ));
+    }
+
+    let plans = worktree_root.join("plans");
+    let plans_metadata = std::fs::symlink_metadata(&plans).map_err(import_io_error)?;
+    if plans_metadata.file_type().is_symlink() || !plans_metadata.is_dir() {
+        return Err(invalid("caller plans/ must be a real directory"));
+    }
+    let candidate = plans.join(folder_component);
+    let metadata = std::fs::symlink_metadata(&candidate).map_err(import_io_error)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(invalid("bootstrap project folder must be a real directory"));
+    }
+    Ok(candidate)
 }
 
 pub(super) fn parse_path(value: &str) -> Result<HierarchyPath, ToolError> {
@@ -2332,6 +2360,84 @@ pub(super) fn command_error(error: CoordinationStoreError) -> ToolError {
     store_error(error)
 }
 
+fn import_packet_error(error: BootstrapError) -> ToolError {
+    match error {
+        BootstrapError::Read { .. } => backend_tool_error(error),
+        error => invalid(error),
+    }
+}
+
+fn import_store_error(error: CoordinationStoreError) -> ToolError {
+    match error {
+        error @ CoordinationStoreError::ImportWorkspaceMissing { expected, .. } => {
+            ToolError::Domain(ToolFailure {
+                code: "stale_workspace",
+                message: error.to_string(),
+                retryable: true,
+                path: None,
+                expected_generation: Some(expected.get()),
+                observed_generation: None,
+            })
+        }
+        error @ CoordinationStoreError::ImportCursorMismatch {
+            expected, actual, ..
+        } => ToolError::Domain(ToolFailure {
+            code: "stale_generation",
+            message: error.to_string(),
+            retryable: true,
+            path: None,
+            expected_generation: Some(expected.get()),
+            observed_generation: Some(actual.get()),
+        }),
+        error @ CoordinationStoreError::StaleWorkspace {
+            expected, actual, ..
+        } => ToolError::Domain(ToolFailure {
+            code: "stale_workspace",
+            message: error.to_string(),
+            retryable: true,
+            path: None,
+            expected_generation: Some(expected),
+            observed_generation: Some(actual),
+        }),
+        error @ CoordinationStoreError::Model(
+            super::domain::ModelError::WorkspaceCursorExhausted,
+        ) => ToolError::Domain(ToolFailure {
+            code: "cursor_exhausted",
+            message: error.to_string(),
+            retryable: false,
+            path: None,
+            expected_generation: Some(WorkspaceAllocationCursor::MAX),
+            observed_generation: Some(WorkspaceAllocationCursor::MAX),
+        }),
+        CoordinationStoreError::Bootstrap(error) => invalid(error),
+        error @ (CoordinationStoreError::Document(_)
+        | CoordinationStoreError::SnapshotOutsideScope(_)
+        | CoordinationStoreError::DuplicateSnapshotEntity(_)
+        | CoordinationStoreError::ProjectSnapshotRequired(_)
+        | CoordinationStoreError::MissingSnapshotRevision(_)
+        | CoordinationStoreError::SnapshotDigestMismatch { .. }
+        | CoordinationStoreError::RevisionDigestMismatch { .. }) => invalid(error),
+        error @ (CoordinationStoreError::DuplicateEntityPath(_)
+        | CoordinationStoreError::ImportCollision(_)) => tool_error(error),
+        error => store_error(error),
+    }
+}
+
+fn import_io_error(error: std::io::Error) -> ToolError {
+    backend_tool_error(error)
+}
+
+fn backend_tool_error(error: impl ToString) -> ToolError {
+    ToolError::Domain(ToolFailure {
+        code: "backend_error",
+        message: error.to_string(),
+        retryable: true,
+        path: None,
+        expected_generation: None,
+        observed_generation: None,
+    })
+}
+
 #[expect(
     clippy::needless_pass_by_value,
     reason = "owned adapter accepts both literals and constructed validation errors"
@@ -2371,7 +2477,9 @@ mod tests {
     use super::*;
     use crate::coordination::dashboard::DashboardServer;
     use crate::coordination::document::{NormalizedCreateEntity, NormalizedRecordFinding};
-    use crate::coordination::domain::{FindingSeverity, WorkspaceAllocationCursor};
+    use crate::coordination::domain::{
+        CanonicalRepositoryRoot, FindingSeverity, ModelError, WorkspaceAllocationCursor,
+    };
     use crate::coordination::git_store::GitStoreError;
     use crate::coordination::lifecycle::StoredActionKind;
     use crate::coordination::role::{
@@ -2419,6 +2527,466 @@ mod tests {
         })
         .await
         .expect("coordination service")
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t04_public_admin_import_contract_is_exact_closed_and_inlined() {
+        let service = p04_c01_t03_service().await;
+        let request = serde_json::from_value::<AdminImportRequest>(serde_json::json!({
+            "project_folder": "plans/P01-strict-import",
+            "expected_workspace_cursor": 0
+        }));
+        assert!(
+            request.is_ok(),
+            "the final request must require the bounded expected cursor: {request:?}"
+        );
+        assert!(
+            serde_json::from_value::<AdminImportRequest>(serde_json::json!({
+                "project_folder": "plans/P01-strict-import",
+                "expected_workspace_cursor": 0,
+                "legacy": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<AdminImportRequest>(serde_json::json!({
+                "project_folder": "plans/P01-strict-import"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<AdminImportRequest>(serde_json::json!({
+                "project_folder": "plans/P01-strict-import",
+                "expected_workspace_cursor": 9_223_372_036_854_775_808_u64
+            }))
+            .is_err()
+        );
+
+        let route = service
+            .tool_router
+            .map
+            .get("admin_import")
+            .expect("admin_import route");
+        let input = serde_json::Value::Object(route.attr.input_schema.as_ref().clone());
+        let output = serde_json::Value::Object(
+            route
+                .attr
+                .output_schema
+                .as_ref()
+                .expect("admin_import output schema")
+                .as_ref()
+                .clone(),
+        );
+        assert_closed_schema(&input, "admin_import input");
+        assert_closed_schema(&output, "admin_import output");
+        assert_eq!(
+            input["required"],
+            serde_json::json!(["project_folder", "expected_workspace_cursor"])
+        );
+        assert_eq!(input["additionalProperties"], false);
+        assert_eq!(
+            input["properties"]["expected_workspace_cursor"]["minimum"],
+            0
+        );
+        assert_eq!(
+            input["properties"]["expected_workspace_cursor"]["maximum"],
+            9_223_372_036_854_775_807_u64
+        );
+        assert_eq!(
+            output["required"],
+            serde_json::json!([
+                "workspace",
+                "project_path",
+                "packet_digest",
+                "workspace_cursor",
+                "document_count",
+                "retired_allocation_count"
+            ])
+        );
+        assert_eq!(output["additionalProperties"], false);
+        assert_eq!(
+            output["properties"]
+                .as_object()
+                .expect("output properties")
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "document_count".to_owned(),
+                "packet_digest".to_owned(),
+                "project_path".to_owned(),
+                "retired_allocation_count".to_owned(),
+                "workspace".to_owned(),
+                "workspace_cursor".to_owned(),
+            ])
+        );
+        let annotations = route.attr.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(false));
+        assert_eq!(annotations.destructive_hint, Some(false));
+        assert_eq!(annotations.idempotent_hint, Some(true));
+        assert_eq!(annotations.open_world_hint, Some(false));
+
+        let compact = ToolHelpView::new(ToolName::AdminImport, route.attr.clone()).compact();
+        assert!(compact.contains("expected_workspace_cursor"));
+        assert!(compact.contains("retired"));
+        assert!(compact.contains("one atomic"));
+        assert!(compact.contains("idempotent: yes"));
+        let provenance = WorkspaceProvenanceKey::for_repository(
+            &CanonicalRepositoryRoot::normalize("/tmp/public-import-contract")
+                .expect("canonical repository"),
+        );
+        assert!(
+            serde_json::from_value::<ImportResult>(serde_json::json!({
+                "workspace": provenance,
+                "project_path": "P01",
+                "packet_digest": format!("sha256:{}", "0".repeat(64)),
+                "workspace_cursor": 1,
+                "document_count": 1,
+                "retired_allocation_count": 0,
+                "legacy": true
+            }))
+            .is_err()
+        );
+        fn public_type<T>() {}
+        public_type::<crate::AdminImportRequest>();
+        public_type::<crate::ImportResult>();
+    }
+
+    #[test]
+    fn p04_c01_t04_public_import_error_classes_are_exact_and_closed() {
+        let repository =
+            CanonicalRepositoryRoot::normalize("/tmp/import-error-contract").expect("repository");
+        let provenance = WorkspaceProvenanceKey::for_repository(&repository);
+        let zero = WorkspaceAllocationCursor::ZERO;
+        let one = WorkspaceAllocationCursor::new(1).expect("cursor one");
+
+        let invalid = import_store_error(CoordinationStoreError::Bootstrap(
+            BootstrapError::AllocationContinuity("gap".into()),
+        ))
+        .into_failure();
+        assert_eq!((invalid.code, invalid.retryable), ("invalid_input", false));
+
+        let collision = import_store_error(CoordinationStoreError::DuplicateEntityPath(
+            HierarchyPath::parse("P01").expect("path"),
+        ))
+        .into_failure();
+        assert_eq!(
+            (collision.code, collision.retryable),
+            ("coordination_rejected", false)
+        );
+
+        let missing = import_store_error(CoordinationStoreError::ImportWorkspaceMissing {
+            provenance_key: provenance.clone(),
+            expected: one,
+        })
+        .into_failure();
+        assert_eq!((missing.code, missing.retryable), ("stale_workspace", true));
+        assert_eq!(missing.expected_generation, Some(1));
+        assert_eq!(missing.observed_generation, None);
+
+        let stale = import_store_error(CoordinationStoreError::ImportCursorMismatch {
+            provenance_key: provenance,
+            expected: zero,
+            actual: one,
+        })
+        .into_failure();
+        assert_eq!((stale.code, stale.retryable), ("stale_generation", true));
+        assert_eq!(stale.expected_generation, Some(0));
+        assert_eq!(stale.observed_generation, Some(1));
+
+        let exhausted = import_store_error(CoordinationStoreError::Model(
+            ModelError::WorkspaceCursorExhausted,
+        ))
+        .into_failure();
+        assert_eq!(
+            (exhausted.code, exhausted.retryable),
+            ("cursor_exhausted", false)
+        );
+        assert_eq!(
+            (exhausted.expected_generation, exhausted.observed_generation),
+            (
+                Some(WorkspaceAllocationCursor::MAX),
+                Some(WorkspaceAllocationCursor::MAX)
+            )
+        );
+
+        let backend =
+            import_io_error(std::io::Error::other("precommit unavailable")).into_failure();
+        assert_eq!((backend.code, backend.retryable), ("backend_error", true));
+        for failure in [invalid, collision, missing, stale, exhausted, backend] {
+            assert!(failure.path.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t04_invalid_packet_does_not_register_a_missing_workspace() {
+        let repository = SubmitRepository::new();
+        repository.write_project_entries(
+            "P01-strict-import",
+            vec![
+                super::super::bootstrap_tests::project_entry("P01"),
+                ("manifest.json".into(), b"{}".to_vec()),
+            ],
+        );
+        repository.commit_all("invalid strict packet");
+        let service = p04_c01_t03_service().await;
+
+        let result = service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P01-strict-import".into(),
+                    expected_workspace_cursor: 0,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await;
+        let failure = match result {
+            Err(error) => error.into_failure(),
+            Ok(_) => panic!("invalid manifest must fail before transaction"),
+        };
+        assert_eq!((failure.code, failure.retryable), ("invalid_input", false));
+        assert_eq!(
+            service.store.event_count().await.expect("event count"),
+            0,
+            "packet failure must precede workspace registration"
+        );
+        assert!(
+            service
+                .store
+                .workspace_for_repository(
+                    caller_workspace(&repository.canonical_path())
+                        .await
+                        .repository_directory()
+                        .as_str()
+                )
+                .await
+                .expect("workspace lookup")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t04_missing_workspace_gap_rolls_back_every_private_bootstrap_effect() {
+        let repository = SubmitRepository::new();
+        repository.write_project_entries(
+            "P02-strict-import",
+            super::super::bootstrap_tests::strict_entries(
+                "P02",
+                vec![super::super::bootstrap_tests::project_entry("P02")],
+                Vec::new(),
+            ),
+        );
+        repository.commit_all("normalized packet with an allocation gap");
+        let service = p04_c01_t03_service().await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+
+        let failure = match service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P02-strict-import".into(),
+                    expected_workspace_cursor: 0,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+        {
+            Err(error) => error.into_failure(),
+            Ok(_) => panic!("missing P01 evidence must reject the transaction"),
+        };
+        assert_eq!((failure.code, failure.retryable), ("invalid_input", false));
+        assert!(
+            service
+                .store
+                .workspace_for_repository(caller.repository_directory().as_str())
+                .await
+                .expect("workspace lookup")
+                .is_none()
+        );
+
+        let connection = service.store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT
+                    (SELECT COUNT(*) FROM coordination_workspace_runtime),
+                    (SELECT COUNT(*) FROM coordination_workspace_cursor),
+                    (SELECT COUNT(*) FROM coordination_allocation_history),
+                    (SELECT COUNT(*) FROM coordination_entity_projection),
+                    (SELECT COUNT(*) FROM coordination_document_projection),
+                    (SELECT COUNT(*) FROM coordination_document_revisions),
+                    (SELECT COUNT(*) FROM coordination_planning_snapshots),
+                    (SELECT COUNT(*) FROM coordination_events),
+                    (SELECT COUNT(*) FROM coordination_import_receipts)",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("rollback state query");
+        let row = rows
+            .next()
+            .await
+            .expect("rollback state row")
+            .expect("rollback state");
+        for index in 0..9 {
+            assert_eq!(
+                row.get::<i64>(index).expect("rollback count"),
+                0,
+                "failed import left state in count column {index}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn p04_c01_t04_missing_workspace_import_is_one_atomic_cursor_one_effect() {
+        let repository = SubmitRepository::new();
+        repository.write_project_entries(
+            "P01-strict-import",
+            super::super::bootstrap_tests::strict_entries(
+                "P01",
+                vec![super::super::bootstrap_tests::project_entry("P01")],
+                Vec::new(),
+            ),
+        );
+        repository.commit_all("strict import packet");
+        let service = p04_c01_t03_service().await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+
+        let result = service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P01-strict-import".into(),
+                    expected_workspace_cursor: 0,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("missing-workspace import")
+            .0;
+        assert_eq!(result.workspace, caller.provenance_key().clone());
+        assert_eq!(result.workspace_cursor, 1);
+        assert_eq!(result.project_path, "P01");
+        assert!(result.packet_digest.starts_with("sha256:"));
+        assert_eq!(result.document_count, 1);
+        assert_eq!(result.retired_allocation_count, 0);
+        assert_eq!(
+            service.store.event_count().await.expect("event count"),
+            1,
+            "workspace bootstrap and packet must share one BootstrapImported event"
+        );
+        let runtime = service
+            .store
+            .workspace_for_repository(caller.repository_directory().as_str())
+            .await
+            .expect("workspace lookup")
+            .expect("workspace runtime");
+        assert_eq!(runtime.workspace_key(), caller.workspace_key());
+
+        let collision = match service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P01-strict-import".into(),
+                    expected_workspace_cursor: 1,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+        {
+            Err(error) => error.into_failure(),
+            Ok(_) => panic!("a new intent cannot replace the committed project"),
+        };
+        assert_eq!(
+            (collision.code, collision.retryable),
+            ("coordination_rejected", false)
+        );
+        assert_eq!(service.store.event_count().await.expect("events"), 1);
+
+        repository.write_project_entries(
+            "P02-strict-import",
+            super::super::bootstrap_tests::strict_entries(
+                "P02",
+                vec![super::super::bootstrap_tests::project_entry("P02")],
+                Vec::new(),
+            ),
+        );
+        repository.commit_all("second strict import packet");
+        let second = service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P02-strict-import".into(),
+                    expected_workspace_cursor: 1,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("active-workspace import")
+            .0;
+        assert_eq!(second.workspace_cursor, 2);
+        assert_eq!(second.project_path, "P02");
+
+        let stale = match service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P02-strict-import".into(),
+                    expected_workspace_cursor: 0,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+        {
+            Err(error) => error.into_failure(),
+            Ok(_) => panic!("new intent with stale cursor"),
+        };
+        assert_eq!((stale.code, stale.retryable), ("stale_generation", true));
+        assert_eq!(stale.expected_generation, Some(0));
+        assert_eq!(stale.observed_generation, Some(2));
+
+        let retry = service
+            .admin_import(
+                Parameters(AdminImportRequest {
+                    project_folder: "plans/P01-strict-import".into(),
+                    expected_workspace_cursor: 0,
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("exact retry after later import")
+            .0;
+        assert_eq!(
+            serde_json::to_vec(&retry).expect("retry bytes"),
+            serde_json::to_vec(&result).expect("original bytes")
+        );
+        assert_eq!(service.store.event_count().await.expect("events"), 2);
+
+        service
+            .store
+            .rebuild_projections()
+            .await
+            .expect("single-event bootstrap and import receipt replay");
+        let connection = service.store.database.connect().expect("connection");
+        let mut rows = connection
+            .query(
+                "SELECT
+                    (SELECT cursor FROM coordination_workspace_cursor LIMIT 1),
+                    (SELECT COUNT(*) FROM coordination_allocation_history),
+                    (SELECT COUNT(*) FROM coordination_document_revisions
+                     WHERE revision_path LIKE '%/V01'),
+                    (SELECT COUNT(*) FROM coordination_planning_snapshots),
+                    (SELECT COUNT(*) FROM coordination_action_projection),
+                    (SELECT COUNT(*) FROM coordination_import_receipts),
+                    (SELECT COUNT(*) FROM coordination_events)",
+                Vec::<Value>::new(),
+            )
+            .await
+            .expect("atomic import state query");
+        let row = rows
+            .next()
+            .await
+            .expect("atomic import state row")
+            .expect("atomic import state");
+        assert_eq!(
+            (0..7)
+                .map(|index| row.get::<i64>(index).expect("state count"))
+                .collect::<Vec<_>>(),
+            [2, 2, 2, 2, 0, 2, 2]
+        );
     }
 
     async fn p04_c01_t03_prompt(
@@ -10286,6 +10854,16 @@ mod tests {
 
         fn write_policy(&self, bytes: &[u8]) {
             fs::write(self.root.join(".surgeist/checks.json"), bytes).expect("policy");
+        }
+
+        fn write_project_entries(&self, project_folder: &str, entries: Vec<(String, Vec<u8>)>) {
+            let root = self.root.join("plans").join(project_folder);
+            for (relative, bytes) in entries {
+                let target = root.join(relative);
+                fs::create_dir_all(target.parent().expect("project entry parent"))
+                    .expect("project entry directory");
+                fs::write(target, bytes).expect("project entry");
+            }
         }
 
         fn commit_all(&self, message: &str) {

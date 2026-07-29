@@ -1,23 +1,24 @@
 use std::{collections::BTreeMap, fmt};
 
-use serde::Serialize;
+use turso::Value;
 
 use super::sha256;
 
 use super::{
-    bootstrap::{BootstrapError, BootstrapPacket, slugify},
+    bootstrap::{
+        BootstrapError, BootstrapPacket, ManifestDocument, ManifestSection, RetiredAllocation,
+        RetiredDisposition, manifest_for_snapshot, slugify,
+    },
     document::{
         CanonicalMarkdownSection, DocumentError, RevisionSnapshot, canonical_markdown,
         display_numbers,
     },
-    domain::{ContentDigest, SectionKind, WorkspaceId},
-    path::{EntityKind, HierarchyPath, RevisionPath},
+    domain::{ContentDigest, WorkspaceId},
+    path::{EntityKind, HierarchyPath},
     search::ValidatedProjectSnapshotRead,
     store::{CoordinationStore, CoordinationStoreError},
 };
 
-const MANIFEST_SCHEMA_VERSION: &str = "surgeist-agent:coordination:generated-plans-manifest:v1";
-const RENDERER_VERSION: &str = "surgeist-agent:coordination:planning-renderer:v1";
 const CANDIDATE_DIGEST_FRAME: &[u8] = b"surgeist-agent:coordination:generated-project-candidate:v1";
 
 #[derive(Debug)]
@@ -198,41 +199,6 @@ impl GeneratedProjectCandidate {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct GeneratedManifest<'a> {
-    schema_version: &'static str,
-    renderer_version: &'static str,
-    project_path: &'a HierarchyPath,
-    project_folder: &'a str,
-    snapshot_content_digest: &'a ContentDigest,
-    documents: Vec<ManifestDocument>,
-    files: Vec<ManifestFile>,
-}
-
-#[derive(Debug, Serialize)]
-struct ManifestDocument {
-    path: HierarchyPath,
-    revision_path: RevisionPath,
-    revision_content_digest: ContentDigest,
-    generated_path: String,
-    generated_digest: ContentDigest,
-    sections: Vec<ManifestSection>,
-}
-
-#[derive(Debug, Serialize)]
-struct ManifestSection {
-    number: String,
-    kind: SectionKind,
-    heading: String,
-    body: String,
-}
-
-#[derive(Debug, Serialize)]
-struct ManifestFile {
-    path: String,
-    digest: ContentDigest,
-}
-
 struct RenderedDocument {
     manifest: ManifestDocument,
     bytes: Vec<u8>,
@@ -245,7 +211,8 @@ impl CoordinationStore {
         project: &HierarchyPath,
     ) -> Result<GeneratedProjectCandidate, RenderError> {
         let snapshot = self.resolve_project_snapshot(workspace_id, project).await?;
-        render_project_snapshot(&snapshot)
+        let retired = self.retired_allocations(workspace_id, project).await?;
+        render_project_snapshot(&snapshot, retired)
     }
 
     #[cfg(test)]
@@ -257,12 +224,59 @@ impl CoordinationStore {
         let snapshot = self
             .resolve_latest_project_snapshot(workspace_id, project)
             .await?;
-        render_project_snapshot(&snapshot)
+        let retired = self.retired_allocations(workspace_id, project).await?;
+        render_project_snapshot(&snapshot, retired)
+    }
+
+    async fn retired_allocations(
+        &self,
+        workspace_id: &WorkspaceId,
+        project: &HierarchyPath,
+    ) -> Result<Vec<RetiredAllocation>, CoordinationStoreError> {
+        let connection = self.database.connect()?;
+        let mut rows = connection
+            .query(
+                "SELECT history.canonical_path, history.disposition
+                 FROM coordination_allocation_history history
+                 JOIN coordination_workspace_runtime runtime
+                   ON runtime.workspace_id = history.workspace_id
+                  AND runtime.incarnation = history.incarnation
+                 WHERE history.workspace_id = ?
+                   AND history.disposition IN ('archived', 'planning_rejected')
+                   AND (history.kind = 'project' OR history.canonical_path LIKE ?)
+                 ORDER BY history.canonical_path",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(format!("{project}/%")),
+                ],
+            )
+            .await?;
+        let mut retired = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let path = HierarchyPath::parse(&row.get::<String>(0)?).map_err(|error| {
+                CoordinationStoreError::CorruptPlanningData(format!(
+                    "retired allocation path is invalid: {error}"
+                ))
+            })?;
+            let disposition = match row.get::<String>(1)?.as_str() {
+                "archived" => RetiredDisposition::Archived,
+                "planning_rejected" => RetiredDisposition::PlanningRejected,
+                value => {
+                    return Err(CoordinationStoreError::CorruptPlanningData(format!(
+                        "retired allocation disposition '{value}' is invalid"
+                    )));
+                }
+            };
+            retired.push(RetiredAllocation::new(path, disposition));
+        }
+        retired.sort();
+        Ok(retired)
     }
 }
 
 fn render_project_snapshot(
     snapshot: &ValidatedProjectSnapshotRead,
+    retired_allocations: Vec<RetiredAllocation>,
 ) -> Result<GeneratedProjectCandidate, RenderError> {
     let project_revision = snapshot
         .revisions()
@@ -291,13 +305,6 @@ fn render_project_snapshot(
             .cmp(right.manifest.generated_path.as_bytes())
     });
 
-    let manifest_files = documents
-        .iter()
-        .map(|document| ManifestFile {
-            path: document.manifest.generated_path.clone(),
-            digest: document.manifest.generated_digest.clone(),
-        })
-        .collect::<Vec<_>>();
     let mut candidate_files = documents
         .iter()
         .map(|document| {
@@ -307,18 +314,16 @@ fn render_project_snapshot(
             )
         })
         .collect::<Vec<_>>();
-    let manifest = GeneratedManifest {
-        schema_version: MANIFEST_SCHEMA_VERSION,
-        renderer_version: RENDERER_VERSION,
-        project_path: snapshot.scope(),
-        project_folder: &project_folder,
-        snapshot_content_digest: snapshot.digest(),
-        documents: documents
+    let manifest = manifest_for_snapshot(
+        snapshot.scope(),
+        project_folder.clone(),
+        snapshot.digest().clone(),
+        retired_allocations,
+        documents
             .into_iter()
             .map(|document| document.manifest)
             .collect(),
-        files: manifest_files,
-    };
+    );
     candidate_files.push((
         format!("{project_folder}/manifest.json"),
         serde_json::to_vec(&manifest)?,
@@ -336,7 +341,7 @@ pub(super) fn validate_bootstrap_candidate(
     packet: &BootstrapPacket,
     snapshot: &ValidatedProjectSnapshotRead,
 ) -> Result<(), BootstrapError> {
-    let candidate = render_project_snapshot(snapshot)
+    let candidate = render_project_snapshot(snapshot, packet.retired_allocations().to_vec())
         .map_err(|error| BootstrapError::GeneratedTreeMismatch(error.to_string()))?;
     let expected_folder = format!("plans/{}", packet.project_folder_name());
     if candidate.project_folder() != expected_folder {
@@ -372,10 +377,7 @@ pub(super) fn validate_bootstrap_candidate(
             }
         }
     }
-    if let Some(path) = actual.keys().find(|path| {
-        !expected.contains_key(*path)
-            && !(path.as_str() == "manifest.json" && packet.manifest_bytes().is_none())
-    }) {
+    if let Some(path) = actual.keys().find(|path| !expected.contains_key(*path)) {
         return Err(BootstrapError::GeneratedTreeMismatch(format!(
             "generated file '{path}' is unexpected"
         )));
