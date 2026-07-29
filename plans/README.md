@@ -8,7 +8,7 @@ The standalone P04 packet is the only active planning authority.
 | --- | --- | --- | --- |
 | `plans/specs/p04-server-owned-hierarchy.md` | reviewed | `07134f8ff0018957d63bfb96f7cfa9356b274f536f267faf58300d93b205e31e` | `c9a08d872e66841a2fba602e5a4266f86f2ad3df` |
 | `plans/sequences/p04-server-owned-hierarchy.md` | reviewed | `20f1edff1d1f5c3ec7436da002d3fe708dd0014d77bf2850aa28e5416f527fcc` | `ea74069588d5913d5abaff7018255d90e3b4ce7a` |
-| `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | reviewed | `696dcac77db0b6540f5a3cf0d56a46cc5c18f81b61896cc9022d3e7f6b2590ae` | `ae76f8cf13ee668f0522eee09dea03edca89562c` |
+| `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | in progress | `696dcac77db0b6540f5a3cf0d56a46cc5c18f81b61896cc9022d3e7f6b2590ae` | `ae76f8cf13ee668f0522eee09dea03edca89562c` |
 
 The current cycle is `C01 Atomic Hierarchy Cutover`, its recorded cycle base is
 `f63c8810082f34f41566e780d6f7c89bbb2cfcd1`, and its next action is
