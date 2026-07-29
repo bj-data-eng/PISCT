@@ -249,6 +249,7 @@ This cycle does not:
   `src/coordination/{domain.rs,document.rs,planning_store.rs,store.rs,lifecycle.rs,command_boundary.rs,mcp.rs,mcp_support.rs,tool_registry.rs,role.rs,read_output.rs,mod.rs,dashboard.rs}`,
   `src/lib.rs`, `tests/coordination_runtime_contract.rs`,
   `tests/coordination-dashboard-fixture.mjs`,
+  `tests/shared-runtime.test.mjs`,
   `tests/conformance/{contract.rs,lifecycle.rs,scenarios.rs}`,
   `docs/mcp-reference.md`, `skills/coordination/SKILL.md`, and unit tests in
   those modules. Changes in `dashboard.rs` are limited to direct test consumers;
@@ -278,12 +279,12 @@ This cycle does not:
   from T03-T04.
 - Commands:
   `cargo test --offline --locked --all-targets p04_c01_t06_ -- --nocapture`;
+  `cargo build --offline --locked --release --bin surgeist-agent-mcp`;
   `node --test tests/*.test.cjs tests/*.test.mjs`;
   `checks/plugin-validation`;
   `cargo fmt --check`;
   `cargo test --offline --locked --all-targets`;
   `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
-  `cargo build --offline --locked --release --bin surgeist-agent-mcp`;
   `cargo run --offline --locked --bin surgeist-agent-mcp -- --help`;
   `git diff --check`.
 - Dependency: task-clean T05.
