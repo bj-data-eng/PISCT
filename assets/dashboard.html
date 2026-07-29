@@ -186,6 +186,7 @@
         snapshot: null, workspace: null, project: null, entityPath: null,
         tab: "Document", document: null, editor: null, search: null, busy: false
       };
+      let documentRequestEpoch = 0;
       const refs = {
         nav: document.getElementById("workspaceNav"), collapse: document.getElementById("collapseAll"),
         crumbs: document.getElementById("crumbs"), title: document.getElementById("pageTitle"),
@@ -207,6 +208,15 @@
           && routing.isCanonicalProjectPath(state.project.path)
           ? { workspace: state.workspace.workspace_key, project: state.project.path }
           : null;
+      }
+
+      function isCurrentDocumentRequest(request) {
+        const scope = projectKey();
+        return request.epoch === documentRequestEpoch
+          && scope
+          && scope.workspace === request.workspace
+          && scope.project === request.project
+          && state.entityPath === request.entityPath;
       }
 
       function authoritativeWorkspaces() {
@@ -724,10 +734,22 @@
       }
 
       async function loadDocument(path) {
-        if (!path || !state.project) return;
+        const scope = projectKey();
+        if (!path || !scope || !state.entityPath) return;
+        const request = {
+          epoch: ++documentRequestEpoch,
+          workspace: scope.workspace,
+          project: scope.project,
+          entityPath: state.entityPath
+        };
         state.document = null; renderContent();
-        try { state.document = await jsonFetch(endpoint("/api/document", { path })); setNotice("", ""); }
+        try {
+          const loadedDocument = await jsonFetch(endpoint("/api/document", { path }));
+          if (!isCurrentDocumentRequest(request)) return;
+          state.document = loadedDocument; setNotice("", "");
+        }
         catch (error) {
+          if (!isCurrentDocumentRequest(request)) return;
           refs.content.replaceChildren(stateView(error.status >= 500 ? "Server error" : "Document unavailable", error.message, "error"));
           return;
         }

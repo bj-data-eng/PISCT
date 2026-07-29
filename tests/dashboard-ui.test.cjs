@@ -182,7 +182,7 @@ function dashboardSnapshot() {
   };
 }
 
-async function runDashboard(href, snapshot = dashboardSnapshot()) {
+async function runDashboard(href, snapshot = dashboardSnapshot(), fetchOverride = null) {
   const document = new FakeDocument();
   const location = { href };
   const history = {
@@ -190,7 +190,7 @@ async function runDashboard(href, snapshot = dashboardSnapshot()) {
       location.href = String(next);
     }
   };
-  const fetch = async (input) => {
+  const defaultFetch = async (input) => {
     const url = new URL(String(input), location.href);
     const body = url.pathname === "/api/snapshot"
       ? snapshot
@@ -203,6 +203,7 @@ async function runDashboard(href, snapshot = dashboardSnapshot()) {
       }
     };
   };
+  const fetch = fetchOverride || defaultFetch;
   const context = {
     document,
     fetch,
@@ -465,6 +466,99 @@ test("equal project paths select one full-provenance workspace through navigatio
     refreshed.document.getElementById("pageSubtitle").textContent,
     "/tmp/workspace-b/P02"
   );
+});
+
+test("same-path cross-workspace navigation ignores stale document success and error", async (t) => {
+  const scenarios = [
+    {
+      name: "stale success",
+      response: {
+        ok: true,
+        status: 200,
+        async json() {
+          return { path: "P02", generation: 11, sections: [] };
+        }
+      }
+    },
+    {
+      name: "stale error",
+      response: {
+        ok: false,
+        status: 500,
+        async json() {
+          return { code: "backend_error", message: "Workspace A failed" };
+        }
+      }
+    }
+  ];
+
+  for (const scenario of scenarios) {
+    await t.test(scenario.name, async () => {
+      const snapshot = dashboardSnapshot();
+      const requests = [];
+      const deferredFetch = (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === "/api/snapshot") {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            async json() {
+              return snapshot;
+            }
+          });
+        }
+        return new Promise((resolve) => requests.push({ resolve, url }));
+      };
+      const dashboard = await runDashboard(
+        "http://127.0.0.1:4100/dashboard",
+        snapshot,
+        deferredFetch
+      );
+      const workspaceGroups = dashboard.document.getElementById("workspaceNav").children;
+      const projectButton = (workspaceIndex) => descendants(
+        workspaceGroups[workspaceIndex],
+        (node) => node.className.split(/\s+/u).includes("project-button")
+      ).find((node) => node.textContent.includes("P02"));
+      const alphaProject = projectButton(0);
+      const betaProject = projectButton(1);
+      assert.ok(alphaProject);
+      assert.ok(betaProject);
+
+      alphaProject.dispatch("click");
+      betaProject.dispatch("click");
+
+      assert.deepEqual(
+        requests.map(({ url }) => [
+          url.searchParams.get("workspace"),
+          url.searchParams.get("project"),
+          url.searchParams.get("path")
+        ]),
+        [
+          [WORKSPACE_A, "P02", "P02"],
+          [WORKSPACE_B, "P02", "P02"]
+        ]
+      );
+
+      requests[1].resolve({
+        ok: true,
+        status: 200,
+        async json() {
+          return { path: "P02", generation: 22, sections: [] };
+        }
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.match(dashboard.document.getElementById("content").textContent, /Generation 22/u);
+
+      requests[0].resolve(scenario.response);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const selectedUrl = new URL(dashboard.location.href);
+      assert.equal(selectedUrl.searchParams.get("workspace"), WORKSPACE_B);
+      assert.equal(dashboard.document.getElementById("pageSubtitle").textContent, "/tmp/workspace-b/P02");
+      assert.match(dashboard.document.getElementById("content").textContent, /Generation 22/u);
+      assert.doesNotMatch(dashboard.document.getElementById("content").textContent, /Generation 11|Workspace A failed/u);
+    });
+  }
 });
 
 test("display labels never restore workspace state", async () => {
