@@ -15,13 +15,14 @@ use super::{
     },
     domain::{
         Body, CanonicalRepositoryRoot, ContentDigest, DocumentId, DocumentRevisionId, EntityId,
-        FindingId, FindingSeverity, NormalizedCommand, PlanningSnapshotId, RepositoryId, SectionId,
-        SectionKind, Title, WorkspaceId,
+        EventId, FindingId, FindingSeverity, NormalizedCommand, PlanningSnapshotId, RepositoryId,
+        SectionId, SectionKind, Title, WorkspaceAllocationCursor, WorkspaceId,
+        WorkspaceIncarnationId,
     },
     path::{EntityKind, HierarchyPath, RevisionPath},
     renderer::validate_bootstrap_candidate,
     search::ValidatedProjectSnapshotRead,
-    store::CoordinationStoreError,
+    store::{AllocationHistoryRecord, CoordinationStoreError, insert_allocation_history},
 };
 
 #[cfg(test)]
@@ -65,6 +66,7 @@ impl PlanningEventPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ImportedDocument {
     entity_id: EntityId,
+    parent_path: Option<HierarchyPath>,
     parent_entity_id: Option<EntityId>,
     document_id: DocumentId,
     path: HierarchyPath,
@@ -119,6 +121,7 @@ async fn prepare_entity(
     Ok(PlanningEventPayload::EntityCreated(EntityCreatedEvent {
         workspace_id: command.workspace_id().clone(),
         entity_id: EntityId::generate(),
+        parent_path,
         parent_entity_id,
         document_id: DocumentId::generate(),
         path: command.path().clone(),
@@ -159,8 +162,11 @@ async fn prepare_revision(
         connection,
         "SELECT COALESCE(MAX(revision_number), 0) + 1
          FROM coordination_document_revisions
-         WHERE document_id = ?",
-        vec![Value::Text(document_id.to_string())],
+         WHERE workspace_id = ? AND document_id = ?",
+        vec![
+            Value::Text(command.workspace_id().to_string()),
+            Value::Text(document_id.to_string()),
+        ],
     )
     .await?;
     let revision_path = RevisionPath::parse(&format!("{}/V{revision_number:02}", command.path()))
@@ -212,8 +218,11 @@ async fn prepare_snapshot(
             connection,
             "SELECT MAX(revision_number)
              FROM coordination_document_revisions
-             WHERE document_id = ?",
-            vec![Value::Text(revision.document_id.to_string())],
+             WHERE workspace_id = ? AND document_id = ?",
+            vec![
+                Value::Text(command.workspace_id().to_string()),
+                Value::Text(revision.document_id.to_string()),
+            ],
         )
         .await?;
         if latest != u64::from(revision.revision_path.revision().get()) {
@@ -405,10 +414,10 @@ fn build_imported_documents(
     let mut documents = Vec::with_capacity(source_documents.len());
     for source in source_documents {
         let entity_id = EntityId::generate();
-        let parent_entity_id = source
-            .entity_path()
-            .parent()
-            .and_then(|parent| entity_ids.get(&parent).cloned());
+        let parent_path = source.entity_path().parent();
+        let parent_entity_id = parent_path
+            .as_ref()
+            .and_then(|parent| entity_ids.get(parent).cloned());
         let document_id = DocumentId::generate();
         let mut section_ids = Vec::with_capacity(source.sections().len());
         let mut sections = Vec::with_capacity(source.sections().len());
@@ -440,6 +449,7 @@ fn build_imported_documents(
         entity_ids.insert(source.entity_path().clone(), entity_id.clone());
         documents.push(ImportedDocument {
             entity_id,
+            parent_path,
             parent_entity_id,
             document_id,
             path: source.entity_path().clone(),
@@ -534,11 +544,71 @@ pub(super) async fn apply_planning_event(
     }
 }
 
+pub(super) async fn record_planning_allocations(
+    connection: &Connection,
+    payload: &PlanningEventPayload,
+    incarnation: &WorkspaceIncarnationId,
+    event_id: &EventId,
+    cursor: WorkspaceAllocationCursor,
+) -> Result<(), CoordinationStoreError> {
+    match payload {
+        PlanningEventPayload::EntityCreated(event) => {
+            insert_allocation_history(
+                connection,
+                &AllocationHistoryRecord {
+                    workspace_id: &event.workspace_id,
+                    incarnation,
+                    entity_id: &event.entity_id,
+                    parent_entity_id: Some(&event.parent_entity_id),
+                    path: &event.path,
+                    event_id,
+                    cursor,
+                },
+            )
+            .await
+        }
+        PlanningEventPayload::BootstrapImported(event) => {
+            for document in &event.documents {
+                insert_allocation_history(
+                    connection,
+                    &AllocationHistoryRecord {
+                        workspace_id: &event.workspace_id,
+                        incarnation,
+                        entity_id: &document.entity_id,
+                        parent_entity_id: document.parent_entity_id.as_ref(),
+                        path: &document.path,
+                        event_id,
+                        cursor,
+                    },
+                )
+                .await?;
+            }
+            Ok(())
+        }
+        PlanningEventPayload::DocumentEdited(_)
+        | PlanningEventPayload::RevisionPublished(_)
+        | PlanningEventPayload::SnapshotPublished(_)
+        | PlanningEventPayload::FindingRecorded(_) => Err(CoordinationStoreError::CorruptLedger {
+            sequence: cursor.get(),
+            reason: "non-allocation planning event carries an allocation cursor".to_owned(),
+        }),
+    }
+}
+
 async fn apply_entity(
     connection: &Connection,
     event: &EntityCreatedEvent,
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
+    validate_parent_identity(
+        connection,
+        &event.workspace_id,
+        &event.path,
+        &event.parent_path,
+        &event.parent_entity_id,
+        event_sequence,
+    )
+    .await?;
     insert_entity_document(
         connection,
         &event.workspace_id,
@@ -673,6 +743,29 @@ async fn apply_bootstrap(
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
     for document in &event.documents {
+        match (&document.parent_path, &document.parent_entity_id) {
+            (Some(parent_path), Some(parent_entity_id)) => {
+                validate_parent_identity(
+                    connection,
+                    &event.workspace_id,
+                    &document.path,
+                    parent_path,
+                    parent_entity_id,
+                    event_sequence,
+                )
+                .await?;
+            }
+            (None, None) if document.path.kind() == EntityKind::Project => {}
+            _ => {
+                return Err(CoordinationStoreError::CorruptLedger {
+                    sequence: event_sequence,
+                    reason: format!(
+                        "bootstrap entity '{}' has inconsistent parent identity",
+                        document.path
+                    ),
+                });
+            }
+        }
         insert_entity_document(
             connection,
             &event.workspace_id,
@@ -770,14 +863,17 @@ async fn insert_entity_document(
     connection
         .execute(
             "INSERT INTO coordination_entity_projection (
-                entity_id, workspace_id, kind, parent_entity_id, canonical_path,
-                numeric_code, title, archived, last_sequence
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                canonical_path, numeric_code, title, archived, last_sequence
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
             vec![
                 Value::Text(entity_id.to_string()),
                 Value::Text(workspace_id.to_string()),
                 Value::Text(entity_kind(path.kind()).to_owned()),
                 parent_entity_id.map_or(Value::Null, |id| Value::Text(id.to_string())),
+                Value::Text(
+                    parent_entity_id.map_or_else(|| "workspace".to_owned(), ToString::to_string),
+                ),
                 Value::Text(path.to_string()),
                 Value::Integer(i64::from(path.numeric_code().get())),
                 Value::Text(title.as_str().to_owned()),
@@ -1046,6 +1142,49 @@ async fn entity_id(
     EntityId::parse(value).map_err(CoordinationStoreError::Model)
 }
 
+async fn validate_parent_identity(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+    parent_path: &HierarchyPath,
+    parent_entity_id: &EntityId,
+    event_sequence: u64,
+) -> Result<(), CoordinationStoreError> {
+    if path.parent().as_ref() != Some(parent_path) {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: format!("entity '{path}' records noncanonical parent path '{parent_path}'"),
+        });
+    }
+    if !exists(
+        connection,
+        "SELECT 1
+         FROM coordination_entity_projection
+         WHERE workspace_id = ?
+           AND canonical_path = ?
+           AND entity_id = ?
+           AND kind = ?
+           AND archived = 0
+         LIMIT 1",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(parent_path.to_string()),
+            Value::Text(parent_entity_id.to_string()),
+            Value::Text(entity_kind(parent_path.kind()).to_owned()),
+        ],
+    )
+    .await?
+    {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: format!(
+                "entity '{path}' parent path '{parent_path}' does not resolve to UUID '{parent_entity_id}' in its workspace"
+            ),
+        });
+    }
+    Ok(())
+}
+
 async fn scoped_active_entity_paths(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -1090,6 +1229,7 @@ pub(super) fn validate_planning_replay(
             matches_replay(
                 command.workspace_id() == &event.workspace_id
                     && command.path() == &event.path
+                    && command.path().parent().as_ref() == Some(&event.parent_path)
                     && command.title() == &event.title,
             )
         }
@@ -1236,11 +1376,12 @@ fn validate_imported_document(
     {
         return Err("bootstrap generated identities are not unique".to_owned());
     }
-    let expected_parent = source
-        .entity_path()
-        .parent()
-        .and_then(|parent| state.entities_by_path.get(&parent).cloned());
-    if imported.parent_entity_id != expected_parent {
+    let expected_parent_path = source.entity_path().parent();
+    let expected_parent = expected_parent_path
+        .as_ref()
+        .and_then(|parent| state.entities_by_path.get(parent).cloned());
+    if imported.parent_path != expected_parent_path || imported.parent_entity_id != expected_parent
+    {
         return Err("bootstrap entity parent diverges from canonical hierarchy".to_owned());
     }
     if source.sections().len() != imported.draft.sections().len() {

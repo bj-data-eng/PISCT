@@ -1,13 +1,16 @@
 use turso::{Builder, Value};
 
 use super::{
+    bootstrap::{BootstrapPacket, NormalizedBootstrapImport},
+    document::{NormalizedCreateEntity, NormalizedPublishRevision},
     domain::{
         AuthoredCreateWorkspace, AuthoredRegisterProject, Body, CanonicalRepositoryRoot, CommandId,
         ContextDigest, GitObjectId, GitReference, NormalizedCommand, RepositoryRelativePath,
-        SectionId, Title, WorkspaceId,
+        SectionId, Title, WorkspaceAllocationCursor, WorkspaceId,
     },
     path::{EntityKind, HierarchyPath, PathError, RevisionPath},
-    schema::{SCHEMA, TABLES},
+    planning_store::load_revision_by_path,
+    schema::{SCHEMA_V5, TABLES},
     store::{CoordinationStore, CoordinationStoreError},
 };
 
@@ -133,7 +136,7 @@ async fn existing_database_rejects_any_schema_definition_drift_without_mutation(
          CREATE INDEX coordination_events_workspace_sequence
              ON coordination_events (workspace_sequence, workspace_id);",
     ] {
-        let database = database_with_schema(SCHEMA).await;
+        let database = database_with_schema(SCHEMA_V5).await;
         let connection = database.connect().expect("alter connection");
         connection
             .execute_batch(alteration)
@@ -142,7 +145,7 @@ async fn existing_database_rejects_any_schema_definition_drift_without_mutation(
         assert_schema_rejected_without_mutation(database).await;
     }
 
-    let altered_constraint_schema = SCHEMA.replace(
+    let altered_constraint_schema = SCHEMA_V5.replace(
         "workspace_sequence INTEGER NOT NULL CHECK (workspace_sequence > 0)",
         "workspace_sequence INTEGER NOT NULL",
     );
@@ -505,7 +508,7 @@ async fn replay_validates_every_event_envelope_relation_before_changing_projecti
         ),
         ("command_id", Value::Text("not-a-uuid".to_owned())),
         ("command_id", Value::Text(CommandId::generate().to_string())),
-        ("kind", Value::Text("workspace_created".to_owned())),
+        ("kind", Value::Text("bootstrap_imported".to_owned())),
         ("subject_path", Value::Text("P1".to_owned())),
         ("subject_path", Value::Text("P03".to_owned())),
         ("subject_path", Value::Null),
@@ -645,6 +648,624 @@ async fn replay_rejects_each_valid_command_and_payload_mismatch_before_mutation(
         );
         assert_eq!(projection_bytes(&store).await, before);
     }
+}
+
+#[tokio::test]
+async fn p04_c01_t01_exact_v5_catalog_and_storage_contract() {
+    let store = CoordinationStore::open_memory().await.expect("v5 store");
+    let connection = store.database.connect().expect("catalog connection");
+    let metadata = text_pairs(
+        &connection,
+        "SELECT key, value FROM coordination_schema_metadata ORDER BY key",
+    )
+    .await;
+    assert_eq!(metadata.len(), 2, "v5 has exactly two metadata rows");
+    assert_eq!(
+        metadata[0],
+        (
+            "schema_contract_digest".to_owned(),
+            catalog_digest(&connection).await
+        )
+    );
+    assert_eq!(
+        metadata[1],
+        (
+            "schema_identity".to_owned(),
+            "surgeist-agent:coordination:v5".to_owned()
+        )
+    );
+    assert_eq!(store.schema_tables().await.expect("schema tables"), TABLES);
+
+    let catalog = schema_description(&connection).await;
+    let names = catalog
+        .iter()
+        .map(|(object_type, name, table, _)| (object_type.as_str(), name.as_str(), table.as_str()))
+        .collect::<Vec<_>>();
+    for expected in [
+        (
+            "index",
+            "coordination_allocation_next",
+            "coordination_allocation_history",
+        ),
+        (
+            "table",
+            "coordination_allocation_history",
+            "coordination_allocation_history",
+        ),
+        (
+            "table",
+            "coordination_create_receipts",
+            "coordination_create_receipts",
+        ),
+        (
+            "table",
+            "coordination_import_receipts",
+            "coordination_import_receipts",
+        ),
+        (
+            "table",
+            "coordination_workspace_cursor",
+            "coordination_workspace_cursor",
+        ),
+        (
+            "trigger",
+            "coordination_allocation_history_no_delete",
+            "coordination_allocation_history",
+        ),
+        (
+            "trigger",
+            "coordination_allocation_history_no_update",
+            "coordination_allocation_history",
+        ),
+        (
+            "trigger",
+            "coordination_create_receipts_no_delete",
+            "coordination_create_receipts",
+        ),
+        (
+            "trigger",
+            "coordination_create_receipts_no_update",
+            "coordination_create_receipts",
+        ),
+        (
+            "trigger",
+            "coordination_import_receipts_no_delete",
+            "coordination_import_receipts",
+        ),
+        (
+            "trigger",
+            "coordination_import_receipts_no_update",
+            "coordination_import_receipts",
+        ),
+    ] {
+        assert!(
+            names.contains(&expected),
+            "missing exact v5 object {expected:?}"
+        );
+    }
+    let event_sql = &catalog
+        .iter()
+        .find(|(_, name, _, _)| name == "coordination_events")
+        .expect("event table catalog entry")
+        .3;
+    assert!(event_sql.contains("AND allocation_cursor IS NOT NULL"));
+    assert!(!event_sql.contains("workspace_created"));
+    assert!(!event_sql.contains("project_registered"));
+    let entity_sql = &catalog
+        .iter()
+        .find(|(_, name, _, _)| name == "coordination_entity_projection")
+        .expect("entity table catalog entry")
+        .3;
+    assert!(entity_sql.contains("owner_key TEXT NOT NULL"));
+    assert!(!entity_sql.contains("owner_key TEXT NOT NULL DEFAULT"));
+}
+
+#[tokio::test]
+async fn p04_c01_t01_owner_scoped_allocation_history_never_reuses_codes() {
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let workspace_id = WorkspaceId::generate();
+    store
+        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
+        .await
+        .expect("workspace");
+    for (expected_sequence, project) in [(1, "P02"), (2, "P03")] {
+        store
+            .execute(&register_project(
+                &workspace_id,
+                &CommandId::generate(),
+                expected_sequence,
+                project,
+                project,
+                &format!("/workspace/{project}"),
+            ))
+            .await
+            .expect("project");
+    }
+    for (expected_sequence, initiative) in [(3, "P02/I01"), (4, "P03/I01")] {
+        store
+            .execute(&NormalizedCommand::CreateEntity(
+                NormalizedCreateEntity::new(
+                    CommandId::generate(),
+                    workspace_id.clone(),
+                    expected_sequence,
+                    HierarchyPath::parse(initiative).expect("initiative path"),
+                    Title::normalize(initiative).expect("initiative title"),
+                )
+                .expect("initiative command"),
+            ))
+            .await
+            .expect("initiative");
+    }
+
+    let connection = store.database.connect().expect("history connection");
+    let mut rows = connection
+        .query(
+            "SELECT history.owner_key, history.owner_entity_id, history.kind,
+                    history.numeric_code, history.canonical_path
+             FROM coordination_allocation_history history
+             WHERE history.workspace_id = ?
+               AND history.canonical_path IN ('P02', 'P03', 'P02/I01', 'P03/I01')
+             ORDER BY history.canonical_path",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("allocation history query");
+    let mut history = Vec::new();
+    while let Some(row) = rows.next().await.expect("allocation history row") {
+        history.push((
+            row.get::<String>(0).expect("owner key"),
+            row.get::<Option<String>>(1).expect("owner entity"),
+            row.get::<String>(2).expect("kind"),
+            row.get::<i64>(3).expect("numeric code"),
+            row.get::<String>(4).expect("canonical path"),
+        ));
+    }
+    assert_eq!(history.len(), 4);
+    let initiatives = history
+        .iter()
+        .filter(|(_, _, kind, _, _)| kind == "initiative")
+        .collect::<Vec<_>>();
+    assert_eq!(initiatives.len(), 2);
+    assert_eq!(initiatives[0].3, 1);
+    assert_eq!(initiatives[1].3, 1);
+    assert_ne!(initiatives[0].0, initiatives[1].0);
+    assert_eq!(initiatives[0].1.as_ref(), Some(&initiatives[0].0));
+    assert_eq!(initiatives[1].1.as_ref(), Some(&initiatives[1].0));
+    assert!(
+        history
+            .iter()
+            .filter(|(_, _, kind, _, _)| kind == "project")
+            .all(|(owner, owner_entity, _, _, _)| owner == "workspace" && owner_entity.is_none())
+    );
+
+    let duplicate = connection
+        .execute(
+            "INSERT INTO coordination_allocation_history (
+                workspace_id, incarnation, owner_key, owner_entity_id, entity_id,
+                kind, numeric_code, canonical_path, disposition, event_id, cursor
+             )
+             SELECT workspace_id, incarnation, owner_key, owner_entity_id, ?, kind,
+                    numeric_code, 'P02/I02', disposition, ?, cursor
+             FROM coordination_allocation_history
+             WHERE workspace_id = ? AND canonical_path = 'P02/I01'",
+            vec![
+                Value::Text(super::domain::EntityId::generate().to_string()),
+                Value::Text(super::domain::EventId::generate().to_string()),
+                Value::Text(workspace_id.to_string()),
+            ],
+        )
+        .await;
+    assert!(
+        duplicate.is_err(),
+        "an owner cannot reuse an allocated code"
+    );
+    assert!(
+        connection
+            .execute(
+                "UPDATE coordination_allocation_history
+                 SET disposition = 'archived'
+                 WHERE workspace_id = ? AND canonical_path = 'P02/I01'",
+                vec![Value::Text(workspace_id.to_string())],
+            )
+            .await
+            .is_err(),
+        "allocation history is immutable"
+    );
+}
+
+#[tokio::test]
+async fn p04_c01_t01_only_allocation_events_advance_workspace_cursor() {
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let workspace_id = WorkspaceId::generate();
+    store
+        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
+        .await
+        .expect("workspace");
+    let bootstrap_cursor = allocation_cursor(&store, &workspace_id).await;
+
+    store
+        .execute(&register_project(
+            &workspace_id,
+            &CommandId::generate(),
+            1,
+            "P02",
+            "Project",
+            "/workspace/project",
+        ))
+        .await
+        .expect("project");
+    let project_cursor = allocation_cursor(&store, &workspace_id).await;
+    assert_eq!(project_cursor, bootstrap_cursor + 1);
+
+    store
+        .execute(&NormalizedCommand::PublishRevision(
+            NormalizedPublishRevision::new(
+                CommandId::generate(),
+                workspace_id.clone(),
+                2,
+                HierarchyPath::parse("P02").expect("project path"),
+                0,
+            ),
+        ))
+        .await
+        .expect("revision");
+    assert_eq!(
+        allocation_cursor(&store, &workspace_id).await,
+        project_cursor,
+        "revision publication is not an allocation"
+    );
+
+    store
+        .execute(&NormalizedCommand::CreateEntity(
+            NormalizedCreateEntity::new(
+                CommandId::generate(),
+                workspace_id.clone(),
+                3,
+                HierarchyPath::parse("P02/I01").expect("initiative path"),
+                Title::normalize("Initiative").expect("title"),
+            )
+            .expect("initiative command"),
+        ))
+        .await
+        .expect("initiative");
+    let initiative_cursor = allocation_cursor(&store, &workspace_id).await;
+    assert_eq!(initiative_cursor, project_cursor + 1);
+
+    let connection = store.database.connect().expect("cursor connection");
+    let mut rows = connection
+        .query(
+            "SELECT event.allocation_cursor, history.cursor, receipt.result_cursor
+             FROM coordination_allocation_history history
+             JOIN coordination_events event ON event.event_id = history.event_id
+             JOIN coordination_create_receipts receipt ON receipt.event_id = history.event_id
+             WHERE history.workspace_id = ?
+               AND history.canonical_path IN ('P02', 'P02/I01')
+             ORDER BY history.cursor",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("allocation effect query");
+    let mut observed = Vec::new();
+    while let Some(row) = rows.next().await.expect("allocation effect row") {
+        observed.push((
+            row.get::<i64>(0).expect("event cursor"),
+            row.get::<i64>(1).expect("history cursor"),
+            row.get::<i64>(2).expect("receipt cursor"),
+        ));
+    }
+    assert_eq!(observed.len(), 2);
+    assert!(
+        observed
+            .iter()
+            .all(|(event, history, receipt)| event == history && history == receipt)
+    );
+    assert_eq!(
+        u64::try_from(observed[1].0).expect("nonnegative cursor"),
+        initiative_cursor
+    );
+
+    let packet = BootstrapPacket::from_entries(
+        "P03-imported".to_owned(),
+        HierarchyPath::parse("P03").expect("import project path"),
+        vec![
+            (
+                "P03-imported-directive.md".to_owned(),
+                b"# P03 Imported\n\n## 01. Objective\n\nImported atomically.\n".to_vec(),
+            ),
+            (
+                "initiatives/P03-I01-child.md".to_owned(),
+                b"# P03/I01 Child\n\n## 01. Objective\n\nImported with its parent.\n".to_vec(),
+            ),
+        ],
+    )
+    .expect("canonical import packet");
+    store
+        .execute(&NormalizedCommand::BootstrapImport(
+            NormalizedBootstrapImport::for_test(
+                CommandId::generate(),
+                workspace_id.clone(),
+                4,
+                packet,
+            ),
+        ))
+        .await
+        .expect("bootstrap import");
+    let import_cursor = allocation_cursor(&store, &workspace_id).await;
+    assert_eq!(import_cursor, initiative_cursor + 1);
+    store
+        .rebuild_projections()
+        .await
+        .expect("valid multi-document import replay");
+    assert_eq!(
+        allocation_cursor(&store, &workspace_id).await,
+        import_cursor
+    );
+    let mut import_rows = connection
+        .query(
+            "SELECT receipt.expected_cursor, receipt.result_cursor,
+                    event.allocation_cursor, history.cursor
+             FROM coordination_import_receipts receipt
+             JOIN coordination_events event ON event.event_id = receipt.event_id
+             JOIN coordination_allocation_history history
+               ON history.event_id = receipt.event_id
+             WHERE receipt.workspace_id = ?",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("import effect query");
+    let mut imported_allocations = 0;
+    while let Some(import_row) = import_rows.next().await.expect("import effect row") {
+        assert_eq!(
+            u64::try_from(import_row.get::<i64>(0).expect("expected cursor"))
+                .expect("nonnegative expected cursor"),
+            initiative_cursor
+        );
+        for index in 1..=3 {
+            assert_eq!(
+                u64::try_from(import_row.get::<i64>(index).expect("import cursor"))
+                    .expect("nonnegative import cursor"),
+                import_cursor
+            );
+        }
+        imported_allocations += 1;
+    }
+    assert_eq!(
+        imported_allocations, 2,
+        "one import cursor can own multiple allocation-history rows"
+    );
+
+    let revision_cursor = optional_i64(
+        &connection,
+        "SELECT allocation_cursor
+         FROM coordination_events
+         WHERE kind = 'revision_published' AND workspace_id = ?
+         LIMIT 1",
+        vec![Value::Text(workspace_id.to_string())],
+    )
+    .await;
+    assert_eq!(revision_cursor, None);
+}
+
+#[tokio::test]
+async fn p04_c01_t01_revision_paths_are_scoped_by_workspace() {
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let mut workspaces = Vec::new();
+    for suffix in ["one", "two"] {
+        let workspace_id = WorkspaceId::generate();
+        store
+            .execute(&create_workspace(&workspace_id, &CommandId::generate()))
+            .await
+            .expect("workspace");
+        store
+            .execute(&register_project(
+                &workspace_id,
+                &CommandId::generate(),
+                1,
+                "P02",
+                "Project",
+                &format!("/workspace/{suffix}"),
+            ))
+            .await
+            .expect("project");
+        store
+            .execute(&NormalizedCommand::PublishRevision(
+                NormalizedPublishRevision::new(
+                    CommandId::generate(),
+                    workspace_id.clone(),
+                    2,
+                    HierarchyPath::parse("P02").expect("project path"),
+                    0,
+                ),
+            ))
+            .await
+            .expect("workspace-scoped V01");
+        workspaces.push(workspace_id);
+    }
+
+    let revision_path = RevisionPath::parse("P02/V01").expect("revision path");
+    let connection = store.database.connect().expect("revision connection");
+    for workspace_id in &workspaces {
+        let revision = load_revision_by_path(&connection, workspace_id, &revision_path)
+            .await
+            .expect("workspace-scoped revision");
+        assert_eq!(revision.revision_path, revision_path);
+    }
+    let mut rows = connection
+        .query(
+            "SELECT COUNT(*) FROM coordination_document_revisions
+             WHERE revision_path = 'P02/V01'",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("revision count");
+    assert_eq!(
+        rows.next()
+            .await
+            .expect("revision count row")
+            .expect("revision count")
+            .get::<i64>(0)
+            .expect("revision count value"),
+        2
+    );
+}
+
+#[tokio::test]
+async fn p04_c01_t01_valid_replay_preserves_parent_path_and_uuid() {
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let workspace_id = WorkspaceId::generate();
+    store
+        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
+        .await
+        .expect("workspace");
+    store
+        .execute(&register_project(
+            &workspace_id,
+            &CommandId::generate(),
+            1,
+            "P02",
+            "Project",
+            "/workspace/project",
+        ))
+        .await
+        .expect("project");
+    store
+        .execute(&NormalizedCommand::CreateEntity(
+            NormalizedCreateEntity::new(
+                CommandId::generate(),
+                workspace_id.clone(),
+                2,
+                HierarchyPath::parse("P02/I01").expect("initiative path"),
+                Title::normalize("Initiative").expect("title"),
+            )
+            .expect("initiative command"),
+        ))
+        .await
+        .expect("initiative");
+
+    let connection = store.database.connect().expect("parent connection");
+    let parent_id = entity_identity(&connection, &workspace_id, "P02").await;
+    let payload = serde_json::from_str::<serde_json::Value>(
+        &store.event_payload(3).await.expect("initiative payload"),
+    )
+    .expect("initiative payload JSON");
+    assert_eq!(payload["parent_path"], "P02");
+    assert_eq!(payload["parent_entity_id"], parent_id);
+
+    store.rebuild_projections().await.expect("valid replay");
+    let rebuilt = store.database.connect().expect("rebuilt connection");
+    let mut rows = rebuilt
+        .query(
+            "SELECT parent_entity_id, owner_key
+             FROM coordination_entity_projection
+             WHERE workspace_id = ? AND canonical_path = 'P02/I01'",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("rebuilt parent query");
+    let row = rows
+        .next()
+        .await
+        .expect("rebuilt parent row")
+        .expect("rebuilt initiative");
+    assert_eq!(row.get::<String>(0).expect("parent identity"), parent_id);
+    assert_eq!(row.get::<String>(1).expect("owner key"), parent_id);
+}
+
+#[test]
+fn p04_c01_t01_checked_paths_cover_full_u32_code_domain() {
+    for path in [
+        "P4294967295",
+        "P4294967295/I4294967295",
+        "P4294967295/I4294967295/S4294967295",
+        "P4294967295/I4294967295/S4294967295/C4294967295",
+        "P4294967295/I4294967295/S4294967295/C4294967295/T4294967295",
+    ] {
+        assert_eq!(
+            HierarchyPath::parse(path)
+                .expect("maximum code is valid")
+                .to_string(),
+            path
+        );
+    }
+    for path in [
+        "P4294967296",
+        "P01/I4294967296",
+        "P01/I01/S4294967296",
+        "P01/I01/S01/C4294967296",
+        "P01/I01/S01/C01/T4294967296",
+    ] {
+        assert_eq!(
+            HierarchyPath::parse(path)
+                .expect_err("code above u32 is invalid")
+                .to_string(),
+            "hierarchy path code exceeds the unsigned 32-bit range"
+        );
+    }
+
+    assert!(WorkspaceAllocationCursor::new(WorkspaceAllocationCursor::MAX).is_ok());
+    assert!(WorkspaceAllocationCursor::new(WorkspaceAllocationCursor::MAX + 1).is_err());
+    assert!(
+        WorkspaceAllocationCursor::new(WorkspaceAllocationCursor::MAX)
+            .expect("maximum cursor")
+            .checked_next()
+            .is_err()
+    );
+    assert!(WorkspaceAllocationCursor::from_sql(-1).is_err());
+}
+
+#[tokio::test]
+async fn p04_c01_t01_runtime_sql_uses_exact_catalog_without_workspace_key() {
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let workspace_id = WorkspaceId::generate();
+    let workspace_key = format!("test-{}", workspace_id.as_str());
+    let repository = format!("/test/repositories/{}", workspace_id.as_str());
+    store
+        .execute(&create_workspace(&workspace_id, &CommandId::generate()))
+        .await
+        .expect("workspace");
+
+    let by_key = store
+        .workspace_for_key(&workspace_key)
+        .await
+        .expect("display-label runtime query")
+        .expect("workspace by display label");
+    let by_repository = store
+        .workspace_for_repository(&repository)
+        .await
+        .expect("repository runtime query")
+        .expect("workspace by repository");
+    assert_eq!(by_key.workspace_id(), &workspace_id);
+    assert_eq!(by_repository.workspace_id(), &workspace_id);
+    assert_eq!(by_key.workspace_key(), workspace_key);
+    assert_eq!(by_repository.workspace_key(), workspace_key);
+
+    let connection = store
+        .database
+        .connect()
+        .expect("runtime catalog connection");
+    let mut rows = connection
+        .query(
+            "SELECT name
+             FROM pragma_table_info('coordination_workspace_runtime')
+             ORDER BY cid",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("runtime column query");
+    let mut columns = Vec::new();
+    while let Some(row) = rows.next().await.expect("runtime column row") {
+        columns.push(row.get::<String>(0).expect("runtime column"));
+    }
+    assert_eq!(
+        columns,
+        [
+            "workspace_id",
+            "provenance_key",
+            "incarnation",
+            "canonical_repository",
+            "display_label"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -819,4 +1440,103 @@ async fn projection_bytes(store: &CoordinationStore) -> Vec<u8> {
         .expect("projection snapshot")
         .canonical_bytes()
         .expect("canonical projection bytes")
+}
+
+async fn text_pairs(connection: &turso::Connection, sql: &str) -> Vec<(String, String)> {
+    let mut rows = connection
+        .query(sql, Vec::<Value>::new())
+        .await
+        .expect("text-pair query");
+    let mut pairs = Vec::new();
+    while let Some(row) = rows.next().await.expect("text-pair row") {
+        pairs.push((
+            row.get::<String>(0).expect("text-pair key"),
+            row.get::<String>(1).expect("text-pair value"),
+        ));
+    }
+    pairs
+}
+
+#[derive(serde::Serialize)]
+struct TestSchemaObject {
+    object_type: String,
+    name: String,
+    table: String,
+    sql: String,
+}
+
+async fn catalog_digest(connection: &turso::Connection) -> String {
+    let contract = schema_description(connection)
+        .await
+        .into_iter()
+        .map(|(object_type, name, table, sql)| TestSchemaObject {
+            object_type,
+            name,
+            table,
+            sql,
+        })
+        .collect::<Vec<_>>();
+    super::sha256::digest_hex(
+        &serde_json::to_vec(&contract).expect("canonical catalog serialization"),
+    )
+}
+
+async fn allocation_cursor(store: &CoordinationStore, workspace_id: &WorkspaceId) -> u64 {
+    let connection = store.database.connect().expect("cursor connection");
+    let mut rows = connection
+        .query(
+            "SELECT cursor FROM coordination_workspace_cursor
+             WHERE workspace_id = ?",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await
+        .expect("allocation cursor query");
+    u64::try_from(
+        rows.next()
+            .await
+            .expect("allocation cursor row")
+            .expect("workspace allocation cursor")
+            .get::<i64>(0)
+            .expect("allocation cursor value"),
+    )
+    .expect("nonnegative allocation cursor")
+}
+
+async fn optional_i64(
+    connection: &turso::Connection,
+    sql: &str,
+    parameters: Vec<Value>,
+) -> Option<i64> {
+    let mut rows = connection
+        .query(sql, parameters)
+        .await
+        .expect("optional integer query");
+    rows.next()
+        .await
+        .expect("optional integer row")
+        .and_then(|row| row.get::<Option<i64>>(0).expect("optional integer value"))
+}
+
+async fn entity_identity(
+    connection: &turso::Connection,
+    workspace_id: &WorkspaceId,
+    path: &str,
+) -> String {
+    let mut rows = connection
+        .query(
+            "SELECT entity_id FROM coordination_entity_projection
+             WHERE workspace_id = ? AND canonical_path = ?",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(path.to_owned()),
+            ],
+        )
+        .await
+        .expect("entity identity query");
+    rows.next()
+        .await
+        .expect("entity identity row")
+        .expect("entity identity")
+        .get::<String>(0)
+        .expect("entity identity value")
 }

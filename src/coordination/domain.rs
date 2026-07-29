@@ -21,7 +21,10 @@ pub enum ModelError {
     EmptyText { field: &'static str },
     InvalidText { field: &'static str },
     InvalidDigest { kind: &'static str },
+    InvalidProvenanceKey,
     InvalidRepositoryRoot,
+    InvalidWorkspaceCursor,
+    WorkspaceCursorExhausted,
     InvalidRelativePath,
     InvalidGitReference,
     InvalidHierarchyParent { path: HierarchyPath },
@@ -44,8 +47,17 @@ impl fmt::Display for ModelError {
             Self::InvalidDigest { kind } => {
                 write!(formatter, "{kind} must be a canonical sha256 digest")
             }
+            Self::InvalidProvenanceKey => formatter.write_str(
+                "repository provenance key must be repo-sha256 followed by 64 lowercase hexadecimal characters",
+            ),
             Self::InvalidRepositoryRoot => {
                 formatter.write_str("repository root must be an absolute normalized UTF-8 path")
+            }
+            Self::InvalidWorkspaceCursor => formatter.write_str(
+                "workspace allocation cursor exceeds the signed 64-bit storage domain",
+            ),
+            Self::WorkspaceCursorExhausted => {
+                formatter.write_str("workspace allocation cursor is exhausted")
             }
             Self::InvalidRelativePath => {
                 formatter.write_str("Git path must be a normalized repository-relative UTF-8 path")
@@ -303,6 +315,96 @@ impl<'de> Deserialize<'de> for CanonicalRepositoryRoot {
             ));
         }
         Ok(normalized)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub(super) struct RepositoryProvenanceKey(String);
+
+impl RepositoryProvenanceKey {
+    pub(super) fn for_repository(repository: &CanonicalRepositoryRoot) -> Self {
+        Self(format!(
+            "repo-{}",
+            super::sha256::digest_hex(repository.as_str().as_bytes())
+        ))
+    }
+
+    pub(super) fn parse(authored: impl Into<String>) -> Result<Self, ModelError> {
+        let authored = authored.into();
+        let Some(hex) = authored.strip_prefix("repo-sha256:") else {
+            return Err(ModelError::InvalidProvenanceKey);
+        };
+        if hex.len() != 64
+            || !hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(ModelError::InvalidProvenanceKey);
+        }
+        Ok(Self(authored))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for RepositoryProvenanceKey {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::parse(String::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub(super) struct WorkspaceAllocationCursor(u64);
+
+impl WorkspaceAllocationCursor {
+    pub(super) const MAX: u64 = i64::MAX as u64;
+    pub(super) const ZERO: Self = Self(0);
+
+    pub(super) fn new(value: u64) -> Result<Self, ModelError> {
+        if value > Self::MAX {
+            return Err(ModelError::InvalidWorkspaceCursor);
+        }
+        Ok(Self(value))
+    }
+
+    pub(super) fn from_sql(value: i64) -> Result<Self, ModelError> {
+        let value = u64::try_from(value).map_err(|_| ModelError::InvalidWorkspaceCursor)?;
+        Self::new(value)
+    }
+
+    pub(super) fn checked_next(self) -> Result<Self, ModelError> {
+        let next = self
+            .0
+            .checked_add(1)
+            .ok_or(ModelError::WorkspaceCursorExhausted)?;
+        if next > Self::MAX {
+            return Err(ModelError::WorkspaceCursorExhausted);
+        }
+        Ok(Self(next))
+    }
+
+    pub(super) const fn get(self) -> u64 {
+        self.0
+    }
+
+    pub(super) const fn as_sql(self) -> i64 {
+        self.0 as i64
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkspaceAllocationCursor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::new(u64::deserialize(deserializer)?).map_err(de::Error::custom)
     }
 }
 

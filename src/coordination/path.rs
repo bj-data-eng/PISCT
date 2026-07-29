@@ -9,6 +9,7 @@ pub enum PathError {
     NonNumericCode,
     NonCanonicalCode,
     ZeroCode,
+    CodeOutOfRange,
     InvalidHierarchy,
     MissingRevisionOwner,
 }
@@ -23,6 +24,7 @@ impl fmt::Display for PathError {
                 "hierarchy path codes must use their canonical two-digit minimum form"
             }
             Self::ZeroCode => "hierarchy path codes are one-indexed",
+            Self::CodeOutOfRange => "hierarchy path code exceeds the unsigned 32-bit range",
             Self::InvalidHierarchy => "hierarchy path components are not in strict P/I/S/C/T order",
             Self::MissingRevisionOwner => "a revision path must follow a PISCT entity path",
         })
@@ -35,6 +37,14 @@ impl std::error::Error for PathError {}
 pub struct NumericCode(u32);
 
 impl NumericCode {
+    fn new(value: u64) -> Result<Self, PathError> {
+        let value = u32::try_from(value).map_err(|_| PathError::CodeOutOfRange)?;
+        if value == 0 {
+            return Err(PathError::ZeroCode);
+        }
+        Ok(Self(value))
+    }
+
     fn parse(component: &str, expected_prefix: u8) -> Result<Self, PathError> {
         let bytes = component.as_bytes();
         if bytes.first().copied() != Some(expected_prefix) {
@@ -46,15 +56,13 @@ impl NumericCode {
         }
         let digits = std::str::from_utf8(digits).map_err(|_| PathError::NonNumericCode)?;
         let value = digits
-            .parse::<u32>()
-            .map_err(|_| PathError::NonNumericCode)?;
-        if value == 0 {
-            return Err(PathError::ZeroCode);
-        }
+            .parse::<u64>()
+            .map_err(|_| PathError::CodeOutOfRange)?;
+        let code = Self::new(value)?;
         if format!("{value:02}") != digits {
             return Err(PathError::NonCanonicalCode);
         }
-        Ok(Self(value))
+        Ok(code)
     }
 
     #[must_use]
@@ -105,6 +113,53 @@ pub enum HierarchyPath {
 }
 
 impl HierarchyPath {
+    pub(super) fn project_with_code(code: u64) -> Result<Self, PathError> {
+        Ok(Self::Project {
+            project: NumericCode::new(code)?,
+        })
+    }
+
+    pub(super) fn child_with_code(&self, code: u64) -> Result<Self, PathError> {
+        let code = NumericCode::new(code)?;
+        match *self {
+            Self::Project { project } => Ok(Self::Initiative {
+                project,
+                initiative: code,
+            }),
+            Self::Initiative {
+                project,
+                initiative,
+            } => Ok(Self::Sequence {
+                project,
+                initiative,
+                sequence: code,
+            }),
+            Self::Sequence {
+                project,
+                initiative,
+                sequence,
+            } => Ok(Self::Cycle {
+                project,
+                initiative,
+                sequence,
+                cycle: code,
+            }),
+            Self::Cycle {
+                project,
+                initiative,
+                sequence,
+                cycle,
+            } => Ok(Self::Task {
+                project,
+                initiative,
+                sequence,
+                cycle,
+                task: code,
+            }),
+            Self::Task { .. } => Err(PathError::InvalidHierarchy),
+        }
+    }
+
     pub fn parse(authored: &str) -> Result<Self, PathError> {
         if authored.is_empty() {
             return Err(PathError::Empty);

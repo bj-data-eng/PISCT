@@ -15,12 +15,17 @@ use super::{
     domain::{
         CanonicalRepositoryRoot, CommandId, ContentDigest, DocumentId, EntityId, EventId,
         ModelError, NormalizedCommand, NormalizedCreateWorkspace, PlanningSnapshotId, RepositoryId,
-        Title, WorkspaceId, WorkspaceIncarnationId,
+        RepositoryProvenanceKey, Title, WorkspaceAllocationCursor, WorkspaceId,
+        WorkspaceIncarnationId,
     },
     git_journal::GitJournalError,
     path::HierarchyPath,
-    planning_store::{PlanningEventPayload, apply_planning_event, prepare_planning_event},
-    schema::{SCHEMA, SCHEMA_IDENTITY},
+    planning_store::{
+        PlanningEventPayload, apply_planning_event, prepare_planning_event,
+        record_planning_allocations,
+    },
+    schema::{SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract, SchemaObject},
+    sha256,
 };
 
 #[cfg(test)]
@@ -289,8 +294,6 @@ impl From<BootstrapError> for CoordinationStoreError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StoredEventKind {
-    WorkspaceCreated,
-    ProjectRegistered,
     EntityCreated,
     DocumentEdited,
     RevisionPublished,
@@ -302,8 +305,6 @@ pub enum StoredEventKind {
 impl StoredEventKind {
     const fn as_str(self) -> &'static str {
         match self {
-            Self::WorkspaceCreated => "workspace_created",
-            Self::ProjectRegistered => "project_registered",
             Self::EntityCreated => "entity_created",
             Self::DocumentEdited => "document_edited",
             Self::RevisionPublished => "revision_published",
@@ -315,8 +316,6 @@ impl StoredEventKind {
 
     fn parse(value: &str, sequence: u64) -> Result<Self, CoordinationStoreError> {
         match value {
-            "workspace_created" => Ok(Self::WorkspaceCreated),
-            "project_registered" => Ok(Self::ProjectRegistered),
             "entity_created" => Ok(Self::EntityCreated),
             "document_edited" => Ok(Self::DocumentEdited),
             "revision_published" => Ok(Self::RevisionPublished),
@@ -328,6 +327,10 @@ impl StoredEventKind {
                 reason: format!("unknown event kind '{value}'"),
             }),
         }
+    }
+
+    const fn advances_allocation_cursor(self) -> bool {
+        matches!(self, Self::EntityCreated | Self::BootstrapImported)
     }
 }
 
@@ -356,8 +359,8 @@ enum StoredEventPayload {
 impl StoredEventPayload {
     const fn kind(&self) -> StoredEventKind {
         match self {
-            Self::WorkspaceCreated { .. } => StoredEventKind::WorkspaceCreated,
-            Self::ProjectRegistered { .. } => StoredEventKind::ProjectRegistered,
+            Self::WorkspaceCreated { .. } => StoredEventKind::BootstrapImported,
+            Self::ProjectRegistered { .. } => StoredEventKind::EntityCreated,
             Self::Planning(payload) => match payload {
                 PlanningEventPayload::EntityCreated(_) => StoredEventKind::EntityCreated,
                 PlanningEventPayload::DocumentEdited(_) => StoredEventKind::DocumentEdited,
@@ -377,7 +380,6 @@ impl StoredEventPayload {
         }
     }
 
-    #[cfg(test)]
     const fn workspace_id(&self) -> &WorkspaceId {
         match self {
             Self::WorkspaceCreated { workspace_id, .. }
@@ -393,6 +395,8 @@ pub struct StoredEvent {
     workspace_sequence: u64,
     event_id: EventId,
     workspace_id: WorkspaceId,
+    incarnation: WorkspaceIncarnationId,
+    allocation_cursor: Option<WorkspaceAllocationCursor>,
     command_id: CommandId,
     kind: StoredEventKind,
     subject_path: Option<HierarchyPath>,
@@ -415,6 +419,36 @@ impl CommandResult {
     pub const fn event(&self) -> &StoredEvent {
         &self.event
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EventApplication<'a> {
+    event_id: &'a EventId,
+    incarnation: &'a WorkspaceIncarnationId,
+    previous_allocation_cursor: Option<WorkspaceAllocationCursor>,
+    allocation_cursor: Option<WorkspaceAllocationCursor>,
+}
+
+#[derive(Serialize)]
+struct StoredCreateReceiptResult<'a> {
+    path: &'a HierarchyPath,
+    workspace_cursor: u64,
+}
+
+#[derive(Serialize)]
+struct StoredImportReceiptResult<'a> {
+    project_path: &'a HierarchyPath,
+    workspace_cursor: u64,
+}
+
+pub(super) struct AllocationHistoryRecord<'a> {
+    pub(super) workspace_id: &'a WorkspaceId,
+    pub(super) incarnation: &'a WorkspaceIncarnationId,
+    pub(super) entity_id: &'a EntityId,
+    pub(super) parent_entity_id: Option<&'a EntityId>,
+    pub(super) path: &'a HierarchyPath,
+    pub(super) event_id: &'a EventId,
+    pub(super) cursor: WorkspaceAllocationCursor,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -515,23 +549,45 @@ impl CoordinationStore {
     async fn initialize(database: Database) -> Result<Self, CoordinationStoreError> {
         let connection = database.connect()?;
         let found_schema = schema_description(&connection).await?;
+        let contract = compiled_schema_contract().await?;
         if found_schema.is_empty() {
             let mut connection = database.connect()?;
             let transaction = connection
                 .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
                 .await?;
-            transaction.execute_batch(SCHEMA).await?;
+            transaction.execute_batch(SCHEMA_V5).await?;
+            transaction
+                .execute(
+                    "INSERT INTO coordination_schema_metadata (key, value)
+                     VALUES ('schema_identity', ?), ('schema_contract_digest', ?)",
+                    vec![
+                        Value::Text(SCHEMA_IDENTITY.to_owned()),
+                        Value::Text(contract.digest().to_owned()),
+                    ],
+                )
+                .await?;
             transaction.commit().await?;
         } else {
-            let expected_schema = compiled_schema_description().await?;
-            if found_schema != expected_schema {
+            if found_schema.as_slice() != contract.objects() {
                 return Err(CoordinationStoreError::UnsupportedSchema {
                     found: found_schema.iter().map(SchemaObject::diagnostic).collect(),
                 });
             }
-            let identity = schema_identity(&connection).await?;
-            if identity.as_deref() != Some(SCHEMA_IDENTITY) {
-                return Err(CoordinationStoreError::SchemaIdentityMismatch { found: identity });
+            let metadata = schema_metadata(&connection).await?;
+            let expected = vec![
+                (
+                    "schema_contract_digest".to_owned(),
+                    contract.digest().to_owned(),
+                ),
+                ("schema_identity".to_owned(), SCHEMA_IDENTITY.to_owned()),
+            ];
+            if metadata != expected {
+                return Err(CoordinationStoreError::SchemaIdentityMismatch {
+                    found: metadata
+                        .iter()
+                        .find(|(key, _)| key == "schema_identity")
+                        .map(|(_, value)| value.clone()),
+                });
             }
         }
         Ok(Self {
@@ -639,18 +695,44 @@ pub(super) async fn execute_in_transaction(
     )
     .await?;
     let payload = prepare_payload(transaction, command, anticipated_event_sequence).await?;
-    let workspace_sequence = actual_sequence + 1;
+    let workspace_sequence =
+        actual_sequence
+            .checked_add(1)
+            .ok_or_else(|| CoordinationStoreError::CorruptLedger {
+                sequence: anticipated_event_sequence,
+                reason: "core workspace event sequence overflow".to_owned(),
+            })?;
+    let incarnation = event_incarnation(transaction, &payload).await?;
+    let previous_allocation_cursor = if payload.kind().advances_allocation_cursor() {
+        Some(
+            allocation_cursor_before_event(
+                transaction,
+                command.workspace_id(),
+                &incarnation,
+                &payload,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let allocation_cursor = previous_allocation_cursor
+        .map(WorkspaceAllocationCursor::checked_next)
+        .transpose()?;
     let event_id = EventId::generate();
     transaction
         .execute(
             "INSERT INTO coordination_events (
-                event_id, workspace_sequence, workspace_id, command_id, kind,
-                subject_path, command_json, payload_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                event_id, workspace_sequence, workspace_id, incarnation,
+                allocation_cursor, command_id, kind, subject_path, command_json,
+                payload_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             vec![
                 Value::Text(event_id.to_string()),
                 Value::Integer(to_i64(workspace_sequence)?),
                 Value::Text(command.workspace_id().to_string()),
+                Value::Text(incarnation.to_string()),
+                allocation_cursor.map_or(Value::Null, |cursor| Value::Integer(cursor.as_sql())),
                 Value::Text(command.command_id().to_string()),
                 Value::Text(payload.kind().as_str().to_owned()),
                 payload
@@ -676,7 +758,21 @@ pub(super) async fn execute_in_transaction(
         });
     }
 
-    apply_payload(transaction, &payload, workspace_sequence, event_sequence).await?;
+    let application = EventApplication {
+        event_id: &event_id,
+        incarnation: &incarnation,
+        previous_allocation_cursor,
+        allocation_cursor,
+    };
+    apply_payload(
+        transaction,
+        &payload,
+        workspace_sequence,
+        event_sequence,
+        &application,
+    )
+    .await?;
+    insert_specialized_receipt(transaction, command, &command_json, &payload, &application).await?;
 
     transaction
         .execute(
@@ -699,6 +795,8 @@ pub(super) async fn execute_in_transaction(
             workspace_sequence,
             event_id,
             workspace_id: command.workspace_id().clone(),
+            incarnation,
+            allocation_cursor,
             command_id: command.command_id().clone(),
             kind: payload.kind(),
             subject_path: payload.subject_path().cloned(),
@@ -755,6 +853,13 @@ impl CoordinationStore {
             .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
             .await?;
         transaction
+            .execute(
+                "INSERT INTO coordination_purge_guard (workspace_id)
+                 VALUES ('surgeist-projection-rebuild')",
+                Vec::<Value>::new(),
+            )
+            .await?;
+        transaction
             .execute_batch(
                 "DELETE FROM coordination_findings;
                  DELETE FROM coordination_verification_runs;
@@ -763,6 +868,8 @@ impl CoordinationStore {
                  DELETE FROM coordination_action_projection;
                  DELETE FROM coordination_lifecycle_decisions;
                  DELETE FROM coordination_project_planning_projection;
+                 DELETE FROM coordination_allocation_history;
+                 DELETE FROM coordination_workspace_cursor;
                  DELETE FROM coordination_workspace_runtime;
                  DELETE FROM coordination_role_projection_metadata;
                  DELETE FROM coordination_publication_attestations;
@@ -783,14 +890,39 @@ impl CoordinationStore {
             )
             .await?;
         for event in events {
+            let previous_allocation_cursor = event
+                .envelope
+                .allocation_cursor
+                .map(|cursor| {
+                    cursor
+                        .get()
+                        .checked_sub(1)
+                        .ok_or_else(|| CoordinationStoreError::CorruptLedger {
+                            sequence: event.envelope.sequence,
+                            reason: "allocation cursor starts below one".to_owned(),
+                        })
+                        .and_then(|value| {
+                            WorkspaceAllocationCursor::new(value)
+                                .map_err(CoordinationStoreError::Model)
+                        })
+                })
+                .transpose()?;
+            let application = EventApplication {
+                event_id: &event.envelope.event_id,
+                incarnation: &event.envelope.incarnation,
+                previous_allocation_cursor,
+                allocation_cursor: event.envelope.allocation_cursor,
+            };
             apply_payload(
                 &transaction,
                 &event.payload,
                 event.envelope.workspace_sequence,
                 event.envelope.sequence,
+                &application,
             )
             .await?;
         }
+        validate_specialized_receipts(&transaction).await?;
         super::lifecycle::apply_role_events(&transaction, role_events)
             .await
             .map_err(|error| CoordinationStoreError::CorruptLedger {
@@ -804,6 +936,13 @@ impl CoordinationStore {
                 sequence: 0,
                 reason: error.to_string(),
             })?;
+        transaction
+            .execute(
+                "DELETE FROM coordination_purge_guard
+                 WHERE workspace_id = 'surgeist-projection-rebuild'",
+                Vec::<Value>::new(),
+            )
+            .await?;
         transaction.commit().await?;
         Ok(())
     }
@@ -910,6 +1049,10 @@ impl CoordinationStore {
                 "UPDATE coordination_events SET workspace_sequence = ? WHERE sequence = ?"
             }
             "workspace_id" => "UPDATE coordination_events SET workspace_id = ? WHERE sequence = ?",
+            "incarnation" => "UPDATE coordination_events SET incarnation = ? WHERE sequence = ?",
+            "allocation_cursor" => {
+                "UPDATE coordination_events SET allocation_cursor = ? WHERE sequence = ?"
+            }
             "command_id" => "UPDATE coordination_events SET command_id = ? WHERE sequence = ?",
             "kind" => "UPDATE coordination_events SET kind = ? WHERE sequence = ?",
             "subject_path" => "UPDATE coordination_events SET subject_path = ? WHERE sequence = ?",
@@ -962,23 +1105,6 @@ async fn table_names(connection: &Connection) -> Result<Vec<String>, Coordinatio
     Ok(names)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SchemaObject {
-    object_type: String,
-    name: String,
-    table_name: String,
-    sql: String,
-}
-
-impl SchemaObject {
-    fn diagnostic(&self) -> String {
-        format!(
-            "{}:{}:{}:{}",
-            self.object_type, self.name, self.table_name, self.sql
-        )
-    }
-}
-
 async fn schema_description(
     connection: &Connection,
 ) -> Result<Vec<SchemaObject>, CoordinationStoreError> {
@@ -996,36 +1122,37 @@ async fn schema_description(
         description.push(SchemaObject {
             object_type: row.get::<String>(0)?,
             name: row.get::<String>(1)?,
-            table_name: row.get::<String>(2)?,
+            table: row.get::<String>(2)?,
             sql: row.get::<String>(3)?,
         });
     }
     Ok(description)
 }
 
-async fn compiled_schema_description() -> Result<Vec<SchemaObject>, CoordinationStoreError> {
+async fn compiled_schema_contract() -> Result<SchemaContract, CoordinationStoreError> {
     let database = Builder::new_local(":memory:").build().await?;
     let connection = database.connect()?;
-    connection.execute_batch(SCHEMA).await?;
-    schema_description(&connection).await
+    connection.execute_batch(SCHEMA_V5).await?;
+    SchemaContract::from_sorted_objects(schema_description(&connection).await?)
+        .map_err(CoordinationStoreError::Serialize)
 }
 
-async fn schema_identity(
+async fn schema_metadata(
     connection: &Connection,
-) -> Result<Option<String>, CoordinationStoreError> {
+) -> Result<Vec<(String, String)>, CoordinationStoreError> {
     let mut rows = connection
         .query(
-            "SELECT value
+            "SELECT key, value
              FROM coordination_schema_metadata
-             WHERE key = 'schema_identity'
-             LIMIT 1",
+             ORDER BY key",
             Vec::<Value>::new(),
         )
         .await?;
-    rows.next()
-        .await?
-        .map_or(Ok(None), |row| row.get::<String>(0).map(Some))
-        .map_err(CoordinationStoreError::Backend)
+    let mut metadata = Vec::new();
+    while let Some(row) = rows.next().await? {
+        metadata.push((row.get::<String>(0)?, row.get::<String>(1)?));
+    }
+    Ok(metadata)
 }
 
 async fn idempotent_result(
@@ -1118,6 +1245,7 @@ async fn apply_payload(
     payload: &StoredEventPayload,
     workspace_sequence: u64,
     event_sequence: u64,
+    application: &EventApplication<'_>,
 ) -> Result<(), CoordinationStoreError> {
     match payload {
         StoredEventPayload::WorkspaceCreated {
@@ -1156,11 +1284,41 @@ async fn apply_payload(
                 repository_root,
             };
             apply_project_registered(connection, project, event_sequence).await?;
+            insert_allocation_history(
+                connection,
+                &AllocationHistoryRecord {
+                    workspace_id,
+                    incarnation: application.incarnation,
+                    entity_id,
+                    parent_entity_id: None,
+                    path,
+                    event_id: application.event_id,
+                    cursor: required_allocation_cursor(application, event_sequence)?,
+                },
+            )
+            .await?;
         }
         StoredEventPayload::Planning(payload) => {
             apply_planning_event(connection, payload, event_sequence).await?;
+            if let Some(cursor) = application.allocation_cursor {
+                record_planning_allocations(
+                    connection,
+                    payload,
+                    application.incarnation,
+                    application.event_id,
+                    cursor,
+                )
+                .await?;
+            }
         }
     }
+    apply_workspace_allocation_cursor(
+        connection,
+        payload.workspace_id(),
+        application,
+        event_sequence,
+    )
+    .await?;
     connection
         .execute(
             "INSERT INTO coordination_projection_metadata (
@@ -1194,6 +1352,7 @@ async fn apply_workspace_created(
     incarnation: &WorkspaceIncarnationId,
     canonical_repository: &CanonicalRepositoryRoot,
 ) -> Result<(), CoordinationStoreError> {
+    let provenance_key = RepositoryProvenanceKey::for_repository(canonical_repository);
     connection
         .execute(
             "INSERT INTO coordination_workspace_projection (workspace_id, title) VALUES (?, ?)",
@@ -1206,13 +1365,15 @@ async fn apply_workspace_created(
     connection
         .execute(
             "INSERT INTO coordination_workspace_runtime (
-                workspace_id, workspace_key, incarnation, canonical_repository
-             ) VALUES (?, ?, ?, ?)",
+                workspace_id, provenance_key, incarnation, canonical_repository,
+                display_label
+             ) VALUES (?, ?, ?, ?, ?)",
             vec![
                 Value::Text(workspace_id.to_string()),
-                Value::Text(workspace_key.as_str().to_owned()),
+                Value::Text(provenance_key.as_str().to_owned()),
                 Value::Text(incarnation.to_string()),
                 Value::Text(canonical_repository.as_str().to_owned()),
+                Value::Text(workspace_key.as_str().to_owned()),
             ],
         )
         .await?;
@@ -1258,9 +1419,9 @@ async fn apply_project_registered(
     if let Err(error) = connection
         .execute(
             "INSERT INTO coordination_entity_projection (
-                entity_id, workspace_id, kind, parent_entity_id, canonical_path,
-                numeric_code, title, last_sequence
-             ) VALUES (?, ?, 'project', NULL, ?, ?, ?, ?)",
+                entity_id, workspace_id, kind, parent_entity_id, owner_key,
+                canonical_path, numeric_code, title, last_sequence
+             ) VALUES (?, ?, 'project', NULL, 'workspace', ?, ?, ?, ?)",
             vec![
                 Value::Text(project.entity_id.to_string()),
                 Value::Text(project.workspace_id.to_string()),
@@ -1305,6 +1466,399 @@ async fn apply_project_registered(
         )
         .await?;
     Ok(())
+}
+
+async fn event_incarnation(
+    connection: &Connection,
+    payload: &StoredEventPayload,
+) -> Result<WorkspaceIncarnationId, CoordinationStoreError> {
+    if let StoredEventPayload::WorkspaceCreated { incarnation, .. } = payload {
+        return Ok(incarnation.clone());
+    }
+    let workspace_id = payload.workspace_id();
+    let mut rows = connection
+        .query(
+            "SELECT incarnation
+             FROM coordination_workspace_runtime
+             WHERE workspace_id = ?
+             LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| CoordinationStoreError::UnknownWorkspace(workspace_id.clone()))?;
+    WorkspaceIncarnationId::parse(row.get::<String>(0)?).map_err(CoordinationStoreError::Model)
+}
+
+async fn allocation_cursor_before_event(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    incarnation: &WorkspaceIncarnationId,
+    payload: &StoredEventPayload,
+) -> Result<WorkspaceAllocationCursor, CoordinationStoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT incarnation, cursor
+             FROM coordination_workspace_cursor
+             WHERE workspace_id = ?
+             LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let Some(row) = rows.next().await? else {
+        if matches!(payload, StoredEventPayload::WorkspaceCreated { .. }) {
+            return Ok(WorkspaceAllocationCursor::ZERO);
+        }
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: format!("workspace '{workspace_id}' has no active allocation cursor"),
+        });
+    };
+    let stored_incarnation = WorkspaceIncarnationId::parse(row.get::<String>(0)?)?;
+    if &stored_incarnation != incarnation {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: format!(
+                "workspace '{workspace_id}' allocation cursor belongs to another incarnation"
+            ),
+        });
+    }
+    WorkspaceAllocationCursor::from_sql(row.get::<i64>(1)?).map_err(CoordinationStoreError::Model)
+}
+
+fn required_allocation_cursor(
+    application: &EventApplication<'_>,
+    event_sequence: u64,
+) -> Result<WorkspaceAllocationCursor, CoordinationStoreError> {
+    application
+        .allocation_cursor
+        .ok_or_else(|| CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: "allocation-bearing event has no allocation cursor".to_owned(),
+        })
+}
+
+async fn apply_workspace_allocation_cursor(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    application: &EventApplication<'_>,
+    event_sequence: u64,
+) -> Result<(), CoordinationStoreError> {
+    let Some(cursor) = application.allocation_cursor else {
+        return Ok(());
+    };
+    let previous = application.previous_allocation_cursor.ok_or_else(|| {
+        CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: "allocation-bearing event has no previous cursor".to_owned(),
+        }
+    })?;
+    let affected = if previous == WorkspaceAllocationCursor::ZERO
+        && !exists(
+            connection,
+            "SELECT 1 FROM coordination_workspace_cursor WHERE workspace_id = ? LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?
+    {
+        connection
+            .execute(
+                "INSERT INTO coordination_workspace_cursor (
+                    workspace_id, incarnation, cursor, last_event_id
+                 ) VALUES (?, ?, ?, ?)",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(application.incarnation.to_string()),
+                    Value::Integer(cursor.as_sql()),
+                    Value::Text(application.event_id.to_string()),
+                ],
+            )
+            .await?
+    } else {
+        connection
+            .execute(
+                "UPDATE coordination_workspace_cursor
+                 SET cursor = ?, last_event_id = ?
+                 WHERE workspace_id = ? AND incarnation = ? AND cursor = ?",
+                vec![
+                    Value::Integer(cursor.as_sql()),
+                    Value::Text(application.event_id.to_string()),
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(application.incarnation.to_string()),
+                    Value::Integer(previous.as_sql()),
+                ],
+            )
+            .await?
+    };
+    if affected != 1 {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: event_sequence,
+            reason: format!(
+                "workspace '{workspace_id}' allocation cursor did not advance atomically"
+            ),
+        });
+    }
+    Ok(())
+}
+
+pub(super) async fn insert_allocation_history(
+    connection: &Connection,
+    record: &AllocationHistoryRecord<'_>,
+) -> Result<(), CoordinationStoreError> {
+    let numeric_code = u64::from(record.path.numeric_code().get());
+    let checked_path = match record.path.parent() {
+        Some(parent) => parent
+            .child_with_code(numeric_code)
+            .map_err(ModelError::from)?,
+        None => HierarchyPath::project_with_code(numeric_code).map_err(ModelError::from)?,
+    };
+    if &checked_path != record.path {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: record.cursor.get(),
+            reason: format!(
+                "allocation path '{}' is not the checked path for its owner and code",
+                record.path
+            ),
+        });
+    }
+    let owner_entity_id = record
+        .parent_entity_id
+        .map_or(Value::Null, |entity_id| Value::Text(entity_id.to_string()));
+    let owner_key = record
+        .parent_entity_id
+        .map_or_else(|| "workspace".to_owned(), ToString::to_string);
+    connection
+        .execute(
+            "INSERT INTO coordination_allocation_history (
+                workspace_id, incarnation, owner_key, owner_entity_id, entity_id,
+                kind, numeric_code, canonical_path, disposition, event_id, cursor
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+            vec![
+                Value::Text(record.workspace_id.to_string()),
+                Value::Text(record.incarnation.to_string()),
+                Value::Text(owner_key),
+                owner_entity_id,
+                Value::Text(record.entity_id.to_string()),
+                Value::Text(entity_kind_name(record.path.kind()).to_owned()),
+                Value::Integer(i64::from(record.path.numeric_code().get())),
+                Value::Text(record.path.to_string()),
+                Value::Text(record.event_id.to_string()),
+                Value::Integer(record.cursor.as_sql()),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+async fn insert_specialized_receipt(
+    connection: &Connection,
+    command: &NormalizedCommand,
+    command_json: &str,
+    _payload: &StoredEventPayload,
+    application: &EventApplication<'_>,
+) -> Result<(), CoordinationStoreError> {
+    let request_key = sha256::digest_hex(command_json.as_bytes());
+    match command {
+        NormalizedCommand::RegisterProject(command) => {
+            insert_create_receipt(
+                connection,
+                command.workspace_id(),
+                command.path(),
+                command_json,
+                &request_key,
+                application,
+            )
+            .await
+        }
+        NormalizedCommand::CreateEntity(command) => {
+            insert_create_receipt(
+                connection,
+                command.workspace_id(),
+                command.path(),
+                command_json,
+                &request_key,
+                application,
+            )
+            .await
+        }
+        NormalizedCommand::BootstrapImport(command) => {
+            let cursor = required_allocation_cursor(application, 0)?;
+            let previous = application.previous_allocation_cursor.ok_or_else(|| {
+                CoordinationStoreError::CorruptLedger {
+                    sequence: 0,
+                    reason: "import receipt has no expected allocation cursor".to_owned(),
+                }
+            })?;
+            let (provenance_key, canonical_repository) =
+                workspace_runtime_storage(connection, command.workspace_id()).await?;
+            let result_json = serde_json::to_string(&StoredImportReceiptResult {
+                project_path: command.packet().project_path(),
+                workspace_cursor: cursor.get(),
+            })?;
+            connection
+                .execute(
+                    "INSERT INTO coordination_import_receipts (
+                        provenance_key, request_key, canonical_repository, workspace_id,
+                        incarnation, packet_digest, expected_cursor, event_id,
+                        result_cursor, result_json
+                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    vec![
+                        Value::Text(provenance_key.as_str().to_owned()),
+                        Value::Text(request_key),
+                        Value::Text(canonical_repository.as_str().to_owned()),
+                        Value::Text(command.workspace_id().to_string()),
+                        Value::Text(application.incarnation.to_string()),
+                        Value::Text(command.packet().digest().as_str().to_owned()),
+                        Value::Integer(previous.as_sql()),
+                        Value::Text(application.event_id.to_string()),
+                        Value::Integer(cursor.as_sql()),
+                        Value::Text(result_json),
+                    ],
+                )
+                .await?;
+            Ok(())
+        }
+        NormalizedCommand::CreateWorkspace(_)
+        | NormalizedCommand::EditDocument(_)
+        | NormalizedCommand::PublishRevision(_)
+        | NormalizedCommand::PublishSnapshot(_)
+        | NormalizedCommand::RecordFinding(_) => Ok(()),
+    }
+}
+
+async fn insert_create_receipt(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+    intent_json: &str,
+    request_key: &str,
+    application: &EventApplication<'_>,
+) -> Result<(), CoordinationStoreError> {
+    let cursor = required_allocation_cursor(application, 0)?;
+    let result_json = serde_json::to_string(&StoredCreateReceiptResult {
+        path,
+        workspace_cursor: cursor.get(),
+    })?;
+    connection
+        .execute(
+            "INSERT INTO coordination_create_receipts (
+                actor_workspace_id, actor_incarnation, request_key,
+                target_workspace_id, target_incarnation, intent_digest,
+                intent_json, event_id, kind, canonical_path, result_cursor,
+                result_json, authorization_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(application.incarnation.to_string()),
+                Value::Text(request_key.to_owned()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(application.incarnation.to_string()),
+                Value::Text(request_key.to_owned()),
+                Value::Text(intent_json.to_owned()),
+                Value::Text(application.event_id.to_string()),
+                Value::Text(entity_kind_name(path.kind()).to_owned()),
+                Value::Text(path.to_string()),
+                Value::Integer(cursor.as_sql()),
+                Value::Text(result_json),
+            ],
+        )
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+async fn validate_specialized_receipts(
+    connection: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    let invalid_create_receipts = scalar_u64(
+        connection,
+        "SELECT COUNT(*)
+         FROM coordination_create_receipts receipt
+         LEFT JOIN coordination_events event ON event.event_id = receipt.event_id
+         LEFT JOIN coordination_allocation_history history
+           ON history.event_id = receipt.event_id
+          AND history.workspace_id = receipt.target_workspace_id
+          AND history.incarnation = receipt.target_incarnation
+          AND history.canonical_path = receipt.canonical_path
+         WHERE event.event_id IS NULL
+            OR event.workspace_id <> receipt.target_workspace_id
+            OR event.incarnation <> receipt.target_incarnation
+            OR event.kind <> 'entity_created'
+            OR event.subject_path <> receipt.canonical_path
+            OR event.allocation_cursor <> receipt.result_cursor
+            OR history.entity_id IS NULL
+            OR history.kind <> receipt.kind
+            OR history.cursor <> receipt.result_cursor",
+        Vec::new(),
+    )
+    .await?;
+    if invalid_create_receipts != 0 {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: "create receipt does not match its allocation event and history".to_owned(),
+        });
+    }
+
+    let invalid_import_receipts = scalar_u64(
+        connection,
+        "SELECT COUNT(*)
+         FROM coordination_import_receipts receipt
+         LEFT JOIN coordination_events event ON event.event_id = receipt.event_id
+         LEFT JOIN coordination_workspace_runtime runtime
+           ON runtime.workspace_id = receipt.workspace_id
+          AND runtime.incarnation = receipt.incarnation
+         WHERE event.event_id IS NULL
+            OR event.workspace_id <> receipt.workspace_id
+            OR event.incarnation <> receipt.incarnation
+            OR event.kind <> 'bootstrap_imported'
+            OR event.allocation_cursor <> receipt.result_cursor
+            OR runtime.provenance_key <> receipt.provenance_key
+            OR runtime.canonical_repository <> receipt.canonical_repository",
+        Vec::new(),
+    )
+    .await?;
+    if invalid_import_receipts != 0 {
+        return Err(CoordinationStoreError::CorruptLedger {
+            sequence: 0,
+            reason: "import receipt does not match its allocation event".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+async fn workspace_runtime_storage(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+) -> Result<(RepositoryProvenanceKey, CanonicalRepositoryRoot), CoordinationStoreError> {
+    let mut rows = connection
+        .query(
+            "SELECT provenance_key, canonical_repository
+             FROM coordination_workspace_runtime
+             WHERE workspace_id = ?
+             LIMIT 1",
+            vec![Value::Text(workspace_id.to_string())],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| CoordinationStoreError::UnknownWorkspace(workspace_id.clone()))?;
+    Ok((
+        RepositoryProvenanceKey::parse(row.get::<String>(0)?)?,
+        CanonicalRepositoryRoot::normalize(row.get::<String>(1)?)?,
+    ))
+}
+
+const fn entity_kind_name(kind: super::path::EntityKind) -> &'static str {
+    match kind {
+        super::path::EntityKind::Project => "project",
+        super::path::EntityKind::Initiative => "initiative",
+        super::path::EntityKind::Sequence => "sequence",
+        super::path::EntityKind::Cycle => "cycle",
+        super::path::EntityKind::Task => "task",
+    }
 }
 
 async fn workspace_id_for_repository(
@@ -1394,8 +1948,9 @@ async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, Coordi
     let connection = database.connect()?;
     let mut rows = connection
         .query(
-            "SELECT sequence, workspace_sequence, event_id, workspace_id, command_id,
-                    kind, subject_path, command_json, payload_json
+            "SELECT sequence, workspace_sequence, event_id, workspace_id,
+                    incarnation, allocation_cursor, command_id, kind, subject_path,
+                    command_json, payload_json
              FROM coordination_events
              ORDER BY sequence",
             Vec::<Value>::new(),
@@ -1404,6 +1959,8 @@ async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, Coordi
     let mut events = Vec::new();
     let mut expected_event_sequence = 1;
     let mut workspace_sequences = BTreeMap::new();
+    let mut workspace_incarnations = BTreeMap::new();
+    let mut allocation_cursors = BTreeMap::new();
     while let Some(row) = rows.next().await? {
         let sequence = from_i64(row.get::<i64>(0)?, 0)?;
         if sequence != expected_event_sequence {
@@ -1425,25 +1982,36 @@ async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, Coordi
             .map_err(|error| corrupt_ledger(sequence, error))?;
         let workspace_id = WorkspaceId::parse(replay_text(&row, 3, sequence, "workspace_id")?)
             .map_err(|error| corrupt_ledger(sequence, error))?;
-        let command_id = CommandId::parse(replay_text(&row, 4, sequence, "command_id")?)
+        let incarnation =
+            WorkspaceIncarnationId::parse(replay_text(&row, 4, sequence, "incarnation")?)
+                .map_err(|error| corrupt_ledger(sequence, error))?;
+        let allocation_cursor = row
+            .get::<Option<i64>>(5)
+            .map_err(|error| {
+                corrupt_ledger(sequence, format!("invalid allocation_cursor: {error}"))
+            })?
+            .map(WorkspaceAllocationCursor::from_sql)
+            .transpose()
             .map_err(|error| corrupt_ledger(sequence, error))?;
-        let kind = StoredEventKind::parse(&replay_text(&row, 5, sequence, "kind")?, sequence)?;
+        let command_id = CommandId::parse(replay_text(&row, 6, sequence, "command_id")?)
+            .map_err(|error| corrupt_ledger(sequence, error))?;
+        let kind = StoredEventKind::parse(&replay_text(&row, 7, sequence, "kind")?, sequence)?;
         let subject_path = row
-            .get::<Option<String>>(6)
+            .get::<Option<String>>(8)
             .map_err(|error| corrupt_ledger(sequence, format!("invalid subject_path: {error}")))?
             .map(|path| HierarchyPath::parse(&path))
             .transpose()
             .map_err(|error| corrupt_ledger(sequence, error))?;
         let command = serde_json::from_str::<NormalizedCommand>(&replay_text(
             &row,
-            7,
+            9,
             sequence,
             "command_json",
         )?)
         .map_err(|error| corrupt_ledger(sequence, format!("invalid command_json: {error}")))?;
         let payload = serde_json::from_str::<StoredEventPayload>(&replay_text(
             &row,
-            8,
+            10,
             sequence,
             "payload_json",
         )?)
@@ -1453,11 +2021,64 @@ async fn read_all_events(database: &Database) -> Result<Vec<ReplayEvent>, Coordi
             workspace_sequence,
             event_id,
             workspace_id,
+            incarnation,
+            allocation_cursor,
             command_id,
             kind,
             subject_path,
         };
         validate_replay_event(&envelope, &command, &payload)?;
+
+        match &payload {
+            StoredEventPayload::WorkspaceCreated { incarnation, .. } => {
+                if incarnation != &envelope.incarnation
+                    || workspace_incarnations
+                        .insert(envelope.workspace_id.clone(), incarnation.clone())
+                        .is_some()
+                {
+                    return Err(corrupt_ledger(
+                        sequence,
+                        "workspace bootstrap incarnation is inconsistent",
+                    ));
+                }
+            }
+            StoredEventPayload::ProjectRegistered { .. } | StoredEventPayload::Planning(_) => {
+                if workspace_incarnations.get(&envelope.workspace_id) != Some(&envelope.incarnation)
+                {
+                    return Err(corrupt_ledger(
+                        sequence,
+                        "event incarnation does not match its workspace bootstrap",
+                    ));
+                }
+            }
+        }
+
+        if kind.advances_allocation_cursor() != allocation_cursor.is_some() {
+            return Err(corrupt_ledger(
+                sequence,
+                "event allocation cursor presence does not match its kind",
+            ));
+        }
+        if let Some(cursor) = allocation_cursor {
+            let key = (envelope.workspace_id.clone(), envelope.incarnation.clone());
+            let expected = allocation_cursors
+                .get(&key)
+                .copied()
+                .unwrap_or(WorkspaceAllocationCursor::ZERO)
+                .checked_next()
+                .map_err(|error| corrupt_ledger(sequence, error))?;
+            if cursor != expected {
+                return Err(corrupt_ledger(
+                    sequence,
+                    format!(
+                        "allocation cursor is not contiguous: expected {}, observed {}",
+                        expected.get(),
+                        cursor.get()
+                    ),
+                ));
+            }
+            allocation_cursors.insert(key, cursor);
+        }
 
         let expected_workspace_sequence = workspace_sequences
             .get(&envelope.workspace_id)
@@ -1660,7 +2281,8 @@ async fn read_event(
 ) -> Result<StoredEvent, CoordinationStoreError> {
     let mut rows = connection
         .query(
-            "SELECT event_id, workspace_id, command_id, kind, subject_path, workspace_sequence
+            "SELECT event_id, workspace_id, incarnation, allocation_cursor,
+                    command_id, kind, subject_path, workspace_sequence
              FROM coordination_events
              WHERE sequence = ?
              LIMIT 1",
@@ -1674,14 +2296,14 @@ async fn read_event(
             sequence,
             reason: "command receipt references a missing event".to_owned(),
         })?;
-    let observed_workspace_sequence = from_i64(row.get::<i64>(5)?, sequence)?;
+    let observed_workspace_sequence = from_i64(row.get::<i64>(7)?, sequence)?;
     if observed_workspace_sequence != expected_workspace_sequence {
         return Err(CoordinationStoreError::ProjectionMismatch {
             expected_workspace_sequence,
             observed_workspace_sequence,
         });
     }
-    let subject = row.get::<Option<String>>(4)?;
+    let subject = row.get::<Option<String>>(6)?;
     Ok(StoredEvent {
         sequence,
         workspace_sequence: observed_workspace_sequence,
@@ -1697,13 +2319,27 @@ async fn read_event(
                 reason: error.to_string(),
             }
         })?,
-        command_id: CommandId::parse(row.get::<String>(2)?).map_err(|error| {
+        incarnation: WorkspaceIncarnationId::parse(row.get::<String>(2)?).map_err(|error| {
             CoordinationStoreError::CorruptLedger {
                 sequence,
                 reason: error.to_string(),
             }
         })?,
-        kind: StoredEventKind::parse(&row.get::<String>(3)?, sequence)?,
+        allocation_cursor: row
+            .get::<Option<i64>>(3)?
+            .map(WorkspaceAllocationCursor::from_sql)
+            .transpose()
+            .map_err(|error| CoordinationStoreError::CorruptLedger {
+                sequence,
+                reason: error.to_string(),
+            })?,
+        command_id: CommandId::parse(row.get::<String>(4)?).map_err(|error| {
+            CoordinationStoreError::CorruptLedger {
+                sequence,
+                reason: error.to_string(),
+            }
+        })?,
+        kind: StoredEventKind::parse(&row.get::<String>(5)?, sequence)?,
         subject_path: subject
             .map(|path| HierarchyPath::parse(&path))
             .transpose()

@@ -1,13 +1,59 @@
-pub(super) const SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v4";
+use serde::Serialize;
+
+use super::sha256;
+
+pub(super) const SCHEMA_IDENTITY: &str = "surgeist-agent:coordination:v5";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct SchemaObject {
+    pub(super) object_type: String,
+    pub(super) name: String,
+    pub(super) table: String,
+    pub(super) sql: String,
+}
+
+impl SchemaObject {
+    pub(super) fn diagnostic(&self) -> String {
+        format!(
+            "{}:{}:{}:{}",
+            self.object_type, self.name, self.table, self.sql
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SchemaContract {
+    objects: Vec<SchemaObject>,
+    digest: String,
+}
+
+impl SchemaContract {
+    pub(super) fn from_sorted_objects(
+        objects: Vec<SchemaObject>,
+    ) -> Result<Self, serde_json::Error> {
+        let digest = sha256::digest_hex(&serde_json::to_vec(&objects)?);
+        Ok(Self { objects, digest })
+    }
+
+    pub(super) fn objects(&self) -> &[SchemaObject] {
+        &self.objects
+    }
+
+    pub(super) fn digest(&self) -> &str {
+        &self.digest
+    }
+}
 
 #[cfg(test)]
 pub(super) const TABLES: &[&str] = &[
     "coordination_action_dependencies",
     "coordination_action_projection",
+    "coordination_allocation_history",
     "coordination_assignment_dependencies",
     "coordination_assignments",
     "coordination_bootstrap_packets",
     "coordination_command_receipts",
+    "coordination_create_receipts",
     "coordination_document_projection",
     "coordination_document_revisions",
     "coordination_document_sections",
@@ -21,6 +67,7 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_git_span_commits",
     "coordination_git_spans",
     "coordination_git_worktrees",
+    "coordination_import_receipts",
     "coordination_lifecycle_decisions",
     "coordination_planning_review_evidence",
     "coordination_planning_snapshots",
@@ -40,17 +87,16 @@ pub(super) const TABLES: &[&str] = &[
     "coordination_verification_evidence",
     "coordination_verification_runs",
     "coordination_version_decisions",
+    "coordination_workspace_cursor",
     "coordination_workspace_projection",
     "coordination_workspace_runtime",
 ];
 
-pub(super) const SCHEMA: &str = r"
+pub(super) const SCHEMA_V5: &str = r"
 CREATE TABLE coordination_schema_metadata (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-INSERT INTO coordination_schema_metadata (key, value)
-VALUES ('schema_identity', 'surgeist-agent:coordination:v4');
 
 CREATE TABLE coordination_purge_guard (
     workspace_id TEXT PRIMARY KEY
@@ -61,16 +107,29 @@ CREATE TABLE coordination_events (
     event_id TEXT NOT NULL UNIQUE,
     workspace_sequence INTEGER NOT NULL CHECK (workspace_sequence > 0),
     workspace_id TEXT NOT NULL,
+    incarnation TEXT NOT NULL,
+    allocation_cursor INTEGER,
     command_id TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN (
-        'workspace_created', 'project_registered', 'entity_created',
-        'document_edited', 'revision_published', 'snapshot_published',
-        'finding_recorded', 'bootstrap_imported'
+        'entity_created', 'document_edited', 'revision_published',
+        'snapshot_published', 'finding_recorded', 'bootstrap_imported'
     )),
     subject_path TEXT,
     command_json TEXT NOT NULL,
     payload_json TEXT NOT NULL,
+    CHECK (
+        (
+            kind IN ('entity_created', 'bootstrap_imported')
+            AND allocation_cursor IS NOT NULL
+            AND allocation_cursor BETWEEN 0 AND 9223372036854775807
+        )
+        OR (
+            kind NOT IN ('entity_created', 'bootstrap_imported')
+            AND allocation_cursor IS NULL
+        )
+    ),
     UNIQUE (workspace_id, workspace_sequence),
+    UNIQUE (workspace_id, incarnation, allocation_cursor),
     UNIQUE (workspace_id, command_id)
 );
 CREATE INDEX coordination_events_workspace_sequence
@@ -107,6 +166,128 @@ BEGIN
     SELECT RAISE(ABORT, 'coordination command receipts are immutable');
 END;
 
+CREATE TABLE coordination_workspace_cursor (
+    workspace_id TEXT PRIMARY KEY,
+    incarnation TEXT NOT NULL,
+    cursor INTEGER NOT NULL CHECK (
+        cursor BETWEEN 0 AND 9223372036854775807
+    ),
+    last_event_id TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE coordination_allocation_history (
+    workspace_id TEXT NOT NULL,
+    incarnation TEXT NOT NULL,
+    owner_key TEXT NOT NULL,
+    owner_entity_id TEXT,
+    entity_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (
+        kind IN ('project', 'initiative', 'sequence', 'cycle', 'task')
+    ),
+    numeric_code INTEGER NOT NULL CHECK (
+        numeric_code BETWEEN 1 AND 4294967295
+    ),
+    canonical_path TEXT NOT NULL,
+    disposition TEXT NOT NULL CHECK (
+        disposition IN ('active', 'archived', 'planning_rejected')
+    ),
+    event_id TEXT NOT NULL,
+    cursor INTEGER NOT NULL CHECK (
+        cursor BETWEEN 0 AND 9223372036854775807
+    ),
+    PRIMARY KEY (workspace_id, incarnation, canonical_path),
+    UNIQUE (workspace_id, incarnation, entity_id),
+    UNIQUE (workspace_id, incarnation, owner_key, kind, numeric_code),
+    CHECK (
+        (
+            kind = 'project'
+            AND owner_key = 'workspace'
+            AND owner_entity_id IS NULL
+        )
+        OR (
+            kind <> 'project'
+            AND owner_entity_id IS NOT NULL
+            AND owner_entity_id = owner_key
+        )
+    )
+);
+CREATE INDEX coordination_allocation_next
+    ON coordination_allocation_history (
+        workspace_id, incarnation, owner_key, kind, numeric_code DESC
+    );
+CREATE TRIGGER coordination_allocation_history_no_update
+BEFORE UPDATE ON coordination_allocation_history
+BEGIN
+    SELECT RAISE(ABORT, 'coordination allocation history is immutable');
+END;
+CREATE TRIGGER coordination_allocation_history_no_delete
+BEFORE DELETE ON coordination_allocation_history
+WHEN NOT EXISTS (SELECT 1 FROM coordination_purge_guard)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination allocation history is immutable');
+END;
+
+CREATE TABLE coordination_create_receipts (
+    actor_workspace_id TEXT NOT NULL,
+    actor_incarnation TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    target_workspace_id TEXT NOT NULL,
+    target_incarnation TEXT NOT NULL,
+    intent_digest TEXT NOT NULL,
+    intent_json TEXT NOT NULL,
+    event_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK (
+        kind IN ('project', 'initiative', 'sequence', 'cycle', 'task')
+    ),
+    canonical_path TEXT NOT NULL,
+    result_cursor INTEGER NOT NULL CHECK (
+        result_cursor BETWEEN 0 AND 9223372036854775807
+    ),
+    result_json TEXT NOT NULL,
+    authorization_json TEXT,
+    PRIMARY KEY (actor_workspace_id, actor_incarnation, request_key)
+);
+CREATE TRIGGER coordination_create_receipts_no_update
+BEFORE UPDATE ON coordination_create_receipts
+BEGIN
+    SELECT RAISE(ABORT, 'coordination create receipts are immutable');
+END;
+CREATE TRIGGER coordination_create_receipts_no_delete
+BEFORE DELETE ON coordination_create_receipts
+WHEN NOT EXISTS (SELECT 1 FROM coordination_purge_guard)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination create receipts are immutable');
+END;
+
+CREATE TABLE coordination_import_receipts (
+    provenance_key TEXT NOT NULL,
+    request_key TEXT NOT NULL,
+    canonical_repository TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    incarnation TEXT NOT NULL,
+    packet_digest TEXT NOT NULL,
+    expected_cursor INTEGER NOT NULL CHECK (
+        expected_cursor BETWEEN 0 AND 9223372036854775807
+    ),
+    event_id TEXT NOT NULL UNIQUE,
+    result_cursor INTEGER NOT NULL CHECK (
+        result_cursor BETWEEN 0 AND 9223372036854775807
+    ),
+    result_json TEXT NOT NULL,
+    PRIMARY KEY (provenance_key, request_key)
+);
+CREATE TRIGGER coordination_import_receipts_no_update
+BEFORE UPDATE ON coordination_import_receipts
+BEGIN
+    SELECT RAISE(ABORT, 'coordination import receipts are immutable');
+END;
+CREATE TRIGGER coordination_import_receipts_no_delete
+BEFORE DELETE ON coordination_import_receipts
+WHEN NOT EXISTS (SELECT 1 FROM coordination_purge_guard)
+BEGIN
+    SELECT RAISE(ABORT, 'coordination import receipts are immutable');
+END;
+
 CREATE TABLE coordination_workspace_projection (
     workspace_id TEXT PRIMARY KEY,
     title TEXT NOT NULL
@@ -124,31 +305,54 @@ CREATE TABLE coordination_entity_projection (
     workspace_id TEXT NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('project', 'initiative', 'sequence', 'cycle', 'task')),
     parent_entity_id TEXT,
+    owner_key TEXT NOT NULL,
     canonical_path TEXT NOT NULL,
-    numeric_code INTEGER NOT NULL CHECK (numeric_code > 0),
+    numeric_code INTEGER NOT NULL CHECK (
+        numeric_code BETWEEN 1 AND 4294967295
+    ),
     title TEXT NOT NULL,
     archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
     last_sequence INTEGER NOT NULL,
     UNIQUE (workspace_id, canonical_path),
-    UNIQUE (workspace_id, parent_entity_id, kind, numeric_code),
+    UNIQUE (workspace_id, owner_key, kind, numeric_code),
     CHECK (
-        (kind = 'project' AND parent_entity_id IS NULL)
-        OR (kind <> 'project' AND parent_entity_id IS NOT NULL)
+        (
+            kind = 'project'
+            AND parent_entity_id IS NULL
+            AND owner_key = 'workspace'
+        )
+        OR (
+            kind <> 'project'
+            AND parent_entity_id IS NOT NULL
+            AND owner_key = parent_entity_id
+        )
     )
 );
 CREATE TRIGGER coordination_entity_parent_kind
 BEFORE INSERT ON coordination_entity_projection
-WHEN NEW.kind <> 'project' AND NOT EXISTS (
-    SELECT 1
-    FROM coordination_entity_projection parent
-    WHERE parent.entity_id = NEW.parent_entity_id
-      AND parent.workspace_id = NEW.workspace_id
-      AND parent.kind = CASE NEW.kind
-          WHEN 'initiative' THEN 'project'
-          WHEN 'sequence' THEN 'initiative'
-          WHEN 'cycle' THEN 'sequence'
-          WHEN 'task' THEN 'cycle'
-      END
+WHEN NOT (
+    (
+        NEW.kind = 'project'
+        AND NEW.parent_entity_id IS NULL
+        AND NEW.owner_key = 'workspace'
+    )
+    OR (
+        NEW.kind <> 'project'
+        AND NEW.parent_entity_id IS NOT NULL
+        AND NEW.owner_key = NEW.parent_entity_id
+        AND EXISTS (
+            SELECT 1
+            FROM coordination_entity_projection parent
+            WHERE parent.entity_id = NEW.parent_entity_id
+              AND parent.workspace_id = NEW.workspace_id
+              AND parent.kind = CASE NEW.kind
+                  WHEN 'initiative' THEN 'project'
+                  WHEN 'sequence' THEN 'initiative'
+                  WHEN 'cycle' THEN 'sequence'
+                  WHEN 'task' THEN 'cycle'
+              END
+        )
+    )
 )
 BEGIN
     SELECT RAISE(ABORT, 'coordination entity parent kind mismatch');
@@ -169,7 +373,7 @@ CREATE TABLE coordination_projection_metadata (
     workspace_id TEXT PRIMARY KEY,
     last_workspace_sequence INTEGER NOT NULL CHECK (last_workspace_sequence >= 0),
     last_event_sequence INTEGER NOT NULL CHECK (last_event_sequence >= 0),
-    schema_identity TEXT NOT NULL CHECK (schema_identity = 'surgeist-agent:coordination:v4')
+    schema_identity TEXT NOT NULL CHECK (schema_identity = 'surgeist-agent:coordination:v5')
 );
 
 CREATE TABLE coordination_document_sections (
@@ -216,12 +420,13 @@ CREATE TABLE coordination_document_revisions (
     workspace_id TEXT NOT NULL,
     document_id TEXT NOT NULL,
     revision_number INTEGER NOT NULL CHECK (revision_number > 0),
-    revision_path TEXT NOT NULL UNIQUE,
+    revision_path TEXT NOT NULL,
     entity_path TEXT NOT NULL,
     title TEXT NOT NULL,
     content_digest TEXT NOT NULL,
     published_sequence INTEGER NOT NULL,
-    UNIQUE (document_id, revision_number)
+    UNIQUE (workspace_id, revision_path),
+    UNIQUE (workspace_id, document_id, revision_number)
 );
 CREATE TABLE coordination_revision_sections (
     revision_id TEXT NOT NULL,
@@ -388,11 +593,12 @@ CREATE TABLE coordination_planning_review_evidence (
     invalidated_sequence INTEGER
 );
 CREATE TABLE coordination_bootstrap_packets (
-    packet_digest TEXT PRIMARY KEY,
+    packet_digest TEXT NOT NULL,
     workspace_id TEXT NOT NULL,
     project_path TEXT NOT NULL,
     normalized_packet_json TEXT NOT NULL,
-    published_sequence INTEGER NOT NULL
+    published_sequence INTEGER NOT NULL,
+    PRIMARY KEY (workspace_id, packet_digest)
 );
 CREATE TRIGGER coordination_bootstrap_packets_no_update
 BEFORE UPDATE ON coordination_bootstrap_packets
@@ -616,9 +822,16 @@ CREATE TABLE coordination_version_decisions (
 
 CREATE TABLE coordination_workspace_runtime (
     workspace_id TEXT PRIMARY KEY,
-    workspace_key TEXT NOT NULL UNIQUE,
+    provenance_key TEXT NOT NULL UNIQUE CHECK (
+        length(provenance_key) = 76
+        AND substr(provenance_key, 1, 12) = 'repo-sha256:'
+        AND substr(provenance_key, 13) NOT GLOB '*[^0-9a-f]*'
+    ),
     incarnation TEXT NOT NULL,
-    canonical_repository TEXT NOT NULL UNIQUE
+    canonical_repository TEXT NOT NULL UNIQUE CHECK (
+        length(canonical_repository) > 0
+    ),
+    display_label TEXT NOT NULL CHECK (length(display_label) > 0)
 );
 CREATE TABLE coordination_role_projection_metadata (
     workspace_id TEXT PRIMARY KEY,

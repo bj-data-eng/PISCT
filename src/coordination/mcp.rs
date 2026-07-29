@@ -5889,7 +5889,7 @@ mod tests {
         connection
             .execute(
                 "UPDATE coordination_workspace_runtime
-                 SET workspace_key = ? WHERE workspace_id = ?",
+                 SET display_label = ? WHERE workspace_id = ?",
                 vec![
                     Value::Text(unregistered_caller.workspace_key().to_owned()),
                     Value::Text(workspace_id.to_string()),

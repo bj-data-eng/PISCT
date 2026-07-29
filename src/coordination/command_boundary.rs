@@ -488,7 +488,7 @@ async fn dashboard_snapshot(
     let mut workspace_rows = connection
         .query(
             "SELECT workspace.workspace_id,
-                    COALESCE(runtime.workspace_key, workspace.workspace_id),
+                    COALESCE(runtime.display_label, workspace.workspace_id),
                     workspace.title,
                     MAX(COALESCE(core.last_workspace_sequence, 0),
                         COALESCE(role.last_workspace_sequence, 0))
@@ -496,8 +496,8 @@ async fn dashboard_snapshot(
              LEFT JOIN coordination_workspace_runtime runtime USING (workspace_id)
              LEFT JOIN coordination_projection_metadata core USING (workspace_id)
              LEFT JOIN coordination_role_projection_metadata role USING (workspace_id)
-             GROUP BY workspace.workspace_id, runtime.workspace_key, workspace.title
-             ORDER BY COALESCE(runtime.workspace_key, workspace.workspace_id)",
+             GROUP BY workspace.workspace_id, runtime.display_label, workspace.title
+             ORDER BY COALESCE(runtime.display_label, workspace.workspace_id)",
             Vec::<Value>::new(),
         )
         .await?;

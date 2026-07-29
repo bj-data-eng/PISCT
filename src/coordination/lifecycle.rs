@@ -571,8 +571,8 @@ impl CoordinationStore {
         let connection = self.database.connect()?;
         let mut rows = connection
             .query(
-                "SELECT workspace_id, workspace_key, incarnation
-                 FROM coordination_workspace_runtime WHERE workspace_key = ? LIMIT 1",
+                "SELECT workspace_id, display_label, incarnation
+                 FROM coordination_workspace_runtime WHERE display_label = ? LIMIT 1",
                 vec![Value::Text(workspace_key.to_owned())],
             )
             .await?;
@@ -592,7 +592,7 @@ impl CoordinationStore {
         let connection = self.database.connect()?;
         let mut rows = connection
             .query(
-                "SELECT workspace_id, workspace_key, incarnation
+                "SELECT workspace_id, display_label, incarnation
                  FROM coordination_workspace_runtime
                  WHERE canonical_repository = ?
                  LIMIT 1",
@@ -5447,7 +5447,7 @@ async fn workspace_status_by_id(
 ) -> Result<WorkspaceStatusView, LifecycleError> {
     let mut rows = connection
         .query(
-            "SELECT workspace_key, incarnation FROM coordination_workspace_runtime
+            "SELECT display_label, incarnation FROM coordination_workspace_runtime
              WHERE workspace_id = ? LIMIT 1",
             vec![Value::Text(workspace_id.to_string())],
         )

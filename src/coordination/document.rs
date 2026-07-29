@@ -1031,6 +1031,7 @@ impl NormalizedRecordFinding {
 pub(super) struct EntityCreatedEvent {
     pub(super) workspace_id: WorkspaceId,
     pub(super) entity_id: EntityId,
+    pub(super) parent_path: HierarchyPath,
     pub(super) parent_entity_id: EntityId,
     pub(super) document_id: DocumentId,
     pub(super) path: HierarchyPath,
