@@ -337,6 +337,12 @@ pub(crate) const EXPECTED_TOOLS: [ExpectedTool; 23] = [
     ),
 ];
 
+impl ExpectedTool {
+    pub(crate) const fn is_read_only(self) -> bool {
+        self.read_only
+    }
+}
+
 pub(crate) fn validate_initialization(result: &Value) -> Result<(), String> {
     let expected = json!({
         "protocolVersion": EXPECTED_PROTOCOL_VERSION,

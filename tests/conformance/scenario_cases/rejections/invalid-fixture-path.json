@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "invalid-fixture-path",
+  "summary": "Fixture packets cannot escape their repository-owned root.",
+  "tier": "fast",
+  "platform": "any",
+  "database_fixture": "exact_v5",
+  "coverage": [{"kind": "invariant", "id": "fixture-confinement"}],
+  "repositories": [
+    {"id": "main", "fixture": "../outside", "linked_worktrees": []}
+  ],
+  "clients": [],
+  "steps": [{"id": "restart", "kind": "server_restart"}]
+}

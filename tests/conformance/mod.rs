@@ -6,7 +6,13 @@ mod lifecycle;
 mod metrics;
 mod process;
 mod protocol;
+mod scenario_loader;
+mod scenario_model;
+#[cfg(test)]
+mod scenario_parser_tests;
 mod scenarios;
+#[cfg(test)]
+pub(crate) use scenario_loader::test_checked_in_scenarios;
 
 pub(crate) use contract::{
     EXPECTED_RESOURCE_URI, EXPECTED_TOOLS, NormalCutoverCase, NormalCutoverOutcome,

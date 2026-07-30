@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "packets": [
+    {
+      "id": "canonical",
+      "path": "repositories/canonical"
+    }
+  ]
+}

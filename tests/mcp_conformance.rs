@@ -18,6 +18,11 @@ fn p04_c02_t01_raw_production_contract() {
 }
 
 #[test]
+fn p04_c02_t02_checked_in_scenarios_are_strict_and_sorted() {
+    conformance::test_checked_in_scenarios();
+}
+
+#[test]
 #[ignore = "run the documented comprehensive conformance tier"]
 fn comprehensive() {
     conformance::run_comprehensive();

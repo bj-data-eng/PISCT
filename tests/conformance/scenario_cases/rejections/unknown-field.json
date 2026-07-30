@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "id": "unknown-field",
+  "summary": "Execution controls are not part of scenario schema v1.",
+  "tier": "fast",
+  "platform": "any",
+  "database_fixture": "exact_v5",
+  "coverage": [{"kind": "invariant", "id": "closed-language"}],
+  "repositories": [],
+  "clients": [],
+  "steps": [{"id": "restart", "kind": "server_restart"}],
+  "command": ["sh", "-c", "anything"]
+}

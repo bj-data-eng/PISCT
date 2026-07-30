@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "id": "minimal-status",
+  "summary": "Read the initial coordination status through one canonical client.",
+  "tier": "fast",
+  "platform": "any",
+  "database_fixture": "exact_v5",
+  "coverage": [
+    {
+      "kind": "tool",
+      "tool": "coordinator_status"
+    },
+    {
+      "kind": "invariant",
+      "id": "status-is-public"
+    }
+  ],
+  "repositories": [
+    {
+      "id": "main",
+      "fixture": "repositories/canonical",
+      "linked_worktrees": []
+    }
+  ],
+  "clients": [
+    {
+      "id": "primary",
+      "repository": "main",
+      "worktree": {
+        "kind": "primary"
+      },
+      "metadata": "canonical"
+    }
+  ],
+  "steps": [
+    {
+      "id": "read-status",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {},
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [
+        {
+          "id": "status",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "state_effect": {
+        "kind": "none"
+      }
+    }
+  ]
+}
