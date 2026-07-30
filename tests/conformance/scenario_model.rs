@@ -1481,6 +1481,9 @@ fn require_repository(
 }
 
 fn require_tool(location: &str, tool: &str) -> Result<bool, ModelError> {
+    if matches!(tool, "resources/list" | "resources/read") {
+        return Ok(true);
+    }
     ToolId::parse(tool)
         .map(ToolId::is_read_only)
         .map_err(|_| ModelError::at(location, format!("unknown tool {tool:?}")))

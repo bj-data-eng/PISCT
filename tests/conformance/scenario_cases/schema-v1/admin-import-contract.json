@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "id": "admin-import-contract",
+  "summary": "Import one strict manifest-v2 packet through direct public stdio and assert the committed result.",
+  "tier": "fast",
+  "platform": "any",
+  "database_fixture": "exact_v5",
+  "coverage": [
+    {
+      "kind": "tool",
+      "tool": "admin_import"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "admin_import",
+      "variant": "admin_import"
+    }
+  ],
+  "repositories": [
+    {
+      "id": "main",
+      "fixture": "repositories/canonical",
+      "linked_worktrees": []
+    }
+  ],
+  "clients": [
+    {
+      "id": "primary",
+      "repository": "main",
+      "worktree": {
+        "kind": "primary"
+      },
+      "metadata": "canonical"
+    }
+  ],
+  "steps": [
+    {
+      "id": "success-admin-import",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "admin_import",
+      "arguments": {
+        "project_folder": "plans/P01-imported-fixture",
+        "expected_workspace_cursor": 0
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/project_path",
+          "value": "P01"
+        },
+        {
+          "kind": "cursor_delta",
+          "delta": 1
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "cursor_delta",
+        "delta": 1
+      }
+    }
+  ]
+}

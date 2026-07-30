@@ -1,49 +1,3309 @@
 {
   "schema": 1,
   "operations": [
-    {"id":"admin_correct.release_reservation","tool":"admin_correct","discriminators":[{"path":"$.correction.operation","value":"release_reservation"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"admin_correct.reopen_accepted","tool":"admin_correct","discriminators":[{"path":"$.correction.operation","value":"reopen_accepted"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"admin_correct.resolve_finding","tool":"admin_correct","discriminators":[{"path":"$.correction.operation","value":"resolve_finding"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"admin_correct.return_assignment","tool":"admin_correct","discriminators":[{"path":"$.correction.operation","value":"return_assignment"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"admin_import","tool":"admin_import","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"admin_purge","tool":"admin_purge","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"commit_validate","tool":"commit_validate","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_create","tool":"coordinator_create","success_scenarios":["public-operation-contract","runner-controls"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_edit.dependency_add","tool":"coordinator_edit","discriminators":[{"path":"$.dependency_operations.operation","value":"add"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_edit.dependency_remove","tool":"coordinator_edit","discriminators":[{"path":"$.dependency_operations.operation","value":"remove"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_edit.document_archive","tool":"coordinator_edit","discriminators":[{"path":"$.document_operations.operation","value":"archive"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_edit.document_insert","tool":"coordinator_edit","discriminators":[{"path":"$.document_operations.operation","value":"insert"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_edit.document_move","tool":"coordinator_edit","discriminators":[{"path":"$.document_operations.operation","value":"move"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_edit.document_replace","tool":"coordinator_edit","discriminators":[{"path":"$.document_operations.operation","value":"replace"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_edit.document_restore","tool":"coordinator_edit","discriminators":[{"path":"$.document_operations.operation","value":"restore"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_generate.apply","tool":"coordinator_generate","discriminators":[{"path":"$.mode","value":"apply"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_generate.preview","tool":"coordinator_generate","discriminators":[{"path":"$.mode","value":"preview"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_next","tool":"coordinator_next","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_prompt","tool":"coordinator_prompt","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_publish.document_revision","tool":"coordinator_publish","discriminators":[{"path":"$.command.operation","value":"document_revision"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_publish.planning_snapshot","tool":"coordinator_publish","discriminators":[{"path":"$.command.operation","value":"planning_snapshot"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_publish.publication_attestation_fsck","tool":"coordinator_publish","discriminators":[{"path":"$.command.operation","value":"publication_attestation"},{"path":"$.command.target.target","value":"fsck"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_publish.publication_attestation_push","tool":"coordinator_publish","discriminators":[{"path":"$.command.operation","value":"publication_attestation"},{"path":"$.command.target.target","value":"push"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_publish.publication_prepare_fsck","tool":"coordinator_publish","discriminators":[{"path":"$.command.operation","value":"publication_prepare"},{"path":"$.command.target.target","value":"fsck"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_publish.publication_prepare_push","tool":"coordinator_publish","discriminators":[{"path":"$.command.operation","value":"publication_prepare"},{"path":"$.command.target.target","value":"push"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_start","tool":"coordinator_start","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_status","tool":"coordinator_status","success_scenarios":["control-results","minimal-status","public-operation-contract","runner-controls"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_submit.accepted","tool":"coordinator_submit","discriminators":[{"path":"$.outcome","value":"accepted"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_submit.blocked","tool":"coordinator_submit","discriminators":[{"path":"$.outcome","value":"blocked"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_submit.completed","tool":"coordinator_submit","discriminators":[{"path":"$.outcome","value":"completed"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_submit.returned","tool":"coordinator_submit","discriminators":[{"path":"$.outcome","value":"returned"}],"success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"coordinator_verify","tool":"coordinator_verify","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"dashboard_open","tool":"dashboard_open","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"document_read","tool":"document_read","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"document_search","tool":"document_search","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"git_evidence","tool":"git_evidence","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"reviewer_prompt","tool":"reviewer_prompt","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"reviewer_verify","tool":"reviewer_verify","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"tool_help","tool":"tool_help","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"worker_prompt","tool":"worker_prompt","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"},
-    {"id":"worker_verify","tool":"worker_verify","success_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"help_scenarios":["public-operation-contract"],"input_schema_scenarios":["public-operation-contract"],"output_schema_scenarios":["public-operation-contract"],"annotation_scenarios":["public-operation-contract"],"compact_scenarios":["public-operation-contract"],"json_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"}
+    {
+      "id": "admin_correct.release_reservation",
+      "tool": "admin_correct",
+      "discriminators": [
+        {
+          "path": "$.correction.operation",
+          "value": "release_reservation"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-admin-correct-release-reservation",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.correction.operation",
+              "value": "release_reservation"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-admin-correct-release-reservation",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.correction.operation",
+              "value": "release_reservation"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "admin_correct.reopen_accepted",
+      "tool": "admin_correct",
+      "discriminators": [
+        {
+          "path": "$.correction.operation",
+          "value": "reopen_accepted"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-admin-correct-reopen-accepted",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.correction.operation",
+              "value": "reopen_accepted"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-admin-correct-reopen-accepted",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.correction.operation",
+              "value": "reopen_accepted"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "admin_correct.resolve_finding",
+      "tool": "admin_correct",
+      "discriminators": [
+        {
+          "path": "$.correction.operation",
+          "value": "resolve_finding"
+        }
+      ],
+      "success_scenarios": [],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-admin-correct-resolve-finding",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.correction.operation",
+              "value": "resolve_finding"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast",
+      "success_applicable": false,
+      "success_inapplicable_reason": "the closed stdio surface can resolve but cannot author a finding; exact variant rejection is mandatory and other admin_correct variants supply direct normal success"
+    },
+    {
+      "id": "admin_correct.return_assignment",
+      "tool": "admin_correct",
+      "discriminators": [
+        {
+          "path": "$.correction.operation",
+          "value": "return_assignment"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-admin-correct-return-assignment",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.correction.operation",
+              "value": "return_assignment"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-admin-correct-return-assignment",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.correction.operation",
+              "value": "return_assignment"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-correct-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "admin_import",
+      "tool": "admin_import",
+      "success_scenarios": [
+        {
+          "scenario_id": "admin-import-contract",
+          "step_id": "success-admin-import",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-admin-import",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-import-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-import-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-import-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-import-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-import-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-import-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "admin_purge",
+      "tool": "admin_purge",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-admin-purge",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-admin-purge",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-purge-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-purge-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-purge-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-purge-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-purge-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-admin-purge-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "commit_validate",
+      "tool": "commit_validate",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-commit-validate",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-commit-validate",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-commit-validate-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-commit-validate-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-commit-validate-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-commit-validate-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-commit-validate-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-commit-validate-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_create",
+      "tool": "coordinator_create",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-create",
+          "category": "success",
+          "discriminators": []
+        },
+        {
+          "scenario_id": "runner-controls",
+          "step_id": "create-first-project",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-create",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-create-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-create-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-create-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-create-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-create-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-create-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_edit.dependency_add",
+      "tool": "coordinator_edit",
+      "discriminators": [
+        {
+          "path": "$.dependency_operations.operation",
+          "value": "add"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-edit-dependency-add",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.dependency_operations.operation",
+              "value": "add"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-edit-dependency-add",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.dependency_operations.operation",
+              "value": "add"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_edit.dependency_remove",
+      "tool": "coordinator_edit",
+      "discriminators": [
+        {
+          "path": "$.dependency_operations.operation",
+          "value": "remove"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-edit-dependency-remove",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.dependency_operations.operation",
+              "value": "remove"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-edit-dependency-remove",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.dependency_operations.operation",
+              "value": "remove"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_edit.document_archive",
+      "tool": "coordinator_edit",
+      "discriminators": [
+        {
+          "path": "$.document_operations.operation",
+          "value": "archive"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-edit-document-archive",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.document_operations.operation",
+              "value": "archive"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-edit-document-archive",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.document_operations.operation",
+              "value": "archive"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_edit.document_insert",
+      "tool": "coordinator_edit",
+      "discriminators": [
+        {
+          "path": "$.document_operations.operation",
+          "value": "insert"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-edit-document-insert",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.document_operations.operation",
+              "value": "insert"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-edit-document-insert",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.document_operations.operation",
+              "value": "insert"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_edit.document_move",
+      "tool": "coordinator_edit",
+      "discriminators": [
+        {
+          "path": "$.document_operations.operation",
+          "value": "move"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-edit-document-move",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.document_operations.operation",
+              "value": "move"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-edit-document-move",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.document_operations.operation",
+              "value": "move"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_edit.document_replace",
+      "tool": "coordinator_edit",
+      "discriminators": [
+        {
+          "path": "$.document_operations.operation",
+          "value": "replace"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-edit-document-replace",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.document_operations.operation",
+              "value": "replace"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-edit-document-replace",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.document_operations.operation",
+              "value": "replace"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_edit.document_restore",
+      "tool": "coordinator_edit",
+      "discriminators": [
+        {
+          "path": "$.document_operations.operation",
+          "value": "restore"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-edit-document-restore",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.document_operations.operation",
+              "value": "restore"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-edit-document-restore",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.document_operations.operation",
+              "value": "restore"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-edit-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_generate.apply",
+      "tool": "coordinator_generate",
+      "discriminators": [
+        {
+          "path": "$.mode",
+          "value": "apply"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-generate-apply",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.mode",
+              "value": "apply"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-generate-apply",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.mode",
+              "value": "apply"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-generate-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-generate-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-generate-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-generate-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-generate-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-generate-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_generate.preview",
+      "tool": "coordinator_generate",
+      "discriminators": [
+        {
+          "path": "$.mode",
+          "value": "preview"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-generate-preview",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.mode",
+              "value": "preview"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-generate-preview",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.mode",
+              "value": "preview"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-generate-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-generate-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-generate-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-generate-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-generate-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-generate-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_next",
+      "tool": "coordinator_next",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-next",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-next",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-next-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-next-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-next-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-next-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-next-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-next-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_prompt",
+      "tool": "coordinator_prompt",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-prompt",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-prompt",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-prompt-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-prompt-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-prompt-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-prompt-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-prompt-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-prompt-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_publish.document_revision",
+      "tool": "coordinator_publish",
+      "discriminators": [
+        {
+          "path": "$.command.operation",
+          "value": "document_revision"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-publish-document-revision",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.command.operation",
+              "value": "document_revision"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-publish-document-revision",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.command.operation",
+              "value": "document_revision"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_publish.planning_snapshot",
+      "tool": "coordinator_publish",
+      "discriminators": [
+        {
+          "path": "$.command.operation",
+          "value": "planning_snapshot"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-publish-planning-snapshot",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.command.operation",
+              "value": "planning_snapshot"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-publish-planning-snapshot",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.command.operation",
+              "value": "planning_snapshot"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_publish.publication_attestation_fsck",
+      "tool": "coordinator_publish",
+      "discriminators": [
+        {
+          "path": "$.command.operation",
+          "value": "publication_attestation"
+        },
+        {
+          "path": "$.command.target.target",
+          "value": "fsck"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-publish-publication-attestation-fsck",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.command.operation",
+              "value": "publication_attestation"
+            },
+            {
+              "path": "$.command.target.target",
+              "value": "fsck"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-publish-publication-attestation-fsck",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.command.operation",
+              "value": "publication_attestation"
+            },
+            {
+              "path": "$.command.target.target",
+              "value": "fsck"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_publish.publication_attestation_push",
+      "tool": "coordinator_publish",
+      "discriminators": [
+        {
+          "path": "$.command.operation",
+          "value": "publication_attestation"
+        },
+        {
+          "path": "$.command.target.target",
+          "value": "push"
+        }
+      ],
+      "success_scenarios": [],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-publish-publication-attestation-push",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.command.operation",
+              "value": "publication_attestation"
+            },
+            {
+              "path": "$.command.target.target",
+              "value": "push"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast",
+      "success_applicable": false,
+      "success_inapplicable_reason": "the fixed fast fixture has no external push target or attestation; fsck supplies direct publication attestation success and the push discriminator has asserted direct rejection"
+    },
+    {
+      "id": "coordinator_publish.publication_prepare_fsck",
+      "tool": "coordinator_publish",
+      "discriminators": [
+        {
+          "path": "$.command.operation",
+          "value": "publication_prepare"
+        },
+        {
+          "path": "$.command.target.target",
+          "value": "fsck"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-publish-publication-prepare-fsck",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.command.operation",
+              "value": "publication_prepare"
+            },
+            {
+              "path": "$.command.target.target",
+              "value": "fsck"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-publish-publication-prepare-fsck",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.command.operation",
+              "value": "publication_prepare"
+            },
+            {
+              "path": "$.command.target.target",
+              "value": "fsck"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_publish.publication_prepare_push",
+      "tool": "coordinator_publish",
+      "discriminators": [
+        {
+          "path": "$.command.operation",
+          "value": "publication_prepare"
+        },
+        {
+          "path": "$.command.target.target",
+          "value": "push"
+        }
+      ],
+      "success_scenarios": [],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-publish-publication-prepare-push",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.command.operation",
+              "value": "publication_prepare"
+            },
+            {
+              "path": "$.command.target.target",
+              "value": "push"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-publish-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast",
+      "success_applicable": false,
+      "success_inapplicable_reason": "the fixed fast fixture has no external push target; fsck supplies direct publication preparation success and the push discriminator has asserted direct rejection"
+    },
+    {
+      "id": "coordinator_start",
+      "tool": "coordinator_start",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-start",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-start",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-start-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-start-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-start-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-start-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-start-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-start-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_status",
+      "tool": "coordinator_status",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-status",
+          "category": "success",
+          "discriminators": []
+        },
+        {
+          "scenario_id": "control-results",
+          "step_id": "assert-control-results",
+          "category": "success",
+          "discriminators": []
+        },
+        {
+          "scenario_id": "minimal-status",
+          "step_id": "read-status",
+          "category": "success",
+          "discriminators": []
+        },
+        {
+          "scenario_id": "runner-controls",
+          "step_id": "initial-status",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-status",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-status-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-status-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-status-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-status-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-status-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-status-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_submit.accepted",
+      "tool": "coordinator_submit",
+      "discriminators": [
+        {
+          "path": "$.outcome",
+          "value": "accepted"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-submit-accepted",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.outcome",
+              "value": "accepted"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-submit-accepted",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.outcome",
+              "value": "accepted"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_submit.blocked",
+      "tool": "coordinator_submit",
+      "discriminators": [
+        {
+          "path": "$.outcome",
+          "value": "blocked"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-submit-blocked",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.outcome",
+              "value": "blocked"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-submit-blocked",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.outcome",
+              "value": "blocked"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_submit.completed",
+      "tool": "coordinator_submit",
+      "discriminators": [
+        {
+          "path": "$.outcome",
+          "value": "completed"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-submit-completed",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.outcome",
+              "value": "completed"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-submit-completed",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.outcome",
+              "value": "completed"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_submit.returned",
+      "tool": "coordinator_submit",
+      "discriminators": [
+        {
+          "path": "$.outcome",
+          "value": "returned"
+        }
+      ],
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-submit-returned",
+          "category": "success",
+          "discriminators": [
+            {
+              "path": "$.outcome",
+              "value": "returned"
+            }
+          ]
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-submit-returned",
+          "category": "rejection",
+          "discriminators": [
+            {
+              "path": "$.outcome",
+              "value": "returned"
+            }
+          ]
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-submit-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "coordinator_verify",
+      "tool": "coordinator_verify",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-coordinator-verify",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-coordinator-verify",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-verify-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-verify-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-verify-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-verify-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-verify-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-coordinator-verify-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "dashboard_open",
+      "tool": "dashboard_open",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-dashboard-open",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-dashboard-open",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-dashboard-open-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-dashboard-open-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-dashboard-open-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-dashboard-open-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-dashboard-open-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-dashboard-open-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "document_read",
+      "tool": "document_read",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-document-read",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-document-read",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-document-read-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-document-read-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-document-read-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-document-read-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-document-read-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-document-read-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "document_search",
+      "tool": "document_search",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-document-search",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-document-search",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-document-search-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-document-search-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-document-search-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-document-search-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-document-search-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-document-search-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "git_evidence",
+      "tool": "git_evidence",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-git-evidence",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-git-evidence",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-git-evidence-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-git-evidence-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-git-evidence-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-git-evidence-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-git-evidence-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-git-evidence-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "reviewer_prompt",
+      "tool": "reviewer_prompt",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-reviewer-prompt",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-reviewer-prompt",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-reviewer-prompt-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-reviewer-prompt-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-reviewer-prompt-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-reviewer-prompt-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-reviewer-prompt-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-reviewer-prompt-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "reviewer_verify",
+      "tool": "reviewer_verify",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-reviewer-verify",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-reviewer-verify",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-reviewer-verify-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-reviewer-verify-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-reviewer-verify-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-reviewer-verify-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-reviewer-verify-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-reviewer-verify-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "tool_help",
+      "tool": "tool_help",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-tool-help",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-tool-help",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-tool-help-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-tool-help-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-tool-help-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-tool-help-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-tool-help-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-tool-help-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "worker_prompt",
+      "tool": "worker_prompt",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-worker-prompt",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-worker-prompt",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-worker-prompt-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-worker-prompt-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-worker-prompt-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-worker-prompt-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-worker-prompt-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-worker-prompt-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    },
+    {
+      "id": "worker_verify",
+      "tool": "worker_verify",
+      "success_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "success-worker-verify",
+          "category": "success",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "reject-worker-verify",
+          "category": "rejection",
+          "discriminators": []
+        }
+      ],
+      "help_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-worker-verify-json",
+          "category": "help",
+          "discriminators": []
+        }
+      ],
+      "input_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-worker-verify-json",
+          "category": "input_schema",
+          "discriminators": []
+        }
+      ],
+      "output_schema_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-worker-verify-json",
+          "category": "output_schema",
+          "discriminators": []
+        }
+      ],
+      "annotation_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-worker-verify-json",
+          "category": "annotation",
+          "discriminators": []
+        }
+      ],
+      "compact_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-worker-verify-compact",
+          "category": "compact",
+          "discriminators": []
+        }
+      ],
+      "json_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "help-worker-verify-json",
+          "category": "json",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    }
   ],
   "resources": [
-    {"id":"dashboard-launcher","uri":"ui://surgeist/dashboard-launcher.html","discovery_scenarios":["public-operation-contract"],"read_scenarios":["public-operation-contract"],"rejection_scenarios":["public-operation-contract"],"platform":"any","highest_tier":"fast"}
+    {
+      "id": "dashboard-launcher",
+      "uri": "ui://surgeist/dashboard-launcher.html",
+      "discovery_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "resource-discovery",
+          "category": "resource_discovery",
+          "discriminators": []
+        }
+      ],
+      "read_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "resource-read",
+          "category": "resource_read",
+          "discriminators": []
+        }
+      ],
+      "rejection_scenarios": [
+        {
+          "scenario_id": "public-operation-contract",
+          "step_id": "resource-rejection",
+          "category": "resource_rejection",
+          "discriminators": []
+        }
+      ],
+      "platform": "any",
+      "highest_tier": "fast"
+    }
   ]
 }

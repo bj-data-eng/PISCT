@@ -14,7 +14,8 @@ use super::metrics::ScenarioMetrics;
 use super::{
     Action, EXPECTED_RESOURCE_URI, EXPECTED_TOOLS, FailureClass, LifecycleScenario, McpProcess,
     NormalCutoverCase, NormalCutoverOutcome, ScenarioFixture, parse_protocol_line, revision_paths,
-    validate_discovery, validate_normal_cutover_coverage,
+    run_t03_fast_checked_in_scenarios, run_t04_catalog_coverage, validate_discovery,
+    validate_normal_cutover_coverage,
 };
 use serde_json::{Value, json};
 
@@ -62,8 +63,34 @@ macro_rules! scenario_assert_eq {
 
 pub(crate) fn run_fast() {
     documented_tiers_match_registered_commands();
+    run_t03_fast_checked_in_scenarios();
+    run_t04_catalog_coverage();
     run_p04_c01_t08_normal_production_boundary();
     protocol_parser_rejects_non_json_and_non_rpc_stdout();
+}
+
+#[cfg(test)]
+mod t04_fast_wiring_tests {
+    #[test]
+    fn p04_c02_t04_fast_wires_strict_scenarios_and_catalog_validation_once() {
+        let source = include_str!("scenarios.rs");
+        let start = source
+            .find("pub(crate) fn run_fast()")
+            .expect("run_fast source");
+        let tail = &source[start..];
+        let end = tail.find("\n}\n").expect("run_fast closing brace");
+        let body = &tail[..end];
+        assert_eq!(
+            body.matches("run_t03_fast_checked_in_scenarios()").count(),
+            1,
+            "strict fast scenarios are not wired exactly once: {body}"
+        );
+        assert_eq!(
+            body.matches("run_t04_catalog_coverage()").count(),
+            1,
+            "T04 catalog validation is not wired exactly once: {body}"
+        );
+    }
 }
 
 pub(crate) fn run_p04_c01_t08_normal_production_boundary() {

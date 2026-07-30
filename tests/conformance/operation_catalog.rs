@@ -15,8 +15,10 @@ use super::{
         registry,
     },
     scenario_loader::{discover_scenario_files, load_scenario_file},
-    scenario_model::{Coverage, Platform, Tier, TransitionEdge, ValidatedScenario},
-    scenario_runner::run_checked_in_scenario_by_id,
+    scenario_model::{
+        Assertion, Coverage, ExpectedResult, Platform, StateEffect, Step, Tier, TransitionEdge,
+        ValidatedScenario,
+    },
 };
 
 const CATALOG_JSON: &str = include_str!("catalog/public-operations.json");
@@ -36,16 +38,24 @@ struct OperationRow {
     tool: String,
     #[serde(default)]
     discriminators: Vec<Discriminator>,
-    success_scenarios: Vec<String>,
-    rejection_scenarios: Vec<String>,
-    help_scenarios: Vec<String>,
-    input_schema_scenarios: Vec<String>,
-    output_schema_scenarios: Vec<String>,
-    annotation_scenarios: Vec<String>,
-    compact_scenarios: Vec<String>,
-    json_scenarios: Vec<String>,
+    #[serde(default = "default_true")]
+    success_applicable: bool,
+    #[serde(default)]
+    success_inapplicable_reason: Option<String>,
+    success_scenarios: Vec<EvidenceReference>,
+    rejection_scenarios: Vec<EvidenceReference>,
+    help_scenarios: Vec<EvidenceReference>,
+    input_schema_scenarios: Vec<EvidenceReference>,
+    output_schema_scenarios: Vec<EvidenceReference>,
+    annotation_scenarios: Vec<EvidenceReference>,
+    compact_scenarios: Vec<EvidenceReference>,
+    json_scenarios: Vec<EvidenceReference>,
     platform: Platform,
     highest_tier: Tier,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -55,14 +65,40 @@ struct Discriminator {
     value: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EvidenceCategory {
+    Success,
+    Rejection,
+    Help,
+    InputSchema,
+    OutputSchema,
+    Annotation,
+    Compact,
+    Json,
+    ResourceDiscovery,
+    ResourceRead,
+    ResourceRejection,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvidenceReference {
+    scenario_id: String,
+    step_id: String,
+    category: EvidenceCategory,
+    #[serde(default)]
+    discriminators: Vec<Discriminator>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResourceRow {
     id: String,
     uri: String,
-    discovery_scenarios: Vec<String>,
-    read_scenarios: Vec<String>,
-    rejection_scenarios: Vec<String>,
+    discovery_scenarios: Vec<EvidenceReference>,
+    read_scenarios: Vec<EvidenceReference>,
+    rejection_scenarios: Vec<EvidenceReference>,
     platform: Platform,
     highest_tier: Tier,
 }
@@ -301,23 +337,68 @@ fn validate_links(catalog: &Catalog, scenarios: &Scenarios, failures: &mut BTree
                 }
             },
         };
-        for (kind, ids) in [
-            ("success", &row.success_scenarios),
-            ("rejection", &row.rejection_scenarios),
-            ("help", &row.help_scenarios),
-            ("input schema", &row.input_schema_scenarios),
-            ("output schema", &row.output_schema_scenarios),
-            ("annotation", &row.annotation_scenarios),
-            ("compact", &row.compact_scenarios),
-            ("JSON", &row.json_scenarios),
+        for (kind, category, references) in [
+            ("success", EvidenceCategory::Success, &row.success_scenarios),
+            (
+                "rejection",
+                EvidenceCategory::Rejection,
+                &row.rejection_scenarios,
+            ),
+            ("help", EvidenceCategory::Help, &row.help_scenarios),
+            (
+                "input schema",
+                EvidenceCategory::InputSchema,
+                &row.input_schema_scenarios,
+            ),
+            (
+                "output schema",
+                EvidenceCategory::OutputSchema,
+                &row.output_schema_scenarios,
+            ),
+            (
+                "annotation",
+                EvidenceCategory::Annotation,
+                &row.annotation_scenarios,
+            ),
+            ("compact", EvidenceCategory::Compact, &row.compact_scenarios),
+            ("JSON", EvidenceCategory::Json, &row.json_scenarios),
         ] {
-            if ids.is_empty() {
+            let required = category != EvidenceCategory::Success || row.success_applicable;
+            if required && references.is_empty() {
                 failures.insert(format!("{} lacks {kind} evidence", row.id));
             }
-            for id in ids {
-                linked.insert(id.clone());
-                let Some(scenario) = scenarios.0.get(id) else {
-                    failures.insert(format!("{} has dangling {kind} scenario {id:?}", row.id));
+            if !required {
+                if !references.is_empty() {
+                    failures.insert(format!(
+                        "{} declares success evidence although success is inapplicable",
+                        row.id
+                    ));
+                }
+                if row
+                    .success_inapplicable_reason
+                    .as_deref()
+                    .is_none_or(str::is_empty)
+                {
+                    failures.insert(format!(
+                        "{} omits applicable success without a bounded reason",
+                        row.id
+                    ));
+                }
+            } else if category == EvidenceCategory::Success
+                && row.success_inapplicable_reason.is_some()
+            {
+                failures.insert(format!(
+                    "{} supplies an inapplicability reason for required success",
+                    row.id
+                ));
+            }
+            for reference in references {
+                linked.insert(reference.scenario_id.clone());
+                let Some(scenario) = scenarios.0.get(&reference.scenario_id) else {
+                    failures.insert(format!(
+                        "{} has dangling {kind} scenario {:?}",
+                        row.id, reference.scenario_id
+                    ));
                     continue;
                 };
                 validate_membership(&row.id, scenario, row.platform, row.highest_tier, failures);
@@ -326,32 +407,46 @@ fn validate_links(catalog: &Catalog, scenarios: &Scenarios, failures: &mut BTree
                     failures.insert(format!(
                         "{} {kind} scenario {id:?} omits {}",
                         row.id,
-                        tool_key.canonical()
+                        tool_key.canonical(),
+                        id = reference.scenario_id
                     ));
                 }
                 if !keys.contains(&variant_key) {
                     failures.insert(format!(
                         "{} {kind} scenario {id:?} omits {}",
                         row.id,
-                        variant_key.canonical()
+                        variant_key.canonical(),
+                        id = reference.scenario_id
                     ));
                 }
+                validate_operation_evidence(row, kind, category, reference, scenario, failures);
             }
         }
     }
     for row in &catalog.resources {
-        for (kind, ids) in [
-            ("discovery", &row.discovery_scenarios),
-            ("read", &row.read_scenarios),
-            ("rejection", &row.rejection_scenarios),
+        for (kind, category, references) in [
+            (
+                "discovery",
+                EvidenceCategory::ResourceDiscovery,
+                &row.discovery_scenarios,
+            ),
+            ("read", EvidenceCategory::ResourceRead, &row.read_scenarios),
+            (
+                "rejection",
+                EvidenceCategory::ResourceRejection,
+                &row.rejection_scenarios,
+            ),
         ] {
-            if ids.is_empty() {
+            if references.is_empty() {
                 failures.insert(format!("{} lacks resource {kind} evidence", row.id));
             }
-            for id in ids {
-                linked.insert(id.clone());
-                let Some(scenario) = scenarios.0.get(id) else {
-                    failures.insert(format!("{} has dangling {kind} scenario {id:?}", row.id));
+            for reference in references {
+                linked.insert(reference.scenario_id.clone());
+                let Some(scenario) = scenarios.0.get(&reference.scenario_id) else {
+                    failures.insert(format!(
+                        "{} has dangling {kind} scenario {:?}",
+                        row.id, reference.scenario_id
+                    ));
                     continue;
                 };
                 validate_membership(&row.id, scenario, row.platform, row.highest_tier, failures);
@@ -361,9 +456,12 @@ fn validate_links(catalog: &Catalog, scenarios: &Scenarios, failures: &mut BTree
                 {
                     failures.insert(format!(
                         "{} {kind} scenario {id:?} omits resource:{}",
-                        row.id, row.uri
+                        row.id,
+                        row.uri,
+                        id = reference.scenario_id
                     ));
                 }
+                validate_resource_evidence(row, kind, category, reference, scenario, failures);
             }
         }
     }
@@ -371,6 +469,339 @@ fn validate_links(catalog: &Catalog, scenarios: &Scenarios, failures: &mut BTree
         if !linked.contains(id) {
             failures.insert(format!(
                 "checked-in scenario {id:?} is not linked by the catalog"
+            ));
+        }
+    }
+}
+
+struct CallEvidence<'a> {
+    tool: &'a str,
+    arguments: &'a serde_json::Map<String, Value>,
+    expected: ExpectedResult,
+    assertions: &'a [Assertion],
+    state_effect: &'a StateEffect,
+}
+
+fn find_call_step<'a>(scenario: &'a ValidatedScenario, step_id: &str) -> Option<CallEvidence<'a>> {
+    for step in scenario.document().steps() {
+        match step {
+            Step::McpCall {
+                id,
+                tool,
+                arguments,
+                expected,
+                assertions,
+                state_effect,
+                ..
+            }
+            | Step::Readback {
+                id,
+                tool,
+                arguments,
+                expected,
+                assertions,
+                state_effect,
+                ..
+            } if id == step_id => {
+                return Some(CallEvidence {
+                    tool,
+                    arguments,
+                    expected: *expected,
+                    assertions,
+                    state_effect,
+                });
+            }
+            Step::Parallel { calls, .. } => {
+                if let Some(call) = calls.iter().find(|call| call.id() == step_id) {
+                    return Some(CallEvidence {
+                        tool: call.tool(),
+                        arguments: call.arguments(),
+                        expected: call.expected(),
+                        assertions: call.assertions(),
+                        state_effect: call.state_effect(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn validate_operation_evidence(
+    row: &OperationRow,
+    kind: &str,
+    category: EvidenceCategory,
+    reference: &EvidenceReference,
+    scenario: &ValidatedScenario,
+    failures: &mut BTreeSet<String>,
+) {
+    let identity = format!(
+        "{} {kind} evidence {:?}/{}",
+        row.id, reference.scenario_id, reference.step_id
+    );
+    if reference.category != category {
+        failures.insert(format!(
+            "{identity} declares category {:?}, expected {category:?}",
+            reference.category
+        ));
+        return;
+    }
+    let Some(step) = find_call_step(scenario, &reference.step_id) else {
+        failures.insert(format!(
+            "{identity} lacks a matching executed asserted step"
+        ));
+        return;
+    };
+    if step.assertions.is_empty() {
+        failures.insert(format!(
+            "{identity} lacks a matching executed asserted step: assertions are empty"
+        ));
+    }
+    match category {
+        EvidenceCategory::Success => {
+            validate_direct_operation(row, reference, &step, &identity, failures);
+            if step.expected != ExpectedResult::Success {
+                failures.insert(format!("{identity} does not expect direct success"));
+            }
+            if ToolId::parse(&row.tool).is_ok_and(|tool| !tool.is_read_only())
+                && matches!(
+                    step.state_effect,
+                    StateEffect::None | StateEffect::Unchanged
+                )
+            {
+                failures.insert(format!(
+                    "{identity} lacks an asserted mutating state effect"
+                ));
+            }
+        }
+        EvidenceCategory::Rejection => {
+            validate_direct_operation(row, reference, &step, &identity, failures);
+            let semantic_false = row.tool == "commit_validate"
+                && step.expected == ExpectedResult::Success
+                && step.assertions.iter().any(|assertion| {
+                    matches!(
+                        assertion,
+                        Assertion::PointerEquals {
+                            pointer,
+                            value: Some(Value::Bool(false)),
+                            ..
+                        } if pointer == "/structuredContent/valid"
+                    )
+                });
+            let stable_error = matches!(
+                step.expected,
+                ExpectedResult::ToolError | ExpectedResult::ProtocolError
+            ) && step.assertions.iter().any(|assertion| {
+                matches!(
+                    assertion,
+                    Assertion::ToolError { .. }
+                        | Assertion::Exact { .. }
+                        | Assertion::PointerEquals { .. }
+                )
+            });
+            if !semantic_false && !stable_error {
+                failures.insert(format!(
+                    "{identity} lacks an asserted stable rejection result"
+                ));
+            }
+            if !ToolId::parse(&row.tool).is_ok_and(ToolId::is_read_only)
+                && !matches!(step.state_effect, StateEffect::Unchanged)
+            {
+                failures.insert(format!(
+                    "{identity} rejection lacks an unchanged state effect"
+                ));
+            }
+        }
+        EvidenceCategory::Help
+        | EvidenceCategory::InputSchema
+        | EvidenceCategory::OutputSchema
+        | EvidenceCategory::Annotation
+        | EvidenceCategory::Compact
+        | EvidenceCategory::Json => {
+            validate_descriptor_observation(row, category, &step, &identity, failures);
+        }
+        EvidenceCategory::ResourceDiscovery
+        | EvidenceCategory::ResourceRead
+        | EvidenceCategory::ResourceRejection => {
+            failures.insert(format!(
+                "{identity} uses a resource-only evidence category for an operation"
+            ));
+        }
+    }
+}
+
+fn validate_direct_operation(
+    row: &OperationRow,
+    reference: &EvidenceReference,
+    step: &CallEvidence<'_>,
+    identity: &str,
+    failures: &mut BTreeSet<String>,
+) {
+    if step.tool != row.tool {
+        failures.insert(format!(
+            "{identity} executes {:?}, expected direct operation {:?}",
+            step.tool, row.tool
+        ));
+    }
+    let mut expected = row.discriminators.clone();
+    let mut observed = reference.discriminators.clone();
+    expected.sort();
+    observed.sort();
+    if observed != expected {
+        failures.insert(format!(
+            "{identity} discriminator declaration mismatch: expected={expected:?} observed={observed:?}"
+        ));
+    }
+    for discriminator in &expected {
+        let pointer = format!(
+            "/{}",
+            discriminator
+                .path
+                .strip_prefix("$.")
+                .unwrap_or(&discriminator.path)
+                .replace('.', "/")
+        );
+        if !value_path_contains(
+            &Value::Object(step.arguments.clone()),
+            pointer.trim_start_matches('/').split('/'),
+            &discriminator.value,
+        ) {
+            failures.insert(format!(
+                "{identity} does not invoke discriminator {}={:?}",
+                discriminator.path, discriminator.value
+            ));
+        }
+    }
+}
+
+fn value_path_contains<'a>(
+    value: &Value,
+    mut segments: impl Iterator<Item = &'a str> + Clone,
+    expected: &str,
+) -> bool {
+    match value {
+        Value::Array(values) => values
+            .iter()
+            .any(|value| value_path_contains(value, segments.clone(), expected)),
+        _ => match segments.next() {
+            Some(segment) => value
+                .get(segment)
+                .is_some_and(|value| value_path_contains(value, segments, expected)),
+            None => value.as_str() == Some(expected),
+        },
+    }
+}
+
+fn validate_descriptor_observation(
+    row: &OperationRow,
+    category: EvidenceCategory,
+    step: &CallEvidence<'_>,
+    identity: &str,
+    failures: &mut BTreeSet<String>,
+) {
+    if step.tool != "tool_help"
+        || step.arguments.get("tool").and_then(Value::as_str) != Some(row.tool.as_str())
+        || step.expected != ExpectedResult::Success
+    {
+        failures.insert(format!(
+            "{identity} is not an exact tool_help observation for {:?}",
+            row.tool
+        ));
+        return;
+    }
+    let expected_format = if category == EvidenceCategory::Compact {
+        "summary"
+    } else {
+        "json"
+    };
+    if step.arguments.get("format").and_then(Value::as_str) != Some(expected_format) {
+        failures.insert(format!(
+            "{identity} uses the wrong help format for {category:?}"
+        ));
+    }
+    let required_pointer = match category {
+        EvidenceCategory::InputSchema => Some("/structuredContent/inputSchema"),
+        EvidenceCategory::OutputSchema => Some("/structuredContent/outputSchema"),
+        EvidenceCategory::Annotation => Some("/structuredContent/annotations"),
+        EvidenceCategory::Help | EvidenceCategory::Json => Some("/structuredContent/name"),
+        EvidenceCategory::Compact => Some("/content/0/text"),
+        _ => None,
+    };
+    if let Some(required_pointer) = required_pointer
+        && !step.assertions.iter().any(|assertion| {
+            matches!(
+                assertion,
+                Assertion::PointerPresent { pointer } if pointer == required_pointer
+            )
+        })
+    {
+        failures.insert(format!(
+            "{identity} does not assert required observation {required_pointer:?}"
+        ));
+    }
+}
+
+fn validate_resource_evidence(
+    row: &ResourceRow,
+    kind: &str,
+    category: EvidenceCategory,
+    reference: &EvidenceReference,
+    scenario: &ValidatedScenario,
+    failures: &mut BTreeSet<String>,
+) {
+    let identity = format!(
+        "{} resource {kind} evidence {:?}/{}",
+        row.id, reference.scenario_id, reference.step_id
+    );
+    if reference.category != category {
+        failures.insert(format!(
+            "{identity} declares category {:?}, expected {category:?}",
+            reference.category
+        ));
+        return;
+    }
+    let Some(step) = find_call_step(scenario, &reference.step_id) else {
+        failures.insert(format!(
+            "{identity} lacks a matching executed asserted step"
+        ));
+        return;
+    };
+    if step.assertions.is_empty() {
+        failures.insert(format!("{identity} has no result assertion"));
+    }
+    match category {
+        EvidenceCategory::ResourceDiscovery => {
+            if step.tool != "resources/list" || step.expected != ExpectedResult::Success {
+                failures.insert(format!(
+                    "{identity} does not execute successful resources/list"
+                ));
+            }
+        }
+        EvidenceCategory::ResourceRead => {
+            if step.tool != "resources/read"
+                || step.arguments.get("uri").and_then(Value::as_str) != Some(row.uri.as_str())
+                || step.expected != ExpectedResult::Success
+            {
+                failures.insert(format!(
+                    "{identity} does not execute successful resources/read for {:?}",
+                    row.uri
+                ));
+            }
+        }
+        EvidenceCategory::ResourceRejection => {
+            if step.tool != "resources/read"
+                || step.arguments.get("uri").and_then(Value::as_str) == Some(row.uri.as_str())
+                || step.expected != ExpectedResult::ProtocolError
+            {
+                failures.insert(format!(
+                    "{identity} does not assert unknown-resource rejection"
+                ));
+            }
+        }
+        _ => {
+            failures.insert(format!(
+                "{identity} uses an operation-only evidence category for a resource"
             ));
         }
     }
@@ -427,6 +858,12 @@ fn validate_required_keys(scenarios: &Scenarios, failures: &mut BTreeSet<String>
     };
     for key in declared.difference(&expected) {
         failures.insert(format!("scenario declares unknown key {}", key.canonical()));
+    }
+    for key in expected.difference(&declared) {
+        failures.insert(format!(
+            "registry key {} has no mandatory scenario coverage",
+            key.canonical()
+        ));
     }
     for code in STABLE_ERROR_CODES {
         if !declared
@@ -589,8 +1026,7 @@ pub(crate) fn run_t04_catalog_coverage() {
     let observed = validate_catalog(&catalog, &scenarios, &tools, &resources, &read, rejected)
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(observed, report(&catalog, &scenarios));
-    run_checked_in_scenario_by_id("public-operation-contract")
-        .unwrap_or_else(|error| panic!("{error}"));
+    eprintln!("T04_CATALOG_VALIDATED {observed}");
     process.close().expect("catalog process exits");
 }
 
@@ -626,7 +1062,7 @@ mod tests {
         let scenarios = Scenarios::checked_in().expect("scenarios");
         assert_eq!(
             report(&catalog, &scenarios),
-            "operations=41 tools=23 resources=1 scenarios=4"
+            "operations=41 tools=23 resources=1 scenarios=5"
         );
         let mut unsorted = catalog.clone();
         unsorted.operations.swap(0, 1);
@@ -694,7 +1130,12 @@ mod tests {
         );
 
         let mut dangling = load_catalog().expect("catalog");
-        dangling.operations[0].success_scenarios = vec!["missing-scenario".to_owned()];
+        dangling.operations[0].success_scenarios = vec![EvidenceReference {
+            scenario_id: "missing-scenario".to_owned(),
+            step_id: "missing-step".to_owned(),
+            category: EvidenceCategory::Success,
+            discriminators: dangling.operations[0].discriminators.clone(),
+        }];
         let mut failures = BTreeSet::new();
         validate_links(&dangling, &scenarios, &mut failures);
         assert!(
@@ -741,6 +1182,36 @@ mod tests {
                 "{label}: {failures:?}"
             );
         }
+    }
+
+    #[test]
+    fn p04_c02_t04_evidence_requires_a_matching_executed_asserted_step() {
+        let mut catalog = load_catalog().expect("catalog");
+        let scenarios = Scenarios::checked_in().expect("scenarios");
+        catalog.operations[0].success_scenarios[0].step_id = "help-admin-correct-json".to_owned();
+        let mut failures = BTreeSet::new();
+        validate_links(&catalog, &scenarios, &mut failures);
+        assert!(
+            failures.iter().any(|failure| {
+                failure.contains("admin_correct.release_reservation")
+                    && failure.contains("success")
+                    && failure.contains("expected direct operation")
+            }),
+            "mismatched step evidence was accepted: {failures:?}"
+        );
+    }
+
+    #[test]
+    fn p04_c02_t04_registry_keys_without_scenario_coverage_are_rejected() {
+        let scenarios = Scenarios(BTreeMap::new());
+        let mut failures = BTreeSet::new();
+        validate_required_keys(&scenarios, &mut failures);
+        assert!(
+            failures.iter().any(|failure| {
+                failure == "registry key assignment:eligible has no mandatory scenario coverage"
+            }),
+            "registry-minus-scenario drift was accepted: {failures:?}"
+        );
     }
 
     #[test]

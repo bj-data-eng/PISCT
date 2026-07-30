@@ -23,7 +23,8 @@ use super::{
     scenario_loader::{discover_scenario_files, load_scenario_file},
     scenario_model::{
         Assertion, Capture, Client, DatabaseFixture, ExpectedResult, FileChange, ParallelCall,
-        Repository, StateEffect, Step, ValidatedScenario, WorkspaceMetadataMode, WorktreeSelector,
+        Repository, StateEffect, Step, Tier, ValidatedScenario, WorkspaceMetadataMode,
+        WorktreeSelector,
     },
     scenario_normalization::normalize_public_value,
     scenario_report::FailureReport,
@@ -257,6 +258,27 @@ pub(crate) fn run_t03_checked_in_scenarios() {
         run_validated_scenario(&scenario, ParallelFinishOrder::Declared)
             .unwrap_or_else(|error| panic!("{error}"));
     }
+}
+
+pub(crate) fn run_t03_fast_checked_in_scenarios() {
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/scenario_cases/schema-v1");
+    let paths = discover_scenario_files(&root).expect("discover checked-in fast scenarios");
+    let mut executed = Vec::new();
+    for path in paths {
+        let scenario = load_scenario_file(&path).expect("load checked-in fast scenario");
+        if scenario.document().tier() != Tier::Fast {
+            continue;
+        }
+        executed.push(scenario.document().id().to_owned());
+        run_validated_scenario(&scenario, ParallelFinishOrder::Declared)
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+    eprintln!(
+        "STRICT_FAST_SCENARIOS_EXECUTED count={} ids={}",
+        executed.len(),
+        executed.join(",")
+    );
 }
 
 pub(crate) fn run_t03_selected_scenario() {
@@ -566,7 +588,11 @@ impl<'a> ScenarioRuntime<'a> {
             "arguments":arguments,
             "_meta":metadata
         });
-        let result = client.call_tool(&call.tool, arguments, Some(metadata));
+        let result = if matches!(call.tool.as_str(), "resources/list" | "resources/read") {
+            client.request(&call.tool, arguments)
+        } else {
+            client.call_tool(&call.tool, arguments, Some(metadata))
+        };
         self.complete_call(
             index, call, request, repository, before, result, source, false,
         )
@@ -613,7 +639,14 @@ impl<'a> ScenarioRuntime<'a> {
                 "arguments":arguments,
                 "_meta":metadata
             });
-            let pending = client.begin_tool_call(&call.tool, arguments, Some(metadata));
+            let pending = if matches!(call.tool.as_str(), "resources/list" | "resources/read") {
+                Err(HarnessError::new(
+                    super::error::FailureClass::Harness,
+                    "resource protocol methods are not supported inside parallel controls",
+                ))
+            } else {
+                client.begin_tool_call(&call.tool, arguments, Some(metadata))
+            };
             pending_calls.push(PendingRuntimeCall {
                 call,
                 request,
@@ -1143,7 +1176,28 @@ fn install_fixture_packet(declaration: &Repository, repository: &Path) -> Result
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/conformance/fixtures")
         .join(declaration.fixture());
-    copy_packet_directory(&source, repository)
+    copy_packet_directory(&source, repository)?;
+    run_git(repository, ["add", "--all"])?;
+    let staged = Command::new("git")
+        .args(["diff", "--cached", "--quiet", "--exit-code"])
+        .current_dir(repository)
+        .status()
+        .map_err(|error| format!("inspect staged fixture packet: {error}"))?;
+    if !staged.success() {
+        let output = Command::new("git")
+            .args([
+                "commit",
+                "-m",
+                "test: install strict scenario fixture packet",
+            ])
+            .current_dir(repository)
+            .env("GIT_AUTHOR_DATE", "@1700000001 +0000")
+            .env("GIT_COMMITTER_DATE", "@1700000001 +0000")
+            .output()
+            .map_err(|error| format!("commit runner-owned fixture packet: {error}"))?;
+        checked_git_output(output)?;
+    }
+    Ok(())
 }
 
 fn copy_packet_directory(source: &Path, target: &Path) -> Result<(), String> {
