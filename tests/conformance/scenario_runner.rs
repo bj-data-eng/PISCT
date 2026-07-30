@@ -18,13 +18,12 @@ use super::{
     scenario_assertion::{AssertionContext, StateObservation, apply_assertion},
     scenario_capture::{
         BarrierResultId, CaptureSource, CaptureStore, NormalizedReadbackResult,
-        OrderedBarrierResult, ReadbackResultId,
+        OrderedBarrierResult, ReadbackResultId, fixture_capture_ids,
     },
     scenario_loader::{discover_scenario_files, load_scenario_file},
     scenario_model::{
         Assertion, Capture, Client, DatabaseFixture, ExpectedResult, FileChange, ParallelCall,
         Repository, StateEffect, Step, ValidatedScenario, WorkspaceMetadataMode, WorktreeSelector,
-        fixture_capture_ids,
     },
     scenario_normalization::normalize_public_value,
     scenario_report::FailureReport,
@@ -321,25 +320,32 @@ impl<'a> ScenarioRuntime<'a> {
                 worktrees.insert(worktree.clone(), path);
             }
             let head = git_output(&root, ["rev-parse", "HEAD"])?;
-            let automatic = fixture_capture_ids(declaration);
+            let automatic = fixture_capture_ids(
+                declaration.id(),
+                declaration.linked_worktrees().iter().map(String::as_str),
+            );
             captures
                 .publish(
-                    &automatic[0],
+                    automatic[0].capture_id(),
                     Value::String(root.to_string_lossy().into_owned()),
                     CaptureSource::FixturePath,
                 )
                 .map_err(|error| error.to_string())?;
             captures
                 .publish(
-                    &automatic[1],
+                    automatic[1].capture_id(),
                     Value::String(head.trim().to_owned()),
                     CaptureSource::FixtureHead,
                 )
                 .map_err(|error| error.to_string())?;
-            for (capture, path) in automatic.iter().skip(2).zip(worktrees.values()) {
+            for (capture, worktree) in automatic.iter().skip(2).zip(declaration.linked_worktrees())
+            {
+                let path = worktrees
+                    .get(worktree)
+                    .expect("each declared worktree has a fixture path");
                 captures
                     .publish(
-                        capture,
+                        capture.capture_id(),
                         Value::String(path.to_string_lossy().into_owned()),
                         CaptureSource::FixturePath,
                     )

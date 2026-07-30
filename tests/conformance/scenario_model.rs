@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use super::{
     contract::{EXPECTED_RESOURCE_URI, EXPECTED_TOOLS},
-    scenario_capture::{BarrierResultId, ReadbackResultId},
+    scenario_capture::{BarrierResultId, ReadbackResultId, fixture_capture_ids},
 };
 
 pub(crate) const MAX_REPOSITORIES: usize = 32;
@@ -16,6 +16,7 @@ pub(crate) const MAX_CLIENTS: usize = 64;
 pub(crate) const MAX_STEPS: usize = 1024;
 pub(crate) const MAX_CAPTURES_AND_ASSERTIONS: usize = 4096;
 const MAX_ID_BYTES: usize = 64;
+const MAX_CAPTURE_ID_BYTES: usize = 192;
 const MAX_SUMMARY_BYTES: usize = 1024;
 const MAX_LITERAL_CONTENT_BYTES: usize = 64 * 1024;
 const MAX_MESSAGE_BYTES: usize = 4096;
@@ -497,14 +498,8 @@ struct ActiveParallel {
     captures: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IdentifierKind {
-    Scenario,
-    Repository,
-    Worktree,
-    Client,
-    Step,
-    Group,
+#[derive(Debug, Clone, Copy)]
+enum CaptureKind {
     Capture,
     FixtureRepositoryPath,
     FixtureRepositoryHead,
@@ -513,15 +508,9 @@ enum IdentifierKind {
     BarrierResult,
 }
 
-impl IdentifierKind {
+impl CaptureKind {
     fn description(self) -> &'static str {
         match self {
-            Self::Scenario => "scenario",
-            Self::Repository => "repository",
-            Self::Worktree => "linked worktree",
-            Self::Client => "client",
-            Self::Step => "step",
-            Self::Group => "parallel group",
             Self::Capture => "capture",
             Self::FixtureRepositoryPath => "fixture repository-path capture",
             Self::FixtureRepositoryHead => "fixture repository-head capture",
@@ -533,8 +522,8 @@ impl IdentifierKind {
 }
 
 #[derive(Debug)]
-struct IdentifierDeclaration {
-    kind: IdentifierKind,
+struct CaptureDeclaration {
+    kind: CaptureKind,
     location: String,
 }
 
@@ -561,9 +550,11 @@ enum CapturePublication {
 struct ValidationState<'a> {
     repositories: BTreeMap<&'a str, BTreeSet<&'a str>>,
     clients: BTreeSet<&'a str>,
-    identifiers: BTreeMap<String, IdentifierDeclaration>,
+    step_ids: BTreeSet<&'a str>,
+    reserved_captures: BTreeMap<String, CaptureDeclaration>,
     available_captures: BTreeSet<String>,
     active_groups: BTreeMap<String, ActiveParallel>,
+    declared_groups: BTreeSet<String>,
     dirty_paths: BTreeMap<&'a str, BTreeSet<String>>,
     captures_and_assertions: usize,
     execution_step_count: usize,
@@ -574,9 +565,11 @@ impl<'a> ValidationState<'a> {
         Self {
             repositories: BTreeMap::new(),
             clients: BTreeSet::new(),
-            identifiers: BTreeMap::new(),
+            step_ids: BTreeSet::new(),
+            reserved_captures: BTreeMap::new(),
             available_captures: BTreeSet::new(),
             active_groups: BTreeMap::new(),
+            declared_groups: BTreeSet::new(),
             dirty_paths: BTreeMap::new(),
             captures_and_assertions: 0,
             execution_step_count: 0,
@@ -661,7 +654,6 @@ pub(crate) fn validate_scenario(
 
     validate_coverage(&document.coverage)?;
     let mut state = ValidationState::new();
-    register_identifier("$.id", &document.id, IdentifierKind::Scenario, &mut state)?;
     validate_repositories(&document.repositories, fixture_packets, &mut state)?;
     validate_clients(&document.clients, &mut state)?;
     validate_steps(&document.steps, &mut state)?;
@@ -769,12 +761,7 @@ fn validate_repositories<'a>(
 ) -> Result<(), ModelError> {
     for (index, repository) in repositories.iter().enumerate() {
         let location = format!("$.repositories[{index}]");
-        register_identifier(
-            &format!("{location}.id"),
-            &repository.id,
-            IdentifierKind::Repository,
-            state,
-        )?;
+        validate_id(&format!("{location}.id"), &repository.id)?;
         validate_relative_path(&format!("{location}.fixture"), &repository.fixture)?;
         if !fixture_packets.contains(&repository.fixture) {
             return Err(ModelError::at(
@@ -785,12 +772,7 @@ fn validate_repositories<'a>(
         let mut worktrees = BTreeSet::new();
         for (worktree_index, worktree) in repository.linked_worktrees.iter().enumerate() {
             let worktree_location = format!("{location}.linked_worktrees[{worktree_index}]");
-            register_identifier(
-                &worktree_location,
-                worktree,
-                IdentifierKind::Worktree,
-                state,
-            )?;
+            validate_id(&worktree_location, worktree)?;
             if !worktrees.insert(worktree.as_str()) {
                 return Err(ModelError::at(
                     worktree_location,
@@ -811,41 +793,27 @@ fn validate_repositories<'a>(
         state
             .dirty_paths
             .insert(repository.id.as_str(), BTreeSet::new());
-        for (capture_index, capture) in fixture_capture_ids(repository).into_iter().enumerate() {
+        for (capture_index, capture) in fixture_capture_ids(
+            &repository.id,
+            repository.linked_worktrees.iter().map(String::as_str),
+        )
+        .into_iter()
+        .enumerate()
+        {
             let (capture_location, kind) = match capture_index {
-                0 => (
-                    format!("{location}.id"),
-                    IdentifierKind::FixtureRepositoryPath,
-                ),
-                1 => (
-                    format!("{location}.id"),
-                    IdentifierKind::FixtureRepositoryHead,
-                ),
+                0 => (format!("{location}.id"), CaptureKind::FixtureRepositoryPath),
+                1 => (format!("{location}.id"), CaptureKind::FixtureRepositoryHead),
                 _ => (
                     format!("{location}.linked_worktrees[{}]", capture_index - 2),
-                    IdentifierKind::FixtureWorktreePath,
+                    CaptureKind::FixtureWorktreePath,
                 ),
             };
-            register_identifier(&capture_location, &capture, kind, state)?;
+            reserve_capture_kind(&capture_location, capture.capture_id(), kind, state)?;
             state.account_captures_and_assertions(&capture_location, 1, 0)?;
-            publish_capture(&capture_location, capture, state)?;
+            publish_capture(&capture_location, capture.capture_id().to_owned(), state)?;
         }
     }
     Ok(())
-}
-
-pub(crate) fn fixture_capture_ids(repository: &Repository) -> Vec<String> {
-    let mut captures = vec![
-        format!("repository-{}-path", repository.id),
-        format!("repository-{}-head", repository.id),
-    ];
-    captures.extend(
-        repository
-            .linked_worktrees
-            .iter()
-            .map(|worktree| format!("worktree-{}-{worktree}-path", repository.id)),
-    );
-    captures
 }
 
 fn validate_clients<'a>(
@@ -854,12 +822,7 @@ fn validate_clients<'a>(
 ) -> Result<(), ModelError> {
     for (index, client) in clients.iter().enumerate() {
         let location = format!("$.clients[{index}]");
-        register_identifier(
-            &format!("{location}.id"),
-            &client.id,
-            IdentifierKind::Client,
-            state,
-        )?;
+        validate_id(&format!("{location}.id"), &client.id)?;
         let Some(worktrees) = state.repositories.get(client.repository.as_str()) else {
             return Err(ModelError::at(
                 format!("{location}.repository"),
@@ -933,10 +896,10 @@ fn validate_steps<'a>(
             } => {
                 validate_step_id(&location, id, state)?;
                 let result = ReadbackResultId::for_step(id);
-                register_identifier(
+                reserve_capture_kind(
                     &format!("{location}.id"),
                     result.capture_id(),
-                    IdentifierKind::ReadbackResult,
+                    CaptureKind::ReadbackResult,
                     state,
                 )?;
                 state.account_captures_and_assertions(&format!("{location}.id"), 1, 0)?;
@@ -1025,23 +988,24 @@ fn validate_steps<'a>(
             }
             Step::Parallel { id, group, calls } => {
                 validate_step_id(&location, id, state)?;
-                register_identifier(
-                    &format!("{location}.group"),
-                    group,
-                    IdentifierKind::Group,
-                    state,
-                )?;
+                validate_id(&format!("{location}.group"), group)?;
                 if calls.is_empty() {
                     return Err(ModelError::at(
                         format!("{location}.calls"),
                         "parallel group must contain at least one MCP call",
                     ));
                 }
+                if !state.declared_groups.insert(group.clone()) {
+                    return Err(ModelError::at(
+                        format!("{location}.group"),
+                        format!("duplicate parallel group {group:?}"),
+                    ));
+                }
                 let result = BarrierResultId::for_group(group);
-                register_identifier(
+                reserve_capture_kind(
                     &format!("{location}.group"),
                     result.capture_id(),
-                    IdentifierKind::BarrierResult,
+                    CaptureKind::BarrierResult,
                     state,
                 )?;
                 state.account_captures_and_assertions(&format!("{location}.group"), 1, 0)?;
@@ -1393,7 +1357,15 @@ fn validate_step_id<'a>(
     id: &'a str,
     state: &mut ValidationState<'a>,
 ) -> Result<(), ModelError> {
-    register_identifier(&format!("{location}.id"), id, IdentifierKind::Step, state)
+    validate_id(&format!("{location}.id"), id)?;
+    if state.step_ids.insert(id) {
+        Ok(())
+    } else {
+        Err(ModelError::at(
+            format!("{location}.id"),
+            format!("duplicate step id {id:?}"),
+        ))
+    }
 }
 
 fn reserve_capture(
@@ -1401,19 +1373,23 @@ fn reserve_capture(
     id: &str,
     state: &mut ValidationState<'_>,
 ) -> Result<(), ModelError> {
-    register_identifier(location, id, IdentifierKind::Capture, state)
+    reserve_capture_kind(location, id, CaptureKind::Capture, state)
 }
 
-fn register_identifier(
+fn reserve_capture_kind(
     location: &str,
     id: &str,
-    kind: IdentifierKind,
+    kind: CaptureKind,
     state: &mut ValidationState<'_>,
 ) -> Result<(), ModelError> {
-    validate_id(location, id)?;
-    match state.identifiers.entry(id.to_owned()) {
+    if matches!(kind, CaptureKind::Capture) {
+        validate_id(location, id)?;
+    } else {
+        validate_capture_id(location, id)?;
+    }
+    match state.reserved_captures.entry(id.to_owned()) {
         Entry::Vacant(entry) => {
-            entry.insert(IdentifierDeclaration {
+            entry.insert(CaptureDeclaration {
                 kind,
                 location: location.to_owned(),
             });
@@ -1421,15 +1397,10 @@ fn register_identifier(
         }
         Entry::Occupied(entry) => {
             let previous = entry.get();
-            let duplicate = if previous.kind == kind {
-                format!("duplicate {} identifier; ", kind.description())
-            } else {
-                String::new()
-            };
             Err(ModelError::at(
                 location,
                 format!(
-                    "scenario identifier collision for {id:?}: {duplicate}{} at {location} conflicts with {} at {}",
+                    "duplicate capture identifier collision for {id:?}: {} at {location} conflicts with {} at {}",
                     kind.description(),
                     previous.kind.description(),
                     previous.location
@@ -1459,7 +1430,7 @@ fn require_capture(
     id: &str,
     captures: &BTreeSet<String>,
 ) -> Result<(), ModelError> {
-    validate_id(location, id)?;
+    validate_capture_id(location, id)?;
     if captures.contains(id) {
         Ok(())
     } else {
@@ -1555,8 +1526,16 @@ fn require_tool(location: &str, tool: &str) -> Result<bool, ModelError> {
 }
 
 fn validate_id(location: &str, value: &str) -> Result<(), ModelError> {
+    validate_kebab_id(location, value, MAX_ID_BYTES)
+}
+
+fn validate_capture_id(location: &str, value: &str) -> Result<(), ModelError> {
+    validate_kebab_id(location, value, MAX_CAPTURE_ID_BYTES)
+}
+
+fn validate_kebab_id(location: &str, value: &str, maximum_bytes: usize) -> Result<(), ModelError> {
     if value.is_empty()
-        || value.len() > MAX_ID_BYTES
+        || value.len() > maximum_bytes
         || value.starts_with('-')
         || value.ends_with('-')
         || value.contains("--")

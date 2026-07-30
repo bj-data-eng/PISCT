@@ -6,6 +6,114 @@ use super::scenario_normalization::normalize_public_value;
 
 const READBACK_RESULT_PREFIX: &str = "readback-result-";
 const BARRIER_RESULT_PREFIX: &str = "barrier-result-";
+const FIXTURE_REPOSITORY_PATH_PREFIX: &str = "fixture-repository-path-";
+const FIXTURE_REPOSITORY_HEAD_PREFIX: &str = "fixture-repository-head-";
+const FIXTURE_WORKTREE_PATH_PREFIX: &str = "fixture-worktree-path-";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FixtureCaptureKey {
+    RepositoryPath {
+        repository: String,
+    },
+    RepositoryHead {
+        repository: String,
+    },
+    WorktreePath {
+        repository: String,
+        worktree: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FixtureCaptureId(String);
+
+impl FixtureCaptureId {
+    fn repository_path(repository: &str) -> Self {
+        Self(format!(
+            "{FIXTURE_REPOSITORY_PATH_PREFIX}{}",
+            encode_component(repository)
+        ))
+    }
+
+    fn repository_head(repository: &str) -> Self {
+        Self(format!(
+            "{FIXTURE_REPOSITORY_HEAD_PREFIX}{}",
+            encode_component(repository)
+        ))
+    }
+
+    fn worktree_path(repository: &str, worktree: &str) -> Self {
+        Self(format!(
+            "{FIXTURE_WORKTREE_PATH_PREFIX}{}-{}",
+            encode_component(repository),
+            encode_component(worktree)
+        ))
+    }
+
+    pub(crate) fn capture_id(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn decode(&self) -> Option<FixtureCaptureKey> {
+        decode_fixture_capture_id(&self.0)
+    }
+}
+
+pub(crate) fn fixture_capture_ids<'a>(
+    repository: &str,
+    worktrees: impl IntoIterator<Item = &'a str>,
+) -> Vec<FixtureCaptureId> {
+    let mut captures = vec![
+        FixtureCaptureId::repository_path(repository),
+        FixtureCaptureId::repository_head(repository),
+    ];
+    captures.extend(
+        worktrees
+            .into_iter()
+            .map(|worktree| FixtureCaptureId::worktree_path(repository, worktree)),
+    );
+    captures
+}
+
+fn encode_component(component: &str) -> String {
+    format!("{}-{component}", component.len())
+}
+
+fn decode_fixture_capture_id(id: &str) -> Option<FixtureCaptureKey> {
+    if let Some(encoded) = id.strip_prefix(FIXTURE_REPOSITORY_PATH_PREFIX) {
+        let (repository, remainder) = decode_component(encoded)?;
+        return remainder
+            .is_empty()
+            .then_some(FixtureCaptureKey::RepositoryPath {
+                repository: repository.to_owned(),
+            });
+    }
+    if let Some(encoded) = id.strip_prefix(FIXTURE_REPOSITORY_HEAD_PREFIX) {
+        let (repository, remainder) = decode_component(encoded)?;
+        return remainder
+            .is_empty()
+            .then_some(FixtureCaptureKey::RepositoryHead {
+                repository: repository.to_owned(),
+            });
+    }
+    let encoded = id.strip_prefix(FIXTURE_WORKTREE_PATH_PREFIX)?;
+    let (repository, remainder) = decode_component(encoded)?;
+    let (worktree, remainder) = decode_component(remainder.strip_prefix('-')?)?;
+    remainder
+        .is_empty()
+        .then_some(FixtureCaptureKey::WorktreePath {
+            repository: repository.to_owned(),
+            worktree: worktree.to_owned(),
+        })
+}
+
+fn decode_component(encoded: &str) -> Option<(&str, &str)> {
+    let separator = encoded.find('-')?;
+    let length = encoded[..separator].parse::<usize>().ok()?;
+    let value_and_remainder = &encoded[separator + 1..];
+    let value = value_and_remainder.get(..length)?;
+    Some((value, &value_and_remainder[length..]))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReadbackResultId(String);

@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::{
     metrics::ScenarioMetrics,
+    scenario_capture::{FixtureCaptureKey, fixture_capture_ids},
     scenario_loader::{
         MAX_SCENARIO_BYTES, ScenarioLoadError, load_scenario_file, parse_scenario_bytes,
     },
@@ -40,52 +41,51 @@ fn rejected(value: &Value, expected: &str) {
     );
 }
 
-fn rejected_with_all(value: &Value, expected: &[&str]) {
-    let error = parse(value).expect_err("invalid scenario was admitted");
-    let diagnostic = error.to_string();
-    for fragment in expected {
-        assert!(
-            diagnostic.contains(fragment),
-            "expected {fragment:?} in {diagnostic}"
-        );
-    }
+#[test]
+fn p04_c02_t03_authored_identifier_namespaces_admit_the_same_spelling() {
+    let mut repository_and_client = valid_document();
+    repository_and_client["clients"][0]["id"] = json!("main");
+    repository_and_client["steps"][0]["client"] = json!("main");
+    parse(&repository_and_client).expect("repository and client IDs are typed independently");
+
+    let mut worktree_and_client = valid_document();
+    worktree_and_client["repositories"][0]["linked_worktrees"] = json!(["secondary"]);
+    worktree_and_client["clients"][0]["id"] = json!("secondary");
+    worktree_and_client["clients"][0]["worktree"] = json!({"kind":"named","id":"secondary"});
+    worktree_and_client["steps"][0]["client"] = json!("secondary");
+    parse(&worktree_and_client).expect("worktree and client IDs are typed independently");
+
+    let mut step_and_group = valid_document();
+    step_and_group["steps"] = json!([{
+        "id":"shared",
+        "kind":"parallel",
+        "group":"shared",
+        "calls":[{
+            "kind":"mcp_call",
+            "id":"status",
+            "client":"primary",
+            "tool":"coordinator_status",
+            "arguments":{},
+            "expected":"success",
+            "assertions":[],
+            "captures":[],
+            "state_effect":{"kind":"none"}
+        }]
+    }, {
+        "id":"finish",
+        "kind":"barrier",
+        "group":"shared"
+    }]);
+    parse(&step_and_group).expect("step and group IDs are typed independently");
 }
 
 #[test]
-fn p04_c02_t03_step_id_colliding_with_explicit_capture_is_rejected_before_startup() {
+fn p04_c02_t03_capture_namespace_is_independent_from_authored_step_namespaces() {
     let mut document = valid_document();
     document["steps"][0]["id"] = json!("shared-result");
     document["steps"][0]["captures"] = json!([{"id":"shared-result","pointer":""}]);
+    parse(&document).expect("step and explicit capture IDs are typed independently");
 
-    rejected_with_all(
-        &document,
-        &[
-            "identifier collision",
-            "capture",
-            "step",
-            "$.steps[0].captures[0].id",
-            "$.steps[0].id",
-        ],
-    );
-}
-
-#[test]
-fn p04_c02_t03_step_id_colliding_with_fixture_capture_is_rejected_before_startup() {
-    let mut document = valid_document();
-    document["steps"][0]["id"] = json!("repository-main-path");
-
-    rejected_with_all(
-        &document,
-        &[
-            "identifier collision",
-            "step",
-            "fixture repository-path capture",
-        ],
-    );
-}
-
-#[test]
-fn p04_c02_t03_step_ids_colliding_with_control_results_are_rejected_before_startup() {
     let mut readback_document = valid_document();
     readback_document["steps"] = json!([
         {"id":"readback-result-status","kind":"server_restart"},
@@ -101,7 +101,7 @@ fn p04_c02_t03_step_ids_colliding_with_control_results_are_rejected_before_start
             "state_effect":{"kind":"none"}
         }
     ]);
-    rejected(&readback_document, "identifier collision");
+    parse(&readback_document).expect("step and readback-result IDs are typed independently");
 
     let mut barrier_document = valid_document();
     barrier_document["steps"] = json!([
@@ -124,43 +124,18 @@ fn p04_c02_t03_step_ids_colliding_with_control_results_are_rejected_before_start
         },
         {"id":"finish-reads","kind":"barrier","group":"status-reads"}
     ]);
-    rejected(&barrier_document, "identifier collision");
+    parse(&barrier_document).expect("step and barrier-result IDs are typed independently");
 }
 
 #[test]
-fn p04_c02_t03_authored_identifier_kinds_share_one_scenario_registry() {
-    let mut repository_and_client = valid_document();
-    repository_and_client["clients"][0]["id"] = json!("main");
-    rejected(&repository_and_client, "identifier collision");
-
-    let mut worktree_and_client = valid_document();
-    worktree_and_client["repositories"][0]["linked_worktrees"] = json!(["secondary"]);
-    worktree_and_client["clients"][0]["id"] = json!("secondary");
-    worktree_and_client["clients"][0]["worktree"] = json!({"kind":"named","id":"secondary"});
-    rejected(&worktree_and_client, "identifier collision");
-
-    let mut step_and_group = valid_document();
-    step_and_group["steps"] = json!([{
-        "id":"shared",
-        "kind":"parallel",
-        "group":"shared",
-        "calls":[{
-            "kind":"mcp_call",
-            "id":"status",
-            "client":"primary",
-            "tool":"coordinator_status",
-            "arguments":{},
-            "expected":"success",
-            "assertions":[],
-            "captures":[],
-            "state_effect":{"kind":"none"}
-        }]
-    }]);
-    rejected(&step_and_group, "identifier collision");
+fn p04_c02_t03_actual_fixture_and_explicit_capture_collision_is_rejected_before_startup() {
+    let mut document = valid_document();
+    document["steps"][0]["captures"][0]["id"] = json!("fixture-repository-path-4-main");
+    rejected(&document, "duplicate capture identifier collision");
 }
 
 #[test]
-fn p04_c02_t03_ambiguous_linked_worktree_capture_ids_are_rejected_before_startup() {
+fn p04_c02_t03_fixture_capture_derivation_is_injective_for_delimiter_ambiguous_sources() {
     let mut document = valid_document();
     document["repositories"] = json!([
         {
@@ -177,7 +152,211 @@ fn p04_c02_t03_ambiguous_linked_worktree_capture_ids_are_rejected_before_startup
     document["clients"] = json!([]);
     document["steps"] = json!([{"id":"restart","kind":"server_restart"}]);
 
-    rejected(&document, "identifier collision");
+    let scenario = parse(&document).expect("typed fixture sources must not collide");
+    let repositories = scenario.document().repositories();
+    let first = fixture_capture_ids(
+        repositories[0].id(),
+        repositories[0]
+            .linked_worktrees()
+            .iter()
+            .map(String::as_str),
+    );
+    let second = fixture_capture_ids(
+        repositories[1].id(),
+        repositories[1]
+            .linked_worktrees()
+            .iter()
+            .map(String::as_str),
+    );
+    assert_ne!(first[2], second[2]);
+    assert_eq!(
+        first[2].decode(),
+        Some(FixtureCaptureKey::WorktreePath {
+            repository: "a-b".to_owned(),
+            worktree: "c".to_owned(),
+        })
+    );
+    assert_eq!(
+        second[2].decode(),
+        Some(FixtureCaptureKey::WorktreePath {
+            repository: "a".to_owned(),
+            worktree: "b-c".to_owned(),
+        })
+    );
+    assert!(
+        first[2]
+            .capture_id()
+            .bytes()
+            .all(|byte| { byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' })
+    );
+    assert!(
+        second[2]
+            .capture_id()
+            .bytes()
+            .all(|byte| { byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' })
+    );
+    assert_eq!(
+        first
+            .iter()
+            .filter_map(|capture| capture.decode())
+            .collect::<Vec<_>>(),
+        vec![
+            FixtureCaptureKey::RepositoryPath {
+                repository: "a-b".to_owned(),
+            },
+            FixtureCaptureKey::RepositoryHead {
+                repository: "a-b".to_owned(),
+            },
+            FixtureCaptureKey::WorktreePath {
+                repository: "a-b".to_owned(),
+                worktree: "c".to_owned(),
+            },
+        ]
+    );
+
+    let ordered = fixture_capture_ids("main", ["z-last", "a-first"]);
+    assert_eq!(
+        ordered
+            .iter()
+            .skip(2)
+            .filter_map(|capture| capture.decode())
+            .collect::<Vec<_>>(),
+        vec![
+            FixtureCaptureKey::WorktreePath {
+                repository: "main".to_owned(),
+                worktree: "z-last".to_owned(),
+            },
+            FixtureCaptureKey::WorktreePath {
+                repository: "main".to_owned(),
+                worktree: "a-first".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn p04_c02_t03_each_authored_identifier_namespace_rejects_its_own_duplicates() {
+    let mut duplicate_repository = valid_document();
+    duplicate_repository["repositories"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"main",
+            "fixture":"repositories/canonical",
+            "linked_worktrees":[]
+        }));
+    rejected(&duplicate_repository, "duplicate repository");
+
+    let mut duplicate_worktree = valid_document();
+    duplicate_worktree["repositories"][0]["linked_worktrees"] = json!(["secondary", "secondary"]);
+    rejected(&duplicate_worktree, "duplicate linked worktree");
+
+    let mut duplicate_client = valid_document();
+    duplicate_client["clients"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"primary",
+            "repository":"main",
+            "worktree":{"kind":"primary"},
+            "metadata":"canonical"
+        }));
+    rejected(&duplicate_client, "duplicate client");
+
+    let mut duplicate_step = valid_document();
+    duplicate_step["steps"].as_array_mut().unwrap().push(json!({
+        "id":"read-status",
+        "kind":"server_restart"
+    }));
+    rejected(&duplicate_step, "duplicate step");
+
+    let mut duplicate_group = valid_document();
+    duplicate_group["steps"] = json!([
+        {
+            "id":"start-one",
+            "kind":"parallel",
+            "group":"reads",
+            "calls":[{
+                "kind":"mcp_call",
+                "id":"status-one",
+                "client":"primary",
+                "tool":"coordinator_status",
+                "arguments":{},
+                "expected":"success",
+                "assertions":[],
+                "captures":[],
+                "state_effect":{"kind":"none"}
+            }]
+        },
+        {"id":"finish-one","kind":"barrier","group":"reads"},
+        {
+            "id":"start-two",
+            "kind":"parallel",
+            "group":"reads",
+            "calls":[{
+                "kind":"mcp_call",
+                "id":"status-two",
+                "client":"primary",
+                "tool":"coordinator_status",
+                "arguments":{},
+                "expected":"success",
+                "assertions":[],
+                "captures":[],
+                "state_effect":{"kind":"none"}
+            }]
+        },
+        {"id":"finish-two","kind":"barrier","group":"reads"}
+    ]);
+    rejected(&duplicate_group, "duplicate parallel group");
+}
+
+#[test]
+fn p04_c02_t03_same_worktree_id_is_admitted_in_distinct_repositories() {
+    let mut document = valid_document();
+    document["repositories"] = json!([
+        {
+            "id":"one",
+            "fixture":"repositories/canonical",
+            "linked_worktrees":["secondary"]
+        },
+        {
+            "id":"two",
+            "fixture":"repositories/canonical",
+            "linked_worktrees":["secondary"]
+        }
+    ]);
+    document["clients"] = json!([]);
+    document["steps"] = json!([{"id":"restart","kind":"server_restart"}]);
+    parse(&document).expect("linked worktree IDs are scoped to their repository");
+}
+
+#[test]
+fn p04_c02_t03_fixture_capture_encoding_admits_maximum_authored_components() {
+    let repository = "r".repeat(64);
+    let worktree = "w".repeat(64);
+    let mut document = valid_document();
+    document["repositories"] = json!([{
+        "id":repository,
+        "fixture":"repositories/canonical",
+        "linked_worktrees":[worktree]
+    }]);
+    document["clients"] = json!([]);
+    document["steps"] = json!([{"id":"restart","kind":"server_restart"}]);
+
+    let scenario = parse(&document).expect("bounded source IDs must have valid fixture captures");
+    let declaration = &scenario.document().repositories()[0];
+    let captures = fixture_capture_ids(
+        declaration.id(),
+        declaration.linked_worktrees().iter().map(String::as_str),
+    );
+    assert!(captures[2].capture_id().len() > 64);
+    assert_eq!(
+        captures[2].decode(),
+        Some(FixtureCaptureKey::WorktreePath {
+            repository: declaration.id().to_owned(),
+            worktree: declaration.linked_worktrees()[0].clone(),
+        })
+    );
 }
 
 #[test]
