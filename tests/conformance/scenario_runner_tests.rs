@@ -316,6 +316,60 @@ fn p04_c02_t03_normalization_removes_only_cataloged_volatile_classes() {
 }
 
 #[test]
+fn p04_c02_t03_workspace_key_collisions_preserve_stable_values_deterministically() {
+    let first = normalize_public_value(&json!({
+        "workspaces": {
+            "/tmp/018f47cb-8ea0-7e92-8000-000000000001/repository": {
+                "label": "alpha",
+                "stable": 1
+            },
+            "/tmp/018f47cb-8ea0-7e92-8000-000000000002/repository": {
+                "label": "beta",
+                "stable": 2
+            }
+        }
+    }));
+    let second = normalize_public_value(&json!({
+        "workspaces": {
+            "/tmp/018f47cb-8ea0-7e92-8000-000000000003/repository": {
+                "label": "beta",
+                "stable": 2
+            },
+            "/tmp/018f47cb-8ea0-7e92-8000-000000000004/repository": {
+                "label": "alpha",
+                "stable": 1
+            }
+        }
+    }));
+    let normalized_path = format!("/tmp/{}/repository", NORMALIZED.uuid);
+    let collision_path = format!("{normalized_path}<normalized-collision-2>");
+
+    assert_eq!(
+        first["workspaces"],
+        json!({
+            normalized_path: {
+                "label": "alpha",
+                "stable": 1
+            },
+            collision_path: {
+                "label": "beta",
+                "stable": 2
+            }
+        }),
+        "normalization must preserve every colliding workspace entry"
+    );
+    assert_eq!(
+        first, second,
+        "collision ordering must depend on normalized stable values, not UUID keys"
+    );
+    assert_eq!(
+        normalize_public_value(&first),
+        first,
+        "collision-preserving normalization must be idempotent"
+    );
+}
+
+#[test]
 fn p04_c02_t03_expected_result_classes_are_distinct() {
     let success = Ok(json!({"ok":true}));
     assert_eq!(
@@ -344,6 +398,22 @@ fn p04_c02_t03_expected_result_classes_are_distinct() {
     assert!(ExpectedObservation::ProtocolError.matches(ExpectedResult::ProtocolError));
     assert!(ExpectedObservation::ProcessExit.matches(ExpectedResult::ProcessExit));
     assert!(ExpectedObservation::Timeout.matches(ExpectedResult::Timeout));
+}
+
+#[test]
+fn p04_c02_t03_manifest_root_parent_traversal_is_an_invalid_report_source() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../outside-scenario.json");
+    let report = FailureReport::builder("diagnostic-scenario", &source, "assert-value", 3)
+        .finish()
+        .to_string();
+    let report: serde_json::Value =
+        serde_json::from_str(&report).expect("invalid-source report is JSON");
+
+    assert_eq!(
+        report["source"],
+        json!("<invalid-scenario-source>"),
+        "manifest-root-relative traversal must not be rendered"
+    );
 }
 
 #[test]

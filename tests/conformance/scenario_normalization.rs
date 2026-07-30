@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde_json::{Map, Value};
 
 pub(crate) struct NormalizedMarkers {
@@ -90,17 +92,63 @@ fn normalize_workspace_map(value: &Value) -> Value {
     let Some(workspaces) = value.as_object() else {
         return normalize_public_value(value);
     };
-    Value::Object(
-        workspaces
+    let mut entries = workspaces
+        .iter()
+        .map(|(path, details)| {
+            let details = normalize_public_value(details);
+            (
+                normalize_generated_uuids(path),
+                serde_json::to_string(&details).expect("workspace details serialize"),
+                details,
+            )
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+
+    let reserved_paths = entries
+        .iter()
+        .map(|(path, _, _)| path.clone())
+        .collect::<BTreeSet<_>>();
+    let mut normalized = Map::new();
+    let mut index = 0;
+    while index < entries.len() {
+        let group_end = entries[index + 1..]
             .iter()
-            .map(|(path, details)| {
-                (
-                    normalize_generated_uuids(path),
-                    normalize_public_value(details),
+            .position(|entry| entry.0 != entries[index].0)
+            .map_or(entries.len(), |offset| index + 1 + offset);
+        let base_path = entries[index].0.clone();
+
+        for (collision_index, (_, _, details)) in entries[index..group_end].iter().enumerate() {
+            let path = if collision_index == 0 {
+                base_path.clone()
+            } else {
+                collision_path(
+                    &base_path,
+                    collision_index + 1,
+                    &reserved_paths,
+                    &normalized,
                 )
-            })
-            .collect(),
-    )
+            };
+            normalized.insert(path, details.clone());
+        }
+        index = group_end;
+    }
+    Value::Object(normalized)
+}
+
+fn collision_path(
+    base_path: &str,
+    mut collision_index: usize,
+    reserved_paths: &BTreeSet<String>,
+    normalized: &Map<String, Value>,
+) -> String {
+    loop {
+        let candidate = format!("{base_path}<normalized-collision-{collision_index}>");
+        if !reserved_paths.contains(&candidate) && !normalized.contains_key(&candidate) {
+            return candidate;
+        }
+        collision_index += 1;
+    }
 }
 
 fn normalize_generated_uuids(value: &str) -> String {

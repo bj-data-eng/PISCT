@@ -146,17 +146,22 @@ impl FailureReportBuilder {
 
 fn repository_relative_source(source: &Path) -> String {
     let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let relative = source.strip_prefix(manifest_root).ok().or_else(|| {
-        (!source.is_absolute()
-            && source
-                .components()
-                .all(|component| matches!(component, Component::Normal(_))))
-        .then_some(source)
-    });
+    let relative = source
+        .strip_prefix(manifest_root)
+        .ok()
+        .filter(|path| is_valid_relative_source(path))
+        .or_else(|| (!source.is_absolute() && is_valid_relative_source(source)).then_some(source));
     relative
         .map(|path| path.to_string_lossy().into_owned())
-        .filter(|path| !path.is_empty())
         .unwrap_or_else(|| INVALID_SOURCE.to_owned())
+}
+
+fn is_valid_relative_source(path: &Path) -> bool {
+    let mut components = path.components();
+    components.next().is_some_and(|component| {
+        matches!(component, Component::Normal(_))
+            && components.all(|component| matches!(component, Component::Normal(_)))
+    })
 }
 
 pub(crate) fn rerun_command(scenario: &str) -> String {
