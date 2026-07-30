@@ -1565,56 +1565,56 @@ fn run_fast_non_allocation_public_cursor_stability() -> [NormalCutoverOutcome; 1
     assert_public_workspace_cursor(&mut scenario, "P01", &completed, 5, "coordinator_submit")
         .expect("worker completion allocation cursor");
 
-    let preview = scenario
-        .call("admin_purge", json!({"path": "P01"}))
-        .expect("purge preview");
-    assert_purge_allocation_cursor(&mut scenario, "P01", &preview, 5)
-        .expect("purge preview allocation cursor");
-    let confirmation = preview
-        .pointer("/structuredContent/confirmation")
-        .and_then(Value::as_str)
-        .expect("purge confirmation")
-        .to_owned();
-    let purged = scenario
-        .call(
-            "admin_purge",
-            json!({"path": "P01", "confirmation": confirmation}),
-        )
-        .expect("confirmed purge");
-    scenario_assert_eq!(
-        scenario,
-        purged
-            .pointer("/structuredContent/cursor")
-            .and_then(Value::as_u64),
-        Some(5)
-    );
-    scenario_assert_eq!(
-        scenario,
-        purged
-            .pointer("/structuredContent/confirmation")
-            .and_then(Value::as_str),
-        preview
-            .pointer("/structuredContent/confirmation")
-            .and_then(Value::as_str)
-    );
-    scenario_assert_eq!(
-        scenario,
-        purged
-            .pointer("/structuredContent/purged")
-            .and_then(Value::as_bool),
-        Some(true)
-    );
-    let absent = scenario
-        .call("coordinator_status", json!({"format": "json"}))
-        .expect("post-purge status");
-    scenario_assert_eq!(
-        scenario,
-        absent.pointer("/structuredContent/workspace/cursor"),
-        Some(&Value::Null)
-    );
-
     let (outcome, ()) =
-        NormalCutoverCase::NonAllocationPublicCursorStability.execute_assertions(|| {});
+        NormalCutoverCase::NonAllocationPublicCursorStability.execute_assertions(|| {
+            let preview = scenario
+                .call("admin_purge", json!({"path": "P01"}))
+                .expect("purge preview");
+            assert_purge_allocation_cursor(&mut scenario, "P01", &preview, 5)
+                .expect("purge preview allocation cursor");
+            let confirmation = preview
+                .pointer("/structuredContent/confirmation")
+                .and_then(Value::as_str)
+                .expect("purge confirmation")
+                .to_owned();
+            let purged = scenario
+                .call(
+                    "admin_purge",
+                    json!({"path": "P01", "confirmation": confirmation}),
+                )
+                .expect("confirmed purge");
+            scenario_assert_eq!(
+                scenario,
+                purged
+                    .pointer("/structuredContent/cursor")
+                    .and_then(Value::as_u64),
+                Some(5)
+            );
+            scenario_assert_eq!(
+                scenario,
+                purged
+                    .pointer("/structuredContent/confirmation")
+                    .and_then(Value::as_str),
+                preview
+                    .pointer("/structuredContent/confirmation")
+                    .and_then(Value::as_str)
+            );
+            scenario_assert_eq!(
+                scenario,
+                purged
+                    .pointer("/structuredContent/purged")
+                    .and_then(Value::as_bool),
+                Some(true)
+            );
+            let absent = scenario
+                .call("coordinator_status", json!({"format": "json"}))
+                .expect("post-purge status");
+            scenario_assert_eq!(
+                scenario,
+                absent.pointer("/structuredContent/workspace/cursor"),
+                Some(&Value::Null)
+            );
+        });
     scenario
         .finish()
         .expect("allocation cursor scenario cleanup");
@@ -2004,9 +2004,9 @@ fn run_comprehensive_return_replay_lifecycle() {
     scenario.finish().expect("return/replay scenario cleanup");
 }
 
-fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 1] {
-    let mut scenario = LifecycleScenario::new("fast-cross-workspace", FAST_COMMAND)
-        .expect("cross-workspace scenario");
+fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
+    let mut scenario = LifecycleScenario::new("fast-same-path-ambiguity", FAST_COMMAND)
+        .expect("same-path ambiguity scenario");
     let actor_project = scenario
         .create_project("P01", "Actor Workspace")
         .expect("actor workspace P01");
@@ -2024,20 +2024,131 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
         &actor_workspace,
     )
     .expect("exact actor P01 create result");
+    let actor_state_before = scenario
+        .call_rejected(
+            "coordinator_status",
+            json!({"path": "P01", "format": "json"}),
+        )
+        .expect("unstarted actor P01 status rejection")
+        .structured_tool_failure()
+        .expect("structured unstarted actor P01 failure")
+        .clone();
+    scenario_assert_eq!(
+        scenario,
+        actor_state_before.get("code").and_then(Value::as_str),
+        Some("coordination_rejected")
+    );
+
+    let mut external_targets = Vec::new();
+    for label in ["first-same-path-target", "second-same-path-target"] {
+        let repository = scenario
+            .add_repository(label)
+            .expect("same-path target repository fixture");
+        let project = scenario
+            .create_project_from(&repository, "P01", "Same-Path Target Project")
+            .expect("same-path target workspace P01");
+        let workspace = project
+            .pointer("/structuredContent/target_workspace")
+            .and_then(Value::as_str)
+            .expect("same-path target workspace provenance")
+            .to_owned();
+        scenario_assert!(scenario, actor_workspace != workspace);
+        assert_exact_create_result(&project, "P01", "project", 1, &workspace, &workspace)
+            .expect("exact same-path target P01 create result");
+        external_targets.push(workspace);
+    }
+    scenario_assert!(scenario, external_targets[0] != external_targets[1]);
+
+    let actor_repository = scenario.repository().to_owned();
+    for workspace in &external_targets {
+        scenario
+            .bind_project_to_repository(workspace, "P01", &actor_repository)
+            .expect("same-path cross-workspace repository authority fixture");
+    }
+    let ambiguous = scenario
+        .call_rejected("coordinator_start", json!({"path": "P01"}))
+        .expect("ambiguous same-path target rejection");
+    let ambiguous_failure = ambiguous
+        .structured_tool_failure()
+        .expect("structured ambiguous same-path target failure");
+    scenario_assert_eq!(
+        scenario,
+        ambiguous_failure.get("code").and_then(Value::as_str),
+        Some("corrupt_ledger")
+    );
+    scenario_assert_eq!(
+        scenario,
+        ambiguous_failure.get("path").and_then(Value::as_str),
+        Some("P01")
+    );
+    scenario_assert_eq!(
+        scenario,
+        ambiguous_failure
+            .get("actor_workspace")
+            .and_then(Value::as_str),
+        Some(actor_workspace.as_str())
+    );
+    scenario_assert!(
+        scenario,
+        ambiguous_failure.get("target_workspace").is_none()
+    );
+    let actor_state_after = scenario
+        .call_rejected(
+            "coordinator_status",
+            json!({"path": "P01", "format": "json"}),
+        )
+        .expect("ambiguous resolution leaves actor P01 unstarted")
+        .structured_tool_failure()
+        .expect("structured unchanged actor P01 failure")
+        .clone();
+    scenario_assert_eq!(scenario, actor_state_after, actor_state_before);
+    scenario.finish().expect("same-path ambiguity cleanup");
+}
+
+fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 1] {
+    run_fast_same_path_cross_workspace_ambiguity_is_rejected();
+    let mut scenario = LifecycleScenario::new("fast-same-path-cross-workspace", FAST_COMMAND)
+        .expect("same-path cross-workspace scenario");
+    let actor_project = scenario
+        .create_project("P01", "Actor Workspace")
+        .expect("actor workspace P01");
+    let actor_workspace = actor_project
+        .pointer("/structuredContent/actor_workspace")
+        .and_then(Value::as_str)
+        .expect("actor workspace provenance")
+        .to_owned();
+    assert_exact_create_result(
+        &actor_project,
+        "P01",
+        "project",
+        1,
+        &actor_workspace,
+        &actor_workspace,
+    )
+    .expect("exact actor P01 create result");
+    let actor_state_before = scenario
+        .call_rejected(
+            "coordinator_status",
+            json!({"path": "P01", "format": "json"}),
+        )
+        .expect("unstarted actor P01 status rejection")
+        .structured_tool_failure()
+        .expect("structured unstarted actor P01 failure")
+        .clone();
     let target_repository = scenario
         .add_repository("cross-workspace-target")
         .expect("target repository fixture");
-    let target_project_one = scenario
+    let target_project = scenario
         .create_project_from(&target_repository, "P01", "Target Workspace First Project")
         .expect("target workspace P01");
-    let target_workspace = target_project_one
+    let target_workspace = target_project
         .pointer("/structuredContent/target_workspace")
         .and_then(Value::as_str)
         .expect("target workspace provenance")
         .to_owned();
     scenario_assert!(scenario, actor_workspace != target_workspace);
     assert_exact_create_result(
-        &target_project_one,
+        &target_project,
         "P01",
         "project",
         1,
@@ -2045,33 +2156,20 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
         &target_workspace,
     )
     .expect("exact target P01 create result");
-    let target_project_two = scenario
-        .create_project_from(&target_repository, "P02", "Actor-Owned Target Project")
-        .expect("target workspace P02");
-    assert_exact_create_result(
-        &target_project_two,
-        "P02",
-        "project",
-        2,
-        &target_workspace,
-        &target_workspace,
-    )
-    .expect("exact target P02 create result");
-
     let actor_repository = scenario.repository().to_owned();
     scenario
-        .bind_project_to_repository(&target_workspace, "P02", &actor_repository)
-        .expect("valid cross-workspace repository authority fixture");
+        .bind_project_to_repository(&target_workspace, "P01", &actor_repository)
+        .expect("same-path cross-workspace repository authority fixture");
     scenario
-        .call("coordinator_start", json!({"path": "P02"}))
+        .call("coordinator_start", json!({"path": "P01"}))
         .expect("cross-workspace project start through MCP");
     let author = scenario
-        .next("P02")
+        .next("P01")
         .expect("cross-workspace coordinator checkout");
     assert_action(
         &scenario,
         &author,
-        "P02",
+        "P01",
         "coordinator",
         "author",
         "authored_planning",
@@ -2096,13 +2194,13 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
         .get("expected_workspace_cursor")
         .and_then(Value::as_u64)
         .expect("cross-workspace target cursor");
-    scenario_assert_eq!(scenario, target_cursor, 2);
+    scenario_assert_eq!(scenario, target_cursor, 1);
 
     let created = scenario
         .call(
             "coordinator_create",
             json!({
-                "parent": "P02",
+                "parent": "P01",
                 "title": "Cross Workspace Initiative",
                 "expected_workspace_cursor": target_cursor,
                 "authorization": authorization
@@ -2127,12 +2225,12 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
     scenario_assert_eq!(
         scenario,
         result.get("path").and_then(Value::as_str),
-        Some("P02/I01")
+        Some("P01/I01")
     );
     scenario_assert_eq!(
         scenario,
         result.get("workspace_cursor").and_then(Value::as_u64),
-        Some(3)
+        Some(2)
     );
     scenario_assert_eq!(
         scenario,
@@ -2146,9 +2244,9 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
     );
     assert_exact_create_result(
         &created,
-        "P02/I01",
+        "P01/I01",
         "initiative",
-        3,
+        2,
         &actor_workspace,
         &target_workspace,
     )
@@ -2164,11 +2262,21 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
             .and_then(Value::as_u64),
         Some(1)
     );
+    let actor_state_after = scenario
+        .call_rejected(
+            "coordinator_status",
+            json!({"path": "P01", "format": "json"}),
+        )
+        .expect("actor P01 remains unstarted")
+        .structured_tool_failure()
+        .expect("structured unchanged actor P01 failure")
+        .clone();
+    scenario_assert_eq!(scenario, actor_state_after, actor_state_before);
     let target_status = scenario
         .call_from(
             &target_repository,
             "coordinator_status",
-            json!({"path": "P02", "format": "json"}),
+            json!({"path": "P01", "format": "json"}),
         )
         .expect("target workspace status");
     scenario_assert_eq!(
@@ -2176,22 +2284,22 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
         target_status
             .pointer("/structuredContent/workspace/cursor")
             .and_then(Value::as_u64),
-        Some(3)
+        Some(2)
     );
     scenario_assert_eq!(
         scenario,
         target_status
             .pointer("/structuredContent/scope/scope")
             .and_then(Value::as_str),
-        Some("P02")
+        Some("P01")
     );
     let (outcome, ()) =
         NormalCutoverCase::AuthorizedCrossWorkspaceActorTarget.execute_assertions(|| {
             assert_exact_create_result(
                 &created,
-                "P02/I01",
+                "P01/I01",
                 "initiative",
-                3,
+                2,
                 &actor_workspace,
                 &target_workspace,
             )
@@ -2208,8 +2316,9 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
                 target_status
                     .pointer("/structuredContent/workspace/cursor")
                     .and_then(Value::as_u64),
-                Some(3)
+                Some(2)
             );
+            scenario_assert_eq!(scenario, actor_state_after, actor_state_before);
         });
     scenario.finish().expect("cross-workspace scenario cleanup");
     [outcome]

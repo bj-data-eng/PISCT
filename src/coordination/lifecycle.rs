@@ -748,6 +748,7 @@ impl CoordinationStore {
         &self,
         canonical_repository: &str,
         project_path: &HierarchyPath,
+        excluded_workspace_id: &WorkspaceId,
     ) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
         let canonical_repository =
             CanonicalRepositoryRoot::normalize(canonical_repository.to_owned())?;
@@ -768,11 +769,13 @@ impl CoordinationStore {
                AND entity.kind = 'project'
                AND entity.archived = 0
                AND repository.canonical_root = ?
+               AND entity.workspace_id <> ?
              ORDER BY runtime.workspace_id
              LIMIT 2",
             vec![
                 Value::Text(project_path.to_string()),
                 Value::Text(canonical_repository.as_str().to_owned()),
+                Value::Text(excluded_workspace_id.to_string()),
             ],
         )
         .await
