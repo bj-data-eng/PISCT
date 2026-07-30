@@ -12,14 +12,16 @@ The standalone P04 packet is the only active planning authority.
 
 The current cycle is `C01 Atomic Hierarchy Cutover`, its recorded cycle base is
 `f63c8810082f34f41566e780d6f7c89bbb2cfcd1`, and its next action is
-`C01/T08 Normal Production-Boundary Conformance`. Reopened T02 is task-clean at
+the C01 completion status transition. Reopened T02 is task-clean at
 `226ae75a3372dce727465bac865b86b5bc79bf58`; the shared-runtime initialization
-race now passes its focused and 17-process evidence. T06 is task-clean at
-`716a8725120d573098c27a7979de3cebc9dc7099`. T07 is task-clean at
-`4fb9d9b7c164f0e07223d9304c55fa5496900bb7`. T05 is task-clean at
+race now passes its focused and 17-process evidence. T05 is task-clean at
 `727ed2c3de1a3a707026e9ac416d0442825ac944`; its overlapping-suite review
 observation was adjudicated non-actionable after the exact serial gate passed.
-No later cycle plan exists.
+T06 is task-clean at `716a8725120d573098c27a7979de3cebc9dc7099`. T07 is
+task-clean at `4fb9d9b7c164f0e07223d9304c55fa5496900bb7`. T08 is
+task-clean at `14b629a4bec44ac2c8308d5ba1ff1c25662a6fcd`; its complete
+ordered range and independent coordinator acceptance commands are clean. No
+later cycle plan exists.
 
 ## 2. Historical Evidence
 
