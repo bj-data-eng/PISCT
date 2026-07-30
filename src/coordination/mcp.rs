@@ -502,12 +502,16 @@ impl CoordinationService {
             .await
             .map_err(caller_workspace_error)?;
         let path = parse_path(&request.path)?;
+        let target = self.resolve_workspace_runtime(&caller, &path).await?;
+        let error_target = (target.provenance_key() != caller.provenance_key())
+            .then(|| target.provenance_key().clone());
         let snapshot = self
             .store
             .coordinator_prompt_snapshot(
                 caller.provenance_key(),
                 caller.repository_directory(),
                 caller.observation().worktree_root(),
+                target.workspace_id(),
                 &path,
             )
             .await
@@ -516,7 +520,7 @@ impl CoordinationService {
                     error,
                     Some(path.to_string()),
                     Some(caller.provenance_key().clone()),
-                    None,
+                    error_target.clone(),
                 )
             })?;
         let prompt: PromptEnvelope =
@@ -527,7 +531,7 @@ impl CoordinationService {
                     )),
                     Some(path.to_string()),
                     Some(caller.provenance_key().clone()),
-                    None,
+                    error_target.clone(),
                 )
             })?;
         if prompt.path != path.to_string()
@@ -541,7 +545,7 @@ impl CoordinationService {
                 ),
                 Some(path.to_string()),
                 Some(caller.provenance_key().clone()),
-                None,
+                error_target,
             ));
         }
         let creation_context =
@@ -681,14 +685,24 @@ impl CoordinationService {
             return Ok(Json(result));
         }
 
-        let authorization = match (parent.as_ref(), reference.as_ref()) {
-            (Some(parent), Some((reference_path, generation, context))) => {
+        let resolved_target = if let Some(parent) = parent.as_ref() {
+            Some(self.resolve_workspace_runtime(&caller, parent).await?)
+        } else {
+            None
+        };
+        let authorization = match (
+            parent.as_ref(),
+            reference.as_ref(),
+            resolved_target.as_ref(),
+        ) {
+            (Some(parent), Some((reference_path, generation, context)), Some(target)) => {
                 let resolved = self
                     .store
                     .resolve_coordinator_create_authorization(CoordinatorCreateResolutionRequest {
                         actor_provenance: &actor_provenance,
                         actor_repository: caller.repository_directory(),
                         actor_worktree: caller.observation().worktree_root(),
+                        target_workspace_id: target.workspace_id(),
                         reference_path,
                         reference_generation: *generation,
                         reference_context: context,
@@ -700,26 +714,9 @@ impl CoordinationService {
                     Ok(authorization) => Some(authorization),
                     Err(error) => {
                         let target_provenance =
-                            if matches!(&error, LifecycleError::StaleGeneration { .. }) {
-                                self.store
-                                    .coordinator_prompt_snapshot(
-                                        &actor_provenance,
-                                        caller.repository_directory(),
-                                        caller.observation().worktree_root(),
-                                        reference_path,
-                                    )
-                                    .await
-                                    .ok()
-                                    .and_then(|snapshot| snapshot.creation_authorization)
-                                    .filter(|authorization| {
-                                        authorization.frozen.assignment_path == *reference_path
-                                            && authorization.frozen.generation == *generation
-                                            && authorization.context_digest == *context
-                                    })
-                                    .map(|authorization| authorization.frozen.target.provenance_key)
-                            } else {
-                                None
-                            };
+                            (matches!(&error, LifecycleError::StaleGeneration { .. })
+                                || target.provenance_key() != &actor_provenance)
+                                .then(|| target.provenance_key().clone());
                         return Err(create_lifecycle_error(
                             error,
                             Some(parent),
@@ -729,7 +726,7 @@ impl CoordinationService {
                     }
                 }
             }
-            (None, None) => None,
+            (None, None, None) => None,
             _ => {
                 return Err(create_invalid(
                     "create authorization shape changed after validation",
@@ -5980,6 +5977,7 @@ mod tests {
                     actor_provenance: caller.provenance_key(),
                     actor_repository: caller.repository_directory(),
                     actor_worktree: caller.observation().worktree_root(),
+                    target_workspace_id: &workspace_id,
                     reference_path: &reference_path,
                     reference_generation: authorization["generation"]
                         .as_u64()
@@ -6032,6 +6030,7 @@ mod tests {
                         actor_provenance: caller.provenance_key(),
                         actor_repository: caller.repository_directory(),
                         actor_worktree: caller.observation().worktree_root(),
+                        target_workspace_id: &workspace_id,
                         reference_path: &reference_path,
                         reference_generation: authorization["generation"]
                             .as_u64()
@@ -6178,6 +6177,7 @@ mod tests {
                 actor.provenance_key(),
                 actor.repository_directory(),
                 actor.observation().worktree_root(),
+                &actor_workspace_id,
                 &project,
             )
             .await
@@ -6282,7 +6282,6 @@ mod tests {
             &cross_actor,
         )
         .await;
-        let ambiguous_action_id = ambiguous_action.action_id.clone();
         service
             .checkout_action(ambiguous_action, &cross_actor)
             .await
@@ -6304,21 +6303,18 @@ mod tests {
             "multiple matching frozen assignments must not be selected by order"
         );
 
-        connection
-            .execute(
-                "UPDATE coordination_action_projection
-                 SET invalidated_sequence = 999
-                 WHERE action_id = ?",
-                vec![Value::Text(ambiguous_action_id)],
-            )
+        service
+            .store
+            .purge_workspace(&ambiguous_workspace_id)
             .await
-            .expect("invalidate ambiguous cross-workspace candidate");
+            .expect("remove ambiguous foreign binding");
         let cross_snapshot = service
             .store
             .coordinator_prompt_snapshot(
                 cross_actor.provenance_key(),
                 cross_actor.repository_directory(),
                 cross_actor.observation().worktree_root(),
+                &target_workspace_id,
                 &project,
             )
             .await

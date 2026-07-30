@@ -346,6 +346,7 @@ pub(super) struct CoordinatorCreateResolutionRequest<'a> {
     pub(super) actor_provenance: &'a WorkspaceProvenanceKey,
     pub(super) actor_repository: &'a CanonicalRepositoryRoot,
     pub(super) actor_worktree: &'a CanonicalRepositoryRoot,
+    pub(super) target_workspace_id: &'a WorkspaceId,
     pub(super) reference_path: &'a HierarchyPath,
     pub(super) reference_generation: u64,
     pub(super) reference_context: &'a ContextDigest,
@@ -1370,6 +1371,7 @@ impl CoordinationStore {
         actor_provenance: &WorkspaceProvenanceKey,
         actor_repository: &CanonicalRepositoryRoot,
         actor_worktree: &CanonicalRepositoryRoot,
+        target_workspace_id: &WorkspaceId,
         path: &HierarchyPath,
     ) -> Result<CoordinatorPromptSnapshot, LifecycleError> {
         let mut connection = self.database.connect()?;
@@ -1383,11 +1385,15 @@ impl CoordinationStore {
             .query(
                 "SELECT DISTINCT workspace_id
                  FROM coordination_action_projection
-                 WHERE target_path = ?
+                 WHERE workspace_id = ?
+                   AND target_path = ?
                    AND invalidated_sequence IS NULL
                    AND state IN ('checked_out', 'blocked', 'completed')
                  ORDER BY workspace_id",
-                vec![Value::Text(path.to_string())],
+                vec![
+                    Value::Text(target_workspace_id.to_string()),
+                    Value::Text(path.to_string()),
+                ],
             )
             .await?;
         let mut selected = None;
@@ -1462,6 +1468,7 @@ impl CoordinationStore {
             actor_provenance,
             actor_repository,
             actor_worktree,
+            target_workspace_id,
             reference_path,
             reference_generation,
             reference_context,
@@ -1480,7 +1487,8 @@ impl CoordinationStore {
                  FROM coordination_action_projection action
                  JOIN coordination_role_assignment_context context
                    ON context.assignment_id = action.assignment_id
-                 WHERE action.target_path = ? AND action.generation = ?
+                 WHERE action.workspace_id = ?
+                   AND action.target_path = ? AND action.generation = ?
                    AND context.context_digest = ?
                    AND action.role = 'coordinator'
                    AND action.action_kind = 'author'
@@ -1490,6 +1498,7 @@ impl CoordinationStore {
                  ORDER BY action.workspace_id, action.precedence, action.action_id
                  LIMIT 2",
                 vec![
+                    Value::Text(target_workspace_id.to_string()),
                     Value::Text(reference_path.to_string()),
                     Value::Integer(to_i64(reference_generation)?),
                     Value::Text(reference_context.as_str().to_owned()),

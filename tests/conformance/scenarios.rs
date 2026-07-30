@@ -2022,6 +2022,236 @@ fn run_comprehensive_return_replay_lifecycle() {
     scenario.finish().expect("return/replay scenario cleanup");
 }
 
+#[derive(Clone, Copy)]
+enum CheckedOutLocalBindingCase {
+    Exact,
+    Ambiguous,
+    Stale,
+}
+
+impl CheckedOutLocalBindingCase {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Exact => "fast-checked-out-local-one-foreign-binding",
+            Self::Ambiguous => "fast-checked-out-local-two-foreign-bindings",
+            Self::Stale => "fast-checked-out-local-stale-foreign-binding",
+        }
+    }
+
+    const fn owner_count(self) -> usize {
+        match self {
+            Self::Exact | Self::Stale => 1,
+            Self::Ambiguous => 2,
+        }
+    }
+
+    const fn expected_failure(self) -> (&'static str, bool) {
+        match self {
+            Self::Exact | Self::Ambiguous => ("authorization_denied", false),
+            Self::Stale => ("stale_workspace", true),
+        }
+    }
+}
+
+fn run_fast_checked_out_local_authority_is_preempted_by_foreign_bindings() {
+    let failures = [
+        CheckedOutLocalBindingCase::Exact,
+        CheckedOutLocalBindingCase::Ambiguous,
+        CheckedOutLocalBindingCase::Stale,
+    ]
+    .into_iter()
+    .flat_map(run_checked_out_local_binding_case)
+    .collect::<Vec<_>>();
+    assert!(
+        failures.is_empty(),
+        "checked-out local authority bypasses:\n{}",
+        failures.join("\n\n")
+    );
+}
+
+fn run_checked_out_local_binding_case(case: CheckedOutLocalBindingCase) -> Vec<String> {
+    let mut scenario =
+        LifecycleScenario::new(case.label(), FAST_COMMAND).expect("local-authority scenario");
+    let actor_project = scenario
+        .create_project("P01", "Checked-Out Local Project")
+        .expect("local project");
+    let actor_workspace = actor_project
+        .pointer("/structuredContent/actor_workspace")
+        .and_then(Value::as_str)
+        .expect("local workspace provenance")
+        .to_owned();
+    scenario
+        .call("coordinator_start", json!({"path": "P01"}))
+        .expect("local project start");
+    let local_action = scenario
+        .next("P01")
+        .expect("pre-existing local coordinator checkout");
+    let local_prompt = scenario
+        .prompt(&local_action)
+        .expect("pre-existing local coordinator prompt");
+    let local_creation = local_prompt
+        .pointer("/structuredContent/creation_context")
+        .and_then(Value::as_object)
+        .expect("local creation context");
+    let local_authorization = local_creation
+        .get("authorization")
+        .cloned()
+        .expect("local create authorization");
+    let local_cursor = local_creation
+        .get("expected_workspace_cursor")
+        .and_then(Value::as_u64)
+        .expect("local allocation cursor");
+
+    let mut owners = Vec::new();
+    for index in 0..case.owner_count() {
+        let owner_repository = scenario
+            .add_repository(&format!("{}-owner-{index}", case.label()))
+            .expect("foreign owner repository");
+        let owner_project = scenario
+            .create_project_from(&owner_repository, "P01", "Foreign Owner Project")
+            .expect("foreign owner project");
+        let owner_workspace = owner_project
+            .pointer("/structuredContent/target_workspace")
+            .and_then(Value::as_str)
+            .expect("foreign owner workspace provenance")
+            .to_owned();
+        scenario
+            .call_from(
+                &owner_repository,
+                "coordinator_start",
+                json!({
+                    "path": "P01",
+                    "execution_workspace": actor_workspace
+                }),
+            )
+            .expect("foreign execution binding");
+        owners.push((owner_repository, owner_workspace));
+    }
+
+    if matches!(case, CheckedOutLocalBindingCase::Stale) {
+        let purge_preview = scenario
+            .call("admin_purge", json!({"path": "P01"}))
+            .expect("execution workspace purge preview");
+        let confirmation = purge_preview
+            .pointer("/structuredContent/confirmation")
+            .and_then(Value::as_str)
+            .expect("execution workspace purge confirmation")
+            .to_owned();
+        scenario
+            .call(
+                "admin_purge",
+                json!({"path": "P01", "confirmation": confirmation}),
+            )
+            .expect("execution workspace purge");
+        let replacement = scenario
+            .create_project("P01", "Replacement Local Project")
+            .expect("replacement local project");
+        scenario_assert_eq!(
+            scenario,
+            replacement
+                .pointer("/structuredContent/actor_workspace")
+                .and_then(Value::as_str),
+            Some(actor_workspace.as_str())
+        );
+    }
+
+    let actor_before = scenario
+        .call("coordinator_status", json!({"format": "json"}))
+        .expect("actor state before rejected calls");
+    let owner_documents_before = owners
+        .iter()
+        .map(|(repository, _)| {
+            scenario.call_from(
+                repository,
+                "document_read",
+                json!({"path": "P01", "format": "json"}),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .expect("owner documents before rejected calls");
+
+    let prompt_error = scenario.call_error(
+        "coordinator_prompt",
+        json!({"path": "P01", "format": "json"}),
+    );
+    let create_error = scenario.call_error(
+        "coordinator_create",
+        json!({
+            "parent": "P01",
+            "title": "Must Not Use Local Authority",
+            "expected_workspace_cursor": local_cursor,
+            "authorization": local_authorization
+        }),
+    );
+
+    let actor_after = scenario
+        .call("coordinator_status", json!({"format": "json"}))
+        .expect("actor state after rejected calls");
+    let owner_documents_after = owners
+        .iter()
+        .map(|(repository, _)| {
+            scenario.call_from(
+                repository,
+                "document_read",
+                json!({"path": "P01", "format": "json"}),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .expect("owner documents after rejected calls");
+
+    let (expected_code, expected_retryable) = case.expected_failure();
+    let expected_target = match case {
+        CheckedOutLocalBindingCase::Ambiguous => None,
+        CheckedOutLocalBindingCase::Exact | CheckedOutLocalBindingCase::Stale => {
+            Some(owners[0].1.as_str())
+        }
+    };
+    let mut failures = Vec::new();
+    for (operation, result) in [
+        ("coordinator_prompt", prompt_error),
+        ("coordinator_create", create_error),
+    ] {
+        match result {
+            Ok(error) => {
+                let checked = error
+                    .structured_tool_failure()
+                    .map_err(|detail| scenario.decorate(detail))
+                    .and_then(|failure| {
+                        assert_execution_binding_failure(
+                            failure,
+                            expected_code,
+                            expected_retryable,
+                            "P01",
+                            Some(&actor_workspace),
+                            expected_target,
+                        )
+                        .map_err(|detail| scenario.decorate(detail))
+                    });
+                if let Err(error) = checked {
+                    failures.push(format!("{}: {operation}: {error}", case.label()));
+                }
+            }
+            Err(error) => failures.push(format!("{}: {operation}: {error}", case.label())),
+        }
+    }
+    if actor_after != actor_before {
+        failures.push(format!(
+            "{}: rejected prompt/create changed actor state",
+            case.label()
+        ));
+    }
+    if owner_documents_after != owner_documents_before {
+        failures.push(format!(
+            "{}: rejected prompt/create changed foreign owner state",
+            case.label()
+        ));
+    }
+    if let Err(error) = scenario.finish() {
+        failures.push(format!("{}: {error}", case.label()));
+    }
+    failures
+}
+
 fn run_fast_unbound_same_workspace_edit_and_revision_remain_local() {
     let mut scenario =
         LifecycleScenario::new("fast-unbound-same-workspace-authoring", FAST_COMMAND)
@@ -2576,6 +2806,7 @@ fn run_fast_git_inert_start_and_checkout_rollback() {
 }
 
 fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 2] {
+    run_fast_checked_out_local_authority_is_preempted_by_foreign_bindings();
     run_fast_unbound_same_workspace_edit_and_revision_remain_local();
     run_fast_same_path_cross_workspace_ambiguity_is_rejected();
     run_fast_execution_binding_replay_and_rebootstrap_staleness();
