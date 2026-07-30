@@ -5,6 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::contract::{
+    EXPECTED_PROTOCOL_VERSION, validate_compact_help, validate_help_descriptor,
+    validate_initialization, validate_resource_read, validate_resource_templates,
+};
 use super::error::HarnessError;
 use super::metrics::ScenarioMetrics;
 use super::{
@@ -112,9 +116,10 @@ fn run_fast_contract_baseline() -> [NormalCutoverOutcome; 2] {
     let client = process.client();
 
     let initialized = client.initialize().expect("initialize");
+    validate_initialization(&initialized).expect("exact initialization contract");
     assert_eq!(
         initialized.get("protocolVersion").and_then(Value::as_str),
-        Some("2025-06-18")
+        Some(EXPECTED_PROTOCOL_VERSION)
     );
 
     let tools_client = client.clone();
@@ -134,6 +139,7 @@ fn run_fast_contract_baseline() -> [NormalCutoverOutcome; 2] {
     let templates = client
         .request("resources/templates/list", json!({}))
         .expect("resources/templates/list");
+    validate_resource_templates(&templates).expect("exact resource-template contract");
     assert!(
         templates
             .get("resourceTemplates")
@@ -176,6 +182,7 @@ fn run_fast_contract_baseline() -> [NormalCutoverOutcome; 2] {
     let resource = client
         .request("resources/read", json!({"uri": EXPECTED_RESOURCE_URI}))
         .expect("resources/read");
+    validate_resource_read(&resource).expect("exact resource read contract");
     assert!(
         resource
             .get("contents")
@@ -254,25 +261,59 @@ fn run_fast_contract_baseline() -> [NormalCutoverOutcome; 2] {
             .is_none(),
         "coordinator_edit retained explicit-path creation: {edit_descriptor}"
     );
+    let mut help_drift = Vec::new();
     for expected in EXPECTED_TOOLS {
         let descriptor = discovered_tools
             .iter()
             .find(|tool| tool.get("name").and_then(Value::as_str) == Some(expected.name))
             .expect("expected discovered descriptor");
-        let help = client
+        let compact_help = client
+            .call_tool(
+                "tool_help",
+                json!({"tool": expected.name, "format": "summary"}),
+                None,
+            )
+            .expect("compact tool_help");
+        let compact_text = compact_help
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .expect("compact tool_help text");
+        if compact_help.get("structuredContent").is_some() {
+            help_drift.push(format!(
+                "{} compact help unexpectedly returned structuredContent",
+                expected.name
+            ));
+        }
+        if let Err(error) = validate_compact_help(expected.name, compact_text) {
+            help_drift.push(error);
+        }
+        let json_help = client
             .call_tool(
                 "tool_help",
                 json!({"tool": expected.name, "format": "json"}),
                 None,
             )
             .expect("tool_help");
-        assert_eq!(
-            help.get("structuredContent"),
-            Some(descriptor),
-            "tool_help drift for {}",
-            expected.name
-        );
+        if json_help
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|content| !content.is_empty())
+        {
+            help_drift.push(format!(
+                "{} JSON help unexpectedly returned text content",
+                expected.name
+            ));
+        }
+        let structured_help = json_help.get("structuredContent").unwrap_or(&Value::Null);
+        if let Err(error) = validate_help_descriptor(descriptor, structured_help) {
+            help_drift.push(format!("{}: {error}", expected.name));
+        }
     }
+    assert!(
+        help_drift.is_empty(),
+        "tool help contract drift:\n{}",
+        help_drift.join("\n")
+    );
     let (contract_outcome, ()) =
         NormalCutoverCase::Contract23ToolsOneResource.execute_assertions(|| {
             validate_discovery(&tools, &resources).expect("exact discovery contract");
@@ -503,6 +544,36 @@ fn run_fast_contract_baseline() -> [NormalCutoverOutcome; 2] {
         Some("P01")
     );
 
+    let tool_failure = client
+        .call_tool(
+            "coordinator_create",
+            json!({
+                "parent": null,
+                "title": "",
+                "expected_workspace_cursor": 2,
+                "authorization": null
+            }),
+            Some(fixture.caller_metadata()),
+        )
+        .expect_err("invalid title must be a tool failure");
+    assert_eq!(tool_failure.class, FailureClass::McpTool);
+    let stable_failure = tool_failure
+        .structured_tool_failure()
+        .expect("stable tool-error shape");
+    assert_eq!(
+        stable_failure.get("code").and_then(Value::as_str),
+        Some("invalid_input")
+    );
+
+    let unknown_method = client
+        .request("surgeist/unknown", json!({}))
+        .expect_err("unknown JSON-RPC method");
+    assert_eq!(unknown_method.class, FailureClass::JsonRpc);
+    let unknown_tool = client
+        .call_tool("surgeist_unknown", json!({}), None)
+        .expect_err("unknown tool");
+    assert_eq!(unknown_tool.class, FailureClass::JsonRpc);
+
     let malformed = client
         .send_raw_for_response(r#"{"jsonrpc":"2.0","id":999,"method":1}"#)
         .expect("malformed JSON-RPC response");
@@ -513,8 +584,20 @@ fn run_fast_contract_baseline() -> [NormalCutoverOutcome; 2] {
     client
         .request("tools/list", json!({}))
         .expect("server remains usable after malformed input");
+    let oversized = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1000,\"method\":\"tools/list\",\"padding\":\"{}\"}}",
+        "x".repeat(super::protocol::MAX_PROTOCOL_LINE_BYTES)
+    );
+    let oversized_error = client
+        .send_raw_for_response(&oversized)
+        .expect_err("oversized input must fail before transport");
+    assert_eq!(oversized_error.class, FailureClass::Protocol);
 
     process.close().expect("graceful EOF shutdown");
+    let after_exit = client
+        .request("tools/list", json!({}))
+        .expect_err("closed production process cannot answer");
+    assert_eq!(after_exit.class, FailureClass::Process);
     let root = fixture.cleanup().expect("fixture cleanup");
     assert!(!root.exists(), "fixture root remained after cleanup");
     eprintln!("{}", metrics.report("fast-contract"));

@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use super::{
     error::{Diagnostics, FailureClass, HarnessError},
     metrics::ScenarioMetrics,
-    protocol::{append_bounded, bounded_json, read_protocol_message},
+    protocol::{
+        append_bounded, bounded_json, read_protocol_message, validate_outgoing_protocol_line,
+    },
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -242,6 +244,8 @@ impl McpClient {
 
     fn write_line(&self, line: &str) -> Result<(), HarnessError> {
         self.require_open_transport()?;
+        validate_outgoing_protocol_line(line)
+            .map_err(|error| self.error(error.class, error.detail))?;
         let mut guard = self.state.stdin.lock().expect("MCP stdin lock");
         let stdin = guard.as_mut().ok_or_else(|| {
             self.error(
@@ -473,7 +477,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn response_router_correlates_out_of_order_ids() {
+    fn p04_c02_t01_response_router_correlates_out_of_order_ids() {
         let pending = Mutex::new(BTreeMap::new());
         let (first_sender, first_receiver) = mpsc::sync_channel(1);
         let (second_sender, second_receiver) = mpsc::sync_channel(1);
@@ -537,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn nonresponsive_request_times_out_with_bounded_diagnostics() {
+    fn p04_c02_t01_nonresponsive_request_times_out_with_bounded_diagnostics() {
         let mut stderr = String::new();
         append_bounded(&mut stderr, &"s".repeat(128 * 1024));
         let diagnostics = Arc::new(Mutex::new(Diagnostics {

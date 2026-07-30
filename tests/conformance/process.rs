@@ -317,7 +317,7 @@ mod tests {
     use crate::conformance::metrics::ScenarioMetrics;
 
     #[test]
-    fn forced_reap_confirms_child_exit_before_cleanup_completes() {
+    fn p04_c02_t01_forced_reap_confirms_child_exit_before_cleanup_completes() {
         let metrics = ScenarioMetrics::new();
         let fixture = ScenarioFixture::new_with_retention("forced-reap", false, metrics.clone())
             .expect("fixture");

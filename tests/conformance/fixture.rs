@@ -435,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_cleanup_rejects_a_pending_background_reaper() {
+    fn p04_c02_t01_explicit_cleanup_rejects_a_pending_background_reaper() {
         let metrics = ScenarioMetrics::new();
         let fixture =
             ScenarioFixture::new_with_retention("pending-cleanup", false, metrics.clone())

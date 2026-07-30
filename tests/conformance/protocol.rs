@@ -4,8 +4,24 @@ use serde_json::Value;
 
 use super::error::{FailureClass, HarnessError};
 
-const MAX_PROTOCOL_LINE_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_PROTOCOL_LINE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
+
+pub(super) fn validate_outgoing_protocol_line(line: &str) -> Result<(), HarnessError> {
+    if line.len() > MAX_PROTOCOL_LINE_BYTES {
+        return Err(HarnessError::new(
+            FailureClass::Protocol,
+            format!("MCP request line exceeded {MAX_PROTOCOL_LINE_BYTES} bytes"),
+        ));
+    }
+    if line.bytes().any(|byte| matches!(byte, b'\r' | b'\n')) {
+        return Err(HarnessError::new(
+            FailureClass::Protocol,
+            "MCP request line contains an embedded line delimiter",
+        ));
+    }
+    Ok(())
+}
 
 pub(crate) fn parse_protocol_line(line: &str) -> Result<Value, HarnessError> {
     let value = serde_json::from_str::<Value>(line).map_err(|error| {
@@ -186,11 +202,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn protocol_reader_rejects_an_oversized_line_before_parsing() {
+    fn p04_c02_t01_protocol_reader_rejects_an_oversized_line_before_parsing() {
         let input = vec![b'x'; MAX_PROTOCOL_LINE_BYTES + 1];
         let error = read_bounded_line(&mut Cursor::new(input)).expect_err("oversized line");
         assert_eq!(error.class, FailureClass::Protocol);
         assert!(error.detail.contains("exceeded"));
+    }
+
+    #[test]
+    fn p04_c02_t01_outgoing_transport_rejects_oversized_or_multiline_input() {
+        let oversized = "x".repeat(MAX_PROTOCOL_LINE_BYTES + 1);
+        let oversized_error =
+            validate_outgoing_protocol_line(&oversized).expect_err("oversized request");
+        assert_eq!(oversized_error.class, FailureClass::Protocol);
+        assert!(oversized_error.detail.contains("exceeded"));
+
+        let multiline_error =
+            validate_outgoing_protocol_line("{}\n{}").expect_err("multiline request");
+        assert_eq!(multiline_error.class, FailureClass::Protocol);
+        assert!(multiline_error.detail.contains("line delimiter"));
+    }
+
+    #[test]
+    fn p04_c02_t01_protocol_parser_rejects_non_json_or_malformed_stdout() {
+        let non_json = parse_protocol_line("production log on stdout").expect_err("non-JSON");
+        assert_eq!(non_json.class, FailureClass::Protocol);
+        assert!(non_json.detail.contains("non-JSON"));
+
+        let malformed =
+            parse_protocol_line(r#"{"jsonrpc":"2.0","id":1}"#).expect_err("missing result");
+        assert_eq!(malformed.class, FailureClass::Protocol);
+        assert!(malformed.detail.contains("exactly one"));
     }
 
     #[test]
@@ -202,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn parser_confines_idless_errors_and_rejects_scalar_notification_params() {
+    fn p04_c02_t01_parser_confines_idless_errors_and_rejects_scalar_notification_params() {
         parse_protocol_line(
             r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"invalid request"}}"#,
         )
