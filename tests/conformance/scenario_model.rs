@@ -1001,6 +1001,14 @@ fn validate_steps<'a>(
                         format!("duplicate parallel group {group:?}"),
                     ));
                 }
+                if let Some((active_group, _)) = state.active_groups.first_key_value() {
+                    return Err(ModelError::at(
+                        format!("{location}.group"),
+                        format!(
+                            "cannot start parallel group {group:?} while group {active_group:?} is active"
+                        ),
+                    ));
+                }
                 let result = BarrierResultId::for_group(group);
                 reserve_capture_kind(
                     &format!("{location}.group"),

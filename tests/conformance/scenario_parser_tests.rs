@@ -507,6 +507,58 @@ fn p04_c02_t02_platform_and_parallel_structure_are_rejected_before_startup() {
 }
 
 #[test]
+fn p04_c02_t03_nested_distinct_parallel_groups_are_rejected_before_startup() {
+    let mut nested_groups = valid_document();
+    nested_groups["steps"] = json!([
+        {
+            "id":"start-first",
+            "kind":"parallel",
+            "group":"first-group",
+            "calls":[{
+                "kind":"mcp_call",
+                "id":"first-status",
+                "client":"primary",
+                "tool":"coordinator_status",
+                "arguments":{},
+                "expected":"success",
+                "assertions":[],
+                "captures":[],
+                "state_effect":{"kind":"none"}
+            }]
+        },
+        {
+            "id":"start-second",
+            "kind":"parallel",
+            "group":"second-group",
+            "calls":[{
+                "kind":"mcp_call",
+                "id":"second-status",
+                "client":"primary",
+                "tool":"coordinator_status",
+                "arguments":{},
+                "expected":"success",
+                "assertions":[],
+                "captures":[],
+                "state_effect":{"kind":"none"}
+            }]
+        },
+        {"id":"finish-first","kind":"barrier","group":"first-group"},
+        {"id":"finish-second","kind":"barrier","group":"second-group"}
+    ]);
+    rejected(
+        &nested_groups,
+        "cannot start parallel group \"second-group\" while group \"first-group\" is active",
+    );
+
+    let mut sequential_groups = nested_groups;
+    sequential_groups["steps"]
+        .as_array_mut()
+        .unwrap()
+        .swap(1, 2);
+    parse(&sequential_groups).expect("distinct parallel groups are valid after a barrier");
+}
+
+#[test]
 fn p04_c02_t02_closed_enums_admit_every_declared_schema_v1_variant() {
     for tier in ["fast", "comprehensive", "stress"] {
         let mut document = valid_document();
