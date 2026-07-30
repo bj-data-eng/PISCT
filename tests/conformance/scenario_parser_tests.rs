@@ -453,6 +453,77 @@ fn p04_c02_t02_declared_repository_client_step_and_capture_bounds_are_enforced()
 }
 
 #[test]
+fn p04_c02_t02_mixed_git_capture_and_mcp_assertions_exceed_aggregate_limit() {
+    let mut document = valid_document();
+    document["steps"] = json!([
+        {
+            "id":"commit",
+            "kind":"git_commit",
+            "repository":"main",
+            "changes":[{"kind":"write","path":"aggregate.txt","content":"bounded\n"}],
+            "author_time":1700000000,
+            "committer_time":1700000000,
+            "message":"aggregate capture",
+            "capture":"commit-id"
+        },
+        {
+            "id":"status",
+            "kind":"mcp_call",
+            "client":"primary",
+            "tool":"coordinator_status",
+            "arguments":{},
+            "expected":"success",
+            "assertions":(0..4096)
+                .map(|_| json!({"kind":"exact","value":null}))
+                .collect::<Vec<_>>(),
+            "captures":[],
+            "state_effect":{"kind":"none"}
+        }
+    ]);
+
+    rejected(&document, "4096");
+}
+
+#[test]
+fn p04_c02_t02_parallel_sibling_cannot_reference_capture_before_barrier() {
+    let mut document = valid_document();
+    document["steps"] = json!([
+        {
+            "id":"start-parallel",
+            "kind":"parallel",
+            "group":"reads",
+            "calls":[
+                {
+                    "kind":"mcp_call",
+                    "id":"first-status",
+                    "client":"primary",
+                    "tool":"coordinator_status",
+                    "arguments":{},
+                    "expected":"success",
+                    "assertions":[],
+                    "captures":[{"id":"first-result","pointer":""}],
+                    "state_effect":{"kind":"none"}
+                },
+                {
+                    "kind":"mcp_call",
+                    "id":"second-status",
+                    "client":"primary",
+                    "tool":"coordinator_status",
+                    "arguments":{"path":{"$ref":"first-result"}},
+                    "expected":"success",
+                    "assertions":[],
+                    "captures":[],
+                    "state_effect":{"kind":"none"}
+                }
+            ]
+        },
+        {"id":"finish-parallel","kind":"barrier","group":"reads"}
+    ]);
+
+    rejected(&document, "incomplete capture");
+}
+
+#[test]
 fn p04_c02_t02_dangerous_execution_and_filesystem_controls_are_not_in_the_language() {
     for (field, value) in [
         ("executable", json!("/bin/sh")),

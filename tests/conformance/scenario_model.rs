@@ -416,6 +416,13 @@ struct CallSpec<'a> {
     captures: &'a [Capture],
     state_effect: &'a StateEffect,
     readback_only: bool,
+    capture_publication: CapturePublication,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum CapturePublication {
+    Immediate,
+    Barrier,
 }
 
 #[derive(Debug)]
@@ -427,7 +434,7 @@ struct ValidationState<'a> {
     available_captures: BTreeSet<String>,
     active_groups: BTreeMap<String, ActiveParallel>,
     dirty_paths: BTreeMap<&'a str, BTreeSet<String>>,
-    capture_assertion_count: usize,
+    captures_and_assertions: usize,
     execution_step_count: usize,
 }
 
@@ -441,8 +448,28 @@ impl<'a> ValidationState<'a> {
             available_captures: BTreeSet::new(),
             active_groups: BTreeMap::new(),
             dirty_paths: BTreeMap::new(),
-            capture_assertion_count: 0,
+            captures_and_assertions: 0,
             execution_step_count: 0,
+        }
+    }
+
+    fn account_captures_and_assertions(
+        &mut self,
+        location: &str,
+        captures: usize,
+        assertions: usize,
+    ) -> Result<(), ModelError> {
+        self.captures_and_assertions = self
+            .captures_and_assertions
+            .saturating_add(captures)
+            .saturating_add(assertions);
+        if self.captures_and_assertions > MAX_CAPTURES_AND_ASSERTIONS {
+            Err(ModelError::at(
+                location,
+                format!("capture plus assertion count exceeds {MAX_CAPTURES_AND_ASSERTIONS}"),
+            ))
+        } else {
+            Ok(())
         }
     }
 }
@@ -505,12 +532,6 @@ pub(crate) fn validate_scenario(
         return Err(ModelError::at(
             "$.steps",
             format!("expanded step count exceeds {MAX_STEPS}"),
-        ));
-    }
-    if state.capture_assertion_count > MAX_CAPTURES_AND_ASSERTIONS {
-        return Err(ModelError::at(
-            "$.steps",
-            format!("capture plus assertion count exceeds {MAX_CAPTURES_AND_ASSERTIONS}"),
         ));
     }
     if !state.active_groups.is_empty() {
@@ -712,6 +733,7 @@ fn validate_steps<'a>(
                         captures,
                         state_effect,
                         readback_only: false,
+                        capture_publication: CapturePublication::Immediate,
                     },
                     state,
                 )?;
@@ -738,6 +760,7 @@ fn validate_steps<'a>(
                         captures,
                         state_effect,
                         readback_only: true,
+                        capture_publication: CapturePublication::Immediate,
                     },
                     state,
                 )?;
@@ -762,6 +785,7 @@ fn validate_steps<'a>(
                     MAX_MESSAGE_BYTES,
                 )?;
                 reserve_capture(&format!("{location}.capture"), capture, state)?;
+                state.account_captures_and_assertions(&format!("{location}.capture"), 1, 0)?;
                 state.available_captures.insert(capture.clone());
             }
             Step::GitDirty {
@@ -840,13 +864,11 @@ fn validate_steps<'a>(
                             captures: &call.captures,
                             state_effect: &call.state_effect,
                             readback_only: false,
+                            capture_publication: CapturePublication::Barrier,
                         },
                         state,
                     )?;
                     group_captures.extend(call.captures.iter().map(|capture| capture.id.clone()));
-                    for capture in &call.captures {
-                        state.available_captures.remove(&capture.id);
-                    }
                 }
                 state.active_groups.insert(
                     group.clone(),
@@ -896,10 +918,6 @@ fn validate_call(
         &state.available_captures,
     )?;
     validate_state_effect(location, read_only, call.state_effect, state)?;
-    state.capture_assertion_count = state
-        .capture_assertion_count
-        .saturating_add(call.captures.len())
-        .saturating_add(call.assertions.len());
     for (assertion_index, assertion) in call.assertions.iter().enumerate() {
         validate_assertion(
             assertion,
@@ -912,9 +930,12 @@ fn validate_call(
         reserve_capture(&format!("{capture_location}.id"), &capture.id, state)?;
         validate_pointer(&format!("{capture_location}.pointer"), &capture.pointer)?;
     }
-    state
-        .available_captures
-        .extend(call.captures.iter().map(|capture| capture.id.clone()));
+    state.account_captures_and_assertions(location, call.captures.len(), call.assertions.len())?;
+    if matches!(call.capture_publication, CapturePublication::Immediate) {
+        state
+            .available_captures
+            .extend(call.captures.iter().map(|capture| capture.id.clone()));
+    }
     Ok(())
 }
 
