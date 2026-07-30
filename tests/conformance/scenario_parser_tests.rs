@@ -559,6 +559,26 @@ fn p04_c02_t03_nested_distinct_parallel_groups_are_rejected_before_startup() {
 }
 
 #[test]
+fn p04_c02_t03_empty_parallel_group_reaches_its_barrier_without_starting_processes() {
+    let mut document = valid_document();
+    document["steps"] = json!([
+        {
+            "id":"start-empty",
+            "kind":"parallel",
+            "group":"empty-sync",
+            "calls":[]
+        },
+        {
+            "id":"finish-empty",
+            "kind":"barrier",
+            "group":"empty-sync"
+        }
+    ]);
+
+    parse(&document).expect("an empty parallel group is a valid synchronization control");
+}
+
+#[test]
 fn p04_c02_t02_closed_enums_admit_every_declared_schema_v1_variant() {
     for tier in ["fast", "comprehensive", "stress"] {
         let mut document = valid_document();

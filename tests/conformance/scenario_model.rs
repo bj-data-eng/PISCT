@@ -989,12 +989,6 @@ fn validate_steps<'a>(
             Step::Parallel { id, group, calls } => {
                 validate_step_id(&location, id, state)?;
                 validate_id(&format!("{location}.group"), group)?;
-                if calls.is_empty() {
-                    return Err(ModelError::at(
-                        format!("{location}.calls"),
-                        "parallel group must contain at least one MCP call",
-                    ));
-                }
                 if !state.declared_groups.insert(group.clone()) {
                     return Err(ModelError::at(
                         format!("{location}.group"),

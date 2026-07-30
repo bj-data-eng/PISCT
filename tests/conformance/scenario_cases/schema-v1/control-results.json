@@ -108,6 +108,17 @@
       "group": "status-reads"
     },
     {
+      "id": "start-empty-sync",
+      "kind": "parallel",
+      "group": "empty-sync",
+      "calls": []
+    },
+    {
+      "id": "finish-empty-sync",
+      "kind": "barrier",
+      "group": "empty-sync"
+    },
+    {
       "id": "assert-control-results",
       "kind": "readback",
       "client": "primary",
@@ -126,6 +137,11 @@
           "kind": "captured_equal",
           "left": "readback-result-compact-readback",
           "right": "readback-result-compact-readback"
+        },
+        {
+          "kind": "captured_equal",
+          "left": "barrier-result-empty-sync",
+          "right": "barrier-result-empty-sync"
         }
       ],
       "captures": [],

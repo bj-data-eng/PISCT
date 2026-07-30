@@ -610,6 +610,9 @@ fn p04_c02_t03_empty_capture_controls_retain_typed_normalized_ordered_results() 
     let barrier = report
         .ordered_barrier_result("status-reads")
         .expect("typed ordered barrier result");
+    let empty_barrier = report
+        .ordered_barrier_result("empty-sync")
+        .expect("typed empty ordered barrier result");
 
     assert_eq!(
         barrier.values(),
@@ -633,4 +636,13 @@ fn p04_c02_t03_empty_capture_controls_retain_typed_normalized_ordered_results() 
             .collect::<Vec<_>>(),
         "barrier retention must normalize every ordered result"
     );
+    assert!(
+        empty_barrier.values().is_empty(),
+        "an empty group must publish a typed empty ordered barrier result"
+    );
+    assert!(
+        !report.fixture_root().exists(),
+        "empty barrier scenario retained its fixture root"
+    );
+    assert_eq!(report.process_live_after_cleanup(), 0);
 }
