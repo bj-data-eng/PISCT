@@ -58,6 +58,18 @@ impl ScenarioDocument {
         self.tier
     }
 
+    pub(crate) fn database_fixture(&self) -> DatabaseFixture {
+        self.database_fixture
+    }
+
+    pub(crate) fn repositories(&self) -> &[Repository] {
+        &self.repositories
+    }
+
+    pub(crate) fn clients(&self) -> &[Client] {
+        &self.clients
+    }
+
     pub(crate) fn steps(&self) -> &[Step] {
         &self.steps
     }
@@ -107,6 +119,20 @@ pub(crate) struct Repository {
     linked_worktrees: Vec<String>,
 }
 
+impl Repository {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn fixture(&self) -> &str {
+        &self.fixture
+    }
+
+    pub(crate) fn linked_worktrees(&self) -> &[String] {
+        &self.linked_worktrees
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Client {
@@ -114,6 +140,24 @@ pub(crate) struct Client {
     repository: String,
     worktree: WorktreeSelector,
     metadata: WorkspaceMetadataMode,
+}
+
+impl Client {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn repository(&self) -> &str {
+        &self.repository
+    }
+
+    pub(crate) fn worktree(&self) -> &WorktreeSelector {
+        &self.worktree
+    }
+
+    pub(crate) fn metadata(&self) -> WorkspaceMetadataMode {
+        self.metadata
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -255,6 +299,40 @@ pub(crate) struct ParallelCall {
     state_effect: StateEffect,
 }
 
+impl ParallelCall {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn client(&self) -> &str {
+        &self.client
+    }
+
+    pub(crate) fn tool(&self) -> &str {
+        &self.tool
+    }
+
+    pub(crate) fn arguments(&self) -> &Map<String, Value> {
+        &self.arguments
+    }
+
+    pub(crate) fn expected(&self) -> ExpectedResult {
+        self.expected
+    }
+
+    pub(crate) fn assertions(&self) -> &[Assertion] {
+        &self.assertions
+    }
+
+    pub(crate) fn captures(&self) -> &[Capture] {
+        &self.captures
+    }
+
+    pub(crate) fn state_effect(&self) -> &StateEffect {
+        &self.state_effect
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ParallelCallKind {
@@ -297,6 +375,16 @@ pub(crate) enum StateEffect {
 pub(crate) struct Capture {
     id: String,
     pointer: String,
+}
+
+impl Capture {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn pointer(&self) -> &str {
+        &self.pointer
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -666,8 +754,26 @@ fn validate_repositories<'a>(
         state
             .dirty_paths
             .insert(repository.id.as_str(), BTreeSet::new());
+        for capture in fixture_capture_ids(repository) {
+            state.reserved_captures.insert(capture.clone());
+            state.available_captures.insert(capture);
+        }
     }
     Ok(())
+}
+
+pub(crate) fn fixture_capture_ids(repository: &Repository) -> Vec<String> {
+    let mut captures = vec![
+        format!("repository-{}-path", repository.id),
+        format!("repository-{}-head", repository.id),
+    ];
+    captures.extend(
+        repository
+            .linked_worktrees
+            .iter()
+            .map(|worktree| format!("worktree-{}-{worktree}-path", repository.id)),
+    );
+    captures
 }
 
 fn validate_clients<'a>(

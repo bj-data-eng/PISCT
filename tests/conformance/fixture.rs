@@ -292,7 +292,20 @@ impl ScenarioFixture {
         fs::write(repository.join("fixture.txt"), "accepted basis\n")
             .map_err(|error| format!("failed to write fixture content: {error}"))?;
         Self::git_at(repository, ["add", "--", "."])?;
-        Self::git_at(repository, ["commit", "-m", "test fixture"])?;
+        let output = Command::new("git")
+            .args(["commit", "-m", "test fixture"])
+            .current_dir(repository)
+            .env("GIT_AUTHOR_DATE", "@1700000000 +0000")
+            .env("GIT_COMMITTER_DATE", "@1700000000 +0000")
+            .output()
+            .map_err(|error| format!("failed to start fixture Git: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "fixture Git failed as {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
         let output = Self::git_at(repository, ["rev-parse", "HEAD"])?;
         String::from_utf8(output)
             .map(|head| head.trim().to_owned())

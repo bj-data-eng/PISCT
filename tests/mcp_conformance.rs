@@ -23,6 +23,16 @@ fn p04_c02_t02_checked_in_scenarios_are_strict_and_sorted() {
 }
 
 #[test]
+fn p04_c02_t03_checked_in_scenarios_execute() {
+    conformance::run_t03_checked_in_scenarios();
+}
+
+#[test]
+fn p04_c02_t03_run_one_scenario() {
+    conformance::run_t03_selected_scenario();
+}
+
+#[test]
 #[ignore = "run the documented comprehensive conformance tier"]
 fn comprehensive() {
     conformance::run_comprehensive();

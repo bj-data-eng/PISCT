@@ -38,7 +38,9 @@
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_status",
-      "arguments": {},
+      "arguments": {
+        "format": "json"
+      },
       "expected": "success",
       "assertions": [
         {

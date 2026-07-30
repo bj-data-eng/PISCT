@@ -1,0 +1,1300 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
+    fs,
+    path::{Component, Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+use serde_json::{Map, Value, json};
+
+use super::{
+    client::{McpClient, PendingToolCall},
+    error::{FailureClass, HarnessError},
+    fixture::ScenarioFixture,
+    metrics::ScenarioMetrics,
+    process::McpProcess,
+    scenario_assertion::{AssertionContext, StateObservation, apply_assertion},
+    scenario_capture::{CaptureSource, CaptureStore},
+    scenario_loader::{discover_scenario_files, load_scenario_file},
+    scenario_model::{
+        Assertion, Capture, Client, DatabaseFixture, ExpectedResult, FileChange, ParallelCall,
+        Repository, StateEffect, Step, ValidatedScenario, WorkspaceMetadataMode, WorktreeSelector,
+        fixture_capture_ids,
+    },
+    scenario_normalization::normalize_public_value,
+    scenario_report::FailureReport,
+};
+
+const PROCESS_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpectedObservation {
+    Success,
+    ToolError,
+    ProtocolError,
+    ProcessExit,
+    Timeout,
+    HarnessFailure,
+}
+
+impl ExpectedObservation {
+    pub(crate) fn matches(self, expected: ExpectedResult) -> bool {
+        matches!(
+            (self, expected),
+            (Self::Success, ExpectedResult::Success)
+                | (Self::ToolError, ExpectedResult::ToolError)
+                | (Self::ProtocolError, ExpectedResult::ProtocolError)
+                | (Self::ProcessExit, ExpectedResult::ProcessExit)
+                | (Self::Timeout, ExpectedResult::Timeout)
+        )
+    }
+
+    pub(crate) const fn is_harness_failure(self) -> bool {
+        matches!(self, Self::HarnessFailure)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::ToolError => "tool_error",
+            Self::ProtocolError => "protocol_error",
+            Self::ProcessExit => "process_exit",
+            Self::Timeout => "timeout",
+            Self::HarnessFailure => "harness_failure",
+        }
+    }
+}
+
+pub(crate) fn classify_expected_result(
+    result: &Result<Value, HarnessError>,
+) -> ExpectedObservation {
+    match result {
+        Ok(_) => ExpectedObservation::Success,
+        Err(error) => match error.class {
+            FailureClass::McpTool => ExpectedObservation::ToolError,
+            FailureClass::Protocol | FailureClass::JsonRpc => ExpectedObservation::ProtocolError,
+            FailureClass::Process => ExpectedObservation::ProcessExit,
+            FailureClass::Timeout => ExpectedObservation::Timeout,
+            FailureClass::Harness => ExpectedObservation::HarnessFailure,
+        },
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ScenarioRunReport {
+    fixture_root: PathBuf,
+    controls: Vec<&'static str>,
+    state_effects: Vec<&'static str>,
+    process_live_after_cleanup: u64,
+}
+
+impl ScenarioRunReport {
+    pub(crate) fn fixture_root(&self) -> &Path {
+        &self.fixture_root
+    }
+
+    pub(crate) fn executed_controls(&self) -> Vec<&'static str> {
+        self.controls.clone()
+    }
+
+    pub(crate) fn observed_state_effects(&self) -> Vec<&'static str> {
+        self.state_effects.clone()
+    }
+
+    pub(crate) fn process_live_after_cleanup(&self) -> u64 {
+        self.process_live_after_cleanup
+    }
+}
+
+#[derive(Debug)]
+struct RuntimeRepository {
+    root: PathBuf,
+    worktrees: BTreeMap<String, PathBuf>,
+}
+
+#[derive(Debug)]
+struct RuntimeClient {
+    repository: String,
+    metadata: Value,
+}
+
+#[derive(Debug)]
+struct RuntimeCall {
+    id: String,
+    client: String,
+    tool: String,
+    arguments: Map<String, Value>,
+    expected: ExpectedResult,
+    assertions: Vec<Assertion>,
+    captures: Vec<Capture>,
+    state_effect: StateEffect,
+}
+
+impl RuntimeCall {
+    fn from_parallel(call: &ParallelCall) -> Self {
+        Self {
+            id: call.id().to_owned(),
+            client: call.client().to_owned(),
+            tool: call.tool().to_owned(),
+            arguments: call.arguments().clone(),
+            expected: call.expected(),
+            assertions: call.assertions().to_vec(),
+            captures: call.captures().to_vec(),
+            state_effect: call.state_effect().clone(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PendingRuntimeCall {
+    call: RuntimeCall,
+    request: Value,
+    before: Option<Value>,
+    pending: Result<PendingToolCall, HarnessError>,
+}
+
+#[derive(Debug)]
+struct PendingGroup {
+    calls: Vec<PendingRuntimeCall>,
+}
+
+struct CallFailureEvidence<'a> {
+    observed: Option<&'a Value>,
+    oracle_state: Option<&'a Value>,
+    error: Option<&'a HarnessError>,
+    detail: String,
+}
+
+impl CallFailureEvidence<'_> {
+    fn detail(detail: impl Into<String>) -> Self {
+        Self {
+            observed: None,
+            oracle_state: None,
+            error: None,
+            detail: detail.into(),
+        }
+    }
+}
+
+struct ScenarioRuntime<'a> {
+    validated: &'a ValidatedScenario,
+    fixture: ScenarioFixture,
+    repositories: BTreeMap<String, RuntimeRepository>,
+    clients: BTreeMap<String, RuntimeClient>,
+    process: Option<McpProcess>,
+    transport_client: McpClient,
+    captures: CaptureStore,
+    groups: BTreeMap<String, PendingGroup>,
+    controls: BTreeSet<&'static str>,
+    state_effects: BTreeSet<&'static str>,
+    metrics: ScenarioMetrics,
+}
+
+pub(crate) fn run_checked_in_scenario_by_id(
+    scenario_id: &str,
+) -> Result<ScenarioRunReport, String> {
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/scenario_cases/schema-v1");
+    let paths = discover_scenario_files(&root).map_err(|error| error.to_string())?;
+    for path in paths {
+        let scenario = load_scenario_file(&path).map_err(|error| error.to_string())?;
+        if scenario.document().id() == scenario_id {
+            return run_validated_scenario(&scenario);
+        }
+    }
+    Err(format!("checked-in scenario {scenario_id:?} was not found"))
+}
+
+pub(crate) fn run_t03_checked_in_scenarios() {
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/scenario_cases/schema-v1");
+    let paths = discover_scenario_files(&root).expect("discover checked-in T03 scenarios");
+    for path in paths {
+        let scenario = load_scenario_file(&path).expect("load checked-in T03 scenario");
+        run_validated_scenario(&scenario).unwrap_or_else(|error| panic!("{error}"));
+    }
+}
+
+pub(crate) fn run_t03_selected_scenario() {
+    let scenario = std::env::var("SURGEIST_CONFORMANCE_SCENARIO")
+        .unwrap_or_else(|_| "runner-controls".to_owned());
+    run_checked_in_scenario_by_id(&scenario).unwrap_or_else(|error| panic!("{error}"));
+}
+
+fn run_validated_scenario(validated: &ValidatedScenario) -> Result<ScenarioRunReport, String> {
+    let mut runtime = ScenarioRuntime::new(validated)?;
+    if let Err(error) = runtime.execute() {
+        runtime.fixture.retain_on_failure();
+        let _ = runtime.stop_gracefully();
+        return Err(error);
+    }
+    runtime.finish()
+}
+
+impl<'a> ScenarioRuntime<'a> {
+    fn new(validated: &'a ValidatedScenario) -> Result<Self, String> {
+        let document = validated.document();
+        let metrics = ScenarioMetrics::new();
+        let fixture = ScenarioFixture::new(document.id(), metrics.clone())?;
+        let mut repositories = BTreeMap::new();
+        let mut captures = CaptureStore::new();
+
+        for (index, declaration) in document.repositories().iter().enumerate() {
+            let root = if index == 0 {
+                fixture.repository().to_owned()
+            } else {
+                fixture.add_repository(declaration.id())?
+            };
+            install_fixture_packet(declaration, &root)?;
+            let mut worktrees = BTreeMap::new();
+            for worktree in declaration.linked_worktrees() {
+                let path = if index == 0 {
+                    fixture.add_linked_worktree(&format!("{}-{worktree}", declaration.id()))?
+                } else {
+                    add_linked_worktree(&fixture, declaration.id(), worktree, &root)?
+                };
+                worktrees.insert(worktree.clone(), path);
+            }
+            let head = git_output(&root, ["rev-parse", "HEAD"])?;
+            let automatic = fixture_capture_ids(declaration);
+            captures
+                .publish(
+                    &automatic[0],
+                    Value::String(root.to_string_lossy().into_owned()),
+                    CaptureSource::FixturePath,
+                )
+                .map_err(|error| error.to_string())?;
+            captures
+                .publish(
+                    &automatic[1],
+                    Value::String(head.trim().to_owned()),
+                    CaptureSource::FixtureHead,
+                )
+                .map_err(|error| error.to_string())?;
+            for (capture, path) in automatic.iter().skip(2).zip(worktrees.values()) {
+                captures
+                    .publish(
+                        capture,
+                        Value::String(path.to_string_lossy().into_owned()),
+                        CaptureSource::FixturePath,
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+            repositories.insert(
+                declaration.id().to_owned(),
+                RuntimeRepository { root, worktrees },
+            );
+        }
+
+        prepare_database_fixture(document.database_fixture(), &fixture, &metrics)?;
+        let process = spawn_initialized(&fixture)?;
+        let transport_client = process.client();
+        let clients = build_clients(document.clients(), &repositories, &fixture)?;
+        Ok(Self {
+            validated,
+            fixture,
+            repositories,
+            clients,
+            process: Some(process),
+            transport_client,
+            captures,
+            groups: BTreeMap::new(),
+            controls: BTreeSet::new(),
+            state_effects: BTreeSet::new(),
+            metrics,
+        })
+    }
+
+    fn execute(&mut self) -> Result<(), String> {
+        for (index, step) in self.validated.document().steps().iter().enumerate() {
+            match step {
+                Step::McpCall {
+                    id,
+                    client,
+                    tool,
+                    arguments,
+                    expected,
+                    assertions,
+                    captures,
+                    state_effect,
+                } => {
+                    self.controls.insert("mcp_call");
+                    self.execute_call(
+                        index,
+                        RuntimeCall {
+                            id: id.clone(),
+                            client: client.clone(),
+                            tool: tool.clone(),
+                            arguments: arguments.clone(),
+                            expected: *expected,
+                            assertions: assertions.clone(),
+                            captures: captures.clone(),
+                            state_effect: state_effect.clone(),
+                        },
+                        CaptureSource::Response,
+                    )?;
+                }
+                Step::Readback {
+                    id,
+                    client,
+                    tool,
+                    arguments,
+                    expected,
+                    assertions,
+                    captures,
+                    state_effect,
+                } => {
+                    self.controls.insert("readback");
+                    self.execute_call(
+                        index,
+                        RuntimeCall {
+                            id: id.clone(),
+                            client: client.clone(),
+                            tool: tool.clone(),
+                            arguments: arguments.clone(),
+                            expected: *expected,
+                            assertions: assertions.clone(),
+                            captures: captures.clone(),
+                            state_effect: state_effect.clone(),
+                        },
+                        CaptureSource::Response,
+                    )?;
+                }
+                Step::GitCommit {
+                    id,
+                    repository,
+                    changes,
+                    author_time,
+                    committer_time,
+                    message,
+                    capture,
+                } => {
+                    self.controls.insert("git_commit");
+                    let root = self.repository_root(repository)?.to_owned();
+                    apply_file_changes(&root, changes).map_err(|error| {
+                        self.control_failure(
+                            index,
+                            id,
+                            repository,
+                            json!({"changes":format!("{changes:?}")}),
+                            error,
+                        )
+                    })?;
+                    let commit =
+                        commit_changes(&root, changes, *author_time, *committer_time, message)
+                            .map_err(|error| {
+                                self.control_failure(
+                                    index,
+                                    id,
+                                    repository,
+                                    json!({"message":message}),
+                                    error,
+                                )
+                            })?;
+                    self.captures
+                        .publish(capture, Value::String(commit), CaptureSource::GitCommit)
+                        .map_err(|error| {
+                            self.control_failure(
+                                index,
+                                id,
+                                repository,
+                                Value::Null,
+                                error.to_string(),
+                            )
+                        })?;
+                }
+                Step::GitDirty {
+                    id,
+                    repository,
+                    changes,
+                } => {
+                    self.controls.insert("git_dirty");
+                    let root = self.repository_root(repository)?.to_owned();
+                    apply_file_changes(&root, changes).map_err(|error| {
+                        self.control_failure(
+                            index,
+                            id,
+                            repository,
+                            json!({"changes":format!("{changes:?}")}),
+                            error,
+                        )
+                    })?;
+                }
+                Step::GitClean {
+                    id,
+                    repository,
+                    paths,
+                } => {
+                    self.controls.insert("git_clean");
+                    let root = self.repository_root(repository)?.to_owned();
+                    clean_declared_paths(&root, paths).map_err(|error| {
+                        self.control_failure(index, id, repository, json!({"paths":paths}), error)
+                    })?;
+                }
+                Step::ServerRestart { id } => {
+                    self.controls.insert("server_restart");
+                    self.stop_gracefully().map_err(|error| {
+                        self.control_failure(index, id, "-", Value::Null, error)
+                    })?;
+                    let process = spawn_initialized(&self.fixture).map_err(|error| {
+                        self.control_failure(index, id, "-", Value::Null, error)
+                    })?;
+                    self.transport_client = process.client();
+                    self.process = Some(process);
+                }
+                Step::LeaderKill { id } => {
+                    self.controls.insert("leader_kill");
+                    self.kill_leader().map_err(|error| {
+                        self.control_failure(index, id, "-", Value::Null, error)
+                    })?;
+                }
+                Step::Parallel { id, group, calls } => {
+                    self.controls.insert("parallel");
+                    self.begin_parallel(index, id, group, calls)?;
+                }
+                Step::Barrier { id, group } => {
+                    self.controls.insert("barrier");
+                    self.finish_parallel(index, id, group)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn execute_call(
+        &mut self,
+        index: usize,
+        call: RuntimeCall,
+        source: CaptureSource,
+    ) -> Result<(), String> {
+        let arguments = self
+            .captures
+            .substitute(&Value::Object(call.arguments.clone()))
+            .map_err(|error| {
+                self.call_failure(
+                    index,
+                    &call,
+                    Value::Null,
+                    CallFailureEvidence::detail(error.to_string()),
+                )
+            })?;
+        let before = self.capture_before_state(&call)?;
+        let (client, metadata, repository) = self.client_context(&call.client)?;
+        let request = json!({
+            "method":"tools/call",
+            "name":call.tool,
+            "arguments":arguments,
+            "_meta":metadata
+        });
+        let result = client.call_tool(&call.tool, arguments, Some(metadata));
+        self.complete_call(
+            index, call, request, repository, before, result, source, false,
+        )
+        .map(|_| ())
+    }
+
+    fn begin_parallel(
+        &mut self,
+        index: usize,
+        id: &str,
+        group: &str,
+        calls: &[ParallelCall],
+    ) -> Result<(), String> {
+        for capture in calls.iter().flat_map(ParallelCall::captures) {
+            self.captures
+                .reserve_parallel([capture.id()])
+                .map_err(|error| {
+                    self.control_failure(index, id, "-", json!({"group":group}), error.to_string())
+                })?;
+        }
+        let mut pending_calls = Vec::with_capacity(calls.len());
+        for authored in calls {
+            let call = RuntimeCall::from_parallel(authored);
+            let arguments = self
+                .captures
+                .substitute(&Value::Object(call.arguments.clone()))
+                .map_err(|error| {
+                    self.call_failure(
+                        index,
+                        &call,
+                        Value::Null,
+                        CallFailureEvidence::detail(error.to_string()),
+                    )
+                })?;
+            let before = self.capture_before_state(&call)?;
+            let (client, metadata, _) = self.client_context(&call.client)?;
+            let request = json!({
+                "method":"tools/call",
+                "name":call.tool,
+                "arguments":arguments,
+                "_meta":metadata
+            });
+            let pending = client.begin_tool_call(&call.tool, arguments, Some(metadata));
+            pending_calls.push(PendingRuntimeCall {
+                call,
+                request,
+                before,
+                pending,
+            });
+        }
+        self.groups.insert(
+            group.to_owned(),
+            PendingGroup {
+                calls: pending_calls,
+            },
+        );
+        Ok(())
+    }
+
+    fn finish_parallel(&mut self, index: usize, id: &str, group: &str) -> Result<(), String> {
+        let pending = self.groups.remove(group).ok_or_else(|| {
+            self.control_failure(
+                index,
+                id,
+                "-",
+                json!({"group":group}),
+                "parallel group is not active",
+            )
+        })?;
+        let mut publications = Vec::new();
+        for pending_call in pending.calls {
+            let (_, _, repository) = self.client_context(&pending_call.call.client)?;
+            let client = self.active_client();
+            let result = match pending_call.pending {
+                Ok(pending) => client.finish_tool_call(pending),
+                Err(error) => Err(error),
+            };
+            publications.extend(self.complete_call(
+                index,
+                pending_call.call,
+                pending_call.request,
+                repository,
+                pending_call.before,
+                result,
+                CaptureSource::ParallelResponse,
+                true,
+            )?);
+        }
+        for (capture, value) in publications {
+            self.captures
+                .publish_parallel(&capture, value, CaptureSource::ParallelResponse)
+                .map_err(|error| {
+                    self.control_failure(index, id, "-", json!({"group":group}), error.to_string())
+                })?;
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one completed typed call carries its authored and observed execution phases"
+    )]
+    fn complete_call(
+        &mut self,
+        index: usize,
+        call: RuntimeCall,
+        request: Value,
+        repository: String,
+        before: Option<Value>,
+        result: Result<Value, HarnessError>,
+        source: CaptureSource,
+        defer_publication: bool,
+    ) -> Result<Vec<(String, Value)>, String> {
+        let observed_class = classify_expected_result(&result);
+        if observed_class.is_harness_failure() || !observed_class.matches(call.expected) {
+            let observed = observed_value(&result);
+            return Err(self.call_failure(
+                index,
+                &call,
+                request,
+                CallFailureEvidence {
+                    observed: Some(&observed),
+                    oracle_state: None,
+                    error: result.as_ref().err(),
+                    detail: format!(
+                        "expected {:?}, observed {}",
+                        call.expected,
+                        observed_class.label()
+                    ),
+                },
+            ));
+        }
+        let observed = observed_value(&result);
+        let state = self.capture_after_state(&call, before).map_err(|error| {
+            self.call_failure(
+                index,
+                &call,
+                request.clone(),
+                CallFailureEvidence {
+                    observed: Some(&observed),
+                    oracle_state: None,
+                    error: result.as_ref().err(),
+                    detail: error,
+                },
+            )
+        })?;
+        let context = AssertionContext {
+            observed: &observed,
+            error: result.as_ref().err(),
+            captures: &self.captures,
+            state: state.as_ref(),
+        };
+        for assertion in &call.assertions {
+            apply_assertion(assertion, &context).map_err(|error| {
+                self.call_failure(
+                    index,
+                    &call,
+                    request.clone(),
+                    CallFailureEvidence {
+                        observed: Some(&observed),
+                        oracle_state: state.as_ref().map(StateObservation::diagnostic_value),
+                        error: result.as_ref().err(),
+                        detail: error.to_string(),
+                    },
+                )
+            })?;
+        }
+        let mut publications = Vec::new();
+        for capture in &call.captures {
+            let value = observed
+                .pointer(capture.pointer())
+                .cloned()
+                .ok_or_else(|| {
+                    self.call_failure(
+                        index,
+                        &call,
+                        request.clone(),
+                        CallFailureEvidence {
+                            observed: Some(&observed),
+                            oracle_state: state.as_ref().map(StateObservation::diagnostic_value),
+                            error: result.as_ref().err(),
+                            detail: format!(
+                                "capture {:?} pointer {:?} did not resolve",
+                                capture.id(),
+                                capture.pointer()
+                            ),
+                        },
+                    )
+                })?;
+            if defer_publication {
+                publications.push((capture.id().to_owned(), value));
+            } else {
+                self.captures
+                    .publish(capture.id(), value, source)
+                    .map_err(|error| {
+                        self.call_failure(
+                            index,
+                            &call,
+                            request.clone(),
+                            CallFailureEvidence {
+                                observed: Some(&observed),
+                                oracle_state: state
+                                    .as_ref()
+                                    .map(StateObservation::diagnostic_value),
+                                error: result.as_ref().err(),
+                                detail: error.to_string(),
+                            },
+                        )
+                    })?;
+            }
+        }
+        let _repository = repository;
+        Ok(publications)
+    }
+
+    fn capture_before_state(&mut self, call: &RuntimeCall) -> Result<Option<Value>, String> {
+        self.state_effects
+            .insert(state_effect_label(&call.state_effect));
+        if matches!(call.state_effect, StateEffect::None) {
+            return Ok(None);
+        }
+        self.public_status(&call.client).map(Some)
+    }
+
+    fn capture_after_state(
+        &mut self,
+        call: &RuntimeCall,
+        before: Option<Value>,
+    ) -> Result<Option<StateObservation>, String> {
+        let Some(before) = before else {
+            return Ok(None);
+        };
+        let after = match &call.state_effect {
+            StateEffect::None => return Ok(None),
+            StateEffect::Unchanged | StateEffect::CursorDelta { .. } => {
+                self.public_status(&call.client)?
+            }
+            StateEffect::Readback { tool, arguments } => {
+                let arguments = self
+                    .captures
+                    .substitute(&Value::Object(arguments.clone()))
+                    .map_err(|error| error.to_string())?;
+                let (client, metadata, _) = self.client_context(&call.client)?;
+                client
+                    .call_tool(tool, arguments, Some(metadata))
+                    .map_err(|error| error.to_string())?
+            }
+        };
+        let observation = StateObservation::new(
+            before.clone(),
+            after.clone(),
+            public_cursor(&before),
+            public_cursor(&after),
+        );
+        match &call.state_effect {
+            StateEffect::Unchanged => {
+                if normalize_public_value(&before) != normalize_public_value(&after) {
+                    return Err(format!(
+                        "declared unchanged state effect changed public state: before={} after={}",
+                        normalize_public_value(&before),
+                        normalize_public_value(&after)
+                    ));
+                }
+            }
+            StateEffect::CursorDelta { delta } => {
+                let before_cursor = public_cursor(&before).unwrap_or(0);
+                let observed = public_cursor(&after)
+                    .and_then(|after_cursor| after_cursor.checked_sub(before_cursor));
+                if observed != Some(*delta) {
+                    return Err(format!(
+                        "declared cursor delta {delta} observed {observed:?}"
+                    ));
+                }
+            }
+            StateEffect::None | StateEffect::Readback { .. } => {}
+        }
+        Ok(Some(observation))
+    }
+
+    fn public_status(&self, client_id: &str) -> Result<Value, String> {
+        let (client, metadata, _) = self.client_context(client_id)?;
+        client
+            .call_tool(
+                "coordinator_status",
+                json!({"format":"json"}),
+                Some(metadata),
+            )
+            .map_err(|error| format!("public state readback failed: {error}"))
+    }
+
+    fn client_context(&self, id: &str) -> Result<(McpClient, Value, String), String> {
+        let client = self
+            .clients
+            .get(id)
+            .ok_or_else(|| format!("runtime client {id:?} is missing"))?;
+        Ok((
+            self.active_client(),
+            client.metadata.clone(),
+            client.repository.clone(),
+        ))
+    }
+
+    fn active_client(&self) -> McpClient {
+        self.transport_client.clone()
+    }
+
+    fn repository_root(&self, id: &str) -> Result<&Path, String> {
+        self.repositories
+            .get(id)
+            .map(|repository| repository.root.as_path())
+            .ok_or_else(|| format!("runtime repository {id:?} is missing"))
+    }
+
+    fn stop_gracefully(&mut self) -> Result<(), String> {
+        if let Some(process) = self.process.take() {
+            process.close().map_err(|error| error.to_string())?;
+        }
+        if !self.metrics.wait_until_no_processes(PROCESS_SETTLE_TIMEOUT) {
+            return Err(format!(
+                "process cleanup deadline expired with process_live={}",
+                self.metrics.snapshot().process_live
+            ));
+        }
+        Ok(())
+    }
+
+    fn kill_leader(&mut self) -> Result<(), String> {
+        let process = self
+            .process
+            .take()
+            .ok_or_else(|| "leader_kill requires an active process".to_owned())?;
+        process.terminate().map_err(|error| error.to_string())?;
+        if !self.metrics.wait_until_no_processes(PROCESS_SETTLE_TIMEOUT) {
+            return Err(format!(
+                "leader exit deadline expired with process_live={}",
+                self.metrics.snapshot().process_live
+            ));
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<ScenarioRunReport, String> {
+        self.stop_gracefully()?;
+        let controls = self.controls.iter().copied().collect();
+        let state_effects = self.state_effects.iter().copied().collect();
+        let root = self.fixture.cleanup()?;
+        let process_live_after_cleanup = self.metrics.snapshot().process_live;
+        Ok(ScenarioRunReport {
+            fixture_root: root,
+            controls,
+            state_effects,
+            process_live_after_cleanup,
+        })
+    }
+
+    fn call_failure(
+        &self,
+        index: usize,
+        call: &RuntimeCall,
+        request: Value,
+        evidence: CallFailureEvidence<'_>,
+    ) -> String {
+        let repository = self
+            .clients
+            .get(&call.client)
+            .map(|client| client.repository.as_str())
+            .unwrap_or("-");
+        FailureReport::builder(
+            self.validated.document().id(),
+            self.validated.source(),
+            &call.id,
+            index,
+        )
+        .client(&call.client)
+        .repository(repository)
+        .request(request)
+        .expected(json!({
+            "class":format!("{:?}",call.expected),
+            "assertions":format!("{:?}",call.assertions)
+        }))
+        .observed(json!({
+            "detail":evidence.detail,
+            "value":evidence.observed.cloned().unwrap_or(Value::Null)
+        }))
+        .oracle_state(evidence.oracle_state.cloned().unwrap_or(Value::Null))
+        .stderr(evidence.error.map_or("", HarnessError::stderr))
+        .protocol(
+            evidence
+                .error
+                .and_then(HarnessError::last_message)
+                .unwrap_or(""),
+        )
+        .finish()
+        .to_string()
+    }
+
+    fn control_failure(
+        &self,
+        index: usize,
+        step: &str,
+        repository: &str,
+        request: Value,
+        detail: impl Into<String>,
+    ) -> String {
+        FailureReport::builder(
+            self.validated.document().id(),
+            self.validated.source(),
+            step,
+            index,
+        )
+        .repository(repository)
+        .request(request)
+        .expected(json!({"control":"success"}))
+        .observed(json!({"detail":detail.into()}))
+        .oracle_state(Value::Null)
+        .finish()
+        .to_string()
+    }
+}
+
+fn spawn_initialized(fixture: &ScenarioFixture) -> Result<McpProcess, String> {
+    let process = McpProcess::spawn(fixture).map_err(|error| error.to_string())?;
+    process
+        .client()
+        .initialize()
+        .map_err(|error| error.to_string())?;
+    Ok(process)
+}
+
+fn prepare_database_fixture(
+    fixture_kind: DatabaseFixture,
+    fixture: &ScenarioFixture,
+    metrics: &ScenarioMetrics,
+) -> Result<(), String> {
+    match fixture_kind {
+        DatabaseFixture::FamilyAbsent => Ok(()),
+        DatabaseFixture::ExactV5 => {
+            let process = spawn_initialized(fixture)?;
+            process.close().map_err(|error| error.to_string())?;
+            if metrics.wait_until_no_processes(PROCESS_SETTLE_TIMEOUT) {
+                Ok(())
+            } else {
+                Err("exact-v5 priming process did not exit by its deadline".to_owned())
+            }
+        }
+        other => Err(format!(
+            "database fixture {other:?} requires its dedicated classifier scenario executor"
+        )),
+    }
+}
+
+fn build_clients(
+    declarations: &[Client],
+    repositories: &BTreeMap<String, RuntimeRepository>,
+    fixture: &ScenarioFixture,
+) -> Result<BTreeMap<String, RuntimeClient>, String> {
+    let mut clients = BTreeMap::new();
+    let mut ambiguous_repository: Option<PathBuf> = None;
+    for declaration in declarations {
+        let repository = repositories.get(declaration.repository()).ok_or_else(|| {
+            format!(
+                "client repository {:?} is missing",
+                declaration.repository()
+            )
+        })?;
+        let worktree = match declaration.worktree() {
+            WorktreeSelector::Primary => repository.root.as_path(),
+            WorktreeSelector::Named { id } => repository
+                .worktrees
+                .get(id)
+                .map(PathBuf::as_path)
+                .ok_or_else(|| format!("client worktree {id:?} is missing"))?,
+        };
+        let metadata = match declaration.metadata() {
+            WorkspaceMetadataMode::Canonical => ScenarioFixture::metadata_for(worktree),
+            WorkspaceMetadataMode::MissingTurn => json!({}),
+            WorkspaceMetadataMode::MissingWorkspaces => {
+                json!({"x-codex-turn-metadata":{"workspace_kind":"project"}})
+            }
+            WorkspaceMetadataMode::EmptyWorkspaces => json!({
+                "x-codex-turn-metadata":{"workspace_kind":"project","workspaces":{}}
+            }),
+            WorkspaceMetadataMode::AmbiguousWorkspaces => {
+                let shadow = match &ambiguous_repository {
+                    Some(path) => path.clone(),
+                    None => {
+                        let path = fixture.add_repository("metadata-ambiguous")?;
+                        ambiguous_repository = Some(path.clone());
+                        path
+                    }
+                };
+                json!({
+                    "x-codex-turn-metadata":{
+                        "workspace_kind":"project",
+                        "workspaces":{
+                            worktree.to_string_lossy().into_owned():{},
+                            shadow.to_string_lossy().into_owned():{}
+                        }
+                    }
+                })
+            }
+            WorkspaceMetadataMode::MalformedDetails => json!({
+                "x-codex-turn-metadata":{
+                    "workspace_kind":"project",
+                    "workspaces":{worktree.to_string_lossy().into_owned():false}
+                }
+            }),
+            WorkspaceMetadataMode::RelativePath => json!({
+                "x-codex-turn-metadata":{
+                    "workspace_kind":"project",
+                    "workspaces":{"relative/repository":{}}
+                }
+            }),
+            WorkspaceMetadataMode::OverLimitPath => json!({
+                "x-codex-turn-metadata":{
+                    "workspace_kind":"project",
+                    "workspaces":{format!("/{}", "x".repeat(5000)):{}}
+                }
+            }),
+            WorkspaceMetadataMode::ControlPath => json!({
+                "x-codex-turn-metadata":{
+                    "workspace_kind":"project",
+                    "workspaces":{"/tmp/control\npath":{}}
+                }
+            }),
+        };
+        clients.insert(
+            declaration.id().to_owned(),
+            RuntimeClient {
+                repository: declaration.repository().to_owned(),
+                metadata,
+            },
+        );
+    }
+    Ok(clients)
+}
+
+fn install_fixture_packet(declaration: &Repository, repository: &Path) -> Result<(), String> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/conformance/fixtures")
+        .join(declaration.fixture());
+    copy_packet_directory(&source, repository)
+}
+
+fn copy_packet_directory(source: &Path, target: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(source)
+        .map_err(|error| format!("read fixture packet {}: {error}", source.display()))?
+    {
+        let entry = entry.map_err(|error| format!("read fixture packet entry: {error}"))?;
+        let kind = entry
+            .file_type()
+            .map_err(|error| format!("read fixture packet entry type: {error}"))?;
+        if kind.is_symlink() {
+            return Err(format!(
+                "fixture packet contains symbolic link {}",
+                entry.path().display()
+            ));
+        }
+        let destination = target.join(entry.file_name());
+        if kind.is_dir() {
+            fs::create_dir_all(&destination)
+                .map_err(|error| format!("create fixture packet directory: {error}"))?;
+            copy_packet_directory(&entry.path(), &destination)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &destination)
+                .map_err(|error| format!("copy fixture packet file: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn add_linked_worktree(
+    fixture: &ScenarioFixture,
+    repository_id: &str,
+    worktree_id: &str,
+    repository: &Path,
+) -> Result<PathBuf, String> {
+    let target = fixture
+        .root()
+        .join("worktrees")
+        .join(format!("{repository_id}-{worktree_id}"));
+    fs::create_dir_all(
+        target
+            .parent()
+            .ok_or_else(|| "linked worktree target has no parent".to_owned())?,
+    )
+    .map_err(|error| format!("create linked worktree parent: {error}"))?;
+    let arguments = vec![
+        OsString::from("worktree"),
+        OsString::from("add"),
+        OsString::from("-b"),
+        OsString::from(format!("conformance-{repository_id}-{worktree_id}")),
+        target.as_os_str().to_owned(),
+    ];
+    run_git(repository, arguments)?;
+    target
+        .canonicalize()
+        .map_err(|error| format!("canonicalize linked worktree: {error}"))
+}
+
+pub(crate) fn confined_target(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(format!(
+            "fixture path is not normalized and relative: {}",
+            relative.display()
+        ));
+    }
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| format!("canonicalize fixture repository: {error}"))?;
+    let mut current = canonical_root.clone();
+    for component in relative.components() {
+        let Component::Normal(component) = component else {
+            return Err("fixture path contains a non-normal component".to_owned());
+        };
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!(
+                    "fixture path crosses symbolic link {}",
+                    current.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "inspect fixture path {}: {error}",
+                    current.display()
+                ));
+            }
+        }
+    }
+    if !current.starts_with(&canonical_root) {
+        return Err("fixture path escaped its repository".to_owned());
+    }
+    Ok(current)
+}
+
+fn apply_file_changes(repository: &Path, changes: &[FileChange]) -> Result<(), String> {
+    for change in changes {
+        match change {
+            FileChange::Write { path, content } => {
+                let target = confined_target(repository, Path::new(path))?;
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|error| format!("create declared file parent: {error}"))?;
+                }
+                fs::write(&target, content)
+                    .map_err(|error| format!("write declared fixture file: {error}"))?;
+            }
+            FileChange::Delete { path } => {
+                let target = confined_target(repository, Path::new(path))?;
+                match fs::remove_file(&target) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!(
+                            "delete declared fixture file {}: {error}",
+                            target.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn commit_changes(
+    repository: &Path,
+    changes: &[FileChange],
+    author_time: i64,
+    committer_time: i64,
+    message: &str,
+) -> Result<String, String> {
+    let mut add_arguments = vec![
+        OsString::from("add"),
+        OsString::from("--all"),
+        OsString::from("--"),
+    ];
+    add_arguments.extend(changes.iter().map(|change| {
+        OsString::from(match change {
+            FileChange::Write { path, .. } | FileChange::Delete { path } => path,
+        })
+    }));
+    run_git(repository, add_arguments)?;
+    let output = Command::new("git")
+        .args(["commit", "-m", message])
+        .current_dir(repository)
+        .env("GIT_AUTHOR_DATE", format!("@{author_time} +0000"))
+        .env("GIT_COMMITTER_DATE", format!("@{committer_time} +0000"))
+        .output()
+        .map_err(|error| format!("start runner-owned Git commit: {error}"))?;
+    checked_git_output(output)?;
+    Ok(git_output(repository, ["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned())
+}
+
+fn clean_declared_paths(repository: &Path, paths: &[String]) -> Result<(), String> {
+    for path in paths {
+        let target = confined_target(repository, Path::new(path))?;
+        let tracked = Command::new("git")
+            .args(["ls-files", "--error-unmatch", "--", path])
+            .current_dir(repository)
+            .output()
+            .map_err(|error| format!("start runner-owned Git path query: {error}"))?
+            .status
+            .success();
+        if tracked {
+            run_git(
+                repository,
+                [
+                    "restore",
+                    "--source=HEAD",
+                    "--staged",
+                    "--worktree",
+                    "--",
+                    path,
+                ],
+            )?;
+        } else {
+            match fs::remove_file(&target) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!(
+                        "remove declared untracked path {}: {error}",
+                        target.display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_git<I, S>(repository: &Path, arguments: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let output = Command::new("git")
+        .args(arguments)
+        .current_dir(repository)
+        .output()
+        .map_err(|error| format!("start runner-owned Git: {error}"))?;
+    checked_git_output(output).map(|_| ())
+}
+
+fn git_output<I, S>(repository: &Path, arguments: I) -> Result<String, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let output = Command::new("git")
+        .args(arguments)
+        .current_dir(repository)
+        .output()
+        .map_err(|error| format!("start runner-owned Git: {error}"))?;
+    let stdout = checked_git_output(output)?;
+    String::from_utf8(stdout)
+        .map_err(|error| format!("runner-owned Git output is not UTF-8: {error}"))
+}
+
+fn checked_git_output(output: std::process::Output) -> Result<Vec<u8>, String> {
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(format!(
+            "runner-owned Git failed as {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
+fn observed_value(result: &Result<Value, HarnessError>) -> Value {
+    match result {
+        Ok(value) => value.clone(),
+        Err(error) => error.response.clone().unwrap_or_else(|| {
+            json!({
+                "failure_class":format!("{:?}",error.class),
+                "detail":error.detail
+            })
+        }),
+    }
+}
+
+fn public_cursor(value: &Value) -> Option<u64> {
+    value
+        .pointer("/structuredContent/workspace/cursor")
+        .or_else(|| value.pointer("/structuredContent/workspace_cursor"))
+        .and_then(Value::as_u64)
+}
+
+fn state_effect_label(effect: &StateEffect) -> &'static str {
+    match effect {
+        StateEffect::None => "none",
+        StateEffect::Unchanged => "unchanged",
+        StateEffect::CursorDelta { .. } => "cursor_delta",
+        StateEffect::Readback { .. } => "readback",
+    }
+}

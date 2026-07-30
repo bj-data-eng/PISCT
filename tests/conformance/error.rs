@@ -59,6 +59,14 @@ impl HarnessError {
         self
     }
 
+    pub(crate) fn stderr(&self) -> &str {
+        &self.stderr
+    }
+
+    pub(crate) fn last_message(&self) -> Option<&str> {
+        self.last_message.as_deref()
+    }
+
     pub(super) fn structured_tool_failure(&self) -> Result<&Value, String> {
         if self.class != FailureClass::McpTool {
             return Err(format!(

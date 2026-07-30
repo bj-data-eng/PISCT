@@ -1,0 +1,411 @@
+{
+  "schema": 1,
+  "id": "runner-controls",
+  "summary": "Execute every schema-v1 control through the deterministic production-boundary runner.",
+  "tier": "fast",
+  "platform": "any",
+  "database_fixture": "exact_v5",
+  "coverage": [
+    {
+      "kind": "tool",
+      "tool": "coordinator_status"
+    },
+    {
+      "kind": "tool",
+      "tool": "coordinator_create"
+    },
+    {
+      "kind": "invariant",
+      "id": "typed-runner-controls"
+    }
+  ],
+  "repositories": [
+    {
+      "id": "main",
+      "fixture": "repositories/canonical",
+      "linked_worktrees": [
+        "secondary"
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "id": "primary",
+      "repository": "main",
+      "worktree": {
+        "kind": "primary"
+      },
+      "metadata": "canonical"
+    },
+    {
+      "id": "secondary",
+      "repository": "main",
+      "worktree": {
+        "kind": "named",
+        "id": "secondary"
+      },
+      "metadata": "canonical"
+    }
+  ],
+  "steps": [
+    {
+      "id": "initial-status",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent/workspace"
+        }
+      ],
+      "captures": [
+        {
+          "id": "initial-status-value",
+          "pointer": ""
+        }
+      ],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "validate-message",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "commit_validate",
+      "arguments": {
+        "message": "test(conformance): execute runner controls",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/valid",
+          "value": true
+        }
+      ],
+      "captures": [
+        {
+          "id": "validated-subject",
+          "pointer": "/structuredContent/subject"
+        }
+      ],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "reuse-captured-message",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "commit_validate",
+      "arguments": {
+        "message": {
+          "$ref": "validated-subject"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/subject",
+          "capture": "validated-subject"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "make-dirty",
+      "kind": "git_dirty",
+      "repository": "main",
+      "changes": [
+        {
+          "kind": "write",
+          "path": "scratch.txt",
+          "content": "temporary\n"
+        },
+        {
+          "kind": "delete",
+          "path": "fixture.txt"
+        }
+      ]
+    },
+    {
+      "id": "restore-dirty",
+      "kind": "git_clean",
+      "repository": "main",
+      "paths": [
+        "scratch.txt",
+        "fixture.txt"
+      ]
+    },
+    {
+      "id": "commit-change",
+      "kind": "git_commit",
+      "repository": "main",
+      "changes": [
+        {
+          "kind": "write",
+          "path": "committed.txt",
+          "content": "committed\n"
+        }
+      ],
+      "author_time": 1700000100,
+      "committer_time": 1700000100,
+      "message": "test: add deterministic runner commit",
+      "capture": "runner-commit"
+    },
+    {
+      "id": "create-first-project",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {
+        "parent": null,
+        "title": "Runner Project",
+        "expected_workspace_cursor": 0,
+        "authorization": null
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "cursor_delta",
+          "delta": 1
+        }
+      ],
+      "captures": [
+        {
+          "id": "project-path",
+          "pointer": "/structuredContent/path"
+        }
+      ],
+      "state_effect": {
+        "kind": "cursor_delta",
+        "delta": 1
+      }
+    },
+    {
+      "id": "reject-stale-cursor",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {
+        "parent": null,
+        "title": "Rejected Project",
+        "expected_workspace_cursor": 0,
+        "authorization": null
+      },
+      "expected": "tool_error",
+      "assertions": [
+        {
+          "kind": "tool_error",
+          "code": "stale_generation",
+          "retryable": true,
+          "generation": 1
+        },
+        {
+          "kind": "state_unchanged"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "unchanged"
+      }
+    },
+    {
+      "id": "create-second-project",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {
+        "parent": null,
+        "title": "Runner Project Two",
+        "expected_workspace_cursor": 1,
+        "authorization": null
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P02"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "format": "json"
+        }
+      }
+    },
+    {
+      "id": "start-parallel-status",
+      "kind": "parallel",
+      "group": "status-reads",
+      "calls": [
+        {
+          "kind": "mcp_call",
+          "id": "parallel-primary",
+          "client": "primary",
+          "tool": "coordinator_status",
+          "arguments": {
+            "format": "json"
+          },
+          "expected": "success",
+          "assertions": [],
+          "captures": [
+            {
+              "id": "parallel-primary-result",
+              "pointer": ""
+            }
+          ],
+          "state_effect": {
+            "kind": "none"
+          }
+        },
+        {
+          "kind": "mcp_call",
+          "id": "parallel-secondary",
+          "client": "secondary",
+          "tool": "coordinator_status",
+          "arguments": {
+            "format": "json"
+          },
+          "expected": "success",
+          "assertions": [],
+          "captures": [
+            {
+              "id": "parallel-secondary-result",
+              "pointer": ""
+            }
+          ],
+          "state_effect": {
+            "kind": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "finish-parallel-status",
+      "kind": "barrier",
+      "group": "status-reads"
+    },
+    {
+      "id": "read-before-restart",
+      "kind": "readback",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "captured_equal",
+          "left": "parallel-primary-result",
+          "right": "parallel-secondary-result"
+        }
+      ],
+      "captures": [
+        {
+          "id": "before-restart",
+          "pointer": ""
+        }
+      ],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "restart-server",
+      "kind": "server_restart"
+    },
+    {
+      "id": "read-after-restart",
+      "kind": "readback",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "restart_equal",
+          "before": "before-restart",
+          "after": "parallel-primary-result"
+        }
+      ],
+      "captures": [
+        {
+          "id": "after-restart",
+          "pointer": ""
+        }
+      ],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "kill-leader",
+      "kind": "leader_kill"
+    },
+    {
+      "id": "observe-killed-process",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {
+        "format": "json"
+      },
+      "expected": "process_exit",
+      "assertions": [],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "restart-after-kill",
+      "kind": "server_restart"
+    },
+    {
+      "id": "final-readback",
+      "kind": "readback",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "restart_equal",
+          "before": "before-restart",
+          "after": "after-restart"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    }
+  ]
+}

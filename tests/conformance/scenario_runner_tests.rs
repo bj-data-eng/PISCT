@@ -1,0 +1,442 @@
+use std::path::Path;
+
+use serde_json::json;
+
+use super::{
+    error::{FailureClass, HarnessError},
+    scenario_assertion::{AssertionContext, StateObservation, apply_assertion},
+    scenario_capture::{CaptureError, CaptureSource, CaptureStore},
+    scenario_model::{Assertion, ExpectedResult},
+    scenario_normalization::{NORMALIZED, normalize_public_value},
+    scenario_report::{FailureReport, rerun_command},
+    scenario_runner::{
+        ExpectedObservation, classify_expected_result, confined_target,
+        run_checked_in_scenario_by_id,
+    },
+};
+
+#[test]
+fn p04_c02_t03_whole_value_references_preserve_types_and_capture_sources() {
+    let mut captures = CaptureStore::new();
+    captures
+        .publish(
+            "fixture-path",
+            json!("/tmp/repository"),
+            CaptureSource::FixturePath,
+        )
+        .expect("fixture capture");
+    captures
+        .capture_pointer(
+            "response-number",
+            "/structuredContent/value",
+            &json!({"structuredContent":{"value":7}}),
+            CaptureSource::Response,
+        )
+        .expect("response capture");
+    captures
+        .publish("commit-id", json!("abc123"), CaptureSource::GitCommit)
+        .expect("Git control capture");
+    captures
+        .publish("fixture-head", json!("def456"), CaptureSource::FixtureHead)
+        .expect("fixture-head capture");
+
+    assert_eq!(
+        captures
+            .substitute(&json!({
+                "path":{"$ref":"fixture-path"},
+                "count":{"$ref":"response-number"},
+                "commit":{"$ref":"commit-id"},
+                "head":{"$ref":"fixture-head"},
+                "literal":"prefix-$ref-response-number"
+            }))
+            .expect("whole-value substitution"),
+        json!({
+            "path":"/tmp/repository",
+            "count":7,
+            "commit":"abc123",
+            "head":"def456",
+            "literal":"prefix-$ref-response-number"
+        })
+    );
+    assert_eq!(
+        captures.source("response-number"),
+        Some(CaptureSource::Response)
+    );
+    assert_eq!(
+        captures.source("fixture-head"),
+        Some(CaptureSource::FixtureHead)
+    );
+}
+
+#[test]
+fn p04_c02_t03_forward_and_incomplete_parallel_references_are_typed_failures() {
+    let mut captures = CaptureStore::new();
+    assert_eq!(
+        captures
+            .substitute(&json!({"$ref":"future"}))
+            .expect_err("forward reference"),
+        CaptureError::Unknown {
+            id: "future".to_owned()
+        }
+    );
+
+    captures
+        .reserve_parallel(["parallel-result"])
+        .expect("parallel reservation");
+    assert_eq!(
+        captures
+            .substitute(&json!({"$ref":"parallel-result"}))
+            .expect_err("incomplete parallel reference"),
+        CaptureError::IncompleteParallel {
+            id: "parallel-result".to_owned()
+        }
+    );
+    captures
+        .publish_parallel(
+            "parallel-result",
+            json!({"ok":true}),
+            CaptureSource::ParallelResponse,
+        )
+        .expect("barrier publication");
+    assert_eq!(
+        captures
+            .substitute(&json!({"$ref":"parallel-result"}))
+            .expect("completed parallel reference"),
+        json!({"ok":true})
+    );
+}
+
+#[test]
+fn p04_c02_t03_every_assertion_variant_uses_closed_observations() {
+    let observed = json!({
+        "structuredContent": {
+            "value": 7,
+            "present": null,
+            "items": [1, 2],
+            "text": "prefix-middle-suffix",
+            "path": "P01/I01/S01/C01/T01",
+            "role": "worker",
+            "stage": "implementation",
+            "generation": 2,
+            "state": "eligible",
+            "dashboard": {
+                "url": "http://127.0.0.1:49152/workspaces/repo-sha256:abc/projects/P01?path=P01%2FI01"
+            },
+            "git": {
+                "commits": [
+                    {"commit_id":"aaa"},
+                    {"commit_id":"bbb"}
+                ]
+            }
+        },
+        "content": [{"type":"text","text":"first line\nsecond line"}]
+    });
+    let mut captures = CaptureStore::new();
+    for (id, value) in [
+        ("literal-seven", json!(7)),
+        ("equal-left", json!({"stable":true})),
+        ("equal-right", json!({"stable":true})),
+        ("restart-before", json!({"pid":1,"stable":true})),
+        ("restart-after", json!({"pid":2,"stable":true})),
+        ("commit-a", json!("aaa")),
+        ("commit-b", json!("bbb")),
+        ("converged-a", json!({"ok":true})),
+        ("converged-b", json!({"ok":true})),
+    ] {
+        captures
+            .publish(id, value, CaptureSource::Response)
+            .expect("assertion capture");
+    }
+    let tool_error =
+        HarnessError::new(FailureClass::McpTool, "expected rejection").with_response(json!({
+            "isError":true,
+            "structuredContent":{
+                "code":"stale_generation",
+                "message":"stale",
+                "retryable":true,
+                "path":"P01",
+                "expected_generation":1,
+                "observed_generation":2
+            }
+        }));
+    let state = StateObservation::new(
+        json!({"workspace":{"cursor":1},"stable":true}),
+        json!({"workspace":{"cursor":2},"stable":true}),
+        Some(1),
+        Some(2),
+    );
+    let context = AssertionContext {
+        observed: &observed,
+        error: Some(&tool_error),
+        captures: &captures,
+        state: Some(&state),
+    };
+    let assertions = vec![
+        Assertion::Exact {
+            value: observed.clone(),
+        },
+        Assertion::PointerEquals {
+            pointer: "/structuredContent/value".to_owned(),
+            value: None,
+            capture: Some("literal-seven".to_owned()),
+        },
+        Assertion::PointerPresent {
+            pointer: "/structuredContent/present".to_owned(),
+        },
+        Assertion::PointerAbsent {
+            pointer: "/structuredContent/missing".to_owned(),
+        },
+        Assertion::ArrayLength {
+            pointer: "/structuredContent/items".to_owned(),
+            length: 2,
+        },
+        Assertion::ArrayMembers {
+            pointer: "/structuredContent/items".to_owned(),
+            members: vec![json!(1), json!(2)],
+        },
+        Assertion::StringEquals {
+            pointer: "/structuredContent/text".to_owned(),
+            value: "prefix-middle-suffix".to_owned(),
+        },
+        Assertion::StringContains {
+            pointer: "/structuredContent/text".to_owned(),
+            value: "middle".to_owned(),
+        },
+        Assertion::StringStartsWith {
+            pointer: "/structuredContent/text".to_owned(),
+            value: "prefix".to_owned(),
+        },
+        Assertion::StringEndsWith {
+            pointer: "/structuredContent/text".to_owned(),
+            value: "suffix".to_owned(),
+        },
+        Assertion::ToolError {
+            code: "stale_generation".to_owned(),
+            retryable: true,
+            path: Some("P01".to_owned()),
+            generation: Some(2),
+        },
+        Assertion::CompactLines {
+            lines: vec!["first line".to_owned(), "second line".to_owned()],
+        },
+        Assertion::CapturedEqual {
+            left: "equal-left".to_owned(),
+            right: "equal-right".to_owned(),
+        },
+        Assertion::StateUnchanged,
+        Assertion::CursorDelta { delta: 1 },
+        Assertion::SelectedAction {
+            path: "P01/I01/S01/C01/T01".to_owned(),
+            role: "worker".to_owned(),
+            stage: "implementation".to_owned(),
+            generation: 2,
+            state: "eligible".to_owned(),
+        },
+        Assertion::DashboardUrl {
+            workspace: "repo-sha256:abc".to_owned(),
+            project: "P01".to_owned(),
+            path: "P01/I01".to_owned(),
+        },
+        Assertion::GitSpan {
+            commits: vec!["commit-a".to_owned(), "commit-b".to_owned()],
+        },
+        Assertion::RestartEqual {
+            before: "restart-before".to_owned(),
+            after: "restart-after".to_owned(),
+        },
+        Assertion::Converges {
+            captures: vec!["converged-a".to_owned(), "converged-b".to_owned()],
+            result: json!({"ok":true}),
+        },
+    ];
+
+    for assertion in assertions {
+        if matches!(assertion, Assertion::StateUnchanged) {
+            let unchanged = StateObservation::new(
+                json!({"stable":true}),
+                json!({"stable":true}),
+                Some(1),
+                Some(1),
+            );
+            let unchanged_context = AssertionContext {
+                state: Some(&unchanged),
+                ..context
+            };
+            apply_assertion(&assertion, &unchanged_context)
+                .unwrap_or_else(|error| panic!("{assertion:?}: {error}"));
+        } else {
+            apply_assertion(&assertion, &context)
+                .unwrap_or_else(|error| panic!("{assertion:?}: {error}"));
+        }
+    }
+}
+
+#[test]
+fn p04_c02_t03_normalization_removes_only_cataloged_volatile_classes() {
+    let normalized = normalize_public_value(&json!({
+        "workspace_id":"018f47cb-8ea0-7e92-8000-000000000001",
+        "dashboard":{"binding":"127.0.0.1:49152"},
+        "process_id":4242,
+        "measured_at":"2026-07-30T12:34:56.123Z",
+        "stable_timestamp":"keep-me",
+        "stable_port":49152,
+        "commit_id":"0123456789abcdef"
+    }));
+
+    assert_eq!(normalized["workspace_id"], json!(NORMALIZED.uuid));
+    assert_eq!(
+        normalized["dashboard"]["binding"],
+        json!(NORMALIZED.loopback_port)
+    );
+    assert_eq!(normalized["process_id"], json!(NORMALIZED.process_id));
+    assert_eq!(
+        normalized["measured_at"],
+        json!(NORMALIZED.measured_timestamp)
+    );
+    assert_eq!(normalized["stable_timestamp"], json!("keep-me"));
+    assert_eq!(normalized["stable_port"], json!(49152));
+    assert_eq!(normalized["commit_id"], json!("0123456789abcdef"));
+    assert_eq!(
+        normalize_public_value(&normalized),
+        normalized,
+        "normalization must be idempotent"
+    );
+}
+
+#[test]
+fn p04_c02_t03_expected_result_classes_are_distinct() {
+    let success = Ok(json!({"ok":true}));
+    assert_eq!(
+        classify_expected_result(&success),
+        ExpectedObservation::Success
+    );
+    for (class, expected) in [
+        (FailureClass::McpTool, ExpectedObservation::ToolError),
+        (FailureClass::Protocol, ExpectedObservation::ProtocolError),
+        (FailureClass::JsonRpc, ExpectedObservation::ProtocolError),
+        (FailureClass::Process, ExpectedObservation::ProcessExit),
+        (FailureClass::Timeout, ExpectedObservation::Timeout),
+    ] {
+        let result = Err(HarnessError::new(class, "classified"));
+        assert_eq!(classify_expected_result(&result), expected);
+    }
+    assert!(
+        classify_expected_result(&Err(HarnessError::new(
+            FailureClass::Harness,
+            "harness defects are never scenario outcomes",
+        )))
+        .is_harness_failure()
+    );
+    assert!(ExpectedObservation::Success.matches(ExpectedResult::Success));
+    assert!(ExpectedObservation::ToolError.matches(ExpectedResult::ToolError));
+    assert!(ExpectedObservation::ProtocolError.matches(ExpectedResult::ProtocolError));
+    assert!(ExpectedObservation::ProcessExit.matches(ExpectedResult::ProcessExit));
+    assert!(ExpectedObservation::Timeout.matches(ExpectedResult::Timeout));
+}
+
+#[test]
+fn p04_c02_t03_deliberate_assertion_failure_has_bounded_deterministic_diagnostics() {
+    let captures = CaptureStore::new();
+    let observed = json!({"structuredContent":{"value":"observed"}});
+    let context = AssertionContext {
+        observed: &observed,
+        error: None,
+        captures: &captures,
+        state: None,
+    };
+    let assertion = Assertion::StringEquals {
+        pointer: "/structuredContent/value".to_owned(),
+        value: "expected".to_owned(),
+    };
+    let error = apply_assertion(&assertion, &context).expect_err("deliberate mismatch");
+    let report = FailureReport::builder(
+        "diagnostic-scenario",
+        Path::new("tests/conformance/scenario_cases/schema-v1/diagnostic.json"),
+        "assert-value",
+        3,
+    )
+    .client("primary")
+    .repository("main")
+    .request(json!({"name":"coordinator_status","arguments":{}}))
+    .expected(json!({"assertion":format!("{assertion:?}")}))
+    .observed(json!({"error":error.to_string(),"padding":"x".repeat(128 * 1024)}))
+    .oracle_state(json!({"cursor":7}))
+    .stderr("s".repeat(128 * 1024))
+    .protocol("p".repeat(128 * 1024))
+    .finish();
+    let rendered = report.to_string();
+    for field in [
+        "\"scenario\"",
+        "\"source\"",
+        "\"step\"",
+        "\"step_index\"",
+        "\"client\"",
+        "\"repo\"",
+        "\"request\"",
+        "\"expected\"",
+        "\"observed\"",
+        "\"oracle_state\"",
+        "\"stderr\"",
+        "\"protocol\"",
+        "\"seed\"",
+        "\"rerun\"",
+    ] {
+        assert!(rendered.contains(field), "missing {field}: {rendered}");
+    }
+    assert!(rendered.len() <= 64 * 1024, "report is not bounded");
+    assert_eq!(rendered, report.to_string(), "report is not deterministic");
+    assert_eq!(
+        rerun_command("diagnostic-scenario"),
+        "SURGEIST_CONFORMANCE_SCENARIO=diagnostic-scenario cargo test --offline --locked \
+--test mcp_conformance p04_c02_t03_run_one_scenario -- --exact --nocapture"
+    );
+}
+
+#[test]
+fn p04_c02_t03_runtime_path_confinement_rejects_escape_attempts() {
+    let root = std::env::temp_dir().join(format!("surgeist-t03-path-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("path fixture root");
+    assert!(
+        confined_target(&root, Path::new("../outside")).is_err(),
+        "lexical traversal escaped"
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(std::env::temp_dir(), root.join("link"))
+            .expect("fixture symlink");
+        assert!(
+            confined_target(&root, Path::new("link/escape")).is_err(),
+            "symlink traversal escaped"
+        );
+    }
+    std::fs::remove_dir_all(&root).expect("path fixture cleanup");
+}
+
+#[test]
+fn p04_c02_t03_every_control_state_effect_and_cleanup_path_execute() {
+    let report =
+        run_checked_in_scenario_by_id("runner-controls").expect("runner controls scenario");
+    assert_eq!(
+        report.executed_controls(),
+        [
+            "barrier",
+            "git_clean",
+            "git_commit",
+            "git_dirty",
+            "leader_kill",
+            "mcp_call",
+            "parallel",
+            "readback",
+            "server_restart",
+        ]
+    );
+    assert_eq!(
+        report.observed_state_effects(),
+        ["cursor_delta", "none", "readback", "unchanged"]
+    );
+    assert!(
+        !report.fixture_root().exists(),
+        "successful runner retained fixture root"
+    );
+    assert_eq!(report.process_live_after_cleanup(), 0);
+}
