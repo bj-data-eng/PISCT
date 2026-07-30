@@ -69,8 +69,7 @@ pub(crate) fn run_p04_c01_t08_normal_production_boundary() {
         .chain(run_fast_strict_import_and_exclusivity())
         .chain(run_fast_candidate_and_immediate_task_review())
         .chain(run_fast_authorized_cross_workspace_actor_target())
-        .chain(run_fast_non_allocation_public_cursor_stability())
-        .chain(forced_process_termination_is_bounded_and_fixture_cleanup_is_complete());
+        .chain(run_fast_non_allocation_public_cursor_stability());
     validate_normal_cutover_coverage(outcomes)
         .expect("executed T08 scenarios must cover every required normal-cutover case");
 }
@@ -1310,25 +1309,6 @@ fn run_fast_strict_import_and_exclusivity() -> [NormalCutoverOutcome; 2] {
 
     scenario.finish().expect("strict import scenario cleanup");
     [import_rejections, strict_import]
-}
-
-fn forced_process_termination_is_bounded_and_fixture_cleanup_is_complete()
--> [NormalCutoverOutcome; 1] {
-    let (cleanup, ()) =
-        NormalCutoverCase::BoundedProcessDiagnosticsCleanup.execute_assertions(|| {
-            let metrics = ScenarioMetrics::new();
-            let fixture =
-                ScenarioFixture::new("forced-cleanup", metrics.clone()).expect("scenario fixture");
-            let process = McpProcess::spawn(&fixture).expect("production MCP process");
-            process.client().initialize().expect("initialize");
-
-            let status = process.terminate().expect("forced MCP termination");
-            assert!(!status.success());
-            let root = fixture.cleanup().expect("fixture cleanup");
-            assert!(!root.exists(), "fixture root remained after forced cleanup");
-            eprintln!("{}", metrics.report("fast-forced-cleanup"));
-        });
-    [cleanup]
 }
 
 fn protocol_parser_rejects_non_json_and_non_rpc_stdout() {

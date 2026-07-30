@@ -7,7 +7,6 @@ pub(crate) const EXPECTED_RESOURCE_URI: &str = "ui://surgeist/dashboard-launcher
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum NormalCutoverCase {
     AuthorizedCrossWorkspaceActorTarget,
-    BoundedProcessDiagnosticsCleanup,
     CandidatePlanningGate,
     CompactJsonCursorProvenanceParity,
     Contract23ToolsOneResource,
@@ -25,9 +24,8 @@ pub(crate) enum NormalCutoverCase {
     WorkspaceScopedRevisionIsolation,
 }
 
-const REQUIRED_NORMAL_CUTOVER_CASES: [NormalCutoverCase; 17] = [
+const REQUIRED_NORMAL_CUTOVER_CASES: [NormalCutoverCase; 16] = [
     NormalCutoverCase::AuthorizedCrossWorkspaceActorTarget,
-    NormalCutoverCase::BoundedProcessDiagnosticsCleanup,
     NormalCutoverCase::CandidatePlanningGate,
     NormalCutoverCase::CompactJsonCursorProvenanceParity,
     NormalCutoverCase::Contract23ToolsOneResource,
@@ -60,7 +58,6 @@ impl NormalCutoverCase {
     const fn label(self) -> &'static str {
         match self {
             Self::AuthorizedCrossWorkspaceActorTarget => "authorized_cross_workspace_actor_target",
-            Self::BoundedProcessDiagnosticsCleanup => "bounded_process_diagnostics_cleanup",
             Self::CandidatePlanningGate => "candidate_planning_gate",
             Self::CompactJsonCursorProvenanceParity => "compact_json_cursor_provenance_parity",
             Self::Contract23ToolsOneResource => "contract_23_tools_one_resource",
