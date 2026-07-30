@@ -99,6 +99,69 @@ async function waitForProcessGroupExit(pid, milliseconds = SHUTDOWN_DEADLINE_MS)
   throw new Error(`fixture process group ${pid} remained after ${milliseconds}ms`);
 }
 
+test("verify mode executes dashboard assertions and removes its disposable resources", async (t) => {
+  const temporaryRoot = await mkdtemp(
+    path.join(tmpdir(), "surgeist-coordination-dashboard-verify-test-")
+  );
+  assert.deepEqual(await readdir(temporaryRoot), []);
+
+  const child = spawn(process.execPath, [FIXTURE, "verify"], {
+    detached: process.platform !== "win32",
+    env: { ...process.env, TMPDIR: temporaryRoot },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const closeEvent = once(child, "close");
+
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      if (process.platform === "win32") {
+        child.kill("SIGKILL");
+      } else if (processGroupExists(child.pid)) {
+        process.kill(-child.pid, "SIGKILL");
+      }
+      await withTimeout(
+        closeEvent,
+        SHUTDOWN_DEADLINE_MS,
+        `verify fixture did not close within ${SHUTDOWN_DEADLINE_MS}ms during cleanup`
+      );
+    }
+    await rm(temporaryRoot, { recursive: true, force: true });
+  });
+
+  const [code, signal] = await withTimeout(
+    closeEvent,
+    DEADLINE_MS,
+    `verify fixture did not complete within ${DEADLINE_MS}ms`
+  );
+  const state = childState(child, stdout, stderr);
+  assert.equal(signal, null, state);
+  assert.equal(code, 0, state);
+  assert.equal(stderr, "", state);
+  const outputLines = stdout.trimEnd().split("\n");
+  assert.equal(outputLines.length, 2, state);
+  assert.equal(new URL(outputLines[0]).pathname, "/dashboard", state);
+  assert.equal(
+    outputLines.filter((line) => line === "CLEANED").length,
+    1,
+    state
+  );
+  assert.equal(outputLines.at(-1), "CLEANED", state);
+  assert.deepEqual(await readdir(temporaryRoot), []);
+  if (process.platform !== "win32") {
+    assert.equal(processGroupExists(child.pid), false, state);
+  }
+});
+
 test(
   "SIGTERM during dashboard setup removes its process group and resources exactly once",
   { skip: process.platform === "win32" },

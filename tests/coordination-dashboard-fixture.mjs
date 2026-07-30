@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const binary = path.join(repository, "target", "release", "surgeist-agent-mcp");
-const packet = path.join(repository, "plans", "P02-coordination-plane");
+const packet = "plans/P02-coordination-plane";
 const CLEANUP_TIMEOUT_MS = 30_000;
 
 function withTimeout(promise, milliseconds, message) {
@@ -115,11 +115,63 @@ class Client {
   }
 }
 
+async function prepareFixtureRepository(fixtureRepository) {
+  const clone = spawnSync(
+    "git",
+    ["clone", "--quiet", "--no-hardlinks", repository, fixtureRepository],
+    { encoding: "utf8", timeout: CLEANUP_TIMEOUT_MS }
+  );
+  assert.ifError(clone.error);
+  assert.equal(
+    clone.status,
+    0,
+    `fixture repository clone failed\nstdout: ${clone.stdout}\nstderr: ${clone.stderr}`
+  );
+  const manifestPath = path.join(fixtureRepository, packet, "manifest.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  await writeFile(
+    manifestPath,
+    JSON.stringify({
+      schema_version:
+        "surgeist-agent:coordination:generated-plans-manifest:v2",
+      renderer_version: manifest.renderer_version,
+      project_path: manifest.project_path,
+      project_folder: manifest.project_folder,
+      snapshot_content_digest: manifest.snapshot_content_digest,
+      retired_allocations: [
+        { path: "P01", disposition: "archived" }
+      ],
+      documents: manifest.documents,
+      files: manifest.files
+    })
+  );
+}
+
 async function main() {
   const mode = process.argv[2] || "verify";
   assert.match(mode, /^(serve|verify)$/u);
-  const directory = await mkdtemp(path.join(tmpdir(), "surgeist-coordination-dashboard-"));
+  const directory = await realpath(
+    await mkdtemp(path.join(tmpdir(), "surgeist-coordination-dashboard-"))
+  );
   const database = path.join(directory, "coordination.db");
+  const fixtureRepository = path.join(directory, "surgeist-agent");
+  try {
+    await prepareFixtureRepository(fixtureRepository);
+  } catch (error) {
+    try {
+      await withTimeout(
+        rm(directory, { recursive: true, force: true }),
+        CLEANUP_TIMEOUT_MS,
+        `P02 fixture setup cleanup timed out after ${CLEANUP_TIMEOUT_MS}ms`
+      );
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        "P02 fixture repository setup and cleanup failed"
+      );
+    }
+    throw error;
+  }
   const child = spawn(binary, ["serve"], {
     cwd: directory,
     env: {
@@ -129,7 +181,7 @@ async function main() {
     },
     stdio: ["pipe", "pipe", "inherit"]
   });
-  const client = new Client(child, repository);
+  const client = new Client(child, fixtureRepository);
   let cleanupPromise;
   const cleanResources = async () => {
     const failures = [];
@@ -178,33 +230,37 @@ async function main() {
     const emptySnapshot = await fetch(new URL("/api/snapshot", emptyUrl));
     assert.deepEqual((await emptySnapshot.json()).workspaces, []);
 
+    const importRequest = {
+      project_folder: packet,
+      expected_workspace_cursor: 0
+    };
     await assert.rejects(
-      client.tool("admin_import", { project_folder: packet }, null),
+      client.tool("admin_import", importRequest, null),
       /missing Codex turn workspace metadata/u
     );
     await assert.rejects(
-      client.tool("admin_import", { project_folder: packet }, { [directory]: {} }),
+      client.tool("admin_import", importRequest, { [directory]: {} }),
       /not a trusted Git worktree/u
     );
     await assert.rejects(
       client.tool(
         "admin_import",
-        { project_folder: packet },
-        { [repository]: {}, [directory]: {} }
+        importRequest,
+        { [fixtureRepository]: {}, [directory]: {} }
       ),
       /more than one active Codex workspace/u
     );
     const rejectedSnapshot = await fetch(new URL("/api/snapshot", emptyUrl));
     assert.deepEqual((await rejectedSnapshot.json()).workspaces, []);
 
-    await client.tool("admin_import", { project_folder: packet });
+    await client.tool("admin_import", importRequest);
     await client.tool("coordinator_start", { path: "P02" });
     const opened = await client.tool("dashboard_open", { format: "json" });
     const url = opened.dashboard.dashboard_url;
     const dashboardUrl = new URL(url);
     assert.match(dashboardUrl.origin, /^http:\/\/127\.0\.0\.1:\d+$/u);
     assert.equal(dashboardUrl.pathname, "/dashboard");
-    assert.match(dashboardUrl.searchParams.get("workspace"), /^surgeist-agent-[0-9a-f]{12}$/u);
+    assert.match(dashboardUrl.searchParams.get("workspace"), /^repo-sha256:[0-9a-f]{64}$/u);
     assert.equal(dashboardUrl.searchParams.get("project"), "P02");
     assert.equal(dashboardUrl.searchParams.get("path"), "P02");
     if (mode === "serve") {
