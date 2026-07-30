@@ -6,24 +6,14 @@ The standalone P04 packet is the only active planning authority.
 
 | Artifact | Administrative status | Reviewed revision | Reviewed artifact commit |
 | --- | --- | --- | --- |
-| `plans/specs/p04-server-owned-hierarchy.md` | reviewed | `07134f8ff0018957d63bfb96f7cfa9356b274f536f267faf58300d93b205e31e` | `c9a08d872e66841a2fba602e5a4266f86f2ad3df` |
-| `plans/sequences/p04-server-owned-hierarchy.md` | reviewed | `20f1edff1d1f5c3ec7436da002d3fe708dd0014d77bf2850aa28e5416f527fcc` | `ea74069588d5913d5abaff7018255d90e3b4ce7a` |
-| `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | complete | `ba339b8b54f79cadb864e10b7016c075f7b26b23f8b2ac7961680312200457e0` | `53035dc69145142d7c7a059352754bd9e8ae1fe8` |
+| `plans/specs/p04-server-owned-hierarchy.md` | reviewed | `8f8a328650435298ee41d0e3c3a327e5cac918e30dd849696b171465e2febd74` | `fe035b8af5ec9db0a41e85bbf4c69771c1b114ca` |
+| `plans/sequences/p04-server-owned-hierarchy.md` | reviewed | `7b5318f4a14d010d6b8a693d2cbaa9bd6066e18a4dfd58788d9fca04520bd0e5` | `f0c7c3c8d6de74e7f3fe420dbd215c78828beb90` |
+| `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | complete | `1fc37bce7280e5cc27ba27b4763ddf35a2ad7763e409a5c7cd208ed51a42bf2a` | `624f4a8f8bd89914a84dea5c63b78d411b3ac0e1` |
+| `plans/cycles/p04-server-owned-hierarchy-c02-declarative-harness-foundation.md` | reviewed | `34f0c7cc86dcded8bce6a0e44e236d8b624a24463f6fd400ab5da77695e391c2` | `564d9c9fd97a5461115152cd68768b9cbd2d2ac9` |
 
-The current cycle is `C01 Atomic Hierarchy Cutover`, its recorded cycle base is
-`f63c8810082f34f41566e780d6f7c89bbb2cfcd1`, and its next action is
-the C01 final command gate and holistic review. T02 is task-clean at
-`c1ff078b544718384085f9301ff68d62cafc3c5b`; failed leader initialization now
-releases its generation-owned record and lease deterministically, while the
-earlier shared-runtime initialization-race fix remains at
-`226ae75a3372dce727465bac865b86b5bc79bf58`. T05 is task-clean at
-`727ed2c3de1a3a707026e9ac416d0442825ac944`; its overlapping-suite review
-observation was adjudicated non-actionable after the exact serial gate passed.
-T06 is task-clean at `716a8725120d573098c27a7979de3cebc9dc7099`. T07 is
-task-clean at `4fb9d9b7c164f0e07223d9304c55fa5496900bb7`. T08 is
-task-clean at `14b629a4bec44ac2c8308d5ba1ff1c25662a6fcd`; its complete
-ordered range and independent coordinator acceptance commands are clean. No
-later cycle plan exists.
+The current cycle is `C02 Declarative Harness Foundation`, its recorded cycle
+base is `624f4a8f8bd89914a84dea5c63b78d411b3ac0e1`, and its next action is the
+administrative `in_progress` transition followed by T01.
 
 ## 2. Historical Evidence
 
