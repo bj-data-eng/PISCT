@@ -1,11 +1,17 @@
-use std::{fmt, path::Path};
+use std::{
+    fmt,
+    path::{Component, Path},
+};
 
 use serde_json::{Value, json};
+
+use super::scenario_normalization::normalize_public_value;
 
 const MAX_VALUE_BYTES: usize = 4096;
 const MAX_STREAM_BYTES: usize = 8192;
 const MAX_REPORT_BYTES: usize = 64 * 1024;
 const TRUNCATED: &str = "<truncated>";
+const INVALID_SOURCE: &str = "<invalid-scenario-source>";
 
 #[derive(Debug, Clone)]
 pub(crate) struct FailureReport {
@@ -21,7 +27,7 @@ impl FailureReport {
     ) -> FailureReportBuilder {
         FailureReportBuilder {
             scenario: scenario.to_owned(),
-            source: source.to_string_lossy().into_owned(),
+            source: repository_relative_source(source),
             step: step.to_owned(),
             step_index,
             client: "-".to_owned(),
@@ -99,6 +105,14 @@ impl FailureReportBuilder {
     }
 
     pub(crate) fn finish(self) -> FailureReport {
+        let payloads = normalize_public_value(&json!({
+            "request": self.request,
+            "expected": self.expected,
+            "observed": self.observed,
+            "oracle_state": self.oracle_state,
+            "stderr": self.stderr,
+            "protocol": self.protocol,
+        }));
         let value = json!({
             "scenario": self.scenario,
             "source": self.source,
@@ -106,12 +120,18 @@ impl FailureReportBuilder {
             "step_index": self.step_index,
             "client": self.client,
             "repo": self.repository,
-            "request": bounded_value(&self.request),
-            "expected": bounded_value(&self.expected),
-            "observed": bounded_value(&self.observed),
-            "oracle_state": bounded_value(&self.oracle_state),
-            "stderr": bounded_text(&self.stderr, MAX_STREAM_BYTES),
-            "protocol": bounded_text(&self.protocol, MAX_STREAM_BYTES),
+            "request": bounded_value(&payloads["request"]),
+            "expected": bounded_value(&payloads["expected"]),
+            "observed": bounded_value(&payloads["observed"]),
+            "oracle_state": bounded_value(&payloads["oracle_state"]),
+            "stderr": bounded_text(
+                payloads["stderr"].as_str().expect("diagnostic stderr remains text"),
+                MAX_STREAM_BYTES,
+            ),
+            "protocol": bounded_text(
+                payloads["protocol"].as_str().expect("diagnostic protocol remains text"),
+                MAX_STREAM_BYTES,
+            ),
             "seed": "none",
             "rerun": rerun_command(&self.scenario),
         });
@@ -122,6 +142,21 @@ impl FailureReportBuilder {
         }
         FailureReport { rendered }
     }
+}
+
+fn repository_relative_source(source: &Path) -> String {
+    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let relative = source.strip_prefix(manifest_root).ok().or_else(|| {
+        (!source.is_absolute()
+            && source
+                .components()
+                .all(|component| matches!(component, Component::Normal(_))))
+        .then_some(source)
+    });
+    relative
+        .map(|path| path.to_string_lossy().into_owned())
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| INVALID_SOURCE.to_owned())
 }
 
 pub(crate) fn rerun_command(scenario: &str) -> String {

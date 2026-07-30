@@ -233,6 +233,20 @@ fn run_validated_scenario(validated: &ValidatedScenario) -> Result<ScenarioRunRe
     runtime.finish()
 }
 
+#[cfg(test)]
+pub(crate) fn run_failing_validated_scenario_for_test(
+    validated: &ValidatedScenario,
+) -> Result<(String, PathBuf), String> {
+    let mut runtime = ScenarioRuntime::new(validated)?;
+    let fixture_root = runtime.fixture.root().to_owned();
+    let error = runtime
+        .execute()
+        .expect_err("diagnostic regression scenario must fail");
+    runtime.fixture.retain_on_failure();
+    runtime.stop_gracefully()?;
+    Ok((error, fixture_root))
+}
+
 impl<'a> ScenarioRuntime<'a> {
     fn new(validated: &'a ValidatedScenario) -> Result<Self, String> {
         let document = validated.document();

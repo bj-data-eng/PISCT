@@ -6,12 +6,13 @@ use super::{
     error::{FailureClass, HarnessError},
     scenario_assertion::{AssertionContext, StateObservation, apply_assertion},
     scenario_capture::{CaptureError, CaptureSource, CaptureStore},
+    scenario_loader::parse_scenario_bytes,
     scenario_model::{Assertion, ExpectedResult},
     scenario_normalization::{NORMALIZED, normalize_public_value},
     scenario_report::{FailureReport, rerun_command},
     scenario_runner::{
         ExpectedObservation, classify_expected_result, confined_target,
-        run_checked_in_scenario_by_id,
+        run_checked_in_scenario_by_id, run_failing_validated_scenario_for_test,
     },
 };
 
@@ -276,6 +277,10 @@ fn p04_c02_t03_normalization_removes_only_cataloged_volatile_classes() {
     let normalized = normalize_public_value(&json!({
         "workspace_id":"018f47cb-8ea0-7e92-8000-000000000001",
         "dashboard":{"binding":"127.0.0.1:49152"},
+        "_meta":{"x-codex-turn-metadata":{"workspaces":{
+            "/tmp/surgeist-fixture-018f47cb-8ea0-7e92-8000-000000000001/repository":{},
+            "/stable/repository":{}
+        }}},
         "process_id":4242,
         "measured_at":"2026-07-30T12:34:56.123Z",
         "stable_timestamp":"keep-me",
@@ -289,6 +294,13 @@ fn p04_c02_t03_normalization_removes_only_cataloged_volatile_classes() {
         json!(NORMALIZED.loopback_port)
     );
     assert_eq!(normalized["process_id"], json!(NORMALIZED.process_id));
+    assert_eq!(
+        normalized["_meta"]["x-codex-turn-metadata"]["workspaces"],
+        json!({
+            format!("/tmp/surgeist-fixture-{}/repository", NORMALIZED.uuid):{},
+            "/stable/repository":{}
+        })
+    );
     assert_eq!(
         normalized["measured_at"],
         json!(NORMALIZED.measured_timestamp)
@@ -390,6 +402,79 @@ fn p04_c02_t03_deliberate_assertion_failure_has_bounded_deterministic_diagnostic
         "SURGEIST_CONFORMANCE_SCENARIO=diagnostic-scenario cargo test --offline --locked \
 --test mcp_conformance p04_c02_t03_run_one_scenario -- --exact --nocapture"
     );
+
+    let invalid_source = FailureReport::builder(
+        "diagnostic-scenario",
+        Path::new("../outside-scenario.json"),
+        "assert-value",
+        3,
+    )
+    .finish()
+    .to_string();
+    let invalid_source: serde_json::Value =
+        serde_json::from_str(&invalid_source).expect("invalid-source report is JSON");
+    assert_eq!(
+        invalid_source["source"],
+        json!("<invalid-scenario-source>"),
+        "diagnostics must not accept arbitrary source paths"
+    );
+}
+
+#[test]
+fn p04_c02_t03_real_runner_failure_is_source_relative_normalized_and_byte_stable() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/conformance/scenario_cases/runtime-failures/deterministic-diagnostics.json");
+    let bytes = std::fs::read(&source).expect("read checked diagnostic scenario");
+    let scenario = parse_scenario_bytes(&source, &bytes)
+        .expect("diagnostic scenario validates before startup");
+
+    let (first, first_root) =
+        run_failing_validated_scenario_for_test(&scenario).expect("first failing runner execution");
+    let (second, second_root) = run_failing_validated_scenario_for_test(&scenario)
+        .expect("second failing runner execution");
+
+    assert_ne!(
+        first_root, second_root,
+        "fixture roots must prove distinct UUID-backed executions"
+    );
+    assert!(
+        !first_root.exists(),
+        "first failing fixture was not cleaned"
+    );
+    assert!(
+        !second_root.exists(),
+        "second failing fixture was not cleaned"
+    );
+    assert!(first.len() <= 64 * 1024, "first report is not bounded");
+    assert!(second.len() <= 64 * 1024, "second report is not bounded");
+
+    let expected_source =
+        "tests/conformance/scenario_cases/runtime-failures/deterministic-diagnostics.json";
+    let first_value: serde_json::Value =
+        serde_json::from_str(&first).expect("first failure report is JSON");
+    let second_value: serde_json::Value =
+        serde_json::from_str(&second).expect("second failure report is JSON");
+    let mut leaks = Vec::new();
+    if first != second {
+        leaks.push("reports differ across UUID-backed fixture roots");
+    }
+    if first_value["source"] != json!(expected_source)
+        || second_value["source"] != json!(expected_source)
+    {
+        leaks.push("scenario source is not repository-relative");
+    }
+    for root in [&first_root, &second_root] {
+        if first.contains(&root.to_string_lossy().into_owned())
+            || second.contains(&root.to_string_lossy().into_owned())
+        {
+            leaks.push("report contains a raw UUID-backed fixture root");
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "runtime diagnostic normalization failed: {leaks:?}\nfirst={first}\nsecond={second}"
+    );
+    assert_eq!(first_value, second_value);
 }
 
 #[test]

@@ -76,12 +76,51 @@ fn normalize_object(object: &Map<String, Value>) -> Map<String, Value> {
                     && (value.is_string() || value.is_u64() || value.is_i64())
                 {
                     Value::String(NORMALIZED.measured_timestamp.to_owned())
+                } else if key == "workspaces" {
+                    normalize_workspace_map(value)
                 } else {
                     normalize_public_value(value)
                 };
             (key.clone(), normalized)
         })
         .collect()
+}
+
+fn normalize_workspace_map(value: &Value) -> Value {
+    let Some(workspaces) = value.as_object() else {
+        return normalize_public_value(value);
+    };
+    Value::Object(
+        workspaces
+            .iter()
+            .map(|(path, details)| {
+                (
+                    normalize_generated_uuids(path),
+                    normalize_public_value(details),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn normalize_generated_uuids(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < value.len() {
+        let uuid_end = index.saturating_add(36);
+        if value.is_char_boundary(uuid_end) && value.get(index..uuid_end).is_some_and(is_uuid) {
+            output.push_str(NORMALIZED.uuid);
+            index = uuid_end;
+            continue;
+        }
+        let character = value[index..]
+            .chars()
+            .next()
+            .expect("index remains on a character boundary");
+        output.push(character);
+        index += character.len_utf8();
+    }
+    output
 }
 
 fn is_uuid(value: &str) -> bool {

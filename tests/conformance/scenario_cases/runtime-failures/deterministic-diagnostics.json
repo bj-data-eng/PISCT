@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "id": "runtime-diagnostic",
+  "summary": "Drive a deterministic assertion failure through the production runner.",
+  "tier": "fast",
+  "platform": "any",
+  "database_fixture": "exact_v5",
+  "coverage": [
+    {
+      "kind": "tool",
+      "tool": "commit_validate"
+    },
+    {
+      "kind": "invariant",
+      "id": "deterministic-runtime-diagnostics"
+    }
+  ],
+  "repositories": [
+    {
+      "id": "main",
+      "fixture": "repositories/canonical",
+      "linked_worktrees": []
+    }
+  ],
+  "clients": [
+    {
+      "id": "primary",
+      "repository": "main",
+      "worktree": {
+        "kind": "primary"
+      },
+      "metadata": "canonical"
+    }
+  ],
+  "steps": [
+    {
+      "id": "fail-validation-assertion",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "commit_validate",
+      "arguments": {
+        "message": "test(conformance): prove runtime diagnostics",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "string_equals",
+          "pointer": "/structuredContent/subject",
+          "value": "intentionally different"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    }
+  ]
+}
