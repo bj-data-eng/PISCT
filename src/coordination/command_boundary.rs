@@ -134,6 +134,25 @@ impl CoordinationCommandBoundary {
     ) -> Result<OperationResult, ToolError> {
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(workspace_key, &path).await?;
+        self.edit_resolved(&workspace_id, path, request).await
+    }
+
+    pub(super) async fn edit_in_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+        request: CoordinatorEditRequest,
+    ) -> Result<OperationResult, ToolError> {
+        let path = parse_path(&request.path)?;
+        self.require_project_registered(workspace_id, &path).await?;
+        self.edit_resolved(workspace_id, path, request).await
+    }
+
+    async fn edit_resolved(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: HierarchyPath,
+        request: CoordinatorEditRequest,
+    ) -> Result<OperationResult, ToolError> {
         if request.document_operations.is_empty() && request.dependency_operations.is_empty() {
             return Err(invalid("edit batch is empty"));
         }
@@ -147,12 +166,12 @@ impl CoordinationCommandBoundary {
                 .map_err(tool_error)?;
             let core_cursor = self
                 .store
-                .core_workspace_cursor(&workspace_id)
+                .core_workspace_cursor(workspace_id)
                 .await
                 .map_err(tool_error)?;
             let command = NormalizedCommand::EditDocument(NormalizedEditDocument::new(
                 CommandId::generate(),
-                workspace_id.clone(),
+                workspace_id.to_owned(),
                 core_cursor,
                 path.clone(),
                 batch,
@@ -164,7 +183,7 @@ impl CoordinationCommandBoundary {
         }
         if !request.dependency_operations.is_empty() {
             self.edit_dependencies(
-                &workspace_id,
+                workspace_id,
                 &path,
                 request.expected_generation,
                 &request.dependency_operations,
@@ -173,7 +192,7 @@ impl CoordinationCommandBoundary {
         }
         let cursor = self
             .store
-            .workspace_cursor(&workspace_id)
+            .workspace_cursor(workspace_id)
             .await
             .map_err(tool_error)?;
         Ok(OperationResult {
@@ -231,17 +250,38 @@ impl CoordinationCommandBoundary {
     ) -> Result<OperationResult, ToolError> {
         let path = parse_path(&request.path)?;
         let workspace_id = self.resolve_workspace(workspace_key, &path).await?;
+        self.publish_revision_resolved(&workspace_id, path, request.expected_generation)
+            .await
+    }
+
+    pub(super) async fn publish_revision_in_workspace(
+        &self,
+        workspace_id: &WorkspaceId,
+        request: PublishDocumentRevision,
+    ) -> Result<OperationResult, ToolError> {
+        let path = parse_path(&request.path)?;
+        self.require_project_registered(workspace_id, &path).await?;
+        self.publish_revision_resolved(workspace_id, path, request.expected_generation)
+            .await
+    }
+
+    async fn publish_revision_resolved(
+        &self,
+        workspace_id: &WorkspaceId,
+        path: HierarchyPath,
+        expected_generation: u64,
+    ) -> Result<OperationResult, ToolError> {
         let cursor = self
             .store
-            .core_workspace_cursor(&workspace_id)
+            .core_workspace_cursor(workspace_id)
             .await
             .map_err(tool_error)?;
         let command = NormalizedCommand::PublishRevision(NormalizedPublishRevision::new(
             CommandId::generate(),
-            workspace_id.clone(),
+            workspace_id.to_owned(),
             cursor,
             path.clone(),
-            request.expected_generation,
+            expected_generation,
         ));
         self.store
             .execute(&command)
@@ -249,7 +289,7 @@ impl CoordinationCommandBoundary {
             .map_err(super::mcp::command_error)?;
         let cursor = self
             .store
-            .workspace_cursor(&workspace_id)
+            .workspace_cursor(workspace_id)
             .await
             .map_err(tool_error)?;
         Ok(OperationResult {

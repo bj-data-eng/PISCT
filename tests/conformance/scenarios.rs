@@ -2004,6 +2004,99 @@ fn run_comprehensive_return_replay_lifecycle() {
     scenario.finish().expect("return/replay scenario cleanup");
 }
 
+fn run_fast_unbound_same_workspace_edit_and_revision_remain_local() {
+    let mut scenario =
+        LifecycleScenario::new("fast-unbound-same-workspace-authoring", FAST_COMMAND)
+            .expect("unbound same-workspace authoring scenario");
+    scenario
+        .create_project("P01", "Unbound Same Workspace")
+        .expect("unbound same-workspace P01");
+    let document_before = scenario
+        .document("P01")
+        .expect("unbound same-workspace document before authoring");
+    assert_empty_document(&document_before, 0).expect("empty unbound same-workspace document");
+    scenario
+        .call("coordinator_start", json!({"path": "P01"}))
+        .expect("unbound same-workspace project start");
+    let author = scenario
+        .next("P01")
+        .expect("unbound same-workspace coordinator checkout");
+    scenario
+        .prompt(&author)
+        .expect("unbound same-workspace coordinator prompt");
+
+    let edited = scenario
+        .call(
+            "coordinator_edit",
+            json!({
+                "path": "P01",
+                "expected_generation": 0,
+                "document_operations": [{
+                    "operation": "insert",
+                    "parent_section_id": null,
+                    "ordinal": 1,
+                    "heading": "Objective",
+                    "body": "Remain in the unbound caller workspace.",
+                    "section_kind": "objective"
+                }],
+                "dependency_operations": []
+            }),
+        )
+        .expect("unbound same-workspace edit");
+    scenario_assert_eq!(
+        scenario,
+        edited
+            .pointer("/structuredContent/workspace_cursor")
+            .and_then(Value::as_u64),
+        Some(1)
+    );
+    let published = scenario
+        .call(
+            "coordinator_publish",
+            json!({
+                "command": {
+                    "operation": "document_revision",
+                    "path": "P01",
+                    "expected_generation": 1
+                }
+            }),
+        )
+        .expect("unbound same-workspace revision publication");
+    scenario_assert_eq!(
+        scenario,
+        published
+            .pointer("/structuredContent/workspace_cursor")
+            .and_then(Value::as_u64),
+        Some(1)
+    );
+    let current = scenario
+        .document("P01")
+        .expect("unbound same-workspace current document");
+    let revision = scenario
+        .call(
+            "document_read",
+            json!({"path": "P01/V01", "format": "json"}),
+        )
+        .expect("unbound same-workspace revision");
+    assert_document_objective(
+        &current,
+        Some(1),
+        None,
+        "Remain in the unbound caller workspace.",
+    )
+    .expect("unbound same-workspace current document state");
+    assert_document_objective(
+        &revision,
+        None,
+        Some("P01/V01"),
+        "Remain in the unbound caller workspace.",
+    )
+    .expect("unbound same-workspace revision state");
+    scenario
+        .finish()
+        .expect("unbound same-workspace authoring cleanup");
+}
+
 fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
     let mut scenario = LifecycleScenario::new("fast-same-path-ambiguity", FAST_COMMAND)
         .expect("same-path ambiguity scenario");
@@ -2055,15 +2148,30 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
         scenario_assert!(scenario, actor_workspace != workspace);
         assert_exact_create_result(&project, "P01", "project", 1, &workspace, &workspace)
             .expect("exact same-path target P01 create result");
-        external_targets.push(workspace);
+        external_targets.push((repository, workspace));
     }
-    scenario_assert!(scenario, external_targets[0] != external_targets[1]);
+    scenario_assert!(scenario, external_targets[0].1 != external_targets[1].1);
 
     let actor_repository = scenario.repository().to_owned();
-    for workspace in &external_targets {
+    for (_, workspace) in &external_targets {
         scenario
             .bind_project_to_repository(workspace, "P01", &actor_repository)
             .expect("same-path cross-workspace repository authority fixture");
+    }
+    let actor_document_before = scenario
+        .document("P01")
+        .expect("ambiguous actor document before authoring");
+    let mut target_documents_before = Vec::new();
+    for (repository, _) in &external_targets {
+        target_documents_before.push(
+            scenario
+                .call_from(
+                    repository,
+                    "document_read",
+                    json!({"path": "P01", "format": "json"}),
+                )
+                .expect("ambiguous target document before authoring"),
+        );
     }
     let ambiguous = scenario
         .call_rejected("coordinator_start", json!({"path": "P01"}))
@@ -2092,6 +2200,73 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
         scenario,
         ambiguous_failure.get("target_workspace").is_none()
     );
+    let ambiguous_edit = scenario
+        .call_rejected(
+            "coordinator_edit",
+            json!({
+                "path": "P01",
+                "expected_generation": 0,
+                "document_operations": [{
+                    "operation": "insert",
+                    "parent_section_id": null,
+                    "ordinal": 1,
+                    "heading": "Objective",
+                    "body": "Ambiguous edit must not land.",
+                    "section_kind": "objective"
+                }],
+                "dependency_operations": []
+            }),
+        )
+        .expect("ambiguous same-path edit rejection");
+    let ambiguous_edit_failure = ambiguous_edit
+        .structured_tool_failure()
+        .expect("structured ambiguous edit failure");
+    assert_ambiguous_target_failure(ambiguous_edit_failure, "P01", actor_workspace.as_str())
+        .expect("ambiguous edit target failure");
+    let ambiguous_revision = scenario
+        .call_rejected(
+            "coordinator_publish",
+            json!({
+                "command": {
+                    "operation": "document_revision",
+                    "path": "P01",
+                    "expected_generation": 0
+                }
+            }),
+        )
+        .expect("ambiguous same-path revision rejection");
+    let ambiguous_revision_failure = ambiguous_revision
+        .structured_tool_failure()
+        .expect("structured ambiguous revision failure");
+    assert_ambiguous_target_failure(ambiguous_revision_failure, "P01", actor_workspace.as_str())
+        .expect("ambiguous revision target failure");
+    let actor_document_after = scenario
+        .document("P01")
+        .expect("ambiguous actor document after rejected authoring");
+    scenario_assert_eq!(scenario, actor_document_after, actor_document_before);
+    scenario
+        .call_rejected(
+            "document_read",
+            json!({"path": "P01/V01", "format": "json"}),
+        )
+        .expect("ambiguous actor revision remains absent");
+    for ((repository, _), before) in external_targets.iter().zip(&target_documents_before) {
+        let after = scenario
+            .call_from(
+                repository,
+                "document_read",
+                json!({"path": "P01", "format": "json"}),
+            )
+            .expect("ambiguous target document after rejected authoring");
+        scenario_assert_eq!(scenario, &after, before);
+        scenario
+            .call_from_rejected(
+                repository,
+                "document_read",
+                json!({"path": "P01/V01", "format": "json"}),
+            )
+            .expect("ambiguous target revision remains absent");
+    }
     let actor_state_after = scenario
         .call_rejected(
             "coordinator_status",
@@ -2105,7 +2280,8 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
     scenario.finish().expect("same-path ambiguity cleanup");
 }
 
-fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 1] {
+fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 2] {
+    run_fast_unbound_same_workspace_edit_and_revision_remain_local();
     run_fast_same_path_cross_workspace_ambiguity_is_rejected();
     let mut scenario = LifecycleScenario::new("fast-same-path-cross-workspace", FAST_COMMAND)
         .expect("same-path cross-workspace scenario");
@@ -2135,6 +2311,10 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
         .structured_tool_failure()
         .expect("structured unstarted actor P01 failure")
         .clone();
+    let actor_document_before = scenario
+        .document("P01")
+        .expect("actor document before cross-workspace authoring");
+    assert_empty_document(&actor_document_before, 0).expect("empty actor document");
     let target_repository = scenario
         .add_repository("cross-workspace-target")
         .expect("target repository fixture");
@@ -2252,6 +2432,89 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
     )
     .expect("exact cross-workspace child create result");
 
+    let edited = scenario
+        .call(
+            "coordinator_edit",
+            json!({
+                "path": "P01",
+                "expected_generation": 0,
+                "document_operations": [{
+                    "operation": "insert",
+                    "parent_section_id": null,
+                    "ordinal": 1,
+                    "heading": "Objective",
+                    "body": "Author only the bound target workspace.",
+                    "section_kind": "objective"
+                }],
+                "dependency_operations": []
+            }),
+        )
+        .expect("bound cross-workspace edit");
+    scenario_assert_eq!(
+        scenario,
+        edited
+            .pointer("/structuredContent/workspace_cursor")
+            .and_then(Value::as_u64),
+        Some(2)
+    );
+    let published = scenario
+        .call(
+            "coordinator_publish",
+            json!({
+                "command": {
+                    "operation": "document_revision",
+                    "path": "P01",
+                    "expected_generation": 1
+                }
+            }),
+        )
+        .expect("bound cross-workspace revision publication");
+    scenario_assert_eq!(
+        scenario,
+        published
+            .pointer("/structuredContent/workspace_cursor")
+            .and_then(Value::as_u64),
+        Some(2)
+    );
+    let target_document = scenario
+        .call_from(
+            &target_repository,
+            "document_read",
+            json!({"path": "P01", "format": "json"}),
+        )
+        .expect("bound target current document");
+    let target_revision = scenario
+        .call_from(
+            &target_repository,
+            "document_read",
+            json!({"path": "P01/V01", "format": "json"}),
+        )
+        .expect("bound target revision");
+    assert_document_objective(
+        &target_document,
+        Some(1),
+        None,
+        "Author only the bound target workspace.",
+    )
+    .expect("bound target current document state");
+    assert_document_objective(
+        &target_revision,
+        None,
+        Some("P01/V01"),
+        "Author only the bound target workspace.",
+    )
+    .expect("bound target revision state");
+    let actor_document_after = scenario
+        .document("P01")
+        .expect("actor document after cross-workspace authoring");
+    scenario_assert_eq!(scenario, actor_document_after, actor_document_before);
+    scenario
+        .call_rejected(
+            "document_read",
+            json!({"path": "P01/V01", "format": "json"}),
+        )
+        .expect("actor revision remains absent");
+
     let actor_status = scenario
         .call("coordinator_status", json!({"format": "json"}))
         .expect("actor workspace status");
@@ -2293,8 +2556,8 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
             .and_then(Value::as_str),
         Some("P01")
     );
-    let (outcome, ()) =
-        NormalCutoverCase::AuthorizedCrossWorkspaceActorTarget.execute_assertions(|| {
+    let (authority_outcome, ()) = NormalCutoverCase::AuthorizedCrossWorkspaceActorTarget
+        .execute_assertions(|| {
             assert_exact_create_result(
                 &created,
                 "P01/I01",
@@ -2320,8 +2583,26 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
             );
             scenario_assert_eq!(scenario, actor_state_after, actor_state_before);
         });
+    let (authoring_outcome, ()) = NormalCutoverCase::PathAuthoringTargetResolution
+        .execute_assertions(|| {
+            assert_document_objective(
+                &target_document,
+                Some(1),
+                None,
+                "Author only the bound target workspace.",
+            )
+            .expect("bound target current document state");
+            assert_document_objective(
+                &target_revision,
+                None,
+                Some("P01/V01"),
+                "Author only the bound target workspace.",
+            )
+            .expect("bound target revision state");
+            scenario_assert_eq!(scenario, actor_document_after, actor_document_before);
+        });
     scenario.finish().expect("cross-workspace scenario cleanup");
-    [outcome]
+    [authority_outcome, authoring_outcome]
 }
 
 pub(crate) fn run_comprehensive() {
@@ -4087,6 +4368,71 @@ fn parentless_create_arguments(title: &str, cursor: u64) -> Value {
         "expected_workspace_cursor": cursor,
         "authorization": null
     })
+}
+
+fn assert_empty_document(response: &Value, expected_generation: u64) -> Result<(), String> {
+    let document = response
+        .get("structuredContent")
+        .ok_or_else(|| format!("document response has no structured result: {response}"))?;
+    if document.get("generation").and_then(Value::as_u64) != Some(expected_generation)
+        || document
+            .get("sections")
+            .and_then(Value::as_array)
+            .is_none_or(|sections| !sections.is_empty())
+    {
+        return Err(format!(
+            "document is not empty at generation {expected_generation}: {response}"
+        ));
+    }
+    Ok(())
+}
+
+fn assert_document_objective(
+    response: &Value,
+    expected_generation: Option<u64>,
+    expected_revision: Option<&str>,
+    expected_body: &str,
+) -> Result<(), String> {
+    let document = response
+        .get("structuredContent")
+        .ok_or_else(|| format!("document response has no structured result: {response}"))?;
+    let objective = document
+        .get("sections")
+        .and_then(Value::as_array)
+        .and_then(|sections| {
+            sections
+                .iter()
+                .find(|section| section.get("kind").and_then(Value::as_str) == Some("objective"))
+        });
+    if document.get("generation").and_then(Value::as_u64) != expected_generation
+        || document.get("revision_path").and_then(Value::as_str) != expected_revision
+        || objective.and_then(|section| section.get("body").and_then(Value::as_str))
+            != Some(expected_body)
+    {
+        return Err(format!(
+            "document objective drift: expected generation={expected_generation:?} \
+             revision={expected_revision:?} body={expected_body:?}, observed={response}"
+        ));
+    }
+    Ok(())
+}
+
+fn assert_ambiguous_target_failure(
+    failure: &Value,
+    expected_path: &str,
+    expected_actor: &str,
+) -> Result<(), String> {
+    if failure.get("code").and_then(Value::as_str) != Some("corrupt_ledger")
+        || failure.get("path").and_then(Value::as_str) != Some(expected_path)
+        || failure.get("actor_workspace").and_then(Value::as_str) != Some(expected_actor)
+        || failure.get("target_workspace").is_some()
+    {
+        return Err(format!(
+            "ambiguous target failure drift: expected path={expected_path} \
+             actor={expected_actor} and no target, observed={failure}"
+        ));
+    }
+    Ok(())
 }
 
 fn assert_exact_create_result(

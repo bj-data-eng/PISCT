@@ -764,8 +764,10 @@ impl CoordinationService {
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
+        let path = parse_path(&request.path)?;
+        let workspace_id = self.resolve_workspace(&caller, &path).await?;
         CoordinationCommandBoundary::new(self.store.clone())
-            .edit(caller.workspace_key(), request)
+            .edit_in_workspace(&workspace_id, request)
             .await
             .map(Json)
     }
@@ -1777,9 +1779,11 @@ impl CoordinationService {
                 path,
                 expected_generation,
             } => {
+                let document_path = parse_path(&path)?;
+                let workspace_id = self.resolve_workspace(caller, &document_path).await?;
                 CoordinationCommandBoundary::new(self.store.clone())
-                    .publish_revision(
-                        caller.workspace_key(),
+                    .publish_revision_in_workspace(
+                        &workspace_id,
                         PublishDocumentRevision::new(path, expected_generation),
                     )
                     .await

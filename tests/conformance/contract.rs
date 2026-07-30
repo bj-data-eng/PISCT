@@ -19,12 +19,13 @@ pub(crate) enum NormalCutoverCase {
     NonAllocationPublicCursorStability,
     NormalCallerWorkspaceRejectionsAreAtomic,
     NormalImportRejectionsAreAtomic,
+    PathAuthoringTargetResolution,
     StrictImportAndExplicitPathExclusivity,
     V5FirstResponseAllocatesP01ThenP02,
     WorkspaceScopedRevisionIsolation,
 }
 
-const REQUIRED_NORMAL_CUTOVER_CASES: [NormalCutoverCase; 16] = [
+const REQUIRED_NORMAL_CUTOVER_CASES: [NormalCutoverCase; 17] = [
     NormalCutoverCase::AuthorizedCrossWorkspaceActorTarget,
     NormalCutoverCase::BoundedProcessDiagnosticsCleanup,
     NormalCutoverCase::CandidatePlanningGate,
@@ -38,6 +39,7 @@ const REQUIRED_NORMAL_CUTOVER_CASES: [NormalCutoverCase; 16] = [
     NormalCutoverCase::NonAllocationPublicCursorStability,
     NormalCutoverCase::NormalCallerWorkspaceRejectionsAreAtomic,
     NormalCutoverCase::NormalImportRejectionsAreAtomic,
+    NormalCutoverCase::PathAuthoringTargetResolution,
     NormalCutoverCase::StrictImportAndExplicitPathExclusivity,
     NormalCutoverCase::V5FirstResponseAllocatesP01ThenP02,
     NormalCutoverCase::WorkspaceScopedRevisionIsolation,
@@ -78,6 +80,7 @@ impl NormalCutoverCase {
                 "normal_caller_workspace_rejections_are_atomic"
             }
             Self::NormalImportRejectionsAreAtomic => "normal_import_rejections_are_atomic",
+            Self::PathAuthoringTargetResolution => "path_authoring_target_resolution",
             Self::StrictImportAndExplicitPathExclusivity => {
                 "strict_import_and_explicit_path_exclusivity"
             }
