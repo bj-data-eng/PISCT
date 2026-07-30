@@ -48,7 +48,10 @@ Source inspection and realistic use also established these independent defects:
    parent identity identify the same entity; and
 4. atomic bootstrap import followed by lifecycle start can strand a completed
    author action while reporting a candidate as under review without creating a
-   planning-review action.
+   planning-review action; and
+5. the normal cross-workspace conformance path rewrites repository projections
+   directly, so its authority state is neither publicly constructible nor
+   replayable and contradicts the harness boundary.
 
 The existing conformance harness proves the raw stdio boundary, transport
 limits, several lifecycle paths, restart behavior, and bounded multi-process
@@ -187,12 +190,23 @@ CoordinatorCreateReference {
     generation: unsigned 64-bit integer,
     context_digest: canonical sha256 digest string
 }
+
+CoordinatorStartRequest {
+    path: canonical project string,
+    execution_workspace: optional WorkspaceProvenanceKey string
+}
 ```
 
-Both objects reject unknown fields. Optional fields are omitted or JSON `null`
-only according to the parentless/child rules below; no default supplies a cursor
-or authorization. The exact successful structured result and advertised output
-schema are:
+All three objects reject unknown fields. Create optional fields are omitted or
+JSON `null` only according to the parentless/child rules below; no default
+supplies a cursor or authorization. An omitted or JSON `null` start
+`execution_workspace` selects the owning caller workspace. A supplied JSON value
+must be a string at the protocol boundary; a string with a noncanonical
+provenance value is the domain-level `invalid_input` case below. A canonical
+value selects one active execution workspace after caller ownership of the
+project is established; it never establishes caller authority and never accepts
+a display label, internal UUID, or canonical repository path. The exact
+successful create result and advertised output schema are:
 
 ```text
 CoordinatorCreateResult {
@@ -316,16 +330,21 @@ parsed and lookup or current-state validation yields zero, multiple, wrong-
 scope, wrong-workspace, stale, invalidated, or otherwise unauthorized
 candidates.
 
-Creation failures use the existing structured-error channel, never an MCP
-protocol error or a partial success. The stable public failure object contains
+Creation, start, and checkout-authority failures use the existing structured-
+error channel, never an MCP protocol error or a partial success. The stable
+public failure object contains
 `code`, human-readable `message`, `retryable`, optional `path`, optional
 `expected_generation` and `observed_generation`, and optional non-UUID
 `actor_workspace` and `target_workspace` provenance. Both provenance fields use
-`WorkspaceProvenanceKey`. `path` is the submitted parent when one parsed
-successfully; generation fields are present only when both target-workspace
-cursor values are known. Actor and target provenance are present only after
-their canonical resolution and never expose an internal entity, repository, or
-incarnation UUID.
+`WorkspaceProvenanceKey`. For create, `path` is the submitted parent when one
+parsed successfully; generation fields are present only when both target-
+workspace cursor values are known. For start and checkout resolution, `path` is
+the submitted project or action path once parsed and both generation fields are
+always absent. A resolved selected execution workspace is the actor and the
+resolved project owner is the target. A non-owner start reports its resolved
+caller as actor because no target owner was selected. Actor and target
+provenance are otherwise present only after their canonical resolution and
+never expose an internal entity, repository, or incarnation UUID.
 
 `retryable: true` means the coordinator can safely reacquire current state and
 retry; it does not promise that an unchanged stale request will succeed. An
@@ -333,8 +352,9 @@ exact retry that finds a committed receipt returns the original successful
 `CoordinatorCreateResult`, including its original cursor and provenance, rather
 than a failure. Stable codes and retryability are:
 
-- `invalid_input`, false: malformed title/path, an invalid parent/child kind, or
-  an absent, inapplicable, or semantically malformed frozen reference;
+- `invalid_input`, false: malformed title/path, an invalid parent/child kind, an
+  absent, inapplicable, or semantically malformed frozen reference, or a
+  noncanonical execution-workspace string;
 - `workspace_unavailable`, true: trusted request metadata omits the turn
   workspace object or contains no active workspace;
 - `workspace_ambiguous`, true: trusted request metadata names more than one
@@ -343,13 +363,19 @@ than a failure. Stable codes and retryability are:
   path/details shape, or the selected path cannot establish one canonical,
   UTF-8, non-bare Git worktree with a symbolic commit-bearing HEAD and valid
   derived workspace title;
-- `coordination_rejected`, false: unknown or archived parent;
+- `coordination_rejected`, false: unknown or archived parent, a different
+  execution workspace selected after project start, or a missing/rejected
+  accepted policy or structurally invalid execution Git/worktree basis;
 - `authorization_denied`, false: a complete canonical reference resolves to
   wrong-workspace, ambiguous, stale, or otherwise invalid authorization state;
+  a start caller does not own the submitted project; or a path call has more
+  than one foreign project binding for its actor repository and project path;
 - `stale_generation`, true: no receipt exists and the expected target cursor
   differs from the observed cursor;
 - `stale_workspace`, true: trusted caller or target metadata names a prior
-  workspace incarnation and must be resolved again;
+  workspace incarnation, or a canonical execution-workspace key has no active
+  runtime mapping or resolves to a workspace ID/incarnation different from its
+  frozen project binding, and current workspace state must be resolved again;
 - `code_exhausted`, false: the immediate owner's numeric code space is full;
 - `cursor_exhausted`, false: the target workspace allocation cursor is
   `9_223_372_036_854_775_807` and cannot advance without wraparound;
@@ -372,7 +398,8 @@ opens no stdio service, dashboard listener, or runtime record.
 The public cutover is complete only when:
 
 - `coordinator_start(path)` requires an existing project, accepts no title, and
-  only starts or resumes lifecycle;
+  only starts or resumes lifecycle; its optional `execution_workspace` selects
+  the active repository in which that project's work executes;
 - `coordinator_edit` contains only typed document-section and dependency edits;
 - `CoordinatorEditRequest.create`, `CreateEntityInput`,
   `CoordinatorStartRequest.title`, `ensure_project`, and all associated branches,
@@ -468,6 +495,70 @@ server-generated incarnation at cursor zero and allocates P01 again. Concurrent
 identical bootstrap requests converge on one receipt. Concurrent different
 titles at cursor zero serialize: one creates P01 and every loser receives
 `stale_generation`.
+
+`coordinator_start` first resolves the caller's own active workspace and requires
+the submitted project to belong to that workspace; cross-workspace execution
+mapping is not a substitute for owner authority. When `execution_workspace` is
+omitted, the caller workspace is selected. When it is present, the server
+resolves that exact active `WorkspaceProvenanceKey` to its canonical repository.
+The first start appends one role event containing the selected execution
+workspace ID, incarnation, provenance, canonical repository, stable repository
+identity, lifecycle stage, and seeded actions. Those private execution identities
+are one frozen value; provenance alone never denotes the selected incarnation.
+Applying that event atomically replaces the project's creation-time repository
+link and starts lifecycle. Start resolution branches after path parsing and
+owner validation. When no lifecycle exists, the selected canonical provenance
+must resolve one active execution runtime or returns `stale_workspace`. When a
+lifecycle already exists, the server first compares the selected canonical key
+with the frozen execution provenance before looking up the selected runtime. A
+different key is always `coordination_rejected`, whether active, inactive, or
+unknown. Only the same frozen key proceeds to active identity lookup: an exact
+workspace-ID/incarnation match is idempotent, while absence or replacement is
+`stale_workspace`. Neither failure changes the existing binding, lifecycle, or
+allocation cursor. Start cannot allocate or rename hierarchy. It does not load
+an accepted check policy, register a Git worktree, inspect the selected execution
+worktree, or freeze a Git or prompt basis. Its
+`OperationResult.context_digest` is absent; its cursor is the unchanged target
+allocation cursor.
+
+After this owner-facing start, path-based calls from an execution repository
+resolve in this exact order:
+
+1. query non-owner project bindings for the caller's canonical repository,
+   derived provenance, and submitted project path before requiring an active
+   caller runtime;
+2. compare every candidate's frozen execution workspace ID and incarnation with
+   the caller's current active runtime;
+3. return `stale_workspace` before local fallback or policy/Git work when a
+   candidate has no active execution runtime or any frozen identity differs;
+4. select the one exact foreign owning workspace when exactly one current
+   candidate remains, even when the caller workspace contains the same textual
+   project path;
+5. fall back to the caller's own active project only when no foreign binding
+   exists; and
+6. reject two or more exact foreign matches as `authorization_denied`, not
+   `corrupt_ledger`, without selecting the owner fallback or changing any state.
+
+For one stale foreign candidate, the failure includes the path, current or
+derived actor provenance, and target owner provenance. For more than one stale
+candidate, target provenance is absent because no target is selected. Both
+generation fields are absent. Purging or replacing the execution workspace does
+not edit the target ledger; it makes the frozen binding stale and cannot confer
+authority on the replacement incarnation.
+
+The project owner always resolves its own project through the owner-only start
+path even when the execution repository differs. On the first eligible
+`coordinator_next` from the selected execution repository, the server loads the
+accepted check policy from that caller worktree and HEAD, validates and
+registers that exact worktree against the target project, checks out the Git
+assignment, and freezes its policy, repository, worktree, branch, base commit,
+and write roots. That checkout records the selected execution workspace as actor
+and the project workspace as target. Policy or Git-basis failure leaves the
+action pending and creates no assignment, registration, or frozen context. A
+missing, rejected, or structurally invalid accepted policy or worktree returns
+`coordination_rejected`, not retryable, with the submitted path and resolved
+actor/target provenance. A transient policy or Git inspection failure returns
+`backend_error`, retryable, with the same resolved provenance.
 
 Every child creation resolves one private `CoordinatorCreateAuthorization` from
 the supplied frozen reference and assignment store. A candidate authorization
@@ -763,6 +854,7 @@ and additions:
 | `coordination_create_receipts` | exact columns are `actor_workspace_id TEXT NOT NULL`, `actor_incarnation TEXT NOT NULL`, `request_key TEXT NOT NULL`, `target_workspace_id TEXT NOT NULL`, `target_incarnation TEXT NOT NULL`, `intent_digest TEXT NOT NULL`, `intent_json TEXT NOT NULL`, `event_id TEXT NOT NULL UNIQUE`, `kind TEXT NOT NULL`, `canonical_path TEXT NOT NULL`, `result_cursor INTEGER NOT NULL`, `result_json TEXT NOT NULL`, and nullable `authorization_json TEXT`; primary key is `(actor_workspace_id, actor_incarnation, request_key)` |
 | `coordination_import_receipts` | exact columns are `provenance_key TEXT NOT NULL`, `request_key TEXT NOT NULL`, `canonical_repository TEXT NOT NULL`, `workspace_id TEXT NOT NULL`, `incarnation TEXT NOT NULL`, `packet_digest TEXT NOT NULL`, `expected_cursor INTEGER NOT NULL`, `event_id TEXT NOT NULL UNIQUE`, `result_cursor INTEGER NOT NULL`, and `result_json TEXT NOT NULL`; primary key is `(provenance_key, request_key)` |
 | `coordination_entity_projection` | add `owner_key TEXT NOT NULL`; replace the nullable-parent numeric unique constraint with `UNIQUE(workspace_id, owner_key, kind, numeric_code)`; project rows require `owner_key = 'workspace'` and null parent, while child rows require `owner_key` equal to their nonnull immediate-parent entity ID |
+| `coordination_project_repository_projection` | exact columns are `project_entity_id TEXT PRIMARY KEY`, `repository_id TEXT NOT NULL`, `execution_workspace_id TEXT NOT NULL`, `execution_incarnation TEXT NOT NULL`, and `execution_provenance_key TEXT NOT NULL`; provenance has the exact `WorkspaceProvenanceKey` shape; creation/import store the owner identity and `ProjectStarted` atomically replaces all four execution-binding values together |
 | `coordination_events` | remove `workspace_created` and `project_registered` from the closed kind set; add `incarnation TEXT NOT NULL` and nullable `allocation_cursor INTEGER`; only `entity_created` and `bootstrap_imported` require a nonnegative in-domain cursor, every other kind requires null, and `(workspace_id, incarnation, allocation_cursor)` is unique |
 | `coordination_document_revisions` | replace globally unique `revision_path` with `UNIQUE(workspace_id, revision_path)`; replace revision numbering uniqueness with `UNIQUE(workspace_id, document_id, revision_number)` |
 | `coordination_bootstrap_packets` | replace global packet-digest primary key with `PRIMARY KEY(workspace_id, packet_digest)` |
@@ -883,13 +975,28 @@ to identify the same stored parent UUID. A missing parent, wrong workspace,
 wrong kind, textual mismatch, or UUID mismatch is corruption and stops replay.
 Replay never repairs, guesses, or silently re-parents an event.
 
+Each `ProjectStarted` role event stores the selected execution workspace ID,
+incarnation, `WorkspaceProvenanceKey`, canonical repository, and stable
+repository identity with the lifecycle stage and actions. Replay requires the
+provenance key to derive from that canonical repository, validates every private
+identity's canonical form, requires the project to exist in the event's owning
+workspace, replaces exactly all creation-time execution-binding fields, and then
+applies the lifecycle transition in the same transaction. Replay is self-
+contained and does not require that frozen execution incarnation to remain
+active; absence or replacement is a valid stale runtime condition detected
+before later path checkout. A missing, duplicate, internally mismatched, or
+later conflicting execution-binding event is corruption. No projection-only
+repository rebinding is valid ledger state.
+
 ## 11. Planning And Lifecycle Contract
 
 Ordinary project creation creates a project document. `coordinator_start` on
-that new project makes initial authoring eligible. A child allocated during
-active implementation enters only the candidate planning graph. Its path is
-durable immediately, but it cannot produce implementation work until a
-replacement planning snapshot receives clean planning review and promotion.
+that new project atomically freezes its selected execution workspace and makes
+initial authoring eligible. Only the owning workspace may perform that first
+start. A child allocated during active implementation enters only the candidate
+planning graph. Its path is durable immediately, but it cannot produce
+implementation work until a replacement planning snapshot receives clean
+planning review and promotion.
 
 `admin_import` atomically imports its optional workspace bootstrap, allocation
 history, hierarchy, V01 revisions, and candidate snapshot without creating
@@ -944,6 +1051,22 @@ holistic review only after every task review is clean.
 | concurrent exact retries | one stable result for all callers | one effect |
 | valid import, missing workspace, expected cursor zero | atomic workspace plus packet success with cursor one | one `BootstrapImported` effect |
 | valid import, active workspace, matching cursor | packet success with cursor advanced once | one `BootstrapImported` effect |
+| first project start with an exact active foreign execution workspace | lifecycle success bound to that repository; caller remains owner and later checkout records distinct actor/target provenance | one atomic replayable `ProjectStarted` effect |
+| start with omitted or JSON `null` execution workspace | owner is both selected execution and target workspace; no generation fields | one atomic replayable `ProjectStarted` effect |
+| start with wrong JSON type for execution workspace | MCP `protocol_error` before domain handling | none |
+| start with a noncanonical execution provenance string after P01 and owner resolution | `invalid_input`, not retryable; path and target owner provenance, no actor provenance or generation fields | none |
+| first start with a canonical unknown or inactive execution provenance after P01 and owner resolution | `stale_workspace`, retryable; path and target owner provenance, no actor provenance or generation fields | none |
+| start attempted by a canonically resolved non-owning caller | `authorization_denied`, not retryable; path and caller actor provenance, no target provenance or generation fields | none |
+| exact repeated start while the active execution workspace ID/incarnation matches the frozen binding | original lifecycle state and current cursor | none beyond original effect |
+| repeated start names the same provenance after its execution workspace was purged or replaced | `stale_workspace`, retryable; path, replacement/derived execution actor provenance, and target owner provenance, no generation fields | none |
+| owner repeats start with any different canonical execution provenance, before active-runtime lookup | `coordination_rejected`, not retryable; path and target owner provenance, no generation fields; requested actor provenance present only when that different key resolves an active runtime | none |
+| path call with no foreign execution binding and an active caller-owned project | caller-owned project selected | operation-specific effect only |
+| path call with one foreign execution binding plus a same-path caller-owned project | foreign owning workspace selected | operation-specific effect only |
+| path call with two or more foreign execution bindings for the caller repository and project path | `authorization_denied`, not retryable; path and actor provenance, no target provenance or generation | none |
+| path call finds one foreign binding whose frozen execution workspace is absent or replaced | `stale_workspace`, retryable; path, current/derived actor provenance, target owner provenance, no generation fields | none; local same-path fallback is forbidden |
+| path call finds multiple foreign bindings and any frozen execution workspace is absent or replaced | `stale_workspace`, retryable; path and current/derived actor provenance, no target provenance or generation fields | none; exact candidates and local same-path fallback are not selected |
+| execution checkout with missing/rejected policy or structurally invalid Git/worktree basis | `coordination_rejected`, not retryable; path and resolved actor/target provenance, no generation fields | action remains pending; no assignment, worktree registration, or frozen context |
+| transient execution-policy or Git-basis inspection failure | `backend_error`, retryable; path and resolved actor/target provenance, no generation fields | action remains pending; no assignment, worktree registration, or frozen context |
 | import into missing workspace with nonzero cursor | `stale_workspace`, retryable | none |
 | import into active workspace with stale cursor and no receipt | `stale_generation`, retryable | none |
 | exact import retry after later events | original `ImportResult` | none beyond original effect |
@@ -1265,8 +1388,9 @@ The operation and coverage catalogs account for:
    truncation, immutable policy, and platform behavior;
 8. import, purge, modeled correction, recovery, and audit readback;
 9. missing, empty, ambiguous, malformed, and untrusted caller metadata;
-   multi-project, multi-workspace, same-code, alias, non-Git, bare, detached,
-   missing-HEAD, worktree, revision, replay, and dashboard-selector isolation;
+   multi-project, multi-workspace, replayable owner-selected execution workspace,
+   same-code ambiguity, alias, non-Git, bare, detached, missing-HEAD, worktree,
+   revision, replay, and dashboard-selector isolation;
 10. graceful restart, pre-observation interruption,
     committed-but-unacknowledged recovery, and publication reconciliation;
 11. process contention, leader loss, follower convergence, conflicts,
@@ -1290,16 +1414,21 @@ The operation and coverage catalogs account for:
 - `planning_store.rs` and `store.rs` own normalized creation transactions,
   workspace bootstrap, immutable history lookup, projection application, atomic
   import/bootstrap, and replay validation.
-- `lifecycle.rs` owns exact cross-workspace authorization resolution, candidate
-  eligibility, bootstrap review seeding, promotion, rejection, invalidation,
-  dependency closure, and resumption.
+- `lifecycle.rs` owns replayable owner-selected project execution binding,
+  frozen execution workspace/incarnation validation, exact zero/one/many
+  cross-workspace resolution, authorization resolution, candidate eligibility,
+  bootstrap review seeding, promotion, rejection, invalidation, dependency
+  closure, and resumption.
 - `request_workspace.rs` owns canonical repository/worktree resolution and
   trusted workspace bootstrap metadata.
 - `role.rs`, `command_boundary.rs`, `mcp.rs`, `tool_registry.rs`, and
-  `mcp_support.rs` own the sole public create operation, its exact
+  `mcp_support.rs` own the sole public create operation, exact owner-only start
+  request/result behavior, deferred execution-workspace checkout, its exact
   `CoordinatorCreateResult`, refreshable `CoordinatorCreationContext`, final
   23-tool inventory, unchanged resource inventory, and removal of old request
   variants.
+- `git_store.rs` owns atomic execution-worktree registration and Git assignment
+  checkout; no owner-start path writes Git registration or frozen basis state.
 - `read_output.rs`, `dashboard.rs`, and `bootstrap.rs` own public provenance,
   exact selectors, generated-manifest v2, retired allocation evidence, and
   strict explicit import.
@@ -1335,6 +1464,23 @@ Focused Rust tests must prove:
 - canonical repository actor resolution, exact cross-workspace targeting,
   assignment-state/scope/snapshot rejection, and receipt recovery after
   assignment advancement;
+- owner-only first start with omitted, same-workspace, and foreign execution
+  workspace selection; exact retry; conflicting post-start selection; malformed,
+  unknown, and inactive provenance; replay/reopen persistence; and absence of
+  direct projection writes in production-boundary scenarios;
+- executor purge and same-repository rebootstrap preserve the frozen private
+  workspace/incarnation binding, make repeated start and foreign path resolution
+  return exact `stale_workspace` fields, forbid local fallback and checkout, and
+  remain replayable without treating legitimate staleness as ledger corruption;
+- zero/one/many foreign path resolution with a same-path caller-owned project;
+  exact foreign precedence; normal ambiguity failure fields; owner start with no
+  policy, worktree registration, or context digest; and executor checkout that
+  alone loads policy, registers the worktree, and freezes Git basis or leaves
+  the action pending without residue;
+- exact start schema/help and production-boundary assertions for omitted versus
+  JSON `null`, wrong JSON type, noncanonical/unknown/inactive execution
+  provenance, non-owner caller, exact retry, conflicting active/inactive/unknown
+  reselection precedence, and every required path/provenance/generation field;
 - full workspace-provenance derivation, linked-worktree equality, distinct-
   repository separation, collision rejection, and display-label non-authority;
 - omitted/malformed versus well-formed-denied authorization and exact five-field
@@ -1425,6 +1571,11 @@ browser tooling remain in place. All Surgeist-owned Rust remains free of
 help, generated plans, and conformance catalogs must describe one final
 no-alias contract.
 
+The crate MSRV remains exactly the `rust-version = "1.97"` declared by
+`Cargo.toml`. This initiative must compile and pass its adopted checks under that
+existing authority and neither acquires a different toolchain nor adds a
+dependency to implement the execution-binding correction.
+
 Plugin evidence in this initiative means static consistency across owned source:
 `.codex-plugin/plugin.json`, `.mcp.json`, `skills/`, `agent-profiles/`,
 documentation, schemas, and assets. It never means installing or updating the
@@ -1450,10 +1601,14 @@ plugin, refreshing a cache, restarting Codex, or operating a plugin runtime.
    workspace inside its one receipt-backed transaction, and followed by start
    always exposes its initial planning review.
 10. Canonical repository identity resolves callers to full provenance keys;
-   truncated display labels never establish authority or select state.
-11. Cross-workspace creation records actor and target distinctly, distinguishes
-    malformed from denied authorization, and retries only its original public
-    result while retaining authorization provenance privately.
+    truncated display labels never establish authority or select state.
+11. Owner-selected execution workspace binding is public, atomic, replayable,
+    immutable after first start, and freezes private workspace/incarnation
+    identity so purge or replacement cannot inherit authority; it is sufficient
+    for path-based cross-workspace checkout without direct Turso access.
+    Cross-workspace creation then records actor and target distinctly,
+    distinguishes malformed from denied authorization, and retries only its
+    original public result while retaining authorization provenance privately.
 12. Every caller-metadata failure has one stable public class, exact retryability
     and field presence, and zero state effect.
 13. Equal revision paths in separate workspaces remain isolated.
