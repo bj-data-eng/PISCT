@@ -514,6 +514,11 @@
         {
           "kind": "pointer_present",
           "pointer": "/structuredContent/workspace"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace/registered",
+          "value": false
         }
       ],
       "captures": [],
@@ -794,6 +799,9 @@
           "kind": "tool_error",
           "code": "invalid_input",
           "retryable": false
+        },
+        {
+          "kind": "state_unchanged"
         }
       ],
       "captures": [],
@@ -5556,8 +5564,9 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Completed"
         }
       ],
       "captures": [],
@@ -5568,6 +5577,36 @@
           "path": "P01",
           "format": "json"
         }
+      }
+    },
+    {
+      "id": "reject-publication-return-after-complete",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "publication-path"
+        },
+        "generation": {
+          "$ref": "publication-generation"
+        },
+        "context_digest": {
+          "$ref": "publication-context"
+        },
+        "outcome": "returned"
+      },
+      "expected": "tool_error",
+      "assertions": [
+        {
+          "kind": "tool_error",
+          "code": "coordination_rejected",
+          "retryable": false
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "unchanged"
       }
     },
     {

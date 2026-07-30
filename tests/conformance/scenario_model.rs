@@ -189,6 +189,7 @@ pub(crate) enum WorkspaceMetadataMode {
     AmbiguousWorkspaces,
     MalformedDetails,
     RelativePath,
+    MissingWorktree,
     OverLimitPath,
     ControlPath,
 }
@@ -272,6 +273,10 @@ pub(crate) enum Step {
     },
     ServerRestart {
         id: String,
+    },
+    ServerRestartFailure {
+        id: String,
+        code: String,
     },
     LeaderKill {
         id: String,
@@ -946,6 +951,15 @@ fn validate_steps<'a>(
             }
             Step::ServerRestart { id } | Step::LeaderKill { id } => {
                 validate_step_id(&location, id, state)?;
+            }
+            Step::ServerRestartFailure { id, code } => {
+                validate_step_id(&location, id, state)?;
+                if code != "corrupt_ledger" {
+                    return Err(ModelError::at(
+                        format!("{location}.code"),
+                        format!("unknown closed startup failure code {code:?}"),
+                    ));
+                }
             }
             Step::Parallel { id, group, calls } => {
                 validate_step_id(&location, id, state)?;

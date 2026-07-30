@@ -35,6 +35,27 @@
   ],
   "steps": [
     {
+      "id": "initial-workspace",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace/registered",
+          "value": false
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
       "id": "success-admin-import",
       "kind": "mcp_call",
       "client": "primary",

@@ -1,0 +1,249 @@
+{
+  "schema": 1,
+  "id": "stable-error-contract",
+  "summary": "Exercise every stable public error discriminator with its exact retryability and unchanged-state predicate.",
+  "tier": "fast",
+  "platform": "any",
+  "database_fixture": "exact_v5",
+  "coverage": [
+    {"kind": "tool", "tool": "coordinator_create"},
+    {"kind": "tool", "tool": "coordinator_prompt"},
+    {"kind": "tool", "tool": "coordinator_start"},
+    {"kind": "request_variant", "tool": "coordinator_create", "variant": "coordinator_create"},
+    {"kind": "request_variant", "tool": "coordinator_prompt", "variant": "coordinator_prompt"},
+    {"kind": "request_variant", "tool": "coordinator_start", "variant": "coordinator_start"},
+    {"kind": "error_code", "code": "authorization_denied"},
+    {"kind": "error_code", "code": "backend_error"},
+    {"kind": "error_code", "code": "code_exhausted"},
+    {"kind": "error_code", "code": "coordination_rejected"},
+    {"kind": "error_code", "code": "corrupt_ledger"},
+    {"kind": "error_code", "code": "cursor_exhausted"},
+    {"kind": "error_code", "code": "invalid_input"},
+    {"kind": "error_code", "code": "protocol_error"},
+    {"kind": "error_code", "code": "stale_generation"},
+    {"kind": "error_code", "code": "stale_workspace"},
+    {"kind": "error_code", "code": "workspace_ambiguous"},
+    {"kind": "error_code", "code": "workspace_unavailable"},
+    {"kind": "error_code", "code": "workspace_untrusted"}
+  ],
+  "repositories": [
+    {
+      "id": "main",
+      "fixture": "repositories/canonical",
+      "linked_worktrees": []
+    }
+  ],
+  "clients": [
+    {"id": "primary", "repository": "main", "worktree": {"kind": "primary"}, "metadata": "canonical"},
+    {"id": "missing-turn", "repository": "main", "worktree": {"kind": "primary"}, "metadata": "missing_turn"},
+    {"id": "ambiguous", "repository": "main", "worktree": {"kind": "primary"}, "metadata": "ambiguous_workspaces"},
+    {"id": "malformed", "repository": "main", "worktree": {"kind": "primary"}, "metadata": "malformed_details"},
+    {"id": "missing-worktree", "repository": "main", "worktree": {"kind": "primary"}, "metadata": "missing_worktree"}
+  ],
+  "steps": [
+    {
+      "id": "workspace-unavailable",
+      "kind": "mcp_call",
+      "client": "missing-turn",
+      "tool": "coordinator_create",
+      "arguments": {"parent": null, "title": "Unavailable", "expected_workspace_cursor": 0, "authorization": null},
+      "expected": "tool_error",
+      "assertions": [
+        {"kind": "tool_error", "code": "workspace_unavailable", "retryable": true},
+        {"kind": "state_unchanged"}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "unchanged"}
+    },
+    {
+      "id": "workspace-ambiguous",
+      "kind": "mcp_call",
+      "client": "ambiguous",
+      "tool": "coordinator_create",
+      "arguments": {"parent": null, "title": "Ambiguous", "expected_workspace_cursor": 0, "authorization": null},
+      "expected": "tool_error",
+      "assertions": [
+        {"kind": "tool_error", "code": "workspace_ambiguous", "retryable": true},
+        {"kind": "state_unchanged"}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "unchanged"}
+    },
+    {
+      "id": "workspace-untrusted",
+      "kind": "mcp_call",
+      "client": "malformed",
+      "tool": "coordinator_create",
+      "arguments": {"parent": null, "title": "Untrusted", "expected_workspace_cursor": 0, "authorization": null},
+      "expected": "tool_error",
+      "assertions": [
+        {"kind": "tool_error", "code": "workspace_untrusted", "retryable": false},
+        {"kind": "state_unchanged"}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "unchanged"}
+    },
+    {
+      "id": "backend-error",
+      "kind": "mcp_call",
+      "client": "missing-worktree",
+      "tool": "coordinator_create",
+      "arguments": {"parent": null, "title": "Backend", "expected_workspace_cursor": 0, "authorization": null},
+      "expected": "tool_error",
+      "assertions": [
+        {"kind": "tool_error", "code": "backend_error", "retryable": true},
+        {"kind": "state_unchanged"}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "unchanged"}
+    },
+    {
+      "id": "stale-workspace",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {"parent": null, "title": "Stale Workspace", "expected_workspace_cursor": 1, "authorization": null},
+      "expected": "tool_error",
+      "assertions": [
+        {"kind": "tool_error", "code": "stale_workspace", "retryable": true},
+        {"kind": "state_unchanged"}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "unchanged"}
+    },
+    {
+      "id": "authorization-denied",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_start",
+      "arguments": {"path": "P01"},
+      "expected": "tool_error",
+      "assertions": [
+        {"kind": "tool_error", "code": "authorization_denied", "retryable": false},
+        {"kind": "state_unchanged"}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "unchanged"}
+    },
+    {
+      "id": "invalid-input",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {"parent": "not-a-path", "title": "Invalid", "expected_workspace_cursor": 0, "authorization": null},
+      "expected": "tool_error",
+      "assertions": [
+        {"kind": "tool_error", "code": "invalid_input", "retryable": false},
+        {"kind": "state_unchanged"}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "unchanged"}
+    },
+    {
+      "id": "protocol-error",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "resources/read",
+      "arguments": {"uri": "ui://surgeist/unknown-resource.html"},
+      "expected": "protocol_error",
+      "assertions": [{"kind": "pointer_equals", "pointer": "/error/code", "value": -32002}],
+      "captures": [],
+      "state_effect": {"kind": "none"}
+    },
+    {
+      "id": "create-p01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {"parent": null, "title": "Error Evidence", "expected_workspace_cursor": 0, "authorization": null},
+      "expected": "success",
+      "assertions": [
+        {"kind": "pointer_equals", "pointer": "/structuredContent/path", "value": "P01"},
+        {"kind": "cursor_delta", "delta": 1}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "cursor_delta", "delta": 1}
+    },
+    {
+      "id": "stale-generation",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {"parent": null, "title": "Stale Generation", "expected_workspace_cursor": 0, "authorization": null},
+      "expected": "tool_error",
+      "assertions": [
+        {"kind": "tool_error", "code": "stale_generation", "retryable": true, "generation": 1},
+        {"kind": "state_unchanged"}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "unchanged"}
+    },
+    {
+      "id": "start-p01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_start",
+      "arguments": {"path": "P01"},
+      "expected": "success",
+      "assertions": [{"kind": "pointer_present", "pointer": "/structuredContent"}],
+      "captures": [],
+      "state_effect": {"kind": "readback", "tool": "coordinator_status", "arguments": {"path": "P01", "format": "json"}}
+    },
+    {
+      "id": "reserve-author",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {"path": "P01"},
+      "expected": "success",
+      "assertions": [{"kind": "pointer_present", "pointer": "/structuredContent"}],
+      "captures": [],
+      "state_effect": {"kind": "readback", "tool": "coordinator_status", "arguments": {"path": "P01", "format": "json"}}
+    },
+    {
+      "id": "capture-authorization",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_prompt",
+      "arguments": {"path": "P01", "format": "json"},
+      "expected": "success",
+      "assertions": [{"kind": "pointer_present", "pointer": "/structuredContent/creation_context/authorization"}],
+      "captures": [{"id": "p01-authorization", "pointer": "/structuredContent/creation_context/authorization"}],
+      "state_effect": {"kind": "none"}
+    },
+    {
+      "id": "coordination-rejected",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {
+        "parent": "P01/I99",
+        "title": "Unknown Parent",
+        "expected_workspace_cursor": 1,
+        "authorization": {"$ref": "p01-authorization"}
+      },
+      "expected": "tool_error",
+      "assertions": [
+        {"kind": "tool_error", "code": "coordination_rejected", "retryable": false},
+        {"kind": "state_unchanged"}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "unchanged"}
+    },
+    {
+      "id": "create-p02",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {"parent": null, "title": "Second Project", "expected_workspace_cursor": 1, "authorization": null},
+      "expected": "success",
+      "assertions": [
+        {"kind": "pointer_equals", "pointer": "/structuredContent/path", "value": "P02"},
+        {"kind": "cursor_delta", "delta": 1}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "cursor_delta", "delta": 1}
+    },
+    {"id": "corrupt-ledger", "kind": "server_restart_failure", "code": "corrupt_ledger"}
+  ]
+}
