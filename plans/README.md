@@ -12,10 +12,11 @@ The standalone P04 packet is the only active planning authority.
 
 The current cycle is `C01 Atomic Hierarchy Cutover`, its recorded cycle base is
 `f63c8810082f34f41566e780d6f7c89bbb2cfcd1`, and its next action is
-the reopened C01/T02 runtime-cleanup correction. The final command gate at
-`ee6be6f` reopened T02 because failed leader initialization did not always
-release its owned runtime lease; the earlier shared-runtime initialization race
-fix remains at `226ae75a3372dce727465bac865b86b5bc79bf58`. T05 is task-clean at
+the C01 completion status transition. T02 is task-clean at
+`c1ff078b544718384085f9301ff68d62cafc3c5b`; failed leader initialization now
+releases its generation-owned record and lease deterministically, while the
+earlier shared-runtime initialization-race fix remains at
+`226ae75a3372dce727465bac865b86b5bc79bf58`. T05 is task-clean at
 `727ed2c3de1a3a707026e9ac416d0442825ac944`; its overlapping-suite review
 observation was adjudicated non-actionable after the exact serial gate passed.
 T06 is task-clean at `716a8725120d573098c27a7979de3cebc9dc7099`. T07 is
