@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -258,6 +258,10 @@ impl LifecycleScenario {
             "coordinator_status",
             json!({"path": path, "format": "json"}),
         )
+    }
+
+    pub(crate) fn process_startup_count(&self) -> u64 {
+        self.metrics.snapshot().startup_count
     }
 
     pub(crate) fn begin_call(
@@ -608,7 +612,7 @@ impl LifecycleScenario {
         }
     }
 
-    pub(crate) fn create_document(&mut self, path: &str, title: &str) -> Result<(), String> {
+    pub(crate) fn create_document(&mut self, path: &str, title: &str) -> Result<Value, String> {
         let (parent, _) = path
             .rsplit_once('/')
             .ok_or_else(|| self.decorate(format!("child path has no parent: {path}")))?;
@@ -632,6 +636,11 @@ impl LifecycleScenario {
             .get("expected_workspace_cursor")
             .and_then(Value::as_u64)
             .ok_or_else(|| self.decorate("creation context has no target cursor"))?;
+        let target_workspace = creation
+            .get("target_workspace")
+            .and_then(Value::as_str)
+            .ok_or_else(|| self.decorate("creation context has no target provenance"))?
+            .to_owned();
         let result = self.call(
             "coordinator_create",
             json!({
@@ -648,7 +657,50 @@ impl LifecycleScenario {
                 "server allocated child {allocated}, expected {path}"
             )));
         }
-        Ok(())
+        let expected_kind = match path.split('/').count() {
+            2 => "initiative",
+            3 => "sequence",
+            4 => "cycle",
+            5 => "task",
+            depth => {
+                return Err(self.decorate(format!(
+                    "child path has unsupported hierarchy depth {depth}: {path}"
+                )));
+            }
+        };
+        let expected_cursor = cursor
+            .checked_add(1)
+            .ok_or_else(|| self.decorate("child cursor overflow"))?;
+        let structured = result
+            .get("structuredContent")
+            .and_then(Value::as_object)
+            .ok_or_else(|| self.decorate("child create has no structured result"))?;
+        let fields = structured
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>();
+        let expected_fields = BTreeSet::from([
+            "actor_workspace",
+            "kind",
+            "path",
+            "target_workspace",
+            "workspace_cursor",
+        ]);
+        if fields != expected_fields
+            || structured.get("kind").and_then(Value::as_str) != Some(expected_kind)
+            || structured.get("workspace_cursor").and_then(Value::as_u64) != Some(expected_cursor)
+            || structured.get("actor_workspace").and_then(Value::as_str)
+                != Some(target_workspace.as_str())
+            || structured.get("target_workspace").and_then(Value::as_str)
+                != Some(target_workspace.as_str())
+        {
+            return Err(self.decorate(format!(
+                "child create result does not match its exact five-field allocation contract: \
+                 expected path={path} kind={expected_kind} cursor={expected_cursor} \
+                 actor={target_workspace} target={target_workspace}, observed={result}"
+            )));
+        }
+        Ok(result)
     }
 
     pub(crate) fn insert_objective(&mut self, path: &str, body: &str) -> Result<(), String> {

@@ -4,23 +4,85 @@ use serde_json::Value;
 
 pub(crate) const EXPECTED_RESOURCE_URI: &str = "ui://surgeist/dashboard-launcher.html";
 
-pub(crate) const REQUIRED_NORMAL_CUTOVER_CASES: [&str; 15] = [
-    "bounded_process_diagnostics_cleanup",
-    "candidate_planning_gate",
-    "compact_json_cursor_provenance_parity",
-    "contract_23_tools_one_resource",
-    "coordinator_create_server_owned_contiguous_hierarchy",
-    "create_rejections_are_atomic",
-    "dashboard_full_provenance_project_selection",
-    "full_provenance_same_path_workspace_isolation",
-    "immediate_completed_task_review_gate",
-    "normal_caller_workspace_rejections_are_atomic",
-    "normal_import_rejections_are_atomic",
-    "strict_import_and_explicit_path_exclusivity",
-    "v5_first_response_allocates_p01_then_p02",
-    "workspace_scoped_revision_isolation",
-    "authorized_cross_workspace_actor_target",
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum NormalCutoverCase {
+    AuthorizedCrossWorkspaceActorTarget,
+    BoundedProcessDiagnosticsCleanup,
+    CandidatePlanningGate,
+    CompactJsonCursorProvenanceParity,
+    Contract23ToolsOneResource,
+    CoordinatorCreateServerOwnedContiguousHierarchy,
+    CreateRejectionsAreAtomic,
+    DashboardFullProvenanceProjectSelection,
+    FullProvenanceSamePathWorkspaceIsolation,
+    ImmediateCompletedTaskReviewGate,
+    NormalCallerWorkspaceRejectionsAreAtomic,
+    NormalImportRejectionsAreAtomic,
+    StrictImportAndExplicitPathExclusivity,
+    V5FirstResponseAllocatesP01ThenP02,
+    WorkspaceScopedRevisionIsolation,
+}
+
+const REQUIRED_NORMAL_CUTOVER_CASES: [NormalCutoverCase; 15] = [
+    NormalCutoverCase::AuthorizedCrossWorkspaceActorTarget,
+    NormalCutoverCase::BoundedProcessDiagnosticsCleanup,
+    NormalCutoverCase::CandidatePlanningGate,
+    NormalCutoverCase::CompactJsonCursorProvenanceParity,
+    NormalCutoverCase::Contract23ToolsOneResource,
+    NormalCutoverCase::CoordinatorCreateServerOwnedContiguousHierarchy,
+    NormalCutoverCase::CreateRejectionsAreAtomic,
+    NormalCutoverCase::DashboardFullProvenanceProjectSelection,
+    NormalCutoverCase::FullProvenanceSamePathWorkspaceIsolation,
+    NormalCutoverCase::ImmediateCompletedTaskReviewGate,
+    NormalCutoverCase::NormalCallerWorkspaceRejectionsAreAtomic,
+    NormalCutoverCase::NormalImportRejectionsAreAtomic,
+    NormalCutoverCase::StrictImportAndExplicitPathExclusivity,
+    NormalCutoverCase::V5FirstResponseAllocatesP01ThenP02,
+    NormalCutoverCase::WorkspaceScopedRevisionIsolation,
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NormalCutoverOutcome(NormalCutoverCase);
+
+impl NormalCutoverCase {
+    pub(crate) fn execute_assertions<T>(
+        self,
+        assertions: impl FnOnce() -> T,
+    ) -> (NormalCutoverOutcome, T) {
+        let result = assertions();
+        (NormalCutoverOutcome(self), result)
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::AuthorizedCrossWorkspaceActorTarget => "authorized_cross_workspace_actor_target",
+            Self::BoundedProcessDiagnosticsCleanup => "bounded_process_diagnostics_cleanup",
+            Self::CandidatePlanningGate => "candidate_planning_gate",
+            Self::CompactJsonCursorProvenanceParity => "compact_json_cursor_provenance_parity",
+            Self::Contract23ToolsOneResource => "contract_23_tools_one_resource",
+            Self::CoordinatorCreateServerOwnedContiguousHierarchy => {
+                "coordinator_create_server_owned_contiguous_hierarchy"
+            }
+            Self::CreateRejectionsAreAtomic => "create_rejections_are_atomic",
+            Self::DashboardFullProvenanceProjectSelection => {
+                "dashboard_full_provenance_project_selection"
+            }
+            Self::FullProvenanceSamePathWorkspaceIsolation => {
+                "full_provenance_same_path_workspace_isolation"
+            }
+            Self::ImmediateCompletedTaskReviewGate => "immediate_completed_task_review_gate",
+            Self::NormalCallerWorkspaceRejectionsAreAtomic => {
+                "normal_caller_workspace_rejections_are_atomic"
+            }
+            Self::NormalImportRejectionsAreAtomic => "normal_import_rejections_are_atomic",
+            Self::StrictImportAndExplicitPathExclusivity => {
+                "strict_import_and_explicit_path_exclusivity"
+            }
+            Self::V5FirstResponseAllocatesP01ThenP02 => "v5_first_response_allocates_p01_then_p02",
+            Self::WorkspaceScopedRevisionIsolation => "workspace_scoped_revision_isolation",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExpectedTool {
@@ -165,20 +227,23 @@ pub(crate) fn validate_discovery(
 }
 
 pub(crate) fn validate_normal_cutover_coverage(
-    represented: impl IntoIterator<Item = &'static str>,
+    outcomes: impl IntoIterator<Item = NormalCutoverOutcome>,
 ) -> Result<(), String> {
     let required = REQUIRED_NORMAL_CUTOVER_CASES
         .into_iter()
         .collect::<BTreeSet<_>>();
-    let represented = represented.into_iter().collect::<BTreeSet<_>>();
+    let represented = outcomes
+        .into_iter()
+        .map(|outcome| outcome.0)
+        .collect::<BTreeSet<_>>();
     if represented != required {
         let missing = required
             .difference(&represented)
-            .copied()
+            .map(|case| case.label())
             .collect::<Vec<_>>();
         let unexpected = represented
             .difference(&required)
-            .copied()
+            .map(|case| case.label())
             .collect::<Vec<_>>();
         return Err(format!(
             "P04 C01 T08 normal-cutover coverage drift: missing={missing:?} \
@@ -203,5 +268,22 @@ fn contains_key(value: &Value, expected: &str) -> bool {
         }
         Value::Array(array) => array.iter().any(|nested| contains_key(nested, expected)),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EXPECTED_TOOLS, NormalCutoverCase, validate_normal_cutover_coverage};
+
+    #[test]
+    fn p04_c01_t08_normal_cutover_coverage_requires_successful_outcomes() {
+        let (contract_outcome, ()) = NormalCutoverCase::Contract23ToolsOneResource
+            .execute_assertions(|| {
+                assert_eq!(EXPECTED_TOOLS.len(), 23);
+            });
+        let error = validate_normal_cutover_coverage([contract_outcome])
+            .expect_err("one successful case cannot satisfy complete T08 coverage");
+        assert!(error.contains("candidate_planning_gate"));
+        assert!(!error.contains("contract_23_tools_one_resource"));
     }
 }

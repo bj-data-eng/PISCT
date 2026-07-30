@@ -8,11 +8,6 @@ fn fast() {
 }
 
 #[test]
-fn p04_c01_t08_normal_cutover_coverage_is_complete() {
-    conformance::assert_p04_c01_t08_normal_cutover_coverage();
-}
-
-#[test]
 fn p04_c01_t08_normal_production_boundary() {
     conformance::run_p04_c01_t08_normal_production_boundary();
 }
