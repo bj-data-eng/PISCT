@@ -462,6 +462,7 @@ impl Drop for RuntimeLease {
         if owns_lease && owns_record {
             let _ = fs::remove_file(&self.paths.record);
         }
+        let _ = self._file.unlock();
     }
 }
 
@@ -1132,7 +1133,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_leader_initialization_releases_its_owned_record_and_lease() {
+    async fn p04_c01_t02_failed_leader_initialization_releases_its_owned_record_and_lease_before_returning()
+     {
         let root = temporary_root("shared-runtime-rollback");
         fs::create_dir(&root).expect("runtime root");
         let database = root.join("database-is-a-directory");
@@ -1141,6 +1143,10 @@ mod tests {
         let lease = RuntimeLease::acquire(&paths)
             .expect("runtime lease")
             .expect("uncontended runtime lease");
+        let retained_descriptor = lease
+            ._file
+            .try_clone()
+            .expect("retained runtime lease descriptor");
         let identity = RuntimeIdentity::for_database(&database);
         let config = CoordinationRuntimeConfig {
             database_path: database,
@@ -1160,6 +1166,7 @@ mod tests {
             .expect("replacement runtime lease")
             .expect("released runtime lease");
         drop(replacement);
+        drop(retained_descriptor);
         fs::remove_dir_all(root).expect("runtime cleanup");
     }
 
