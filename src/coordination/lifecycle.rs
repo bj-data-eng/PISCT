@@ -744,6 +744,40 @@ impl CoordinationStore {
             .await
     }
 
+    pub(super) async fn workspace_for_project_repository(
+        &self,
+        canonical_repository: &str,
+        project_path: &HierarchyPath,
+    ) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
+        let canonical_repository =
+            CanonicalRepositoryRoot::normalize(canonical_repository.to_owned())?;
+        let connection = self.database.connect()?;
+        query_workspace_runtime(
+            &connection,
+            "SELECT runtime.workspace_id, runtime.provenance_key, runtime.incarnation,
+                    runtime.canonical_repository, runtime.display_label
+             FROM coordination_workspace_runtime runtime
+             JOIN coordination_entity_projection entity
+               ON entity.workspace_id = runtime.workspace_id
+             JOIN coordination_project_repository_projection project_repository
+               ON project_repository.project_entity_id = entity.entity_id
+             JOIN coordination_repository_projection repository
+               ON repository.repository_id = project_repository.repository_id
+              AND repository.workspace_id = entity.workspace_id
+             WHERE entity.canonical_path = ?
+               AND entity.kind = 'project'
+               AND entity.archived = 0
+               AND repository.canonical_root = ?
+             ORDER BY runtime.workspace_id
+             LIMIT 2",
+            vec![
+                Value::Text(project_path.to_string()),
+                Value::Text(canonical_repository.as_str().to_owned()),
+            ],
+        )
+        .await
+    }
+
     pub(super) async fn workspace_for_identity(
         &self,
         provenance_key: &WorkspaceProvenanceKey,
@@ -2015,7 +2049,7 @@ impl CoordinationStore {
             current_git_operation(&connection, workspace_id, &project, "generated_plans").await?;
         let publication =
             current_git_operation(&connection, workspace_id, &project, "publication").await?;
-        let workspace = workspace_status_by_id(&connection, workspace_id, false).await?;
+        let workspace = workspace_status_by_id(&connection, workspace_id).await?;
         let git_evidence = self.git_evidence(workspace_id, scope).await?;
         Ok(StatusView {
             workspace,
@@ -2060,7 +2094,7 @@ impl CoordinationStore {
                 if runtime.provenance_key() == provenance_key
                     && runtime.canonical_repository() == canonical_repository =>
             {
-                workspace_status_by_id(&transaction, runtime.workspace_id(), true).await?
+                workspace_status_by_id(&transaction, runtime.workspace_id()).await?
             }
             Some(_) => {
                 return Err(LifecycleError::Corrupt(
@@ -6227,7 +6261,6 @@ async fn require_entity_exists(
 async fn workspace_status_by_id(
     connection: &Connection,
     workspace_id: &WorkspaceId,
-    include_live_cursor: bool,
 ) -> Result<WorkspaceStatusView, LifecycleError> {
     let mut rows = connection
         .query(
@@ -6272,15 +6305,11 @@ async fn workspace_status_by_id(
     Ok(WorkspaceStatusView {
         registered: true,
         workspace_key: provenance_key,
-        cursor: if include_live_cursor {
-            Some(
-                workspace_allocation_cursor(connection, workspace_id)
-                    .await?
-                    .get(),
-            )
-        } else {
-            Some(combined_cursor(connection, workspace_id).await?)
-        },
+        cursor: Some(
+            workspace_allocation_cursor(connection, workspace_id)
+                .await?
+                .get(),
+        ),
         project_paths,
     })
 }

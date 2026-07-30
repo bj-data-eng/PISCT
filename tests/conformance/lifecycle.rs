@@ -187,9 +187,16 @@ impl LifecycleScenario {
     pub(crate) fn prompt(&mut self, action: &Action) -> Result<Value, String> {
         let tool = self.prompt_tool(action)?;
         let result = self.call(tool, json!({"path": action.path, "format": "json"}))?;
-        let envelope = result
+        let structured = result
             .get("structuredContent")
             .ok_or_else(|| self.decorate("prompt has no structuredContent"))?;
+        let envelope = if action.role == "coordinator" {
+            structured
+                .get("prompt")
+                .ok_or_else(|| self.decorate("coordinator prompt wrapper omitted prompt"))?
+        } else {
+            structured
+        };
         let prompt_path = required_str(envelope, "/path").map_err(|error| self.decorate(error))?;
         let return_generation = required_u64(envelope, "/return_contract/exact_generation")
             .map_err(|error| self.decorate(error))?;
@@ -305,6 +312,10 @@ impl LifecycleScenario {
         self.fixture.head().map_err(|error| self.decorate(error))
     }
 
+    pub(crate) fn repository(&self) -> &Path {
+        self.fixture.repository()
+    }
+
     pub(crate) fn add_linked_worktree(&mut self, label: &str) -> Result<PathBuf, String> {
         let request = json!({"label": label});
         match self.fixture.add_linked_worktree(label) {
@@ -333,6 +344,170 @@ impl LifecycleScenario {
         }
     }
 
+    pub(crate) fn add_repository(&mut self, label: &str) -> Result<PathBuf, String> {
+        let request = json!({"label": label});
+        match self.fixture.add_repository(label) {
+            Ok(repository) => {
+                self.trace.push(step_trace(
+                    "git/repository-add",
+                    label,
+                    &request,
+                    &json!({"repository": repository.to_string_lossy()}),
+                    None,
+                    "success",
+                ));
+                Ok(repository)
+            }
+            Err(error) => {
+                self.trace.push(step_trace(
+                    "git/repository-add",
+                    label,
+                    &request,
+                    &json!({"error": error}),
+                    None,
+                    "failure",
+                ));
+                Err(self.decorate("fixture repository creation failed"))
+            }
+        }
+    }
+
+    pub(crate) fn install_strict_import_packet(&mut self) -> Result<String, String> {
+        let request = json!({"folder": "plans/P01-imported-fixture"});
+        match self.fixture.install_strict_import_packet() {
+            Ok(commit) => {
+                self.trace.push(step_trace(
+                    "git/commit",
+                    "strict-import-packet",
+                    &request,
+                    &json!({"commit": commit.clone()}),
+                    None,
+                    "success",
+                ));
+                Ok(commit)
+            }
+            Err(error) => {
+                self.trace.push(step_trace(
+                    "git/commit",
+                    "strict-import-packet",
+                    &request,
+                    &json!({"error": error}),
+                    None,
+                    "failure",
+                ));
+                Err(self.decorate("strict import fixture setup failed"))
+            }
+        }
+    }
+
+    pub(crate) fn bind_project_to_repository(
+        &mut self,
+        target_workspace: &str,
+        project_path: &str,
+        repository: &Path,
+    ) -> Result<(), String> {
+        let request = json!({
+            "target_workspace": target_workspace,
+            "project_path": project_path,
+            "repository": repository.to_string_lossy()
+        });
+        let builder = self
+            .process
+            .take()
+            .ok_or_else(|| self.decorate("fixture-builder process is absent"))?;
+        match builder.close() {
+            Ok(status) => self.trace.push(step_trace(
+                "fixture/builder-close",
+                project_path,
+                &json!({"operation": "finish public fixture construction"}),
+                &json!({"status": status.to_string()}),
+                None,
+                "success",
+            )),
+            Err(error) => {
+                let response = error_trace_value(&error);
+                self.trace.push(step_trace(
+                    "fixture/builder-close",
+                    project_path,
+                    &json!({"operation": "finish public fixture construction"}),
+                    &response,
+                    None,
+                    "failure",
+                ));
+                return Err(self.decorate(error.to_string()));
+            }
+        }
+        match self
+            .fixture
+            .bind_project_to_repository(target_workspace, project_path, repository)
+        {
+            Ok(()) => {
+                self.trace.push(step_trace(
+                    "fixture/project-repository-binding",
+                    project_path,
+                    &request,
+                    &json!({"status": "installed"}),
+                    None,
+                    "success",
+                ));
+            }
+            Err(error) => {
+                self.trace.push(step_trace(
+                    "fixture/project-repository-binding",
+                    project_path,
+                    &request,
+                    &json!({"error": error}),
+                    None,
+                    "failure",
+                ));
+                return Err(self.decorate("fixture project-repository binding failed"));
+            }
+        }
+        let process = spawn_process(
+            &self.fixture,
+            &mut self.trace,
+            "fixture/production-boundary-spawn",
+        )
+        .map_err(|error| self.decorate(error))?;
+        let client = process.client();
+        initialize_client(&client, &mut self.trace)
+            .map_err(|error| self.decorate(error.to_string()))?;
+        self.process = Some(process);
+        self.client = client;
+        Ok(())
+    }
+
+    pub(crate) fn create_project_from(
+        &mut self,
+        worktree: &Path,
+        path: &str,
+        title: &str,
+    ) -> Result<Value, String> {
+        let status = self.call_from(worktree, "coordinator_status", json!({"format": "json"}))?;
+        let cursor = status
+            .pointer("/structuredContent/workspace/cursor")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let result = self.call_from(
+            worktree,
+            "coordinator_create",
+            json!({
+                "parent": null,
+                "title": title,
+                "expected_workspace_cursor": cursor,
+                "authorization": null
+            }),
+        )?;
+        let allocated = required_str(&result, "/structuredContent/path")
+            .map_err(|error| self.decorate(error))?;
+        if allocated != path {
+            return Err(self.decorate(format!(
+                "server allocated project {allocated}, expected {path}"
+            )));
+        }
+        Ok(result)
+    }
+
     pub(crate) fn call_from(
         &mut self,
         worktree: &Path,
@@ -353,6 +528,16 @@ impl LifecycleScenario {
         let client = self.client.clone();
         let metadata = ScenarioFixture::metadata_for(worktree);
         self.call_rejected_with_client_and_metadata(&client, &metadata, tool, arguments)
+    }
+
+    pub(crate) fn call_error_with_metadata(
+        &mut self,
+        metadata: &Value,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<HarnessError, String> {
+        let client = self.client.clone();
+        self.call_error_with_client_and_metadata(&client, metadata, tool, arguments)
     }
 
     pub(crate) fn call_rejected(

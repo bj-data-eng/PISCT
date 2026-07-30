@@ -1474,7 +1474,23 @@ impl CoordinationService {
             .await
             .map_err(tool_error)?;
         if rows.next().await.map_err(tool_error)?.is_none() {
-            return Err(tool_error("canonical project path is not registered"));
+            return self
+                .store
+                .workspace_for_project_repository(
+                    caller.repository_directory().as_str(),
+                    &project_of(path),
+                )
+                .await
+                .map_err(|error| {
+                    authority_error(
+                        error,
+                        Some(path.to_string()),
+                        Some(caller.provenance_key().clone()),
+                        None,
+                    )
+                })?
+                .map(|target| target.workspace_id().clone())
+                .ok_or_else(|| tool_error("canonical project path is not registered"));
         }
         Ok(workspace_id.clone())
     }

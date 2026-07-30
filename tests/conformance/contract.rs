@@ -4,6 +4,24 @@ use serde_json::Value;
 
 pub(crate) const EXPECTED_RESOURCE_URI: &str = "ui://surgeist/dashboard-launcher.html";
 
+pub(crate) const REQUIRED_NORMAL_CUTOVER_CASES: [&str; 15] = [
+    "bounded_process_diagnostics_cleanup",
+    "candidate_planning_gate",
+    "compact_json_cursor_provenance_parity",
+    "contract_23_tools_one_resource",
+    "coordinator_create_server_owned_contiguous_hierarchy",
+    "create_rejections_are_atomic",
+    "dashboard_full_provenance_project_selection",
+    "full_provenance_same_path_workspace_isolation",
+    "immediate_completed_task_review_gate",
+    "normal_caller_workspace_rejections_are_atomic",
+    "normal_import_rejections_are_atomic",
+    "strict_import_and_explicit_path_exclusivity",
+    "v5_first_response_allocates_p01_then_p02",
+    "workspace_scoped_revision_isolation",
+    "authorized_cross_workspace_actor_target",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExpectedTool {
     pub(crate) name: &'static str,
@@ -141,6 +159,30 @@ pub(crate) fn validate_discovery(
         return Err(format!(
             "resource inventory drift: expected {expected_resources:?}, \
              observed {resource_uris:?}"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_normal_cutover_coverage(
+    represented: impl IntoIterator<Item = &'static str>,
+) -> Result<(), String> {
+    let required = REQUIRED_NORMAL_CUTOVER_CASES
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let represented = represented.into_iter().collect::<BTreeSet<_>>();
+    if represented != required {
+        let missing = required
+            .difference(&represented)
+            .copied()
+            .collect::<Vec<_>>();
+        let unexpected = represented
+            .difference(&required)
+            .copied()
+            .collect::<Vec<_>>();
+        return Err(format!(
+            "P04 C01 T08 normal-cutover coverage drift: missing={missing:?} \
+             unexpected={unexpected:?}"
         ));
     }
     Ok(())

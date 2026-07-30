@@ -5,10 +5,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::error::HarnessError;
 use super::metrics::ScenarioMetrics;
 use super::{
     Action, EXPECTED_RESOURCE_URI, EXPECTED_TOOLS, FailureClass, LifecycleScenario, McpProcess,
     ScenarioFixture, parse_protocol_line, revision_paths, validate_discovery,
+    validate_normal_cutover_coverage,
 };
 use serde_json::{Value, json};
 
@@ -27,6 +29,29 @@ cargo test --offline --locked --test mcp_conformance comprehensive \
 -- --ignored --exact --nocapture";
 const STRESS_COMMAND: &str = "cargo test --offline --locked --test mcp_conformance \
 stress -- --ignored --exact --nocapture";
+const T08_CONTRACT_CASES: [&str; 2] = [
+    "contract_23_tools_one_resource",
+    "v5_first_response_allocates_p01_then_p02",
+];
+const T08_HIERARCHY_CASES: [&str; 7] = [
+    "compact_json_cursor_provenance_parity",
+    "coordinator_create_server_owned_contiguous_hierarchy",
+    "create_rejections_are_atomic",
+    "dashboard_full_provenance_project_selection",
+    "full_provenance_same_path_workspace_isolation",
+    "normal_caller_workspace_rejections_are_atomic",
+    "workspace_scoped_revision_isolation",
+];
+const T08_IMPORT_CASES: [&str; 2] = [
+    "normal_import_rejections_are_atomic",
+    "strict_import_and_explicit_path_exclusivity",
+];
+const T08_LIFECYCLE_CASES: [&str; 2] = [
+    "candidate_planning_gate",
+    "immediate_completed_task_review_gate",
+];
+const T08_CROSS_WORKSPACE_CASES: [&str; 1] = ["authorized_cross_workspace_actor_target"];
+const T08_CLEANUP_CASES: [&str; 1] = ["bounded_process_diagnostics_cleanup"];
 
 macro_rules! scenario_assert {
     ($scenario:expr, $condition:expr $(,)?) => {
@@ -56,10 +81,39 @@ macro_rules! scenario_assert_eq {
 
 pub(crate) fn run_fast() {
     documented_tiers_match_registered_commands();
-    run_fast_contract_baseline();
-    forced_process_termination_is_bounded_and_fixture_cleanup_is_complete();
+    run_p04_c01_t08_normal_production_boundary();
     protocol_parser_rejects_non_json_and_non_rpc_stdout();
+}
+
+pub(crate) fn assert_p04_c01_t08_normal_cutover_coverage() {
+    validate_normal_cutover_coverage(
+        T08_CONTRACT_CASES
+            .into_iter()
+            .chain(T08_HIERARCHY_CASES)
+            .chain(T08_IMPORT_CASES)
+            .chain(T08_LIFECYCLE_CASES)
+            .chain(T08_CROSS_WORKSPACE_CASES)
+            .chain(T08_CLEANUP_CASES),
+    )
+    .expect("every required T08 normal-cutover case must be represented");
+}
+
+pub(crate) fn run_p04_c01_t08_normal_production_boundary() {
+    let mut represented = BTreeSet::new();
+    run_fast_contract_baseline();
+    represented.extend(T08_CONTRACT_CASES);
+    run_fast_normal_hierarchy_and_workspace_isolation();
+    represented.extend(T08_HIERARCHY_CASES);
+    run_fast_strict_import_and_exclusivity();
+    represented.extend(T08_IMPORT_CASES);
     run_fast_two_task_lifecycle_reviews_before_unlocking_dependencies();
+    represented.extend(T08_LIFECYCLE_CASES);
+    run_fast_authorized_cross_workspace_actor_target();
+    represented.extend(T08_CROSS_WORKSPACE_CASES);
+    forced_process_termination_is_bounded_and_fixture_cleanup_is_complete();
+    represented.extend(T08_CLEANUP_CASES);
+    validate_normal_cutover_coverage(represented)
+        .expect("executed T08 scenarios must cover every required normal-cutover case");
 }
 
 fn documented_tiers_match_registered_commands() {
@@ -119,6 +173,22 @@ fn run_fast_contract_baseline() {
         .expect("resources/list thread")
         .expect("resources/list");
     validate_discovery(&tools, &resources).expect("exact discovery contract");
+    let templates = client
+        .request("resources/templates/list", json!({}))
+        .expect("resources/templates/list");
+    assert!(
+        templates
+            .get("resourceTemplates")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty),
+        "resource templates must remain empty: {templates}"
+    );
+    assert_eq!(
+        resources
+            .pointer("/resources/0/mimeType")
+            .and_then(Value::as_str),
+        Some("text/html;profile=mcp-app")
+    );
 
     let mut missing_tool = tools.clone();
     missing_tool
@@ -162,6 +232,52 @@ fn run_fast_contract_baseline() {
         .get("tools")
         .and_then(Value::as_array)
         .expect("discovered tools");
+    let create_descriptor = discovered_tools
+        .iter()
+        .find(|tool| tool.get("name").and_then(Value::as_str) == Some("coordinator_create"))
+        .expect("coordinator_create descriptor");
+    let create_properties = create_descriptor
+        .pointer("/inputSchema/properties")
+        .and_then(Value::as_object)
+        .expect("coordinator_create input properties")
+        .keys()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        create_properties,
+        BTreeSet::from([
+            "authorization",
+            "expected_workspace_cursor",
+            "parent",
+            "title"
+        ])
+    );
+    assert_eq!(
+        create_descriptor
+            .pointer("/inputSchema/additionalProperties")
+            .and_then(Value::as_bool),
+        Some(false)
+    );
+    let start_descriptor = discovered_tools
+        .iter()
+        .find(|tool| tool.get("name").and_then(Value::as_str) == Some("coordinator_start"))
+        .expect("coordinator_start descriptor");
+    assert!(
+        start_descriptor
+            .pointer("/inputSchema/properties/title")
+            .is_none(),
+        "coordinator_start retained title creation: {start_descriptor}"
+    );
+    let edit_descriptor = discovered_tools
+        .iter()
+        .find(|tool| tool.get("name").and_then(Value::as_str) == Some("coordinator_edit"))
+        .expect("coordinator_edit descriptor");
+    assert!(
+        edit_descriptor
+            .pointer("/inputSchema/properties/create")
+            .is_none(),
+        "coordinator_edit retained explicit-path creation: {edit_descriptor}"
+    );
     for expected in EXPECTED_TOOLS {
         let descriptor = discovered_tools
             .iter()
@@ -200,7 +316,7 @@ fn run_fast_contract_baseline() {
     );
 
     let metadata = fixture.caller_metadata();
-    client
+    let first_create = client
         .call_tool(
             "coordinator_create",
             json!({
@@ -212,6 +328,44 @@ fn run_fast_contract_baseline() {
             Some(metadata.clone()),
         )
         .expect("coordinator_create");
+    let first_result = first_create
+        .get("structuredContent")
+        .and_then(Value::as_object)
+        .expect("P01 structured create result");
+    assert_eq!(
+        first_result
+            .keys()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "actor_workspace",
+            "kind",
+            "path",
+            "target_workspace",
+            "workspace_cursor"
+        ])
+    );
+    assert_eq!(
+        first_result.get("kind").and_then(Value::as_str),
+        Some("project")
+    );
+    assert_eq!(
+        first_result.get("path").and_then(Value::as_str),
+        Some("P01")
+    );
+    assert_eq!(
+        first_result.get("workspace_cursor").and_then(Value::as_u64),
+        Some(1)
+    );
+    let first_provenance = first_result
+        .get("actor_workspace")
+        .and_then(Value::as_str)
+        .expect("P01 actor provenance");
+    assert_workspace_provenance(first_provenance).expect("canonical P01 provenance");
+    assert_eq!(
+        first_result.get("target_workspace").and_then(Value::as_str),
+        Some(first_provenance)
+    );
     let started = client
         .call_tool(
             "coordinator_start",
@@ -242,7 +396,7 @@ fn run_fast_contract_baseline() {
     assert_ne!(binding.port(), 0);
 
     let linked_metadata = ScenarioFixture::metadata_for(&linked_worktree);
-    client
+    let second_create = client
         .call_tool(
             "coordinator_create",
             json!({
@@ -254,6 +408,24 @@ fn run_fast_contract_baseline() {
             Some(linked_metadata.clone()),
         )
         .expect("linked-worktree coordinator_create");
+    assert_eq!(
+        second_create
+            .pointer("/structuredContent/path")
+            .and_then(Value::as_str),
+        Some("P02")
+    );
+    assert_eq!(
+        second_create
+            .pointer("/structuredContent/workspace_cursor")
+            .and_then(Value::as_u64),
+        Some(2)
+    );
+    assert_eq!(
+        second_create
+            .pointer("/structuredContent/actor_workspace")
+            .and_then(Value::as_str),
+        Some(first_provenance)
+    );
     let linked_started = client
         .call_tool(
             "coordinator_start",
@@ -325,6 +497,670 @@ fn run_fast_contract_baseline() {
     eprintln!("{}", metrics.report("fast-contract"));
 }
 
+fn run_fast_normal_hierarchy_and_workspace_isolation() {
+    let mut scenario =
+        LifecycleScenario::new("fast-normal-hierarchy", FAST_COMMAND).expect("hierarchy scenario");
+    let second_repository = scenario
+        .add_repository("same-path-peer")
+        .expect("second repository fixture");
+
+    let absent = scenario
+        .call("coordinator_status", json!({"format": "json"}))
+        .expect("initial non-creating status");
+    scenario_assert_eq!(
+        scenario,
+        absent
+            .pointer("/structuredContent/workspace/registered")
+            .and_then(Value::as_bool),
+        Some(false)
+    );
+    scenario_assert_eq!(
+        scenario,
+        absent.pointer("/structuredContent/workspace/cursor"),
+        Some(&Value::Null)
+    );
+
+    let primary_repository = scenario.repository().to_owned();
+    let missing_metadata = json!({});
+    let empty_metadata = metadata_for_workspaces(&[]);
+    let ambiguous_metadata =
+        metadata_for_workspaces(&[primary_repository.as_path(), second_repository.as_path()]);
+    let malformed_metadata = json!({
+        "x-codex-turn-metadata": {
+            "workspace_kind": "project",
+            "workspaces": {"/fixture/not-details": false}
+        }
+    });
+    let relative_metadata = json!({
+        "x-codex-turn-metadata": {
+            "workspace_kind": "project",
+            "workspaces": {"relative/repository": {}}
+        }
+    });
+    let missing_worktree = primary_repository.join("missing-worktree");
+    let backend_metadata = metadata_for_workspaces(&[missing_worktree.as_path()]);
+    for (metadata, code, retryable) in [
+        (&missing_metadata, "workspace_unavailable", true),
+        (&empty_metadata, "workspace_unavailable", true),
+        (&ambiguous_metadata, "workspace_ambiguous", true),
+        (&malformed_metadata, "workspace_untrusted", false),
+        (&relative_metadata, "workspace_untrusted", false),
+        (&backend_metadata, "backend_error", true),
+    ] {
+        let error = scenario
+            .call_error_with_metadata(
+                metadata,
+                "coordinator_create",
+                parentless_create_arguments("Rejected caller", 0),
+            )
+            .expect("caller workspace rejection");
+        let failure = require_tool_failure(&scenario, &error, code, retryable)
+            .expect("stable caller workspace failure");
+        scenario_assert_eq!(
+            scenario,
+            failure
+                .as_object()
+                .expect("caller workspace failure object")
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["code", "message", "retryable"])
+        );
+        let after = scenario
+            .call("coordinator_status", json!({"format": "json"}))
+            .expect("status after caller rejection");
+        scenario_assert_eq!(scenario, after, absent);
+    }
+
+    let second_metadata = ScenarioFixture::metadata_for(&second_repository);
+    let stale_workspace = scenario
+        .call_error_with_metadata(
+            &second_metadata,
+            "coordinator_create",
+            parentless_create_arguments("Stale bootstrap", 1),
+        )
+        .expect("stale bootstrap rejection");
+    require_tool_failure(&scenario, &stale_workspace, "stale_workspace", true)
+        .expect("stable stale-workspace failure");
+    let second_absent = scenario
+        .call_from(
+            &second_repository,
+            "coordinator_status",
+            json!({"format": "json"}),
+        )
+        .expect("second absent status");
+    scenario_assert_eq!(
+        scenario,
+        second_absent
+            .pointer("/structuredContent/workspace/registered")
+            .and_then(Value::as_bool),
+        Some(false)
+    );
+
+    let author = scenario
+        .start("P01", "Primary Workspace")
+        .expect("primary project author");
+    assert_action(
+        &scenario,
+        &author,
+        "P01",
+        "coordinator",
+        "author",
+        "authored_planning",
+    );
+    let second_project = scenario
+        .create_project("P02", "Primary Workspace Second Project")
+        .expect("primary P02");
+    scenario_assert_eq!(
+        scenario,
+        second_project
+            .pointer("/structuredContent/workspace_cursor")
+            .and_then(Value::as_u64),
+        Some(2)
+    );
+    let peer_project = scenario
+        .create_project_from(&second_repository, "P01", "Peer Workspace")
+        .expect("peer P01");
+
+    let primary_status = scenario
+        .call("coordinator_status", json!({"format": "json"}))
+        .expect("primary workspace status");
+    let peer_status = scenario
+        .call_from(
+            &second_repository,
+            "coordinator_status",
+            json!({"format": "json"}),
+        )
+        .expect("peer workspace status");
+    let primary_key = required_response_str(
+        &scenario,
+        &primary_status,
+        "/structuredContent/workspace/workspace_key",
+    )
+    .expect("primary provenance")
+    .to_owned();
+    let peer_key = required_response_str(
+        &scenario,
+        &peer_status,
+        "/structuredContent/workspace/workspace_key",
+    )
+    .expect("peer provenance")
+    .to_owned();
+    assert_workspace_provenance(&primary_key).expect("primary full provenance");
+    assert_workspace_provenance(&peer_key).expect("peer full provenance");
+    scenario_assert!(scenario, primary_key != peer_key);
+    scenario_assert_eq!(
+        scenario,
+        peer_project
+            .pointer("/structuredContent/actor_workspace")
+            .and_then(Value::as_str),
+        Some(peer_key.as_str())
+    );
+    scenario_assert_eq!(
+        scenario,
+        primary_status.pointer("/structuredContent/workspace/project_paths"),
+        Some(&json!(["P01", "P02"]))
+    );
+    scenario_assert_eq!(
+        scenario,
+        peer_status.pointer("/structuredContent/workspace/project_paths"),
+        Some(&json!(["P01"]))
+    );
+
+    for (path, title) in [
+        ("P01/I01", "First Initiative"),
+        ("P01/I02", "Second Initiative"),
+        ("P01/I01/S01", "First Sequence"),
+        ("P01/I02/S01", "Independent First Sequence"),
+        ("P01/I01/S01/C01", "First Cycle"),
+        ("P01/I01/S01/C01/T01", "First Task"),
+        ("P01/I01/S01/C01/T02", "Second Task"),
+    ] {
+        scenario
+            .create_document(path, title)
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+    let hierarchy_status = scenario.status("P01").expect("hierarchy status");
+    scenario_assert_eq!(
+        scenario,
+        hierarchy_status
+            .pointer("/structuredContent/workspace/cursor")
+            .and_then(Value::as_u64),
+        Some(9)
+    );
+
+    let (status_compact, status_json) =
+        read_pair(&mut scenario, "coordinator_status", json!({}), true)
+            .expect("status compact/JSON pair");
+    scenario_assert!(
+        scenario,
+        status_compact.contains(&format!("workspace={primary_key}"))
+    );
+    scenario_assert!(scenario, status_compact.contains("cursor=9"));
+    scenario_assert_eq!(
+        scenario,
+        status_json
+            .pointer("/workspace/workspace_key")
+            .and_then(Value::as_str),
+        Some(primary_key.as_str())
+    );
+    scenario_assert_eq!(
+        scenario,
+        status_json
+            .pointer("/workspace/cursor")
+            .and_then(Value::as_u64),
+        Some(9)
+    );
+
+    let (prompt_compact, prompt_json) = read_pair(
+        &mut scenario,
+        "coordinator_prompt",
+        json!({"path": "P01"}),
+        true,
+    )
+    .expect("coordinator prompt compact/JSON pair");
+    let creation = prompt_json
+        .get("creation_context")
+        .and_then(Value::as_object)
+        .expect("live coordinator creation context");
+    scenario_assert!(
+        scenario,
+        prompt_compact.contains(&format!("- target_workspace: {primary_key}"))
+    );
+    scenario_assert!(
+        scenario,
+        prompt_compact.contains("- expected_workspace_cursor: 9")
+    );
+    scenario_assert_eq!(
+        scenario,
+        creation.get("target_workspace").and_then(Value::as_str),
+        Some(primary_key.as_str())
+    );
+    scenario_assert_eq!(
+        scenario,
+        creation
+            .get("expected_workspace_cursor")
+            .and_then(Value::as_u64),
+        Some(9)
+    );
+
+    scenario
+        .insert_objective("P01", "Primary workspace revision.")
+        .expect("primary objective");
+    scenario
+        .publish_revision("P01", 1)
+        .expect("primary P01/V01");
+    scenario
+        .call_from(
+            &second_repository,
+            "coordinator_edit",
+            json!({
+                "path": "P01",
+                "expected_generation": 0,
+                "document_operations": [{
+                    "operation": "insert",
+                    "parent_section_id": null,
+                    "ordinal": 1,
+                    "heading": "Objective",
+                    "body": "Peer workspace revision.",
+                    "section_kind": "objective"
+                }],
+                "dependency_operations": []
+            }),
+        )
+        .expect("peer objective");
+    scenario
+        .call_from(
+            &second_repository,
+            "coordinator_publish",
+            json!({
+                "command": {
+                    "operation": "document_revision",
+                    "path": "P01",
+                    "expected_generation": 1
+                }
+            }),
+        )
+        .expect("peer P01/V01");
+    let (primary_revision_compact, primary_revision) = read_pair(
+        &mut scenario,
+        "document_read",
+        json!({"path": "P01/V01"}),
+        false,
+    )
+    .expect("primary revision pair");
+    let (peer_revision_compact, peer_revision) = read_pair_from(
+        &mut scenario,
+        &second_repository,
+        "document_read",
+        json!({"path": "P01/V01"}),
+        false,
+    )
+    .expect("peer revision pair");
+    scenario_assert!(
+        scenario,
+        primary_revision_compact.contains("Primary workspace revision.")
+    );
+    scenario_assert!(
+        scenario,
+        peer_revision_compact.contains("Peer workspace revision.")
+    );
+    scenario_assert_eq!(
+        scenario,
+        primary_revision
+            .pointer("/sections/0/body")
+            .and_then(Value::as_str),
+        Some("Primary workspace revision.")
+    );
+    scenario_assert_eq!(
+        scenario,
+        peer_revision
+            .pointer("/sections/0/body")
+            .and_then(Value::as_str),
+        Some("Peer workspace revision.")
+    );
+
+    let (primary_dashboard_compact, primary_dashboard) = read_pair(
+        &mut scenario,
+        "dashboard_open",
+        json!({"path": "P01"}),
+        false,
+    )
+    .expect("primary dashboard pair");
+    let (peer_dashboard_compact, peer_dashboard) = read_pair_from(
+        &mut scenario,
+        &second_repository,
+        "dashboard_open",
+        json!({"path": "P01"}),
+        false,
+    )
+    .expect("peer dashboard pair");
+    let primary_dashboard_url = primary_dashboard
+        .pointer("/dashboard/dashboard_url")
+        .and_then(Value::as_str)
+        .expect("primary dashboard URL");
+    let peer_dashboard_url = peer_dashboard
+        .pointer("/dashboard/dashboard_url")
+        .and_then(Value::as_str)
+        .expect("peer dashboard URL");
+    scenario_assert!(
+        scenario,
+        primary_dashboard_url.contains(&format!(
+            "workspace={}&project=P01&path=P01",
+            encode_query_value(&primary_key)
+        ))
+    );
+    scenario_assert!(
+        scenario,
+        peer_dashboard_url.contains(&format!(
+            "workspace={}&project=P01&path=P01",
+            encode_query_value(&peer_key)
+        ))
+    );
+    scenario_assert!(scenario, primary_dashboard_url != peer_dashboard_url);
+    scenario_assert!(
+        scenario,
+        primary_dashboard_compact.contains(primary_dashboard_url)
+    );
+    scenario_assert!(
+        scenario,
+        peer_dashboard_compact.contains(peer_dashboard_url)
+    );
+
+    let authorization = creation
+        .get("authorization")
+        .cloned()
+        .expect("current creation authorization");
+    let current_cursor = creation
+        .get("expected_workspace_cursor")
+        .and_then(Value::as_u64)
+        .expect("current creation cursor");
+    for (arguments, code, retryable) in [
+        (
+            parentless_create_arguments("Stale Project", 0),
+            "stale_generation",
+            true,
+        ),
+        (
+            json!({
+                "parent": "P01",
+                "title": "Missing Authorization",
+                "expected_workspace_cursor": current_cursor,
+                "authorization": null
+            }),
+            "invalid_input",
+            false,
+        ),
+        (
+            json!({
+                "parent": "P01",
+                "title": "Denied Authorization",
+                "expected_workspace_cursor": current_cursor,
+                "authorization": {
+                    "path": "P01",
+                    "generation": author.generation + 100,
+                    "context_digest": author.context_digest
+                }
+            }),
+            "authorization_denied",
+            false,
+        ),
+        (
+            json!({
+                "parent": "P01/I99",
+                "title": "Unknown Parent",
+                "expected_workspace_cursor": current_cursor,
+                "authorization": authorization.clone()
+            }),
+            "coordination_rejected",
+            false,
+        ),
+        (
+            json!({
+                "parent": "P01/I01/S01/C01/T02",
+                "title": "Impossible Child",
+                "expected_workspace_cursor": current_cursor,
+                "authorization": authorization.clone()
+            }),
+            "invalid_input",
+            false,
+        ),
+    ] {
+        assert_normal_rejection_without_state_change(
+            &mut scenario,
+            "coordinator_create",
+            arguments,
+            code,
+            retryable,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    let peer_before = scenario
+        .call_from(
+            &second_repository,
+            "coordinator_status",
+            json!({"format": "json"}),
+        )
+        .expect("peer state before denied cross-workspace create");
+    let denied_cross_workspace = scenario
+        .call_from_rejected(
+            &second_repository,
+            "coordinator_create",
+            json!({
+                "parent": "P01",
+                "title": "Wrong Actor",
+                "expected_workspace_cursor": 1,
+                "authorization": authorization
+            }),
+        )
+        .expect("wrong actor authorization rejection");
+    require_tool_failure(
+        &scenario,
+        &denied_cross_workspace,
+        "authorization_denied",
+        false,
+    )
+    .expect("stable wrong-actor rejection");
+    let peer_after = scenario
+        .call_from(
+            &second_repository,
+            "coordinator_status",
+            json!({"format": "json"}),
+        )
+        .expect("peer state after denied cross-workspace create");
+    scenario_assert_eq!(scenario, peer_after, peer_before);
+
+    for (tool, removed_field, arguments) in [
+        (
+            "coordinator_create",
+            "path",
+            json!({
+                "path": "P03",
+                "parent": null,
+                "title": "Caller Authored Path",
+                "expected_workspace_cursor": current_cursor,
+                "authorization": null
+            }),
+        ),
+        (
+            "coordinator_start",
+            "title",
+            json!({"path": "P01", "title": "Legacy Start Create"}),
+        ),
+        (
+            "coordinator_edit",
+            "create",
+            json!({
+                "path": "P01",
+                "expected_generation": 1,
+                "create": {"path": "P03", "title": "Legacy Edit Create"},
+                "document_operations": [],
+                "dependency_operations": []
+            }),
+        ),
+    ] {
+        assert_input_schema_rejection_without_state_change(
+            &mut scenario,
+            tool,
+            removed_field,
+            arguments,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    scenario.finish().expect("hierarchy scenario cleanup");
+}
+
+fn run_fast_strict_import_and_exclusivity() {
+    let mut scenario =
+        LifecycleScenario::new("fast-strict-import", FAST_COMMAND).expect("import scenario");
+    scenario
+        .install_strict_import_packet()
+        .expect("strict manifest-v2 packet");
+
+    let initial = scenario
+        .call("coordinator_status", json!({"format": "json"}))
+        .expect("initial import status");
+    scenario_assert_eq!(
+        scenario,
+        initial
+            .pointer("/structuredContent/workspace/registered")
+            .and_then(Value::as_bool),
+        Some(false)
+    );
+    scenario_assert_eq!(
+        scenario,
+        initial.pointer("/structuredContent/workspace/cursor"),
+        Some(&Value::Null)
+    );
+
+    assert_import_rejection_without_state_change(
+        &mut scenario,
+        json!({
+            "project_folder": "../outside-repository",
+            "expected_workspace_cursor": 0
+        }),
+        "invalid_input",
+        false,
+    )
+    .expect("out-of-root import rejection");
+    assert_import_rejection_without_state_change(
+        &mut scenario,
+        json!({
+            "project_folder": "plans/P01-imported-fixture",
+            "expected_workspace_cursor": 1
+        }),
+        "stale_workspace",
+        true,
+    )
+    .expect("nonzero bootstrap import rejection");
+
+    let imported = scenario
+        .call(
+            "admin_import",
+            json!({
+                "project_folder": "plans/P01-imported-fixture",
+                "expected_workspace_cursor": 0
+            }),
+        )
+        .expect("strict import");
+    let result = imported
+        .get("structuredContent")
+        .and_then(Value::as_object)
+        .expect("structured import result");
+    scenario_assert_eq!(
+        scenario,
+        result.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "document_count",
+            "packet_digest",
+            "project_path",
+            "retired_allocation_count",
+            "workspace",
+            "workspace_cursor"
+        ])
+    );
+    scenario_assert_eq!(
+        scenario,
+        result.get("project_path").and_then(Value::as_str),
+        Some("P01")
+    );
+    scenario_assert_eq!(
+        scenario,
+        result.get("workspace_cursor").and_then(Value::as_u64),
+        Some(1)
+    );
+    scenario_assert_eq!(
+        scenario,
+        result.get("document_count").and_then(Value::as_u64),
+        Some(1)
+    );
+    scenario_assert_eq!(
+        scenario,
+        result
+            .get("retired_allocation_count")
+            .and_then(Value::as_u64),
+        Some(0)
+    );
+    assert_workspace_provenance(
+        result
+            .get("workspace")
+            .and_then(Value::as_str)
+            .expect("import workspace provenance"),
+    )
+    .expect("full import provenance");
+
+    let imported_revision = scenario
+        .call(
+            "document_read",
+            json!({"path": "P01/V01", "format": "json"}),
+        )
+        .expect("imported immutable revision");
+    scenario_assert_eq!(
+        scenario,
+        imported_revision
+            .pointer("/structuredContent/sections/0/body")
+            .and_then(Value::as_str),
+        Some("Prove strict manifest v2 import through MCP.")
+    );
+    scenario
+        .call("coordinator_start", json!({"path": "P01"}))
+        .expect("start imported candidate");
+    let initial_review = scenario.next("P01").expect("import planning review");
+    assert_action(
+        &scenario,
+        &initial_review,
+        "P01",
+        "reviewer",
+        "review",
+        "planning_review",
+    );
+
+    assert_import_rejection_without_state_change(
+        &mut scenario,
+        json!({
+            "project_folder": "plans/P01-imported-fixture",
+            "expected_workspace_cursor": 2
+        }),
+        "stale_generation",
+        true,
+    )
+    .expect("stale active import rejection");
+    assert_import_rejection_without_state_change(
+        &mut scenario,
+        json!({
+            "project_folder": "plans/P01-imported-fixture",
+            "expected_workspace_cursor": 1
+        }),
+        "coordination_rejected",
+        false,
+    )
+    .expect("committed import collision");
+
+    scenario.finish().expect("strict import scenario cleanup");
+}
+
 fn forced_process_termination_is_bounded_and_fixture_cleanup_is_complete() {
     let metrics = ScenarioMetrics::new();
     let fixture =
@@ -392,8 +1228,37 @@ fn run_fast_two_task_lifecycle_reviews_before_unlocking_dependencies() {
         .submit(&author, "accepted")
         .expect("author acceptance");
 
-    let first_worker =
-        accept_initial_planning(&mut scenario, "P01").expect("accepted initial planning");
+    let planning_review = scenario
+        .next("P01")
+        .expect("candidate planning review before implementation");
+    assert_action(
+        &scenario,
+        &planning_review,
+        "P01",
+        "reviewer",
+        "review",
+        "planning_review",
+    );
+    let repeated_review = scenario
+        .next("P01")
+        .expect("candidate remains on planning review");
+    scenario_assert_eq!(
+        scenario,
+        repeated_review.context_digest,
+        planning_review.context_digest
+    );
+    scenario
+        .prompt(&planning_review)
+        .expect("planning reviewer prompt");
+    scenario
+        .submit(&planning_review, "completed")
+        .expect("planning review completion");
+    scenario
+        .submit(&planning_review, "accepted")
+        .expect("planning review acceptance");
+    let first_worker = scenario
+        .next("P01")
+        .expect("first worker after accepted planning");
     assert_action(
         &scenario,
         &first_worker,
@@ -631,6 +1496,154 @@ fn run_fast_two_task_lifecycle_reviews_before_unlocking_dependencies() {
         .submit(&second_review, "accepted")
         .expect("second review acceptance");
     scenario.finish().expect("lifecycle scenario cleanup");
+}
+
+fn run_fast_authorized_cross_workspace_actor_target() {
+    let mut scenario = LifecycleScenario::new("fast-cross-workspace", FAST_COMMAND)
+        .expect("cross-workspace scenario");
+    let actor_project = scenario
+        .create_project("P01", "Actor Workspace")
+        .expect("actor workspace P01");
+    let actor_workspace = actor_project
+        .pointer("/structuredContent/actor_workspace")
+        .and_then(Value::as_str)
+        .expect("actor workspace provenance")
+        .to_owned();
+    let target_repository = scenario
+        .add_repository("cross-workspace-target")
+        .expect("target repository fixture");
+    let target_project_one = scenario
+        .create_project_from(&target_repository, "P01", "Target Workspace First Project")
+        .expect("target workspace P01");
+    let target_workspace = target_project_one
+        .pointer("/structuredContent/target_workspace")
+        .and_then(Value::as_str)
+        .expect("target workspace provenance")
+        .to_owned();
+    scenario_assert!(scenario, actor_workspace != target_workspace);
+    scenario
+        .create_project_from(&target_repository, "P02", "Actor-Owned Target Project")
+        .expect("target workspace P02");
+
+    let actor_repository = scenario.repository().to_owned();
+    scenario
+        .bind_project_to_repository(&target_workspace, "P02", &actor_repository)
+        .expect("valid cross-workspace repository authority fixture");
+    scenario
+        .call("coordinator_start", json!({"path": "P02"}))
+        .expect("cross-workspace project start through MCP");
+    let author = scenario
+        .next("P02")
+        .expect("cross-workspace coordinator checkout");
+    assert_action(
+        &scenario,
+        &author,
+        "P02",
+        "coordinator",
+        "author",
+        "authored_planning",
+    );
+    let prompt = scenario
+        .prompt(&author)
+        .expect("cross-workspace coordinator prompt");
+    let creation = prompt
+        .pointer("/structuredContent/creation_context")
+        .and_then(Value::as_object)
+        .expect("cross-workspace creation context");
+    scenario_assert_eq!(
+        scenario,
+        creation.get("target_workspace").and_then(Value::as_str),
+        Some(target_workspace.as_str())
+    );
+    let authorization = creation
+        .get("authorization")
+        .cloned()
+        .expect("cross-workspace authorization");
+    let target_cursor = creation
+        .get("expected_workspace_cursor")
+        .and_then(Value::as_u64)
+        .expect("cross-workspace target cursor");
+    scenario_assert_eq!(scenario, target_cursor, 2);
+
+    let created = scenario
+        .call(
+            "coordinator_create",
+            json!({
+                "parent": "P02",
+                "title": "Cross Workspace Initiative",
+                "expected_workspace_cursor": target_cursor,
+                "authorization": authorization
+            }),
+        )
+        .expect("authorized cross-workspace create");
+    let result = created
+        .get("structuredContent")
+        .and_then(Value::as_object)
+        .expect("cross-workspace create result");
+    scenario_assert_eq!(
+        scenario,
+        result.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "actor_workspace",
+            "kind",
+            "path",
+            "target_workspace",
+            "workspace_cursor"
+        ])
+    );
+    scenario_assert_eq!(
+        scenario,
+        result.get("path").and_then(Value::as_str),
+        Some("P02/I01")
+    );
+    scenario_assert_eq!(
+        scenario,
+        result.get("workspace_cursor").and_then(Value::as_u64),
+        Some(3)
+    );
+    scenario_assert_eq!(
+        scenario,
+        result.get("actor_workspace").and_then(Value::as_str),
+        Some(actor_workspace.as_str())
+    );
+    scenario_assert_eq!(
+        scenario,
+        result.get("target_workspace").and_then(Value::as_str),
+        Some(target_workspace.as_str())
+    );
+
+    let actor_status = scenario
+        .call("coordinator_status", json!({"format": "json"}))
+        .expect("actor workspace status");
+    scenario_assert_eq!(
+        scenario,
+        actor_status
+            .pointer("/structuredContent/workspace/cursor")
+            .and_then(Value::as_u64),
+        Some(1)
+    );
+    let target_status = scenario
+        .call_from(
+            &target_repository,
+            "coordinator_status",
+            json!({"path": "P02", "format": "json"}),
+        )
+        .expect("target workspace status");
+    scenario_assert_eq!(
+        scenario,
+        target_status
+            .pointer("/structuredContent/workspace/cursor")
+            .and_then(Value::as_u64),
+        Some(3)
+    );
+    scenario_assert_eq!(
+        scenario,
+        target_status
+            .pointer("/structuredContent/scope/scope")
+            .and_then(Value::as_str),
+        Some("P02")
+    );
+    scenario.finish().expect("cross-workspace scenario cleanup");
 }
 
 pub(crate) fn run_comprehensive() {
@@ -2312,6 +3325,227 @@ fn read_pair(
         )));
     }
     Ok((compact, structured))
+}
+
+fn read_pair_from(
+    scenario: &mut LifecycleScenario,
+    worktree: &Path,
+    tool: &str,
+    arguments: Value,
+    expect_smaller: bool,
+) -> Result<(String, Value), String> {
+    let compact_response = scenario.call_from(worktree, tool, arguments.clone())?;
+    let repeated_compact = scenario.call_from(worktree, tool, arguments.clone())?;
+    if compact_response != repeated_compact {
+        return Err(scenario.decorate(format!(
+            "{tool} compact output changed across identical reads"
+        )));
+    }
+    if compact_response.get("structuredContent").is_some() {
+        return Err(scenario.decorate(format!(
+            "{tool} compact output unexpectedly contained structuredContent"
+        )));
+    }
+    let compact = compact_response
+        .pointer("/content/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| scenario.decorate(format!("{tool} compact output omitted text")))?
+        .to_owned();
+    if compact.is_empty() {
+        return Err(scenario.decorate(format!("{tool} compact output is empty")));
+    }
+
+    let mut json_arguments = arguments;
+    json_arguments
+        .as_object_mut()
+        .ok_or_else(|| scenario.decorate(format!("{tool} arguments are not an object")))?
+        .insert("format".into(), Value::String("json".into()));
+    let json_response = scenario.call_from(worktree, tool, json_arguments)?;
+    let structured = json_response
+        .get("structuredContent")
+        .ok_or_else(|| scenario.decorate(format!("{tool} JSON output omitted structuredContent")))?
+        .clone();
+    if json_response
+        .get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|content| !content.is_empty())
+    {
+        return Err(scenario.decorate(format!("{tool} JSON output included redundant text")));
+    }
+    if expect_smaller && compact.len() >= structured.to_string().len() {
+        return Err(scenario.decorate(format!(
+            "{tool} compact output is not smaller than its JSON payload: {} >= {}",
+            compact.len(),
+            structured.to_string().len()
+        )));
+    }
+    Ok((compact, structured))
+}
+
+fn metadata_for_workspaces(worktrees: &[&Path]) -> Value {
+    let mut workspaces = serde_json::Map::new();
+    for worktree in worktrees {
+        workspaces.insert(
+            worktree.to_string_lossy().into_owned(),
+            Value::Object(serde_json::Map::new()),
+        );
+    }
+    json!({
+        "x-codex-turn-metadata": {
+            "workspace_kind": "project",
+            "workspaces": workspaces
+        }
+    })
+}
+
+fn parentless_create_arguments(title: &str, cursor: u64) -> Value {
+    json!({
+        "parent": null,
+        "title": title,
+        "expected_workspace_cursor": cursor,
+        "authorization": null
+    })
+}
+
+fn require_tool_failure(
+    scenario: &LifecycleScenario,
+    error: &HarnessError,
+    expected_code: &str,
+    expected_retryable: bool,
+) -> Result<Value, String> {
+    let failure = error
+        .structured_tool_failure()
+        .map_err(|detail| scenario.decorate(detail))?;
+    if failure.get("code").and_then(Value::as_str) != Some(expected_code)
+        || failure.get("retryable").and_then(Value::as_bool) != Some(expected_retryable)
+    {
+        return Err(scenario.decorate(format!(
+            "tool failure drift: expected code={expected_code} retryable={expected_retryable}, \
+             observed {failure}"
+        )));
+    }
+    Ok(failure.clone())
+}
+
+fn assert_workspace_provenance(value: &str) -> Result<(), String> {
+    let Some(digest) = value.strip_prefix("repo-sha256:") else {
+        return Err(format!(
+            "workspace provenance omitted repo-sha256 prefix: {value}"
+        ));
+    };
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(format!(
+            "workspace provenance is not 64 lowercase hexadecimal digits: {value}"
+        ));
+    }
+    Ok(())
+}
+
+fn encode_query_value(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    encoded
+}
+
+fn assert_normal_rejection_without_state_change(
+    scenario: &mut LifecycleScenario,
+    tool: &str,
+    arguments: Value,
+    expected_code: &str,
+    expected_retryable: bool,
+) -> Result<(), String> {
+    let before_status = scenario.status("P01")?;
+    let before_document = scenario.document("P01")?;
+    let error = scenario.call_rejected(tool, arguments)?;
+    require_tool_failure(scenario, &error, expected_code, expected_retryable)?;
+    let after_status = scenario.status("P01")?;
+    let after_document = scenario.document("P01")?;
+    if after_status != before_status || after_document != before_document {
+        return Err(scenario.decorate(format!(
+            "{tool} {expected_code} rejection changed public state"
+        )));
+    }
+    Ok(())
+}
+
+fn assert_input_schema_rejection_without_state_change(
+    scenario: &mut LifecycleScenario,
+    tool: &str,
+    removed_field: &str,
+    arguments: Value,
+) -> Result<(), String> {
+    let before_status = scenario.status("P01")?;
+    let before_document = scenario.document("P01")?;
+    let error = scenario.call_error(tool, arguments)?;
+    let response = error.response.as_ref();
+    let diagnostic = response
+        .and_then(|response| response.pointer("/content/0/text"))
+        .and_then(Value::as_str);
+    if error.class != FailureClass::McpTool
+        || response
+            .and_then(|response| response.get("isError"))
+            .and_then(Value::as_bool)
+            != Some(true)
+        || response.is_some_and(|response| response.get("structuredContent").is_some())
+        || diagnostic.is_none_or(|diagnostic| {
+            !diagnostic.contains("failed to deserialize parameters")
+                || !diagnostic.contains(&format!("unknown field `{removed_field}`"))
+        })
+    {
+        return Err(scenario.decorate(format!(
+            "{tool} retained removed input field {removed_field}: {error:?}"
+        )));
+    }
+    let after_status = scenario.status("P01")?;
+    let after_document = scenario.document("P01")?;
+    if after_status != before_status || after_document != before_document {
+        return Err(scenario.decorate(format!(
+            "{tool} input-schema rejection changed public state"
+        )));
+    }
+    Ok(())
+}
+
+fn assert_import_rejection_without_state_change(
+    scenario: &mut LifecycleScenario,
+    arguments: Value,
+    expected_code: &str,
+    expected_retryable: bool,
+) -> Result<(), String> {
+    let before_status = scenario.call("coordinator_status", json!({"format": "json"}))?;
+    let before_document = before_status
+        .pointer("/structuredContent/workspace/registered")
+        .and_then(Value::as_bool)
+        .is_some_and(|registered| registered)
+        .then(|| scenario.document("P01"))
+        .transpose()?;
+    let error = scenario.call_rejected("admin_import", arguments)?;
+    require_tool_failure(scenario, &error, expected_code, expected_retryable)?;
+    let after_status = scenario.call("coordinator_status", json!({"format": "json"}))?;
+    let after_document = before_document
+        .as_ref()
+        .map(|_| scenario.document("P01"))
+        .transpose()?;
+    if after_status != before_status || after_document != before_document {
+        return Err(scenario.decorate(format!(
+            "admin_import {expected_code} rejection changed public state"
+        )));
+    }
+    Ok(())
 }
 
 fn json_result(structured: Value) -> Value {
