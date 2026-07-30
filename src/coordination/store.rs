@@ -3011,6 +3011,7 @@ async fn validate_raw_event_relations(
 async fn decode_all_events(
     connection: &Connection,
 ) -> Result<Vec<ReplayEvent>, CoordinationStoreError> {
+    validate_command_receipt_relations(connection).await?;
     let mut rows = connection
         .query(
             "SELECT sequence, workspace_sequence, event_id, workspace_id,
@@ -3022,17 +3023,18 @@ async fn decode_all_events(
         )
         .await?;
     let mut events = Vec::new();
-    let mut expected_event_sequence = 1;
+    let mut previous_event_sequence = 0;
     let mut workspace_sequences = BTreeMap::new();
     let mut workspace_incarnations = BTreeMap::new();
     let mut allocation_cursors = BTreeMap::new();
     while let Some(row) = rows.next().await? {
         let sequence = from_i64(row.get::<i64>(0)?, 0)?;
-        if sequence != expected_event_sequence {
+        if sequence <= previous_event_sequence {
             return Err(corrupt_ledger(
                 sequence,
                 format!(
-                    "global event sequence is not contiguous: expected {expected_event_sequence}"
+                    "global event sequence is not strictly increasing after \
+                     {previous_event_sequence}"
                 ),
             ));
         }
@@ -3189,11 +3191,59 @@ async fn decode_all_events(
             payload,
             command,
         });
-        expected_event_sequence = expected_event_sequence
-            .checked_add(1)
-            .ok_or_else(|| corrupt_ledger(sequence, "global event sequence overflow"))?;
+        previous_event_sequence = sequence;
     }
     Ok(events)
+}
+
+async fn validate_command_receipt_relations(
+    connection: &Connection,
+) -> Result<(), CoordinationStoreError> {
+    let mut event_rows = connection
+        .query(
+            "SELECT event.sequence
+             FROM coordination_events event
+             LEFT JOIN coordination_command_receipts receipt
+               ON receipt.workspace_id = event.workspace_id
+              AND receipt.command_id = event.command_id
+             WHERE receipt.workspace_id IS NULL
+                OR receipt.command_json <> event.command_json
+                OR receipt.event_sequence <> event.sequence
+                OR receipt.workspace_sequence <> event.workspace_sequence
+             ORDER BY event.sequence
+             LIMIT 1",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    if let Some(row) = event_rows.next().await? {
+        let sequence = from_i64(row.get::<i64>(0)?, 0)?;
+        return Err(corrupt_ledger(
+            sequence,
+            "event does not match its immutable command receipt",
+        ));
+    }
+
+    let mut receipt_rows = connection
+        .query(
+            "SELECT receipt.event_sequence
+             FROM coordination_command_receipts receipt
+             LEFT JOIN coordination_events event
+               ON event.workspace_id = receipt.workspace_id
+              AND event.command_id = receipt.command_id
+             WHERE event.workspace_id IS NULL
+             ORDER BY receipt.event_sequence
+             LIMIT 1",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    if let Some(row) = receipt_rows.next().await? {
+        let sequence = from_i64(row.get::<i64>(0)?, 0)?;
+        return Err(corrupt_ledger(
+            sequence,
+            "immutable command receipt has no event",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_replay_envelope(

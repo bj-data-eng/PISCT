@@ -465,7 +465,14 @@ CREATE TABLE coordination_document_projection (
 );
 CREATE TABLE coordination_project_repository_projection (
     project_entity_id TEXT PRIMARY KEY,
-    repository_id TEXT NOT NULL
+    repository_id TEXT NOT NULL,
+    execution_workspace_id TEXT NOT NULL,
+    execution_incarnation TEXT NOT NULL,
+    execution_provenance_key TEXT NOT NULL CHECK (
+        length(execution_provenance_key) = 76
+        AND substr(execution_provenance_key, 1, 12) = 'repo-sha256:'
+        AND substr(execution_provenance_key, 13) NOT GLOB '*[^0-9a-f]*'
+    )
 );
 CREATE TABLE coordination_projection_metadata (
     workspace_id TEXT PRIMARY KEY,

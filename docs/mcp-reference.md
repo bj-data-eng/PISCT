@@ -9,7 +9,7 @@ inlined before discovery.
 
 | Tool | Responsibility |
 | --- | --- |
-| `coordinator_start` | Validate accepted-tree policy and initialize the project lifecycle. |
+| `coordinator_start` | Owner-select an execution workspace and atomically freeze the replayable lifecycle binding without Git work. |
 | `coordinator_next` | Return or reserve the next dependency-eligible action. |
 | `coordinator_prompt` | Compile the frozen coordinator prompt for one path. |
 | `coordinator_create` | Allocate one server-owned project or authorized child path. |
@@ -83,6 +83,35 @@ all worker and reviewer assignments reject a changed planning snapshot.
 generated-plans manifest v2, including retired allocation history, and applies
 one receipt-backed transaction or no state.
 
+## Project Start And Execution
+
+`coordinator_start` is owner-only. Its request is a project path plus optional
+`execution_workspace`; omitted or JSON `null` selects the owner, while a
+canonical `WorkspaceProvenanceKey` selects one active executor:
+
+```json
+{
+  "path": "P07",
+  "execution_workspace": "repo-sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}
+```
+
+The first start appends one atomic `ProjectStarted` event that freezes the
+executor workspace ID, incarnation, provenance, canonical repository, and
+stable repository identity. Start does not load check policy, inspect or
+register a worktree, or freeze Git/prompt basis; its context digest is null and
+the allocation cursor is unchanged. An exact repeated selection is idempotent
+only while that same frozen workspace incarnation remains active. A different
+selection is rejected before lookup, and a purged or replaced matching executor
+is stale.
+
+The selected execution repository performs policy loading, worktree
+registration, Git-basis capture, and assignment checkout on its first eligible
+`coordinator_next`. Path-based calls check replayed foreign bindings before
+local same-path fallback: one exact foreign owner wins, multiple exact owners
+are denied, and any stale foreign identity fails closed without checkout or
+local fallback.
+
 ## Request Repository Identity
 
 Every path-based tool resolves the caller repository from
@@ -111,8 +140,9 @@ dashboard opening, and tool help accept `ReadFormat`. Summary is the default.
 JSON returns the complete typed result without duplicating it into text.
 
 Expected domain failures are structured tool errors with a stable code, message,
-retryability, path, and generation details where applicable. Protocol errors
-represent transport or internal serialization failures.
+retryability, path, provenance, and generation details where applicable.
+Closed-schema and wrong-JSON-type requests are rejected during MCP parameter
+decoding before domain handling and have no structured domain failure.
 
 Submitting `returned` preserves the completed attempt in the ledger and releases
 its worktree reservation. The next `coordinator_next` at that scope atomically

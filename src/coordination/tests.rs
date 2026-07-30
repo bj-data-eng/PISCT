@@ -662,6 +662,36 @@ async fn p04_c01_t01_exact_v5_catalog_and_storage_contract() {
 }
 
 #[tokio::test]
+async fn p04_c01_t08_v5_project_projection_freezes_complete_execution_binding() {
+    let store = CoordinationStore::open_memory().await.expect("v5 store");
+    let connection = store.database.connect().expect("catalog connection");
+    let mut rows = connection
+        .query(
+            "SELECT name
+             FROM pragma_table_info('coordination_project_repository_projection')
+             ORDER BY cid",
+            Vec::<Value>::new(),
+        )
+        .await
+        .expect("project execution-binding columns");
+    let mut columns = Vec::new();
+    while let Some(row) = rows.next().await.expect("project binding column row") {
+        columns.push(row.get::<String>(0).expect("project binding column"));
+    }
+    assert_eq!(
+        columns,
+        [
+            "project_entity_id",
+            "repository_id",
+            "execution_workspace_id",
+            "execution_incarnation",
+            "execution_provenance_key",
+        ],
+        "v5 must persist the replayable execution identity as one projection value"
+    );
+}
+
+#[tokio::test]
 async fn p04_c01_t01_canonical_v5_payloads_replay_without_legacy_variants() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let workspace_id = canonical_projects(

@@ -35,6 +35,8 @@ pub struct OpenDashboardRequest {
 pub struct CoordinatorStartRequest {
     /// Canonical project path, for example `P01`.
     pub path: String,
+    /// Optional active repository provenance selected by the owning workspace.
+    pub execution_workspace: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

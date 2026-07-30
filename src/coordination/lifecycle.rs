@@ -86,6 +86,12 @@ pub(super) enum LifecycleError {
     UnknownFinding(String),
     IncompleteVerificationGate,
     AuthorizationDenied(String),
+    ExecutionWorkspaceUnavailable(WorkspaceProvenanceKey),
+    ExecutionWorkspaceChanged {
+        requested: WorkspaceProvenanceKey,
+        active: bool,
+    },
+    ExecutionWorkspaceStale(WorkspaceProvenanceKey),
     ReplayConflict,
     Corrupt(String),
 }
@@ -162,6 +168,19 @@ impl fmt::Display for LifecycleError {
                     "coordinator assignment is not authorized: {reason}"
                 )
             }
+            Self::ExecutionWorkspaceUnavailable(provenance) => write!(
+                formatter,
+                "execution workspace '{provenance}' has no active runtime mapping"
+            ),
+            Self::ExecutionWorkspaceChanged { requested, .. } => write!(
+                formatter,
+                "project lifecycle is already bound to a different execution workspace than \
+                 '{requested}'"
+            ),
+            Self::ExecutionWorkspaceStale(provenance) => write!(
+                formatter,
+                "execution workspace '{provenance}' no longer matches the frozen project binding"
+            ),
             Self::ReplayConflict => {
                 formatter.write_str("role command was replayed with conflicting content")
             }
@@ -360,9 +379,51 @@ impl WorkspaceRuntime {
         self.incarnation.as_str()
     }
 
+    pub(super) const fn incarnation_id(&self) -> &WorkspaceIncarnationId {
+        &self.incarnation
+    }
+
     pub(super) const fn canonical_repository(&self) -> &CanonicalRepositoryRoot {
         &self.canonical_repository
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ProjectExecutionBinding {
+    workspace_id: WorkspaceId,
+    incarnation: WorkspaceIncarnationId,
+    provenance_key: WorkspaceProvenanceKey,
+    canonical_repository: CanonicalRepositoryRoot,
+    repository_id: RepositoryId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StoredProjectExecutionBinding {
+    workspace_id: WorkspaceId,
+    incarnation: WorkspaceIncarnationId,
+    provenance_key: WorkspaceProvenanceKey,
+    repository_id: RepositoryId,
+}
+
+impl ProjectExecutionBinding {
+    fn stored(&self) -> StoredProjectExecutionBinding {
+        StoredProjectExecutionBinding {
+            workspace_id: self.workspace_id.clone(),
+            incarnation: self.incarnation.clone(),
+            provenance_key: self.provenance_key.clone(),
+            repository_id: self.repository_id.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ForeignProjectResolution {
+    None,
+    Exact(WorkspaceRuntime),
+    Stale {
+        target: Option<WorkspaceProvenanceKey>,
+    },
+    Ambiguous,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,6 +453,7 @@ enum RoleEventPayload {
     ProjectStarted {
         decision_id: String,
         project_path: HierarchyPath,
+        execution: ProjectExecutionBinding,
         stage: LifecycleStage,
         candidate_snapshot: Option<SnapshotBasis>,
         actions: Vec<ActionRecord>,
@@ -462,12 +524,6 @@ enum RoleEventPayload {
         finding_id: String,
         path: HierarchyPath,
         reason: String,
-    },
-    ProjectRepositoryBound {
-        project_path: HierarchyPath,
-        entity_id: String,
-        repository_id: RepositoryId,
-        repository_root: String,
     },
     VerificationRecorded {
         run_id: String,
@@ -698,6 +754,116 @@ fn frozen_workspace(runtime: &WorkspaceRuntime) -> FrozenWorkspaceAuthority {
     }
 }
 
+async fn workspace_runtime_for_provenance(
+    connection: &Connection,
+    provenance_key: &WorkspaceProvenanceKey,
+) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
+    query_workspace_runtime(
+        connection,
+        "SELECT workspace_id, provenance_key, incarnation, canonical_repository,
+                display_label
+         FROM coordination_workspace_runtime
+         WHERE provenance_key = ?
+         LIMIT 2",
+        vec![Value::Text(provenance_key.as_str().to_owned())],
+    )
+    .await
+}
+
+async fn workspace_owns_project_in(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<bool, LifecycleError> {
+    Ok(scalar_u64(
+        connection,
+        "SELECT COUNT(*) FROM coordination_entity_projection
+         WHERE workspace_id = ? AND canonical_path = ? AND kind = 'project'
+           AND archived = 0",
+        vec![
+            Value::Text(workspace_id.to_string()),
+            Value::Text(project_path.to_string()),
+        ],
+    )
+    .await?
+        == 1)
+}
+
+async fn execution_binding_for_runtime(
+    connection: &Connection,
+    runtime: &WorkspaceRuntime,
+) -> Result<ProjectExecutionBinding, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT repository_id
+             FROM coordination_repository_projection
+             WHERE workspace_id = ? AND canonical_root = ?
+             ORDER BY repository_id
+             LIMIT 2",
+            vec![
+                Value::Text(runtime.workspace_id().to_string()),
+                Value::Text(runtime.canonical_repository().as_str().to_owned()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("active execution workspace has no repository identity".into())
+    })?;
+    let repository_id = RepositoryId::parse(row.get::<String>(0)?)?;
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "active execution workspace has ambiguous repository identity".into(),
+        ));
+    }
+    Ok(ProjectExecutionBinding {
+        workspace_id: runtime.workspace_id().clone(),
+        incarnation: runtime.incarnation_id().clone(),
+        provenance_key: runtime.provenance_key().clone(),
+        canonical_repository: runtime.canonical_repository().clone(),
+        repository_id,
+    })
+}
+
+async fn read_project_execution_binding(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<StoredProjectExecutionBinding, LifecycleError> {
+    let mut rows = connection
+        .query(
+            "SELECT project_repository.execution_workspace_id,
+                    project_repository.execution_incarnation,
+                    project_repository.execution_provenance_key,
+                    project_repository.repository_id
+             FROM coordination_entity_projection entity
+             JOIN coordination_project_repository_projection project_repository
+               ON project_repository.project_entity_id = entity.entity_id
+             WHERE entity.workspace_id = ? AND entity.canonical_path = ?
+               AND entity.kind = 'project' AND entity.archived = 0
+             LIMIT 2",
+            vec![
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+            ],
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("started project has no execution binding".into())
+    })?;
+    let binding = StoredProjectExecutionBinding {
+        workspace_id: WorkspaceId::parse(row.get::<String>(0)?)?,
+        incarnation: WorkspaceIncarnationId::parse(row.get::<String>(1)?)?,
+        provenance_key: WorkspaceProvenanceKey::parse(row.get::<String>(2)?)?,
+        repository_id: RepositoryId::parse(row.get::<String>(3)?)?,
+    };
+    if rows.next().await?.is_some() {
+        return Err(LifecycleError::Corrupt(
+            "started project has ambiguous execution binding".into(),
+        ));
+    }
+    Ok(binding)
+}
+
 impl CoordinationStore {
     pub(super) async fn workspace_for_key(
         &self,
@@ -744,41 +910,86 @@ impl CoordinationStore {
             .await
     }
 
-    pub(super) async fn workspace_for_project_repository(
+    pub(super) async fn foreign_project_resolution(
         &self,
-        canonical_repository: &str,
+        actor_provenance: &WorkspaceProvenanceKey,
         project_path: &HierarchyPath,
-        excluded_workspace_id: &WorkspaceId,
-    ) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
-        let canonical_repository =
-            CanonicalRepositoryRoot::normalize(canonical_repository.to_owned())?;
+    ) -> Result<ForeignProjectResolution, LifecycleError> {
         let connection = self.database.connect()?;
-        query_workspace_runtime(
+        let actor_runtime = query_workspace_runtime(
             &connection,
-            "SELECT runtime.workspace_id, runtime.provenance_key, runtime.incarnation,
-                    runtime.canonical_repository, runtime.display_label
+            "SELECT workspace_id, provenance_key, incarnation, canonical_repository,
+                    display_label
+             FROM coordination_workspace_runtime
+             WHERE provenance_key = ?
+             LIMIT 2",
+            vec![Value::Text(actor_provenance.as_str().to_owned())],
+        )
+        .await?;
+        let mut rows = connection
+            .query(
+                "SELECT runtime.workspace_id, runtime.provenance_key, runtime.incarnation,
+                    runtime.canonical_repository, runtime.display_label,
+                    project_repository.execution_workspace_id,
+                    project_repository.execution_incarnation
              FROM coordination_workspace_runtime runtime
              JOIN coordination_entity_projection entity
                ON entity.workspace_id = runtime.workspace_id
              JOIN coordination_project_repository_projection project_repository
                ON project_repository.project_entity_id = entity.entity_id
-             JOIN coordination_repository_projection repository
-               ON repository.repository_id = project_repository.repository_id
-              AND repository.workspace_id = entity.workspace_id
              WHERE entity.canonical_path = ?
                AND entity.kind = 'project'
                AND entity.archived = 0
-               AND repository.canonical_root = ?
-               AND entity.workspace_id <> ?
+               AND project_repository.execution_provenance_key = ?
+               AND runtime.provenance_key <> ?
              ORDER BY runtime.workspace_id
-             LIMIT 2",
-            vec![
-                Value::Text(project_path.to_string()),
-                Value::Text(canonical_repository.as_str().to_owned()),
-                Value::Text(excluded_workspace_id.to_string()),
-            ],
-        )
-        .await
+                ",
+                vec![
+                    Value::Text(project_path.to_string()),
+                    Value::Text(actor_provenance.as_str().to_owned()),
+                    Value::Text(actor_provenance.as_str().to_owned()),
+                ],
+            )
+            .await?;
+        let mut candidates = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let owner = WorkspaceRuntime {
+                workspace_id: WorkspaceId::parse(row.get::<String>(0)?)?,
+                provenance_key: WorkspaceProvenanceKey::parse(row.get::<String>(1)?)?,
+                incarnation: WorkspaceIncarnationId::parse(row.get::<String>(2)?)?,
+                canonical_repository: CanonicalRepositoryRoot::normalize(row.get::<String>(3)?)?,
+                _display_label: WorkspaceDisplayLabel::parse(row.get::<String>(4)?)?,
+            };
+            if owner.provenance_key
+                != WorkspaceProvenanceKey::for_repository(&owner.canonical_repository)
+            {
+                return Err(LifecycleError::Corrupt(
+                    "foreign project owner provenance does not bind its repository".into(),
+                ));
+            }
+            candidates.push((
+                owner,
+                WorkspaceId::parse(row.get::<String>(5)?)?,
+                WorkspaceIncarnationId::parse(row.get::<String>(6)?)?,
+            ));
+        }
+        if candidates.is_empty() {
+            return Ok(ForeignProjectResolution::None);
+        }
+        let stale = actor_runtime.as_ref().is_none_or(|runtime| {
+            candidates.iter().any(|(_, workspace_id, incarnation)| {
+                runtime.workspace_id() != workspace_id || runtime.incarnation_id() != incarnation
+            })
+        });
+        if stale {
+            return Ok(ForeignProjectResolution::Stale {
+                target: (candidates.len() == 1).then(|| candidates[0].0.provenance_key().clone()),
+            });
+        }
+        if candidates.len() > 1 {
+            return Ok(ForeignProjectResolution::Ambiguous);
+        }
+        Ok(ForeignProjectResolution::Exact(candidates.remove(0).0))
     }
 
     pub(super) async fn workspace_for_identity(
@@ -812,71 +1023,86 @@ impl CoordinationStore {
         Ok(runtime)
     }
 
-    pub(super) async fn bind_project_repository(
+    pub(super) async fn workspace_owns_project(
         &self,
         workspace_id: &WorkspaceId,
         project_path: &HierarchyPath,
-        repository_root: &str,
-    ) -> Result<u64, LifecycleError> {
+    ) -> Result<bool, LifecycleError> {
         let connection = self.database.connect()?;
-        let mut rows = connection
-            .query(
-                "SELECT entity.entity_id, project_repository.repository_id
-                 FROM coordination_entity_projection entity
-                 LEFT JOIN coordination_project_repository_projection project_repository
-                   ON project_repository.project_entity_id = entity.entity_id
-                 WHERE entity.workspace_id = ? AND entity.canonical_path = ?
-                 LIMIT 1",
-                vec![
-                    Value::Text(workspace_id.to_string()),
-                    Value::Text(project_path.to_string()),
-                ],
-            )
-            .await?;
-        let row = rows
-            .next()
-            .await?
-            .ok_or_else(|| LifecycleError::UnknownScope(project_path.clone()))?;
-        if row.get::<Option<String>>(1)?.is_some() {
-            return role_cursor(&connection, workspace_id).await;
-        }
-        let payload = RoleEventPayload::ProjectRepositoryBound {
-            project_path: project_path.clone(),
-            entity_id: row.get::<String>(0)?,
-            repository_id: RepositoryId::generate(),
-            repository_root: repository_root.to_owned(),
-        };
-        self.append_role_event(
-            workspace_id,
-            "project_repository_bound",
-            project_path,
-            &payload,
-            &payload,
-        )
-        .await
+        workspace_owns_project_in(&connection, workspace_id, project_path).await
     }
 
+    #[cfg(test)]
     pub(super) async fn start_project_lifecycle(
         &self,
         workspace_id: &WorkspaceId,
         project_path: &HierarchyPath,
     ) -> Result<u64, LifecycleError> {
+        let connection = self.database.connect()?;
+        let owner = workspace_runtime_by_id(&connection, workspace_id).await?;
+        self.start_project_lifecycle_in(workspace_id, project_path, owner.provenance_key())
+            .await
+    }
+
+    pub(super) async fn start_project_lifecycle_in(
+        &self,
+        workspace_id: &WorkspaceId,
+        project_path: &HierarchyPath,
+        execution_provenance: &WorkspaceProvenanceKey,
+    ) -> Result<u64, LifecycleError> {
         if project_path.kind() != EntityKind::Project {
             return Err(LifecycleError::UnknownScope(project_path.clone()));
         }
-        let connection = self.database.connect()?;
-        if project_stage(&connection, workspace_id, project_path)
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        if !workspace_owns_project_in(&transaction, workspace_id, project_path).await? {
+            return Err(LifecycleError::UnknownScope(project_path.clone()));
+        }
+        if project_stage(&transaction, workspace_id, project_path)
             .await?
             .is_some()
         {
-            return role_cursor(&connection, workspace_id).await;
+            let frozen =
+                read_project_execution_binding(&transaction, workspace_id, project_path).await?;
+            if frozen.provenance_key != *execution_provenance {
+                let active = workspace_runtime_for_provenance(&transaction, execution_provenance)
+                    .await?
+                    .is_some();
+                return Err(LifecycleError::ExecutionWorkspaceChanged {
+                    requested: execution_provenance.clone(),
+                    active,
+                });
+            }
+            let active = workspace_runtime_for_provenance(&transaction, execution_provenance)
+                .await?
+                .ok_or_else(|| {
+                    LifecycleError::ExecutionWorkspaceStale(execution_provenance.clone())
+                })?;
+            let current = execution_binding_for_runtime(&transaction, &active).await?;
+            if current.stored() != frozen {
+                return Err(LifecycleError::ExecutionWorkspaceStale(
+                    execution_provenance.clone(),
+                ));
+            }
+            let cursor = role_cursor(&transaction, workspace_id).await?;
+            transaction.commit().await?;
+            return Ok(cursor);
         }
+        let selected = workspace_runtime_for_provenance(&transaction, execution_provenance)
+            .await?
+            .ok_or_else(|| {
+                LifecycleError::ExecutionWorkspaceUnavailable(execution_provenance.clone())
+            })?;
+        let execution = execution_binding_for_runtime(&transaction, &selected).await?;
         let snapshot =
-            latest_published_snapshot_basis(&connection, workspace_id, project_path).await?;
+            latest_published_snapshot_basis(&transaction, workspace_id, project_path).await?;
         let (stage, actions) = match snapshot.as_ref() {
             Some(snapshot) => {
                 let generation = next_action_generation(
-                    &connection,
+                    &transaction,
                     workspace_id,
                     project_path,
                     StoredActionKind::Review,
@@ -900,18 +1126,22 @@ impl CoordinationStore {
         let payload = RoleEventPayload::ProjectStarted {
             decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
             project_path: project_path.clone(),
+            execution,
             stage,
             candidate_snapshot: snapshot,
             actions,
         };
-        self.append_role_event(
+        let cursor = append_role_event_in_transaction(
+            &transaction,
             workspace_id,
             "project_started",
             project_path,
             &payload,
             &payload,
         )
-        .await
+        .await?;
+        transaction.commit().await?;
+        Ok(cursor)
     }
 
     pub(super) async fn publish_planning_snapshot(
@@ -2699,6 +2929,7 @@ async fn apply_role_payload(
         RoleEventPayload::ProjectStarted {
             decision_id,
             project_path,
+            execution,
             stage,
             candidate_snapshot,
             actions,
@@ -2712,6 +2943,8 @@ async fn apply_role_payload(
                 actions,
             )
             .await?;
+            apply_project_execution_binding(connection, workspace_id, project_path, execution)
+                .await?;
             connection
                 .execute(
                     "INSERT INTO coordination_lifecycle_decisions (
@@ -3213,36 +3446,6 @@ async fn apply_role_payload(
                 ));
             }
         }
-        RoleEventPayload::ProjectRepositoryBound {
-            entity_id,
-            repository_id,
-            repository_root,
-            ..
-        } => {
-            connection
-                .execute(
-                    "INSERT INTO coordination_repository_projection (
-                        repository_id, workspace_id, canonical_root
-                     ) VALUES (?, ?, ?)",
-                    vec![
-                        Value::Text(repository_id.to_string()),
-                        Value::Text(workspace_id.to_string()),
-                        Value::Text(repository_root.clone()),
-                    ],
-                )
-                .await?;
-            connection
-                .execute(
-                    "INSERT INTO coordination_project_repository_projection (
-                        project_entity_id, repository_id
-                     ) VALUES (?, ?)",
-                    vec![
-                        Value::Text(entity_id.clone()),
-                        Value::Text(repository_id.to_string()),
-                    ],
-                )
-                .await?;
-        }
         RoleEventPayload::VerificationRecorded {
             run_id,
             assignment_id,
@@ -3420,6 +3623,90 @@ async fn validate_project_start(
     require_fresh_action_id(connection, workspace_id, action).await?;
     if candidate_snapshot.is_none() {
         require_fresh_unpublished_snapshot_id(connection, workspace_id, action).await?;
+    }
+    Ok(())
+}
+
+async fn apply_project_execution_binding(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+    execution: &ProjectExecutionBinding,
+) -> Result<(), LifecycleError> {
+    if execution.provenance_key
+        != WorkspaceProvenanceKey::for_repository(&execution.canonical_repository)
+    {
+        return Err(LifecycleError::Corrupt(
+            "project start execution provenance does not bind its canonical repository".into(),
+        ));
+    }
+    let mut repositories = connection
+        .query(
+            "SELECT repository_id, workspace_id, canonical_root
+             FROM coordination_repository_projection
+             WHERE repository_id = ?
+                OR (workspace_id = ? AND canonical_root = ?)
+             ORDER BY repository_id
+             LIMIT 2",
+            vec![
+                Value::Text(execution.repository_id.to_string()),
+                Value::Text(execution.workspace_id.to_string()),
+                Value::Text(execution.canonical_repository.as_str().to_owned()),
+            ],
+        )
+        .await?;
+    if let Some(row) = repositories.next().await? {
+        if RepositoryId::parse(row.get::<String>(0)?)? != execution.repository_id
+            || WorkspaceId::parse(row.get::<String>(1)?)? != execution.workspace_id
+            || CanonicalRepositoryRoot::normalize(row.get::<String>(2)?)?
+                != execution.canonical_repository
+            || repositories.next().await?.is_some()
+        {
+            return Err(LifecycleError::Corrupt(
+                "project start repository identity conflicts with replayed state".into(),
+            ));
+        }
+    } else {
+        connection
+            .execute(
+                "INSERT INTO coordination_repository_projection (
+                    repository_id, workspace_id, canonical_root
+                 ) VALUES (?, ?, ?)",
+                vec![
+                    Value::Text(execution.repository_id.to_string()),
+                    Value::Text(execution.workspace_id.to_string()),
+                    Value::Text(execution.canonical_repository.as_str().to_owned()),
+                ],
+            )
+            .await?;
+    }
+    let changed = connection
+        .execute(
+            "UPDATE coordination_project_repository_projection
+             SET repository_id = ?,
+                 execution_workspace_id = ?,
+                 execution_incarnation = ?,
+                 execution_provenance_key = ?
+             WHERE project_entity_id = (
+                 SELECT entity_id
+                 FROM coordination_entity_projection
+                 WHERE workspace_id = ? AND canonical_path = ?
+                   AND kind = 'project' AND archived = 0
+             )",
+            vec![
+                Value::Text(execution.repository_id.to_string()),
+                Value::Text(execution.workspace_id.to_string()),
+                Value::Text(execution.incarnation.to_string()),
+                Value::Text(execution.provenance_key.as_str().to_owned()),
+                Value::Text(workspace_id.to_string()),
+                Value::Text(project_path.to_string()),
+            ],
+        )
+        .await?;
+    if changed != 1 {
+        return Err(LifecycleError::Corrupt(
+            "project start did not replace exactly one execution binding".into(),
+        ));
     }
     Ok(())
 }

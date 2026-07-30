@@ -224,11 +224,11 @@ impl ToolUsage {
 
 const COORDINATOR_START_USAGE: ToolUsage = ToolUsage::new(
     "Project action path only: Pxx.",
-    "Trusted caller-workspace metadata identifies one canonical Git worktree; the project already exists and the accepted tree contains a valid check policy.",
-    "Registers the caller worktree for the existing project, then idempotently starts or resumes its lifecycle.",
-    "Call coordinator_next at the project or smallest intended scope.",
-    "Create a missing project with coordinator_create, or correct the reported registration or policy blocker before retrying.",
-    r#"{"path":"P01"}"#,
+    "Trusted caller metadata resolves the active workspace that owns the existing project; an optional execution_workspace is one canonical active WorkspaceProvenanceKey.",
+    "Atomically starts lifecycle and freezes the selected execution workspace ID, incarnation, provenance, and repository identity without loading policy, registering a worktree, or freezing Git basis.",
+    "Call coordinator_next from the selected execution repository at the project or smallest intended scope.",
+    "Create a missing project with coordinator_create; after stale_workspace re-read workspace state, while a conflicting repeated selection must retain the original binding.",
+    r#"{"path":"P01","execution_workspace":"repo-sha256:0000000000000000000000000000000000000000000000000000000000000000"}"#,
 );
 const COORDINATOR_NEXT_USAGE: ToolUsage = ToolUsage::new(
     "Any canonical P/I/S/C/T action scope; never a Vxx revision path.",

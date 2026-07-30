@@ -38,6 +38,7 @@ pub(super) enum GitStoreError {
     Adapter(GitAdapterError),
     Span(SpanError),
     UnknownProject(HierarchyPath),
+    #[cfg(test)]
     UnknownWorktree(PathBuf),
     WorktreeReserved,
     WorktreeIdentityMismatch(&'static str),
@@ -68,6 +69,7 @@ impl fmt::Display for GitStoreError {
             Self::UnknownProject(path) => {
                 write!(formatter, "Git project '{path}' is not registered")
             }
+            #[cfg(test)]
             Self::UnknownWorktree(path) => {
                 write!(
                     formatter,
@@ -227,6 +229,7 @@ fn require_payload_limit(
     }
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RegisteredWorktree {
     repository_id: RepositoryId,
@@ -346,6 +349,7 @@ impl CoordinationStore {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) async fn register_git_worktree(
         &self,
         workspace_id: &WorkspaceId,
@@ -415,6 +419,7 @@ impl CoordinationStore {
         })
     }
 
+    #[cfg(test)]
     pub(super) async fn checkout_git_assignment(
         &self,
         request: GitCheckoutRequest,
@@ -454,6 +459,99 @@ impl CoordinationStore {
             return Err(GitStoreError::WorktreeReserved);
         }
 
+        let observation = inspect_worktree(&request.worktree_root).await?;
+        validate_registered_observation(&registered, &observation)?;
+        let basis = AssignmentGitBasis::capture(
+            &observation,
+            request.check_policy_digest.clone(),
+            request.authorized_write_set.clone(),
+        )?;
+        let basis_id = GitBasisId::generate();
+        persist_checkout(&transaction, &request, &registered, &basis_id, &basis).await?;
+        transaction.commit().await?;
+        Ok(CheckedOutGitAssignment {
+            assignment_id: request.assignment_id,
+            basis,
+        })
+    }
+
+    pub(super) async fn register_and_checkout_git_assignment(
+        &self,
+        request: GitCheckoutRequest,
+    ) -> Result<CheckedOutGitAssignment, GitStoreError> {
+        let _writer = self.writer.lock().await;
+        let initial_observation = inspect_worktree(&request.worktree_root).await?;
+        let mut connection = self.database.connect()?;
+        let transaction = connection
+            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+            .await?;
+        let repository_id =
+            project_repository_id(&transaction, &request.workspace_id, &request.project_path)
+                .await?;
+        validate_or_record_repository(&transaction, &repository_id, &initial_observation).await?;
+        let canonical_root = initial_observation.worktree_root().as_str();
+        let registered = if let Some(existing) =
+            read_registered_worktree(&transaction, &request.workspace_id, canonical_root).await?
+        {
+            validate_registered_observation(&existing, &initial_observation)?;
+            existing
+        } else {
+            let registered = RegisteredRow {
+                id: WorktreeId::generate(),
+                repository_id: repository_id.clone(),
+                canonical_root: canonical_root.to_owned(),
+                git_directory: initial_observation.git_directory().as_str().to_owned(),
+            };
+            transaction
+                .execute(
+                    "INSERT INTO coordination_git_worktrees (
+                        worktree_id, workspace_id, repository_id, canonical_root,
+                        git_directory, active_assignment_id
+                     ) VALUES (?, ?, ?, ?, ?, NULL)",
+                    vec![
+                        Value::Text(registered.id.to_string()),
+                        Value::Text(request.workspace_id.to_string()),
+                        Value::Text(registered.repository_id.to_string()),
+                        Value::Text(registered.canonical_root.clone()),
+                        Value::Text(registered.git_directory.clone()),
+                    ],
+                )
+                .await?;
+            append_checkpoint(
+                &transaction,
+                registered.id.as_str(),
+                &request.workspace_id,
+                &request.project_path,
+                "repository_registered",
+            )
+            .await?;
+            append_checkpoint(
+                &transaction,
+                registered.id.as_str(),
+                &request.workspace_id,
+                &request.project_path,
+                "worktree_registered",
+            )
+            .await?;
+            registered
+        };
+        if registered.repository_id != repository_id {
+            return Err(GitStoreError::WorktreeIdentityMismatch("repository"));
+        }
+        let changed = transaction
+            .execute(
+                "UPDATE coordination_git_worktrees
+                 SET active_assignment_id = ?
+                 WHERE worktree_id = ? AND active_assignment_id IS NULL",
+                vec![
+                    Value::Text(request.assignment_id.to_string()),
+                    Value::Text(registered.id.to_string()),
+                ],
+            )
+            .await?;
+        if changed != 1 {
+            return Err(GitStoreError::WorktreeReserved);
+        }
         let observation = inspect_worktree(&request.worktree_root).await?;
         validate_registered_observation(&registered, &observation)?;
         let basis = AssignmentGitBasis::capture(

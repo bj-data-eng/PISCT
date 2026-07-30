@@ -221,6 +221,24 @@ fn run_fast_contract_baseline() -> [NormalCutoverOutcome; 2] {
         .iter()
         .find(|tool| tool.get("name").and_then(Value::as_str) == Some("coordinator_start"))
         .expect("coordinator_start descriptor");
+    let start_properties = start_descriptor
+        .pointer("/inputSchema/properties")
+        .and_then(Value::as_object)
+        .expect("coordinator_start input properties")
+        .keys()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        start_properties,
+        BTreeSet::from(["execution_workspace", "path"])
+    );
+    assert_eq!(
+        start_descriptor
+            .pointer("/inputSchema/required")
+            .and_then(Value::as_array)
+            .expect("coordinator_start required properties"),
+        &[json!("path")]
+    );
     assert!(
         start_descriptor
             .pointer("/inputSchema/properties/title")
@@ -2152,15 +2170,18 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
     }
     scenario_assert!(scenario, external_targets[0].1 != external_targets[1].1);
 
-    let actor_repository = scenario.repository().to_owned();
-    for (_, workspace) in &external_targets {
+    for (repository, _) in &external_targets {
         scenario
-            .bind_project_to_repository(workspace, "P01", &actor_repository)
-            .expect("same-path cross-workspace repository authority fixture");
+            .call_from(
+                repository,
+                "coordinator_start",
+                json!({
+                    "path": "P01",
+                    "execution_workspace": actor_workspace
+                }),
+            )
+            .expect("owner-selected same-path execution binding");
     }
-    let actor_document_before = scenario
-        .document("P01")
-        .expect("ambiguous actor document before authoring");
     let mut target_documents_before = Vec::new();
     for (repository, _) in &external_targets {
         target_documents_before.push(
@@ -2170,11 +2191,14 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
                     "document_read",
                     json!({"path": "P01", "format": "json"}),
                 )
-                .expect("ambiguous target document before authoring"),
+                .expect("same-path target document before rejected authoring"),
         );
     }
     let ambiguous = scenario
-        .call_rejected("coordinator_start", json!({"path": "P01"}))
+        .call_rejected(
+            "coordinator_status",
+            json!({"path": "P01", "format": "json"}),
+        )
         .expect("ambiguous same-path target rejection");
     let ambiguous_failure = ambiguous
         .structured_tool_failure()
@@ -2182,7 +2206,7 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
     scenario_assert_eq!(
         scenario,
         ambiguous_failure.get("code").and_then(Value::as_str),
-        Some("corrupt_ledger")
+        Some("authorization_denied")
     );
     scenario_assert_eq!(
         scenario,
@@ -2240,10 +2264,6 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
         .expect("structured ambiguous revision failure");
     assert_ambiguous_target_failure(ambiguous_revision_failure, "P01", actor_workspace.as_str())
         .expect("ambiguous revision target failure");
-    let actor_document_after = scenario
-        .document("P01")
-        .expect("ambiguous actor document after rejected authoring");
-    scenario_assert_eq!(scenario, actor_document_after, actor_document_before);
     scenario
         .call_rejected(
             "document_read",
@@ -2276,13 +2296,290 @@ fn run_fast_same_path_cross_workspace_ambiguity_is_rejected() {
         .structured_tool_failure()
         .expect("structured unchanged actor P01 failure")
         .clone();
-    scenario_assert_eq!(scenario, actor_state_after, actor_state_before);
+    scenario_assert_eq!(scenario, actor_state_after, ambiguous_failure.clone());
+    scenario_assert_eq!(
+        scenario,
+        actor_state_before.get("code").and_then(Value::as_str),
+        Some("coordination_rejected")
+    );
     scenario.finish().expect("same-path ambiguity cleanup");
+}
+
+fn run_fast_execution_binding_replay_and_rebootstrap_staleness() {
+    let mut scenario = LifecycleScenario::new("fast-execution-binding-replay", FAST_COMMAND)
+        .expect("execution-binding replay scenario");
+    let actor_project = scenario
+        .create_project("P01", "Execution Workspace")
+        .expect("execution workspace P01");
+    let actor_workspace = actor_project
+        .pointer("/structuredContent/actor_workspace")
+        .and_then(Value::as_str)
+        .expect("execution workspace provenance")
+        .to_owned();
+    let owner_repository = scenario
+        .add_repository("execution-binding-owner")
+        .expect("owner repository fixture");
+    let owner_project = scenario
+        .create_project_from(&owner_repository, "P01", "Owned Foreign Project")
+        .expect("owner workspace P01");
+    let owner_workspace = owner_project
+        .pointer("/structuredContent/target_workspace")
+        .and_then(Value::as_str)
+        .expect("owner workspace provenance")
+        .to_owned();
+    scenario_assert!(scenario, actor_workspace != owner_workspace);
+
+    let started = scenario
+        .call_from(
+            &owner_repository,
+            "coordinator_start",
+            json!({
+                "path": "P01",
+                "execution_workspace": actor_workspace
+            }),
+        )
+        .expect("owner-selected execution start");
+    assert_start_result(&started, "P01", 1).expect("Git-inert owner start result");
+    scenario
+        .restart()
+        .expect("execution binding survives first reopen");
+
+    let checkout = scenario
+        .call("coordinator_next", json!({"path": "P01"}))
+        .expect("executor performs deferred checkout");
+    scenario_assert_eq!(
+        scenario,
+        checkout
+            .pointer("/structuredContent/repository/worktree_root")
+            .and_then(Value::as_str),
+        scenario.repository().to_str()
+    );
+    scenario_assert!(
+        scenario,
+        checkout
+            .pointer("/structuredContent/context_digest")
+            .and_then(Value::as_str)
+            .is_some()
+    );
+
+    let purge_preview = scenario
+        .call("admin_purge", json!({"path": "P01"}))
+        .expect("execution workspace purge preview");
+    let confirmation = purge_preview
+        .pointer("/structuredContent/confirmation")
+        .and_then(Value::as_str)
+        .expect("execution workspace purge confirmation")
+        .to_owned();
+    scenario
+        .call(
+            "admin_purge",
+            json!({"path": "P01", "confirmation": confirmation}),
+        )
+        .expect("execution workspace purge");
+    let replacement = scenario
+        .create_project("P01", "Replacement Execution Workspace")
+        .expect("execution workspace rebootstrap");
+    scenario_assert_eq!(
+        scenario,
+        replacement
+            .pointer("/structuredContent/actor_workspace")
+            .and_then(Value::as_str),
+        Some(actor_workspace.as_str())
+    );
+
+    let stale_status = scenario
+        .call_rejected(
+            "coordinator_status",
+            json!({"path": "P01", "format": "json"}),
+        )
+        .expect("stale foreign binding blocks local status fallback");
+    assert_execution_binding_failure(
+        stale_status
+            .structured_tool_failure()
+            .expect("structured stale status"),
+        "stale_workspace",
+        true,
+        "P01",
+        Some(&actor_workspace),
+        Some(&owner_workspace),
+    )
+    .expect("stale foreign status fields");
+    let stale_checkout = scenario
+        .call_rejected("coordinator_next", json!({"path": "P01"}))
+        .expect("stale foreign binding blocks checkout");
+    assert_execution_binding_failure(
+        stale_checkout
+            .structured_tool_failure()
+            .expect("structured stale checkout"),
+        "stale_workspace",
+        true,
+        "P01",
+        Some(&actor_workspace),
+        Some(&owner_workspace),
+    )
+    .expect("stale foreign checkout fields");
+    let stale_start = scenario
+        .call_from_rejected(
+            &owner_repository,
+            "coordinator_start",
+            json!({
+                "path": "P01",
+                "execution_workspace": actor_workspace
+            }),
+        )
+        .expect("repeated start rejects replacement execution incarnation");
+    assert_execution_binding_failure(
+        stale_start
+            .structured_tool_failure()
+            .expect("structured stale repeated start"),
+        "stale_workspace",
+        true,
+        "P01",
+        Some(&actor_workspace),
+        Some(&owner_workspace),
+    )
+    .expect("stale repeated start fields");
+
+    scenario
+        .restart()
+        .expect("legitimate execution staleness remains replayable");
+    let reopened_stale = scenario
+        .call_rejected("document_read", json!({"path": "P01", "format": "json"}))
+        .expect("reopened stale binding still blocks local fallback");
+    assert_execution_binding_failure(
+        reopened_stale
+            .structured_tool_failure()
+            .expect("structured reopened stale binding"),
+        "stale_workspace",
+        true,
+        "P01",
+        Some(&actor_workspace),
+        Some(&owner_workspace),
+    )
+    .expect("reopened stale binding fields");
+    scenario
+        .finish()
+        .expect("execution-binding replay scenario cleanup");
+}
+
+fn run_fast_git_inert_start_and_checkout_rollback() {
+    let mut scenario = LifecycleScenario::new("fast-git-inert-start", FAST_COMMAND)
+        .expect("Git-inert start scenario");
+    let owner_project = scenario
+        .create_project("P01", "Git-Inert Owner")
+        .expect("Git-inert owner project");
+    let owner_workspace = owner_project
+        .pointer("/structuredContent/target_workspace")
+        .and_then(Value::as_str)
+        .expect("Git-inert owner provenance")
+        .to_owned();
+    let executor_repository = scenario
+        .add_repository("git-inert-executor")
+        .expect("Git-inert executor repository");
+    let executor_project = scenario
+        .create_project_from(&executor_repository, "P01", "Git-Inert Executor")
+        .expect("Git-inert executor project");
+    let executor_workspace = executor_project
+        .pointer("/structuredContent/target_workspace")
+        .and_then(Value::as_str)
+        .expect("Git-inert executor provenance")
+        .to_owned();
+    scenario_assert!(scenario, owner_workspace != executor_workspace);
+
+    scenario
+        .commit_implementation(
+            Path::new(".surgeist/checks.json"),
+            "{invalid-owner-policy",
+            "invalidate owner policy",
+        )
+        .expect("invalid owner policy commit");
+    scenario
+        .commit_implementation_from(
+            &executor_repository,
+            Path::new(".surgeist/checks.json"),
+            "{invalid-executor-policy",
+            "invalidate executor policy",
+        )
+        .expect("invalid executor policy commit");
+
+    let started = scenario
+        .call(
+            "coordinator_start",
+            json!({
+                "path": "P01",
+                "execution_workspace": executor_workspace
+            }),
+        )
+        .expect("start ignores owner and executor policy");
+    assert_start_result(&started, "P01", 1).expect("Git-inert start response");
+    let pending_before = scenario
+        .call_from(
+            &executor_repository,
+            "coordinator_status",
+            json!({"path": "P01", "format": "json"}),
+        )
+        .expect("pending foreign lifecycle before failed checkout");
+    scenario_assert_eq!(
+        scenario,
+        current_action(&scenario, &pending_before, "P01", "author")
+            .expect("pending author before failed checkout")
+            .state,
+        "pending"
+    );
+    let failed_checkout = scenario
+        .call_from_error(
+            &executor_repository,
+            "coordinator_next",
+            json!({"path": "P01"}),
+        )
+        .expect("invalid executor policy rejects checkout");
+    scenario_assert_eq!(scenario, failed_checkout.class, FailureClass::McpTool);
+    let pending_after = scenario
+        .call_from(
+            &executor_repository,
+            "coordinator_status",
+            json!({"path": "P01", "format": "json"}),
+        )
+        .expect("pending foreign lifecycle after failed checkout");
+    scenario_assert_eq!(scenario, pending_after, pending_before);
+
+    scenario
+        .commit_implementation_from(
+            &executor_repository,
+            Path::new(".surgeist/checks.json"),
+            include_str!("../../.surgeist/checks.json"),
+            "repair executor policy",
+        )
+        .expect("valid executor policy commit");
+    let checkout = scenario
+        .call_from(
+            &executor_repository,
+            "coordinator_next",
+            json!({"path": "P01"}),
+        )
+        .expect("repaired executor performs residue-free checkout");
+    scenario_assert_eq!(
+        scenario,
+        checkout
+            .pointer("/structuredContent/repository/worktree_root")
+            .and_then(Value::as_str),
+        executor_repository.to_str()
+    );
+    scenario_assert!(
+        scenario,
+        checkout
+            .pointer("/structuredContent/context_digest")
+            .and_then(Value::as_str)
+            .is_some()
+    );
+    scenario.finish().expect("Git-inert start scenario cleanup");
 }
 
 fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 2] {
     run_fast_unbound_same_workspace_edit_and_revision_remain_local();
     run_fast_same_path_cross_workspace_ambiguity_is_rejected();
+    run_fast_execution_binding_replay_and_rebootstrap_staleness();
+    run_fast_git_inert_start_and_checkout_rollback();
     let mut scenario = LifecycleScenario::new("fast-same-path-cross-workspace", FAST_COMMAND)
         .expect("same-path cross-workspace scenario");
     let actor_project = scenario
@@ -2336,13 +2633,267 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
         &target_workspace,
     )
     .expect("exact target P01 create result");
-    let actor_repository = scenario.repository().to_owned();
     scenario
-        .bind_project_to_repository(&target_workspace, "P01", &actor_repository)
-        .expect("same-path cross-workspace repository authority fixture");
+        .create_project_from(&target_repository, "P02", "Target Workspace Second Project")
+        .expect("target workspace P02");
+    let inactive_repository = scenario
+        .add_repository("inactive-execution-workspace")
+        .expect("inactive execution repository");
+    let inactive_project = scenario
+        .create_project_from(&inactive_repository, "P01", "Inactive Execution Workspace")
+        .expect("inactive execution project");
+    let inactive_workspace = inactive_project
+        .pointer("/structuredContent/target_workspace")
+        .and_then(Value::as_str)
+        .expect("inactive execution provenance")
+        .to_owned();
+    scenario_assert!(scenario, inactive_workspace != actor_workspace);
+    scenario_assert!(scenario, inactive_workspace != target_workspace);
+    let inactive_preview = scenario
+        .call_from(&inactive_repository, "admin_purge", json!({"path": "P01"}))
+        .expect("inactive execution purge preview");
+    let inactive_confirmation = inactive_preview
+        .pointer("/structuredContent/confirmation")
+        .and_then(Value::as_str)
+        .expect("inactive execution purge confirmation")
+        .to_owned();
     scenario
-        .call("coordinator_start", json!({"path": "P01"}))
-        .expect("cross-workspace project start through MCP");
+        .call_from(
+            &inactive_repository,
+            "admin_purge",
+            json!({"path": "P01", "confirmation": inactive_confirmation}),
+        )
+        .expect("inactive execution workspace purge");
+
+    let wrong_type = scenario
+        .call_from_error(
+            &target_repository,
+            "coordinator_start",
+            json!({"path": "P02", "execution_workspace": 7}),
+        )
+        .expect("wrong execution-workspace type rejection");
+    scenario_assert_eq!(scenario, wrong_type.class, FailureClass::McpTool);
+    scenario_assert_eq!(
+        scenario,
+        wrong_type
+            .response
+            .as_ref()
+            .and_then(|response| response.get("isError"))
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    scenario_assert!(
+        scenario,
+        wrong_type
+            .response
+            .as_ref()
+            .is_some_and(|response| response.get("structuredContent").is_none())
+    );
+    scenario_assert!(
+        scenario,
+        wrong_type
+            .response
+            .as_ref()
+            .and_then(|response| response.pointer("/content/0/text"))
+            .and_then(Value::as_str)
+            .is_some_and(|diagnostic| {
+                diagnostic.contains("failed to deserialize parameters")
+                    && diagnostic.contains("expected a string")
+            })
+    );
+
+    let malformed = scenario
+        .call_from_rejected(
+            &target_repository,
+            "coordinator_start",
+            json!({"path": "P02", "execution_workspace": "actor-display-label"}),
+        )
+        .expect("noncanonical execution provenance rejection");
+    assert_execution_binding_failure(
+        malformed
+            .structured_tool_failure()
+            .expect("structured malformed execution provenance"),
+        "invalid_input",
+        false,
+        "P02",
+        None,
+        Some(&target_workspace),
+    )
+    .expect("malformed execution provenance fields");
+
+    let unknown_workspace = format!("repo-sha256:{}", "0".repeat(64));
+    scenario_assert!(scenario, unknown_workspace != actor_workspace);
+    scenario_assert!(scenario, unknown_workspace != target_workspace);
+    let unknown = scenario
+        .call_from_rejected(
+            &target_repository,
+            "coordinator_start",
+            json!({"path": "P02", "execution_workspace": unknown_workspace}),
+        )
+        .expect("unknown execution provenance rejection");
+    assert_execution_binding_failure(
+        unknown
+            .structured_tool_failure()
+            .expect("structured unknown execution provenance"),
+        "stale_workspace",
+        true,
+        "P02",
+        None,
+        Some(&target_workspace),
+    )
+    .expect("unknown execution provenance fields");
+    let inactive = scenario
+        .call_from_rejected(
+            &target_repository,
+            "coordinator_start",
+            json!({"path": "P02", "execution_workspace": inactive_workspace}),
+        )
+        .expect("inactive execution provenance rejection");
+    assert_execution_binding_failure(
+        inactive
+            .structured_tool_failure()
+            .expect("structured inactive execution provenance"),
+        "stale_workspace",
+        true,
+        "P02",
+        None,
+        Some(&target_workspace),
+    )
+    .expect("inactive execution provenance fields");
+
+    let non_owner = scenario
+        .call_rejected(
+            "coordinator_start",
+            json!({"path": "P02", "execution_workspace": actor_workspace}),
+        )
+        .expect("non-owner start rejection");
+    assert_execution_binding_failure(
+        non_owner
+            .structured_tool_failure()
+            .expect("structured non-owner start"),
+        "authorization_denied",
+        false,
+        "P02",
+        Some(&actor_workspace),
+        None,
+    )
+    .expect("non-owner start fields");
+
+    let owner_local_start = scenario
+        .call_from(
+            &target_repository,
+            "coordinator_start",
+            json!({"path": "P02", "execution_workspace": null}),
+        )
+        .expect("explicit null owner execution start");
+    assert_start_result(&owner_local_start, "P02", 2).expect("owner-local start result");
+    let owner_local_repeat = scenario
+        .call_from(
+            &target_repository,
+            "coordinator_start",
+            json!({"path": "P02"}),
+        )
+        .expect("omitted owner execution start retry");
+    scenario_assert_eq!(
+        scenario,
+        owner_local_repeat.get("structuredContent"),
+        owner_local_start.get("structuredContent")
+    );
+
+    let started = scenario
+        .call_from(
+            &target_repository,
+            "coordinator_start",
+            json!({
+                "path": "P01",
+                "execution_workspace": actor_workspace
+            }),
+        )
+        .expect("owner-selected cross-workspace project start through MCP");
+    assert_start_result(&started, "P01", 2).expect("foreign start result");
+    let repeated = scenario
+        .call_from(
+            &target_repository,
+            "coordinator_start",
+            json!({
+                "path": "P01",
+                "execution_workspace": actor_workspace
+            }),
+        )
+        .expect("exact owner-selected start retry");
+    scenario_assert_eq!(
+        scenario,
+        repeated.get("structuredContent"),
+        started.get("structuredContent")
+    );
+
+    let changed_active = scenario
+        .call_from_rejected(
+            &target_repository,
+            "coordinator_start",
+            json!({
+                "path": "P01",
+                "execution_workspace": target_workspace
+            }),
+        )
+        .expect("changed active execution provenance rejection");
+    assert_execution_binding_failure(
+        changed_active
+            .structured_tool_failure()
+            .expect("structured changed active execution provenance"),
+        "coordination_rejected",
+        false,
+        "P01",
+        Some(&target_workspace),
+        Some(&target_workspace),
+    )
+    .expect("changed active execution provenance fields");
+    let changed_unknown = scenario
+        .call_from_rejected(
+            &target_repository,
+            "coordinator_start",
+            json!({
+                "path": "P01",
+                "execution_workspace": unknown_workspace
+            }),
+        )
+        .expect("changed unknown execution provenance rejection");
+    assert_execution_binding_failure(
+        changed_unknown
+            .structured_tool_failure()
+            .expect("structured changed unknown execution provenance"),
+        "coordination_rejected",
+        false,
+        "P01",
+        None,
+        Some(&target_workspace),
+    )
+    .expect("changed unknown execution provenance fields");
+    let changed_inactive = scenario
+        .call_from_rejected(
+            &target_repository,
+            "coordinator_start",
+            json!({
+                "path": "P01",
+                "execution_workspace": inactive_workspace
+            }),
+        )
+        .expect("changed inactive execution provenance rejection");
+    assert_execution_binding_failure(
+        changed_inactive
+            .structured_tool_failure()
+            .expect("structured changed inactive execution provenance"),
+        "coordination_rejected",
+        false,
+        "P01",
+        None,
+        Some(&target_workspace),
+    )
+    .expect("changed inactive execution provenance fields");
+
+    scenario
+        .restart()
+        .expect("owner-selected execution binding survives reopen");
     let author = scenario
         .next("P01")
         .expect("cross-workspace coordinator checkout");
@@ -2374,7 +2925,7 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
         .get("expected_workspace_cursor")
         .and_then(Value::as_u64)
         .expect("cross-workspace target cursor");
-    scenario_assert_eq!(scenario, target_cursor, 1);
+    scenario_assert_eq!(scenario, target_cursor, 2);
 
     let created = scenario
         .call(
@@ -2410,7 +2961,7 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
     scenario_assert_eq!(
         scenario,
         result.get("workspace_cursor").and_then(Value::as_u64),
-        Some(2)
+        Some(3)
     );
     scenario_assert_eq!(
         scenario,
@@ -2426,7 +2977,7 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
         &created,
         "P01/I01",
         "initiative",
-        2,
+        3,
         &actor_workspace,
         &target_workspace,
     )
@@ -2455,7 +3006,7 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
         edited
             .pointer("/structuredContent/workspace_cursor")
             .and_then(Value::as_u64),
-        Some(2)
+        Some(3)
     );
     let published = scenario
         .call(
@@ -2474,7 +3025,7 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
         published
             .pointer("/structuredContent/workspace_cursor")
             .and_then(Value::as_u64),
-        Some(2)
+        Some(3)
     );
     let target_document = scenario
         .call_from(
@@ -2506,14 +3057,15 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
     .expect("bound target revision state");
     let actor_document_after = scenario
         .document("P01")
-        .expect("actor document after cross-workspace authoring");
-    scenario_assert_eq!(scenario, actor_document_after, actor_document_before);
-    scenario
-        .call_rejected(
+        .expect("executor resolves the foreign current document");
+    scenario_assert_eq!(scenario, actor_document_after, target_document);
+    let actor_revision_after = scenario
+        .call(
             "document_read",
             json!({"path": "P01/V01", "format": "json"}),
         )
-        .expect("actor revision remains absent");
+        .expect("executor resolves the foreign revision");
+    scenario_assert_eq!(scenario, actor_revision_after, target_revision);
 
     let actor_status = scenario
         .call("coordinator_status", json!({"format": "json"}))
@@ -2526,15 +3078,11 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
         Some(1)
     );
     let actor_state_after = scenario
-        .call_rejected(
+        .call(
             "coordinator_status",
             json!({"path": "P01", "format": "json"}),
         )
-        .expect("actor P01 remains unstarted")
-        .structured_tool_failure()
-        .expect("structured unchanged actor P01 failure")
-        .clone();
-    scenario_assert_eq!(scenario, actor_state_after, actor_state_before);
+        .expect("executor resolves the foreign lifecycle");
     let target_status = scenario
         .call_from(
             &target_repository,
@@ -2547,7 +3095,7 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
         target_status
             .pointer("/structuredContent/workspace/cursor")
             .and_then(Value::as_u64),
-        Some(2)
+        Some(3)
     );
     scenario_assert_eq!(
         scenario,
@@ -2556,13 +3104,14 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
             .and_then(Value::as_str),
         Some("P01")
     );
+    scenario_assert_eq!(scenario, actor_state_after, target_status);
     let (authority_outcome, ()) = NormalCutoverCase::AuthorizedCrossWorkspaceActorTarget
         .execute_assertions(|| {
             assert_exact_create_result(
                 &created,
                 "P01/I01",
                 "initiative",
-                2,
+                3,
                 &actor_workspace,
                 &target_workspace,
             )
@@ -2579,9 +3128,14 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
                 target_status
                     .pointer("/structuredContent/workspace/cursor")
                     .and_then(Value::as_u64),
-                Some(2)
+                Some(3)
             );
-            scenario_assert_eq!(scenario, actor_state_after, actor_state_before);
+            scenario_assert_eq!(
+                scenario,
+                actor_state_before.get("code").and_then(Value::as_str),
+                Some("coordination_rejected")
+            );
+            scenario_assert_eq!(scenario, actor_state_after, target_status);
         });
     let (authoring_outcome, ()) = NormalCutoverCase::PathAuthoringTargetResolution
         .execute_assertions(|| {
@@ -2599,7 +3153,8 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
                 "Author only the bound target workspace.",
             )
             .expect("bound target revision state");
-            scenario_assert_eq!(scenario, actor_document_after, actor_document_before);
+            scenario_assert_eq!(scenario, actor_document_after, target_document);
+            scenario_assert_eq!(scenario, actor_revision_after, target_revision);
         });
     scenario.finish().expect("cross-workspace scenario cleanup");
     [authority_outcome, authoring_outcome]
@@ -4422,7 +4977,7 @@ fn assert_ambiguous_target_failure(
     expected_path: &str,
     expected_actor: &str,
 ) -> Result<(), String> {
-    if failure.get("code").and_then(Value::as_str) != Some("corrupt_ledger")
+    if failure.get("code").and_then(Value::as_str) != Some("authorization_denied")
         || failure.get("path").and_then(Value::as_str) != Some(expected_path)
         || failure.get("actor_workspace").and_then(Value::as_str) != Some(expected_actor)
         || failure.get("target_workspace").is_some()
@@ -4430,6 +4985,57 @@ fn assert_ambiguous_target_failure(
         return Err(format!(
             "ambiguous target failure drift: expected path={expected_path} \
              actor={expected_actor} and no target, observed={failure}"
+        ));
+    }
+    Ok(())
+}
+
+fn assert_execution_binding_failure(
+    failure: &Value,
+    expected_code: &str,
+    expected_retryable: bool,
+    expected_path: &str,
+    expected_actor: Option<&str>,
+    expected_target: Option<&str>,
+) -> Result<(), String> {
+    if failure.get("code").and_then(Value::as_str) != Some(expected_code)
+        || failure.get("retryable").and_then(Value::as_bool) != Some(expected_retryable)
+        || failure.get("path").and_then(Value::as_str) != Some(expected_path)
+        || failure.get("actor_workspace").and_then(Value::as_str) != expected_actor
+        || failure.get("target_workspace").and_then(Value::as_str) != expected_target
+        || failure.get("expected_generation").is_some()
+        || failure.get("observed_generation").is_some()
+    {
+        return Err(format!(
+            "execution-binding failure drift: expected code={expected_code} \
+             retryable={expected_retryable} path={expected_path} actor={expected_actor:?} \
+             target={expected_target:?} and no generations, observed={failure}"
+        ));
+    }
+    Ok(())
+}
+
+fn assert_start_result(
+    response: &Value,
+    expected_path: &str,
+    expected_cursor: u64,
+) -> Result<(), String> {
+    let result = response
+        .get("structuredContent")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("start response has no structured result: {response}"))?;
+    if result.get("path").and_then(Value::as_str) != Some(expected_path)
+        || result.get("operation").and_then(Value::as_str) != Some("coordinator_start")
+        || result.get("workspace_cursor").and_then(Value::as_u64) != Some(expected_cursor)
+        || result
+            .get("context_digest")
+            .is_some_and(|context| !context.is_null())
+        || result.get("expected_generation").is_some()
+        || result.get("observed_generation").is_some()
+    {
+        return Err(format!(
+            "start result drift: expected path={expected_path} cursor={expected_cursor} \
+             and no Git context or generations, observed={response}"
         ));
     }
     Ok(())

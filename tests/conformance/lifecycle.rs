@@ -404,83 +404,6 @@ impl LifecycleScenario {
         }
     }
 
-    pub(crate) fn bind_project_to_repository(
-        &mut self,
-        target_workspace: &str,
-        project_path: &str,
-        repository: &Path,
-    ) -> Result<(), String> {
-        let request = json!({
-            "target_workspace": target_workspace,
-            "project_path": project_path,
-            "repository": repository.to_string_lossy()
-        });
-        let builder = self
-            .process
-            .take()
-            .ok_or_else(|| self.decorate("fixture-builder process is absent"))?;
-        match builder.close() {
-            Ok(status) => self.trace.push(step_trace(
-                "fixture/builder-close",
-                project_path,
-                &json!({"operation": "finish public fixture construction"}),
-                &json!({"status": status.to_string()}),
-                None,
-                "success",
-            )),
-            Err(error) => {
-                let response = error_trace_value(&error);
-                self.trace.push(step_trace(
-                    "fixture/builder-close",
-                    project_path,
-                    &json!({"operation": "finish public fixture construction"}),
-                    &response,
-                    None,
-                    "failure",
-                ));
-                return Err(self.decorate(error.to_string()));
-            }
-        }
-        match self
-            .fixture
-            .bind_project_to_repository(target_workspace, project_path, repository)
-        {
-            Ok(()) => {
-                self.trace.push(step_trace(
-                    "fixture/project-repository-binding",
-                    project_path,
-                    &request,
-                    &json!({"status": "installed"}),
-                    None,
-                    "success",
-                ));
-            }
-            Err(error) => {
-                self.trace.push(step_trace(
-                    "fixture/project-repository-binding",
-                    project_path,
-                    &request,
-                    &json!({"error": error}),
-                    None,
-                    "failure",
-                ));
-                return Err(self.decorate("fixture project-repository binding failed"));
-            }
-        }
-        let process = spawn_process(
-            &self.fixture,
-            &mut self.trace,
-            "fixture/production-boundary-spawn",
-        )
-        .map_err(|error| self.decorate(error))?;
-        let client = process.client();
-        initialize_client(&client, &mut self.trace)
-            .map_err(|error| self.decorate(error.to_string()))?;
-        self.process = Some(process);
-        self.client = client;
-        Ok(())
-    }
-
     pub(crate) fn create_project_from(
         &mut self,
         worktree: &Path,
@@ -532,6 +455,17 @@ impl LifecycleScenario {
         let client = self.client.clone();
         let metadata = ScenarioFixture::metadata_for(worktree);
         self.call_rejected_with_client_and_metadata(&client, &metadata, tool, arguments)
+    }
+
+    pub(crate) fn call_from_error(
+        &mut self,
+        worktree: &Path,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<HarnessError, String> {
+        let client = self.client.clone();
+        let metadata = ScenarioFixture::metadata_for(worktree);
+        self.call_error_with_client_and_metadata(&client, &metadata, tool, arguments)
     }
 
     pub(crate) fn call_error_with_metadata(
@@ -831,12 +765,25 @@ impl LifecycleScenario {
         body: &str,
         message: &str,
     ) -> Result<String, String> {
+        let repository = self.fixture.repository().to_owned();
+        self.commit_implementation_from(&repository, relative_path, body, message)
+    }
+
+    pub(crate) fn commit_implementation_from(
+        &mut self,
+        repository: &Path,
+        relative_path: &Path,
+        body: &str,
+        message: &str,
+    ) -> Result<String, String> {
         let request = json!({
+            "repository": repository.to_string_lossy(),
             "path": relative_path.to_string_lossy(),
             "message": message,
             "body_bytes": body.len()
         });
-        let commit = match self.fixture.commit_file(relative_path, body, message) {
+        let commit = match ScenarioFixture::commit_file_at(repository, relative_path, body, message)
+        {
             Ok(commit) => commit,
             Err(error) => {
                 self.trace.push(step_trace(

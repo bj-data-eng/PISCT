@@ -86,6 +86,13 @@ clean up, even when retention is enabled.
 The fast tier independently fixes the 23-tool and one-resource inventory,
 requires inlined input and output schemas, checks every finalized annotation,
 and compares `tool_help` for every operation with its discovered descriptor.
+Its T08 production-boundary cases construct every cross-workspace execution
+binding through public `coordinator_create` and owner-issued
+`coordinator_start`; a source guard rejects direct Turso projection access from
+the fixture and scenario layers. They cover omitted/null and selected
+executors, owner-only and repeated-start precedence, zero/one/many foreign
+resolution, deferred checkout, reopen/replay, and purge/rebootstrap staleness
+without local fallback.
 The comprehensive tier exercises successful public operations and a rejection
 for every registered operation. Domain failures require stable tool-error
 `code`, `message`, `retryable`, optional canonical path, and paired generation

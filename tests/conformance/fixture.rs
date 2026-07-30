@@ -6,7 +6,6 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use turso::{Builder, Value as TursoValue, transaction::TransactionBehavior};
 use uuid::Uuid;
 
 use super::metrics::ScenarioMetrics;
@@ -155,8 +154,8 @@ impl ScenarioFixture {
             .map_err(|error| format!("fixture HEAD is not UTF-8: {error}"))
     }
 
-    pub(crate) fn commit_file(
-        &self,
+    pub(crate) fn commit_file_at(
+        repository: &Path,
         relative_path: &Path,
         body: &str,
         message: &str,
@@ -171,7 +170,7 @@ impl ScenarioFixture {
                 relative_path.display()
             ));
         }
-        let target = self.repository.join(relative_path);
+        let target = repository.join(relative_path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("failed to create fixture file parent: {error}"))?;
@@ -181,9 +180,12 @@ impl ScenarioFixture {
         let relative_text = relative_path
             .to_str()
             .ok_or_else(|| "fixture commit path is not UTF-8".to_owned())?;
-        self.git(["add", "--", relative_text])?;
-        self.git(["commit", "-m", message])?;
-        self.head()
+        Self::git_at(repository, ["add", "--", relative_text])?;
+        Self::git_at(repository, ["commit", "-m", message])?;
+        let output = Self::git_at(repository, ["rev-parse", "HEAD"])?;
+        String::from_utf8(output)
+            .map(|head| head.trim().to_owned())
+            .map_err(|error| format!("fixture HEAD is not UTF-8: {error}"))
     }
 
     pub(crate) fn add_linked_worktree(&self, label: &str) -> Result<PathBuf, String> {
@@ -243,150 +245,6 @@ impl ScenarioFixture {
         self.git(["add", "--", "plans/P01-imported-fixture"])?;
         self.git(["commit", "-m", "add strict import fixture"])?;
         self.head()
-    }
-
-    pub(crate) fn bind_project_to_repository(
-        &self,
-        target_workspace: &str,
-        project_path: &str,
-        repository: &Path,
-    ) -> Result<(), String> {
-        let database = self.database.clone();
-        let repository_root = Self::repository_directory(repository)?;
-        let repository_root = repository_root
-            .to_str()
-            .ok_or_else(|| "fixture repository directory is not UTF-8".to_owned())?
-            .to_owned();
-        let target_workspace = target_workspace.to_owned();
-        let project_path = project_path.to_owned();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| format!("failed to build fixture Turso runtime: {error}"))?;
-        runtime.block_on(async move {
-            let database_text = database
-                .to_str()
-                .ok_or_else(|| "fixture database path is not UTF-8".to_owned())?;
-            let database = Builder::new_local(database_text)
-                .build()
-                .await
-                .map_err(|error| format!("failed to open fixture Turso database: {error}"))?;
-            let mut connection = database
-                .connect()
-                .map_err(|error| format!("failed to connect fixture Turso database: {error}"))?;
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .await
-                .map_err(|error| format!("failed to begin fixture binding transaction: {error}"))?;
-            let mut rows = transaction
-                .query(
-                    "SELECT runtime.workspace_id, entity.entity_id
-                     FROM coordination_workspace_runtime runtime
-                     JOIN coordination_entity_projection entity
-                       ON entity.workspace_id = runtime.workspace_id
-                     WHERE runtime.provenance_key = ?
-                       AND entity.canonical_path = ?
-                       AND entity.kind = 'project'
-                       AND entity.archived = 0
-                     LIMIT 2",
-                    vec![
-                        TursoValue::Text(target_workspace.clone()),
-                        TursoValue::Text(project_path.clone()),
-                    ],
-                )
-                .await
-                .map_err(|error| format!("failed to resolve fixture target project: {error}"))?;
-            let row = rows
-                .next()
-                .await
-                .map_err(|error| format!("failed to read fixture target project: {error}"))?
-                .ok_or_else(|| {
-                    format!("fixture target project {target_workspace}/{project_path} is absent")
-                })?;
-            let workspace_id = row
-                .get::<String>(0)
-                .map_err(|error| format!("fixture workspace ID is invalid: {error}"))?;
-            let entity_id = row
-                .get::<String>(1)
-                .map_err(|error| format!("fixture project entity ID is invalid: {error}"))?;
-            if rows
-                .next()
-                .await
-                .map_err(|error| format!("failed to check fixture target ambiguity: {error}"))?
-                .is_some()
-            {
-                return Err("fixture target project authority is ambiguous".to_owned());
-            }
-            drop(rows);
-
-            let mut binding = transaction
-                .query(
-                    "SELECT 1
-                     FROM coordination_project_repository_projection
-                     WHERE project_entity_id = ?
-                     LIMIT 1",
-                    vec![TursoValue::Text(entity_id.clone())],
-                )
-                .await
-                .map_err(|error| format!("failed to inspect fixture project binding: {error}"))?;
-            let already_bound = binding
-                .next()
-                .await
-                .map_err(|error| format!("failed to read fixture project binding: {error}"))?
-                .is_some();
-            drop(binding);
-            if !already_bound {
-                return Err(format!(
-                    "fixture target project {target_workspace}/{project_path} has no source binding"
-                ));
-            }
-            let repository_id = Uuid::now_v7().to_string();
-            // Root lowering owns this cross-workspace repository prerequisite.
-            // T08 seeds only that projection, then exercises the fresh stdio boundary.
-            let deleted = transaction
-                .execute(
-                    "DELETE FROM coordination_project_repository_projection
-                     WHERE project_entity_id = ?",
-                    vec![TursoValue::Text(entity_id.clone())],
-                )
-                .await
-                .map_err(|error| {
-                    format!("failed to clear fixture project repository binding: {error}")
-                })?;
-            if deleted != 1 {
-                return Err(format!(
-                    "fixture project binding deletion changed {deleted} rows instead of one"
-                ));
-            }
-            transaction
-                .execute(
-                    "INSERT INTO coordination_repository_projection (
-                        repository_id, workspace_id, canonical_root
-                     ) VALUES (?, ?, ?)",
-                    vec![
-                        TursoValue::Text(repository_id.clone()),
-                        TursoValue::Text(workspace_id),
-                        TursoValue::Text(repository_root),
-                    ],
-                )
-                .await
-                .map_err(|error| {
-                    format!("failed to insert fixture repository authority: {error}")
-                })?;
-            transaction
-                .execute(
-                    "INSERT INTO coordination_project_repository_projection (
-                        project_entity_id, repository_id
-                     ) VALUES (?, ?)",
-                    vec![TursoValue::Text(entity_id), TursoValue::Text(repository_id)],
-                )
-                .await
-                .map_err(|error| format!("failed to install fixture project authority: {error}"))?;
-            transaction
-                .commit()
-                .await
-                .map_err(|error| format!("failed to commit fixture project authority: {error}"))
-        })
     }
 
     pub(crate) fn cleanup(mut self) -> Result<PathBuf, String> {
@@ -467,18 +325,6 @@ impl ScenarioFixture {
             ));
         }
         Ok(output.stdout)
-    }
-
-    fn repository_directory(repository: &Path) -> Result<PathBuf, String> {
-        let output = Self::git_at(
-            repository,
-            ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?;
-        let path = String::from_utf8(output)
-            .map_err(|error| format!("fixture Git common directory is not UTF-8: {error}"))?;
-        PathBuf::from(path.trim()).canonicalize().map_err(|error| {
-            format!("failed to canonicalize fixture Git common directory: {error}")
-        })
     }
 
     fn remove_root(&self) -> Result<(), String> {

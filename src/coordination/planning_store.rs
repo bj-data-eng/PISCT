@@ -988,11 +988,15 @@ async fn apply_canonical_entity(
         connection
             .execute(
                 "INSERT INTO coordination_project_repository_projection (
-                    project_entity_id, repository_id
-                 ) VALUES (?, ?)",
+                    project_entity_id, repository_id, execution_workspace_id,
+                    execution_incarnation, execution_provenance_key
+                 ) VALUES (?, ?, ?, ?, ?)",
                 vec![
                     Value::Text(event.entity_id().to_string()),
                     Value::Text(repository_id.to_string()),
+                    Value::Text(intent.target().workspace_id.to_string()),
+                    Value::Text(intent.target().incarnation.to_string()),
+                    Value::Text(intent.target().provenance_key.as_str().to_owned()),
                 ],
             )
             .await?;
@@ -1263,11 +1267,15 @@ async fn apply_bootstrap(
     connection
         .execute(
             "INSERT INTO coordination_project_repository_projection (
-                project_entity_id, repository_id
-             ) VALUES (?, ?)",
+                project_entity_id, repository_id, execution_workspace_id,
+                execution_incarnation, execution_provenance_key
+             ) VALUES (?, ?, ?, ?, ?)",
             vec![
                 Value::Text(project.entity_id.to_string()),
                 Value::Text(event.repository_id.to_string()),
+                Value::Text(event.workspace_id.to_string()),
+                Value::Text(event.incarnation.to_string()),
+                Value::Text(event.provenance_key.as_str().to_owned()),
             ],
         )
         .await?;

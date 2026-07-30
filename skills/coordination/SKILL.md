@@ -90,14 +90,22 @@ Never inspect repository source or the database to discover an MCP contract.
 1. For a new project, call `coordinator_create` with no parent or authorization
    and the exact current allocation cursor from unscoped
    `coordinator_status`; then call `coordinator_start` with the allocated
-   project path. For an existing or imported project, call `coordinator_start`
-   with only its path. Start validates the accepted-tree check declaration and
-   never creates a project.
+   project path from its owner repository. For an existing or imported project,
+   the owner calls `coordinator_start` with its path and, only when execution
+   belongs in another active repository, that repository's exact
+   `WorkspaceProvenanceKey` as `execution_workspace`. Omission or JSON `null`
+   selects the owner. Start freezes the execution workspace/incarnation and
+   repository identity atomically; it never creates a project, loads policy,
+   registers a worktree, or freezes Git basis.
 2. Call `coordinator_status` at the smallest sufficient canonical scope for a
    status-only decision.
 3. Call `coordinator_next` with the intended scope. It returns the existing
    assignment or atomically selects and reserves one deterministic next action.
-   No caller chooses or transports an internal identity.
+   The selected execution repository makes this call; its first eligible
+   checkout loads accepted-tree policy, registers that exact worktree, and
+   freezes Git basis. Path calls select one exact foreign binding before a
+   same-path local project and fail closed on stale or ambiguous bindings. No
+   caller chooses or transports an internal identity.
 4. For a coordinator action, call `coordinator_prompt` with the returned action
    path and obey its frozen envelope. For a child action, give a fresh required
    profile only an explicitly labeled `Assignment path: <P/I/S/C/T path>`; the

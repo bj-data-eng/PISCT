@@ -38,8 +38,9 @@ use super::{
     git_span::AuthorizedWriteSet,
     git_store::{GitCheckoutRequest, ReservationRelease},
     lifecycle::{
-        ActionRecord, CoordinatorCreateResolutionRequest, FrozenAssignmentContext, LifecycleError,
-        StoredActionKind, StoredAssignmentState, assignment_authority_context_digest, project_of,
+        ActionRecord, CoordinatorCreateResolutionRequest, ForeignProjectResolution,
+        FrozenAssignmentContext, LifecycleError, StoredActionKind, StoredAssignmentState,
+        assignment_authority_context_digest, project_of,
     },
     mcp_support::{
         WIDGET_HTML, WIDGET_MIME_TYPE, WIDGET_URI, inline_tool_router_schemas, read_output_schema,
@@ -319,7 +320,7 @@ impl CoordinationService {
     }
 
     #[tool(
-        description = "Validate the accepted-tree check policy, register the caller worktree for the canonical project, and initialize its replayable lifecycle.",
+        description = "Owner-select an optional active execution workspace and atomically start the project with a replayable frozen execution binding; policy and Git checkout remain deferred.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -336,43 +337,85 @@ impl CoordinationService {
             .await
             .map_err(caller_workspace_error)?;
         let project = parse_project(&request.path)?;
-        let observation = caller.observation();
-        let policy =
-            load_accepted_policy(caller.worktree_root(), observation.head_commit().clone())
-                .await
-                .map_err(tool_error)?;
-        let workspace_id = self.resolve_workspace(&caller, &project).await?;
-        self.store
-            .bind_project_repository(
-                &workspace_id,
-                &project,
-                caller.repository_directory().as_str(),
-            )
+        let actor_provenance = caller.provenance_key().clone();
+        let owner = self
+            .store
+            .workspace_for_identity(caller.provenance_key(), caller.repository_directory())
             .await
-            .map_err(tool_error)?;
-        self.store
-            .register_git_worktree(&workspace_id, &project, caller.worktree_root())
+            .map_err(|error| {
+                authority_error(
+                    error,
+                    Some(project.to_string()),
+                    Some(actor_provenance.clone()),
+                    None,
+                )
+            })?
+            .ok_or_else(|| {
+                create_failure(
+                    "authorization_denied",
+                    "start caller does not own the submitted project",
+                    false,
+                    Some(&project),
+                    None,
+                    None,
+                    (Some(actor_provenance.clone()), None),
+                )
+            })?;
+        if !self
+            .store
+            .workspace_owns_project(owner.workspace_id(), &project)
             .await
-            .map_err(tool_error)?;
+            .map_err(|error| {
+                authority_error(
+                    error,
+                    Some(project.to_string()),
+                    Some(actor_provenance.clone()),
+                    None,
+                )
+            })?
+        {
+            return Err(create_failure(
+                "authorization_denied",
+                "start caller does not own the submitted project",
+                false,
+                Some(&project),
+                None,
+                None,
+                (Some(actor_provenance), None),
+            ));
+        }
+        let target_provenance = owner.provenance_key().clone();
+        let execution_provenance = request
+            .execution_workspace
+            .map(WorkspaceProvenanceKey::parse)
+            .transpose()
+            .map_err(|error| {
+                create_failure(
+                    "invalid_input",
+                    error,
+                    false,
+                    Some(&project),
+                    None,
+                    None,
+                    (None, Some(target_provenance.clone())),
+                )
+            })?
+            .unwrap_or_else(|| target_provenance.clone());
         self.store
-            .start_project_lifecycle(&workspace_id, &project)
+            .start_project_lifecycle_in(owner.workspace_id(), &project, &execution_provenance)
             .await
-            .map_err(tool_error)?;
+            .map_err(|error| start_lifecycle_error(error, &project, target_provenance.clone()))?;
         let cursor = self
             .store
-            .workspace_cursor(&workspace_id)
+            .workspace_cursor(owner.workspace_id())
             .await
             .map_err(tool_error)?;
         Ok(Json(OperationResult {
             path: project.to_string(),
             operation: "coordinator_start".into(),
             workspace_cursor: cursor,
-            context_digest: Some(policy.digest().as_str().to_owned()),
-            detail: format!(
-                "accepted policy blob {} from {}",
-                policy.blob_id().as_str(),
-                observation.head_commit().as_str()
-            ),
+            context_digest: None,
+            detail: "accepted".into(),
             publication_preparation: None,
         }))
     }
@@ -893,13 +936,21 @@ impl CoordinationService {
             .await
             .map_err(caller_workspace_error)?;
         let format = request.format;
-        let status = CoordinationCommandBoundary::new(self.store.clone())
-            .status(
-                caller.workspace_key(),
-                Some(caller.repository_directory().as_str()),
-                request,
-            )
-            .await?;
+        let status = if let Some(path) = request.path.as_deref() {
+            let path = parse_path(path)?;
+            let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
+            CoordinationCommandBoundary::new(self.store.clone())
+                .status(runtime.workspace_key(), None, request)
+                .await?
+        } else {
+            CoordinationCommandBoundary::new(self.store.clone())
+                .status(
+                    caller.workspace_key(),
+                    Some(caller.repository_directory().as_str()),
+                    request,
+                )
+                .await?
+        };
         read_response(format, &status).map_err(ToolError::Protocol)
     }
 
@@ -1030,8 +1081,12 @@ impl CoordinationService {
             .await
             .map_err(caller_workspace_error)?;
         let format = request.format;
+        let (document_path, _) = parse_document_address(&request.path)?;
+        let runtime = self
+            .resolve_workspace_runtime(&caller, &document_path)
+            .await?;
         let view = CoordinationCommandBoundary::new(self.store.clone())
-            .read_document(caller.workspace_key(), request)
+            .read_document(runtime.workspace_key(), request)
             .await?;
         read_response(format, &view).map_err(ToolError::Protocol)
     }
@@ -1055,8 +1110,10 @@ impl CoordinationService {
             .await
             .map_err(caller_workspace_error)?;
         let format = request.format;
+        let path = parse_path(&request.path)?;
+        let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
         let view = CoordinationCommandBoundary::new(self.store.clone())
-            .search(caller.workspace_key(), request)
+            .search(runtime.workspace_key(), request)
             .await?;
         read_response(format, &view).map_err(ToolError::Protocol)
     }
@@ -1080,8 +1137,10 @@ impl CoordinationService {
             .await
             .map_err(caller_workspace_error)?;
         let format = request.format;
+        let path = parse_path(&request.path)?;
+        let runtime = self.resolve_workspace_runtime(&caller, &path).await?;
         let view = CoordinationCommandBoundary::new(self.store.clone())
-            .git_evidence(caller.repository_directory().as_str(), request)
+            .git_evidence(runtime.canonical_repository().as_str(), request)
             .await?;
         read_response(format, &view).map_err(ToolError::Protocol)
     }
@@ -1124,20 +1183,23 @@ impl CoordinationService {
             .await
             .map_err(caller_workspace_error)?;
         let snapshot = self.store.snapshot().await.map_err(tool_error)?;
-        let runtime = self
-            .store
-            .workspace_for_repository(caller.repository_directory().as_str())
-            .await
-            .map_err(tool_error)?;
+        let parsed_path = request.path.as_deref().map(parse_path).transpose()?;
+        let runtime = match parsed_path.as_ref() {
+            Some(path) => Some(self.resolve_workspace_runtime(&caller, path).await?),
+            None => self
+                .store
+                .workspace_for_repository(caller.repository_directory().as_str())
+                .await
+                .map_err(tool_error)?,
+        };
         let workspace = runtime.as_ref().and_then(|runtime| {
             snapshot
                 .workspaces()
                 .iter()
                 .find(|workspace| workspace.workspace_id() == runtime.workspace_id())
         });
-        let focus = match request.path {
+        let focus = match parsed_path {
             Some(path) => {
-                let path = parse_path(&path)?;
                 let runtime = runtime
                     .as_ref()
                     .ok_or_else(|| invalid("workspace is not registered"))?;
@@ -1453,9 +1515,58 @@ impl CoordinationService {
         caller: &CallerWorkspace,
         path: &HierarchyPath,
     ) -> Result<WorkspaceId, ToolError> {
+        self.resolve_workspace_runtime(caller, path)
+            .await
+            .map(|runtime| runtime.workspace_id().clone())
+    }
+
+    async fn resolve_workspace_runtime(
+        &self,
+        caller: &CallerWorkspace,
+        path: &HierarchyPath,
+    ) -> Result<super::lifecycle::WorkspaceRuntime, ToolError> {
+        match self
+            .store
+            .foreign_project_resolution(caller.provenance_key(), &project_of(path))
+            .await
+            .map_err(|error| {
+                authority_error(
+                    error,
+                    Some(path.to_string()),
+                    Some(caller.provenance_key().clone()),
+                    None,
+                )
+            })? {
+            ForeignProjectResolution::Exact(target) => {
+                return Ok(target);
+            }
+            ForeignProjectResolution::Stale { target } => {
+                return Err(create_failure(
+                    "stale_workspace",
+                    "foreign execution binding no longer matches the active caller incarnation",
+                    true,
+                    Some(path),
+                    None,
+                    None,
+                    (Some(caller.provenance_key().clone()), target),
+                ));
+            }
+            ForeignProjectResolution::Ambiguous => {
+                return Err(create_failure(
+                    "authorization_denied",
+                    "project path has more than one foreign execution binding",
+                    false,
+                    Some(path),
+                    None,
+                    None,
+                    (Some(caller.provenance_key().clone()), None),
+                ));
+            }
+            ForeignProjectResolution::None => {}
+        }
         let runtime = self
             .store
-            .workspace_for_repository(caller.repository_directory().as_str())
+            .workspace_for_identity(caller.provenance_key(), caller.repository_directory())
             .await
             .map_err(|error| {
                 authority_error(
@@ -1465,27 +1576,18 @@ impl CoordinationService {
                     None,
                 )
             })?
-            .ok_or_else(|| tool_error("coordinator_create or admin_import is required"))?;
+            .ok_or_else(|| {
+                create_failure(
+                    "stale_workspace",
+                    "caller repository has no active workspace mapping",
+                    true,
+                    Some(path),
+                    None,
+                    None,
+                    (Some(caller.provenance_key().clone()), None),
+                )
+            })?;
         let workspace_id = runtime.workspace_id();
-        if let Some(target) = self
-            .store
-            .workspace_for_project_repository(
-                caller.repository_directory().as_str(),
-                &project_of(path),
-                workspace_id,
-            )
-            .await
-            .map_err(|error| {
-                authority_error(
-                    error,
-                    Some(path.to_string()),
-                    Some(caller.provenance_key().clone()),
-                    None,
-                )
-            })?
-        {
-            return Ok(target.workspace_id().clone());
-        }
         let connection = self.store.database.connect().map_err(tool_error)?;
         let mut rows = connection
             .query(
@@ -1499,9 +1601,17 @@ impl CoordinationService {
             .await
             .map_err(tool_error)?;
         if rows.next().await.map_err(tool_error)?.is_none() {
-            return Err(tool_error("canonical project path is not registered"));
+            return Err(create_failure(
+                "coordination_rejected",
+                "canonical project path is not registered",
+                false,
+                Some(path),
+                None,
+                None,
+                (Some(caller.provenance_key().clone()), None),
+            ));
         }
-        Ok(workspace_id.clone())
+        Ok(runtime)
     }
 
     async fn checkout_action(
@@ -1526,7 +1636,7 @@ impl CoordinationService {
         let write_set = default_write_set()?;
         let checkout = self
             .store
-            .checkout_git_assignment(GitCheckoutRequest {
+            .register_and_checkout_git_assignment(GitCheckoutRequest {
                 assignment_id: assignment_id.clone(),
                 workspace_id: action.workspace_id.clone(),
                 project_path: action.project_path.clone(),
@@ -2507,6 +2617,79 @@ fn create_caller_workspace_error(
     )
 }
 
+fn start_lifecycle_error(
+    error: LifecycleError,
+    path: &HierarchyPath,
+    target_workspace: WorkspaceProvenanceKey,
+) -> ToolError {
+    match error {
+        error @ LifecycleError::ExecutionWorkspaceUnavailable(_) => create_failure(
+            "stale_workspace",
+            error,
+            true,
+            Some(path),
+            None,
+            None,
+            (None, Some(target_workspace)),
+        ),
+        LifecycleError::ExecutionWorkspaceChanged { requested, active } => create_failure(
+            "coordination_rejected",
+            "project lifecycle is already bound to a different execution workspace",
+            false,
+            Some(path),
+            None,
+            None,
+            (active.then_some(requested), Some(target_workspace)),
+        ),
+        LifecycleError::ExecutionWorkspaceStale(provenance) => create_failure(
+            "stale_workspace",
+            "execution workspace no longer matches the frozen project binding",
+            true,
+            Some(path),
+            None,
+            None,
+            (Some(provenance), Some(target_workspace)),
+        ),
+        error @ (LifecycleError::Backend(_)
+        | LifecycleError::Store(CoordinationStoreError::Backend(_))) => create_failure(
+            "backend_error",
+            error,
+            true,
+            Some(path),
+            None,
+            None,
+            (None, Some(target_workspace)),
+        ),
+        error @ (LifecycleError::Corrupt(_)
+        | LifecycleError::Serialize(_)
+        | LifecycleError::Model(_)
+        | LifecycleError::Store(
+            CoordinationStoreError::Serialize(_)
+            | CoordinationStoreError::Model(_)
+            | CoordinationStoreError::CorruptLedger { .. }
+            | CoordinationStoreError::CorruptPlanningData(_)
+            | CoordinationStoreError::ProjectionMismatch { .. },
+        )) => create_failure(
+            "corrupt_ledger",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            (None, Some(target_workspace)),
+        ),
+        error => create_failure(
+            "coordination_rejected",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            (None, Some(target_workspace)),
+        ),
+    }
+}
+
 fn create_lifecycle_error(
     error: LifecycleError,
     path: Option<&HierarchyPath>,
@@ -3330,7 +3513,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p04_c01_t06_start_schema_removes_the_title_creation_alias() {
+    async fn p04_c01_t08_start_schema_exposes_optional_execution_workspace() {
         let service = p04_c01_t03_service().await;
         let start = service
             .tool_router
@@ -3338,8 +3521,27 @@ mod tests {
             .get("coordinator_start")
             .expect("start route");
         let start = serde_json::Value::Object(start.attr.input_schema.as_ref().clone());
-        assert_eq!(object_property_names(&start), BTreeSet::from(["path"]));
+        assert_eq!(
+            object_property_names(&start),
+            BTreeSet::from(["execution_workspace", "path"])
+        );
         assert_eq!(required_property_names(&start), BTreeSet::from(["path"]));
+        assert!(
+            serde_json::from_value::<CoordinatorStartRequest>(serde_json::json!({
+                "path": "P01",
+                "execution_workspace": "not-canonical-yet"
+            }))
+            .is_ok(),
+            "a string must reach domain validation instead of becoming a protocol error"
+        );
+        assert!(
+            serde_json::from_value::<CoordinatorStartRequest>(serde_json::json!({
+                "path": "P01",
+                "execution_workspace": 7
+            }))
+            .is_err(),
+            "a non-string execution workspace must remain a protocol error"
+        );
     }
 
     #[tokio::test]
@@ -3739,12 +3941,7 @@ mod tests {
         .await;
         service
             .store
-            .register_git_worktree(&target_workspace_id, &project, &actor_worktree)
-            .await
-            .expect("cross-workspace actor worktree");
-        service
-            .store
-            .start_project_lifecycle(&target_workspace_id, &project)
+            .start_project_lifecycle_in(&target_workspace_id, &project, actor.provenance_key())
             .await
             .expect("target lifecycle");
         let action = return_imported_candidate_for_authoring(
@@ -4034,7 +4231,10 @@ mod tests {
             .expect("events before start");
         let missing = match service
             .coordinator_start(
-                Parameters(CoordinatorStartRequest { path: "P01".into() }),
+                Parameters(CoordinatorStartRequest {
+                    path: "P01".into(),
+                    execution_workspace: None,
+                }),
                 caller_metadata(&repository.canonical_path()),
             )
             .await
@@ -4042,7 +4242,7 @@ mod tests {
             Ok(_) => panic!("start must not create a project"),
             Err(error) => error,
         };
-        assert_eq!(missing.into_failure().code, "coordination_rejected");
+        assert_eq!(missing.into_failure().code, "authorization_denied");
         assert_eq!(
             service
                 .store
@@ -4057,7 +4257,10 @@ mod tests {
             .expect("create existing project");
         let started = service
             .coordinator_start(
-                Parameters(CoordinatorStartRequest { path: "P01".into() }),
+                Parameters(CoordinatorStartRequest {
+                    path: "P01".into(),
+                    execution_workspace: None,
+                }),
                 caller_metadata(&repository.canonical_path()),
             )
             .await
@@ -4622,7 +4825,10 @@ mod tests {
 
         let start = service
             .coordinator_start(
-                Parameters(CoordinatorStartRequest { path: "P01".into() }),
+                Parameters(CoordinatorStartRequest {
+                    path: "P01".into(),
+                    execution_workspace: None,
+                }),
                 caller_metadata(&repository.canonical_path()),
             )
             .await
@@ -4650,7 +4856,10 @@ mod tests {
 
         let replay = service
             .coordinator_start(
-                Parameters(CoordinatorStartRequest { path: "P01".into() }),
+                Parameters(CoordinatorStartRequest {
+                    path: "P01".into(),
+                    execution_workspace: None,
+                }),
                 caller_metadata(&repository.canonical_path()),
             )
             .await
@@ -5210,7 +5419,10 @@ mod tests {
         let before = service.store.event_count().await.expect("events before");
         let failure = match service
             .coordinator_start(
-                Parameters(CoordinatorStartRequest { path: "P01".into() }),
+                Parameters(CoordinatorStartRequest {
+                    path: "P01".into(),
+                    execution_workspace: None,
+                }),
                 metadata,
             )
             .await
@@ -6006,12 +6218,11 @@ mod tests {
         .await;
         service
             .store
-            .register_git_worktree(&target_workspace_id, &project, &linked_actor_worktree)
-            .await
-            .expect("cross-workspace actor worktree");
-        service
-            .store
-            .start_project_lifecycle(&target_workspace_id, &project)
+            .start_project_lifecycle_in(
+                &target_workspace_id,
+                &project,
+                cross_actor.provenance_key(),
+            )
             .await
             .expect("target lifecycle");
         let cross_action = return_imported_candidate_for_authoring(
@@ -6057,12 +6268,11 @@ mod tests {
             .expect("release synthetic cross-workspace registration");
         service
             .store
-            .register_git_worktree(&ambiguous_workspace_id, &project, &linked_actor_worktree)
-            .await
-            .expect("second cross-workspace actor worktree");
-        service
-            .store
-            .start_project_lifecycle(&ambiguous_workspace_id, &project)
+            .start_project_lifecycle_in(
+                &ambiguous_workspace_id,
+                &project,
+                cross_actor.provenance_key(),
+            )
             .await
             .expect("ambiguous target lifecycle");
         let ambiguous_action = return_imported_candidate_for_authoring(
@@ -6970,7 +7180,10 @@ mod tests {
         assert_eq!(created.path, "P01");
         service
             .coordinator_start(
-                Parameters(CoordinatorStartRequest { path: "P01".into() }),
+                Parameters(CoordinatorStartRequest {
+                    path: "P01".into(),
+                    execution_workspace: None,
+                }),
                 caller_metadata(&repository_path),
             )
             .await
@@ -9793,7 +10006,12 @@ mod tests {
             )
             .await
             .expect_err("unregistered repository must not inherit colliding workspace evidence");
-        assert_eq!(error.into_failure().message, "workspace is not registered");
+        let failure = error.into_failure();
+        assert_eq!(failure.code, "stale_workspace");
+        assert_eq!(
+            failure.message,
+            "caller repository has no active workspace mapping"
+        );
         assert_eq!(
             table_count(&service.store, "coordination_git_spans").await,
             0
@@ -11456,11 +11674,6 @@ mod tests {
             .expect("workspace");
         import_submit_project_with_entries(&service, &workspace_id, &project, entries, &caller)
             .await;
-        service
-            .store
-            .register_git_worktree(&workspace_id, &project, repository.canonical_path())
-            .await
-            .expect("Git worktree");
         service
             .store
             .start_project_lifecycle(&workspace_id, &project)
