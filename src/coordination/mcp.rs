@@ -354,9 +354,13 @@ impl CoordinationService {
             .register_git_worktree(&workspace_id, &project, caller.worktree_root())
             .await
             .map_err(tool_error)?;
+        self.store
+            .start_project_lifecycle(&workspace_id, &project)
+            .await
+            .map_err(tool_error)?;
         let cursor = self
             .store
-            .start_project_lifecycle(&workspace_id, &project)
+            .workspace_cursor(&workspace_id)
             .await
             .map_err(tool_error)?;
         Ok(Json(OperationResult {
@@ -1666,8 +1670,7 @@ impl CoordinationService {
                 .await
                 .map_err(tool_error)?;
         }
-        let (_, cursor) = self
-            .store
+        self.store
             .transition_assignment(
                 &workspace_id,
                 &path,
@@ -1675,6 +1678,11 @@ impl CoordinationService {
                 &context,
                 request.outcome,
             )
+            .await
+            .map_err(tool_error)?;
+        let cursor = self
+            .store
+            .workspace_cursor(&workspace_id)
             .await
             .map_err(tool_error)?;
         Ok(OperationResult {
@@ -1788,7 +1796,7 @@ impl CoordinationService {
                 let command = NormalizedCommand::PublishSnapshot(
                     NormalizedPublishSnapshot::new(
                         CommandId::generate(),
-                        workspace_id,
+                        workspace_id.clone(),
                         cursor,
                         path.clone(),
                         revisions,
@@ -1798,16 +1806,16 @@ impl CoordinationService {
                 let NormalizedCommand::PublishSnapshot(command) = command else {
                     return Err(invalid("planning snapshot command changed kind"));
                 };
-                let result = self
-                    .store
+                self.store
                     .publish_planning_snapshot(command)
                     .await
                     .map_err(tool_error)?;
-                Ok(operation_result(
-                    &path,
-                    "planning_snapshot",
-                    result.event().workspace_sequence(),
-                ))
+                let cursor = self
+                    .store
+                    .workspace_cursor(&workspace_id)
+                    .await
+                    .map_err(tool_error)?;
+                Ok(operation_result(&path, "planning_snapshot", cursor))
             }
             CoordinatorPublishOperation::PublicationPrepare {
                 path,
@@ -1996,9 +2004,13 @@ impl CoordinationService {
                 let context = parse_context(&context_digest)?;
                 self.require_recovery_worktree(&workspace_id, &path, generation, &context, caller)
                     .await?;
+                self.store
+                    .reopen_accepted(&workspace_id, &path, generation, reason)
+                    .await
+                    .map_err(tool_error)?;
                 let cursor = self
                     .store
-                    .reopen_accepted(&workspace_id, &path, generation, reason)
+                    .workspace_cursor(&workspace_id)
                     .await
                     .map_err(tool_error)?;
                 Ok(operation_result(&path, "accepted_work_reopened", cursor))
@@ -2015,9 +2027,13 @@ impl CoordinationService {
                 let context = parse_context(&context_digest)?;
                 self.require_recovery_worktree(&workspace_id, &path, generation, &context, caller)
                     .await?;
+                self.store
+                    .resolve_finding(&workspace_id, &path, finding_id, reason)
+                    .await
+                    .map_err(tool_error)?;
                 let cursor = self
                     .store
-                    .resolve_finding(&workspace_id, &path, finding_id, reason)
+                    .workspace_cursor(&workspace_id)
                     .await
                     .map_err(tool_error)?;
                 Ok(operation_result(&path, "finding_resolved", cursor))

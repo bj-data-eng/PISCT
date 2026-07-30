@@ -2204,7 +2204,9 @@ impl CoordinationStore {
         workspace_id: &WorkspaceId,
     ) -> Result<u64, LifecycleError> {
         let connection = self.database.connect()?;
-        combined_cursor(&connection, workspace_id).await
+        Ok(workspace_allocation_cursor(&connection, workspace_id)
+            .await?
+            .get())
     }
 
     pub(super) async fn record_verification_bundle(
@@ -6602,21 +6604,6 @@ async fn role_cursor(
         vec![Value::Text(workspace_id.to_string())],
     )
     .await
-}
-
-async fn combined_cursor(
-    connection: &Connection,
-    workspace_id: &WorkspaceId,
-) -> Result<u64, LifecycleError> {
-    let core = scalar_u64(
-        connection,
-        "SELECT COALESCE(MAX(last_workspace_sequence), 0)
-         FROM coordination_projection_metadata WHERE workspace_id = ?",
-        vec![Value::Text(workspace_id.to_string())],
-    )
-    .await?;
-    core.checked_add(role_cursor(connection, workspace_id).await?)
-        .ok_or_else(|| LifecycleError::Corrupt("combined cursor overflow".into()))
 }
 
 async fn workspace_allocation_cursor(

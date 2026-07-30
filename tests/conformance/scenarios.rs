@@ -69,6 +69,7 @@ pub(crate) fn run_p04_c01_t08_normal_production_boundary() {
         .chain(run_fast_strict_import_and_exclusivity())
         .chain(run_fast_candidate_and_immediate_task_review())
         .chain(run_fast_authorized_cross_workspace_actor_target())
+        .chain(run_fast_non_allocation_public_cursor_stability())
         .chain(forced_process_termination_is_bounded_and_fixture_cleanup_is_complete());
     validate_normal_cutover_coverage(outcomes)
         .expect("executed T08 scenarios must cover every required normal-cutover case");
@@ -1350,6 +1351,274 @@ fn run_fast_candidate_and_immediate_task_review() -> [NormalCutoverOutcome; 2] {
     scenario_assert_eq!(scenario, scenario.process_startup_count(), 1);
     scenario.finish().expect("lifecycle scenario cleanup");
     [candidate_gate, immediate_review_gate]
+}
+
+fn run_fast_non_allocation_public_cursor_stability() -> [NormalCutoverOutcome; 1] {
+    let mut scenario = LifecycleScenario::new("fast-allocation-cursor", FAST_COMMAND)
+        .expect("allocation cursor scenario");
+
+    let project = scenario
+        .create_project("P01", "Allocation Cursor Fixture")
+        .expect("initial project");
+    let started = scenario
+        .call("coordinator_start", json!({"path": "P01"}))
+        .expect("project lifecycle start");
+    assert_public_workspace_cursor(&mut scenario, "P01", &project, 1, "coordinator_create")
+        .expect("project allocation cursor");
+    assert_public_workspace_cursor(&mut scenario, "P01", &started, 1, "coordinator_start")
+        .expect("start allocation cursor");
+    let author = scenario.next("P01").expect("initial author checkout");
+    assert_action(
+        &scenario,
+        &author,
+        "P01",
+        "coordinator",
+        "author",
+        "authored_planning",
+    );
+    assert_status_workspace_cursor(&mut scenario, "P01", 1)
+        .expect("checkout leaves allocation cursor unchanged");
+
+    let project_edit = scenario
+        .call(
+            "coordinator_edit",
+            json!({
+                "path": "P01",
+                "expected_generation": 0,
+                "document_operations": [{
+                    "operation": "insert",
+                    "parent_section_id": null,
+                    "ordinal": 1,
+                    "heading": "Objective",
+                    "body": "Prove allocation-only public cursors.",
+                    "section_kind": "objective"
+                }],
+                "dependency_operations": []
+            }),
+        )
+        .expect("project document edit");
+    assert_public_workspace_cursor(&mut scenario, "P01", &project_edit, 1, "coordinator_edit")
+        .expect("edit allocation cursor");
+    let project_revision = scenario
+        .call(
+            "coordinator_publish",
+            json!({
+                "command": {
+                    "operation": "document_revision",
+                    "path": "P01",
+                    "expected_generation": 1
+                }
+            }),
+        )
+        .expect("project revision");
+    assert_public_workspace_cursor(
+        &mut scenario,
+        "P01",
+        &project_revision,
+        1,
+        "document_revision",
+    )
+    .expect("revision allocation cursor");
+
+    for (path, title, expected_cursor) in [
+        ("P01/I01", "Cursor Initiative", 2),
+        ("P01/I01/S01", "Cursor Sequence", 3),
+        ("P01/I01/S01/C01", "Cursor Cycle", 4),
+        ("P01/I01/S01/C01/T01", "Cursor Task", 5),
+    ] {
+        let created = scenario
+            .create_document(path, title)
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_public_workspace_cursor(
+            &mut scenario,
+            "P01",
+            &created,
+            expected_cursor,
+            "coordinator_create",
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let edited = scenario
+            .call(
+                "coordinator_edit",
+                json!({
+                    "path": path,
+                    "expected_generation": 0,
+                    "document_operations": [{
+                        "operation": "insert",
+                        "parent_section_id": null,
+                        "ordinal": 1,
+                        "heading": "Objective",
+                        "body": format!("Complete {path}."),
+                        "section_kind": "objective"
+                    }],
+                    "dependency_operations": []
+                }),
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_public_workspace_cursor(
+            &mut scenario,
+            "P01",
+            &edited,
+            expected_cursor,
+            "coordinator_edit",
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let revision = scenario
+            .call(
+                "coordinator_publish",
+                json!({
+                    "command": {
+                        "operation": "document_revision",
+                        "path": path,
+                        "expected_generation": 1
+                    }
+                }),
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_public_workspace_cursor(
+            &mut scenario,
+            "P01",
+            &revision,
+            expected_cursor,
+            "document_revision",
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    let snapshot = scenario
+        .call(
+            "coordinator_publish",
+            json!({
+                "command": {
+                    "operation": "planning_snapshot",
+                    "path": "P01",
+                    "revisions": revision_paths("P01", 1, 1)
+                }
+            }),
+        )
+        .expect("planning snapshot");
+    assert_public_workspace_cursor(&mut scenario, "P01", &snapshot, 5, "planning_snapshot")
+        .expect("snapshot allocation cursor");
+
+    for outcome in ["completed", "accepted"] {
+        let submitted = scenario
+            .submit(&author, outcome)
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_public_workspace_cursor(&mut scenario, "P01", &submitted, 5, "coordinator_submit")
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    let planning_review = scenario.next("P01").expect("planning review checkout");
+    assert_action(
+        &scenario,
+        &planning_review,
+        "P01",
+        "reviewer",
+        "review",
+        "planning_review",
+    );
+    assert_status_workspace_cursor(&mut scenario, "P01", 5)
+        .expect("planning review checkout leaves allocation cursor unchanged");
+    scenario
+        .prompt(&planning_review)
+        .expect("planning review prompt");
+    for outcome in ["completed", "accepted"] {
+        let submitted = scenario
+            .submit(&planning_review, outcome)
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_public_workspace_cursor(&mut scenario, "P01", &submitted, 5, "coordinator_submit")
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    let worker = scenario.next("P01").expect("worker checkout");
+    assert_action(
+        &scenario,
+        &worker,
+        "P01/I01/S01/C01/T01",
+        "worker",
+        "implement",
+        "implementation",
+    );
+    let worker_prompt = scenario.prompt(&worker).expect("worker prompt");
+    let write_path =
+        authorized_fixture_path(&scenario, &worker_prompt, "cursor.txt").expect("write path");
+    scenario
+        .commit_implementation(
+            &write_path,
+            "allocation cursor verification\n",
+            "implement allocation cursor fixture",
+        )
+        .expect("worker implementation");
+    let verification = scenario.verify(&worker).expect("worker verification");
+    scenario_assert_eq!(
+        scenario,
+        verification
+            .pointer("/structuredContent/required_gate")
+            .and_then(Value::as_str),
+        Some("passed")
+    );
+    assert_status_workspace_cursor(&mut scenario, "P01", 5)
+        .expect("verification leaves allocation cursor unchanged");
+    let completed = scenario
+        .submit(&worker, "completed")
+        .expect("worker completion");
+    assert_public_workspace_cursor(&mut scenario, "P01", &completed, 5, "coordinator_submit")
+        .expect("worker completion allocation cursor");
+
+    let preview = scenario
+        .call("admin_purge", json!({"path": "P01"}))
+        .expect("purge preview");
+    assert_purge_allocation_cursor(&mut scenario, "P01", &preview, 5)
+        .expect("purge preview allocation cursor");
+    let confirmation = preview
+        .pointer("/structuredContent/confirmation")
+        .and_then(Value::as_str)
+        .expect("purge confirmation")
+        .to_owned();
+    let purged = scenario
+        .call(
+            "admin_purge",
+            json!({"path": "P01", "confirmation": confirmation}),
+        )
+        .expect("confirmed purge");
+    scenario_assert_eq!(
+        scenario,
+        purged
+            .pointer("/structuredContent/cursor")
+            .and_then(Value::as_u64),
+        Some(5)
+    );
+    scenario_assert_eq!(
+        scenario,
+        purged
+            .pointer("/structuredContent/confirmation")
+            .and_then(Value::as_str),
+        preview
+            .pointer("/structuredContent/confirmation")
+            .and_then(Value::as_str)
+    );
+    scenario_assert_eq!(
+        scenario,
+        purged
+            .pointer("/structuredContent/purged")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    let absent = scenario
+        .call("coordinator_status", json!({"format": "json"}))
+        .expect("post-purge status");
+    scenario_assert_eq!(
+        scenario,
+        absent.pointer("/structuredContent/workspace/cursor"),
+        Some(&Value::Null)
+    );
+
+    let (outcome, ()) =
+        NormalCutoverCase::NonAllocationPublicCursorStability.execute_assertions(|| {});
+    scenario
+        .finish()
+        .expect("allocation cursor scenario cleanup");
+    [outcome]
 }
 
 fn prepare_two_task_lifecycle(
@@ -3959,6 +4228,71 @@ fn status_cursor(scenario: &LifecycleScenario, status: &Value) -> Result<u64, St
         .pointer("/structuredContent/workspace/cursor")
         .and_then(Value::as_u64)
         .ok_or_else(|| scenario.decorate(format!("status has no workspace cursor: {status}")))
+}
+
+fn assert_status_workspace_cursor(
+    scenario: &mut LifecycleScenario,
+    scope: &str,
+    expected: u64,
+) -> Result<(), String> {
+    let unscoped = scenario.call("coordinator_status", json!({"format": "json"}))?;
+    let scoped = scenario.status(scope)?;
+    for (label, status) in [("unscoped", &unscoped), ("scoped", &scoped)] {
+        let observed = status_cursor(scenario, status)?;
+        if observed != expected {
+            return Err(scenario.decorate(format!(
+                "{label} status cursor {observed} did not equal allocation cursor {expected}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn assert_public_workspace_cursor(
+    scenario: &mut LifecycleScenario,
+    scope: &str,
+    result: &Value,
+    expected: u64,
+    operation: &str,
+) -> Result<(), String> {
+    let observed = result
+        .pointer("/structuredContent/workspace_cursor")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            scenario.decorate(format!(
+                "{operation} result omitted its public workspace cursor: {result}"
+            ))
+        })?;
+    if observed != expected {
+        return Err(scenario.decorate(format!(
+            "{operation} returned workspace cursor {observed}, expected allocation cursor {expected}"
+        )));
+    }
+    assert_status_workspace_cursor(scenario, scope, expected)
+}
+
+fn assert_purge_allocation_cursor(
+    scenario: &mut LifecycleScenario,
+    scope: &str,
+    result: &Value,
+    expected: u64,
+) -> Result<(), String> {
+    let observed = result
+        .pointer("/structuredContent/cursor")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| scenario.decorate(format!("purge result omitted its cursor: {result}")))?;
+    let confirmation = result
+        .pointer("/structuredContent/confirmation")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            scenario.decorate(format!("purge result omitted its confirmation: {result}"))
+        })?;
+    if observed != expected || !confirmation.ends_with(&format!("@{expected}")) {
+        return Err(scenario.decorate(format!(
+            "purge preview did not bind allocation cursor {expected}: {result}"
+        )));
+    }
+    assert_status_workspace_cursor(scenario, scope, expected)
 }
 
 fn authorized_fixture_path(

@@ -16,6 +16,7 @@ pub(crate) enum NormalCutoverCase {
     DashboardFullProvenanceProjectSelection,
     FullProvenanceSamePathWorkspaceIsolation,
     ImmediateCompletedTaskReviewGate,
+    NonAllocationPublicCursorStability,
     NormalCallerWorkspaceRejectionsAreAtomic,
     NormalImportRejectionsAreAtomic,
     StrictImportAndExplicitPathExclusivity,
@@ -23,7 +24,7 @@ pub(crate) enum NormalCutoverCase {
     WorkspaceScopedRevisionIsolation,
 }
 
-const REQUIRED_NORMAL_CUTOVER_CASES: [NormalCutoverCase; 15] = [
+const REQUIRED_NORMAL_CUTOVER_CASES: [NormalCutoverCase; 16] = [
     NormalCutoverCase::AuthorizedCrossWorkspaceActorTarget,
     NormalCutoverCase::BoundedProcessDiagnosticsCleanup,
     NormalCutoverCase::CandidatePlanningGate,
@@ -34,6 +35,7 @@ const REQUIRED_NORMAL_CUTOVER_CASES: [NormalCutoverCase; 15] = [
     NormalCutoverCase::DashboardFullProvenanceProjectSelection,
     NormalCutoverCase::FullProvenanceSamePathWorkspaceIsolation,
     NormalCutoverCase::ImmediateCompletedTaskReviewGate,
+    NormalCutoverCase::NonAllocationPublicCursorStability,
     NormalCutoverCase::NormalCallerWorkspaceRejectionsAreAtomic,
     NormalCutoverCase::NormalImportRejectionsAreAtomic,
     NormalCutoverCase::StrictImportAndExplicitPathExclusivity,
@@ -71,6 +73,7 @@ impl NormalCutoverCase {
                 "full_provenance_same_path_workspace_isolation"
             }
             Self::ImmediateCompletedTaskReviewGate => "immediate_completed_task_review_gate",
+            Self::NonAllocationPublicCursorStability => "non_allocation_public_cursor_stability",
             Self::NormalCallerWorkspaceRejectionsAreAtomic => {
                 "normal_caller_workspace_rejections_are_atomic"
             }

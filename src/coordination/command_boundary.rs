@@ -238,20 +238,24 @@ impl CoordinationCommandBoundary {
             .map_err(tool_error)?;
         let command = NormalizedCommand::PublishRevision(NormalizedPublishRevision::new(
             CommandId::generate(),
-            workspace_id,
+            workspace_id.clone(),
             cursor,
             path.clone(),
             request.expected_generation,
         ));
-        let result = self
-            .store
+        self.store
             .execute(&command)
             .await
             .map_err(super::mcp::command_error)?;
+        let cursor = self
+            .store
+            .workspace_cursor(&workspace_id)
+            .await
+            .map_err(tool_error)?;
         Ok(OperationResult {
             path: path.to_string(),
             operation: "document_revision".into(),
-            workspace_cursor: result.event().workspace_sequence(),
+            workspace_cursor: cursor,
             context_digest: None,
             detail: "accepted".into(),
             publication_preparation: None,
@@ -453,14 +457,12 @@ async fn dashboard_snapshot(
                     runtime.provenance_key,
                     runtime.canonical_repository,
                     workspace.title,
-                    MAX(COALESCE(core.last_workspace_sequence, 0),
-                        COALESCE(role.last_workspace_sequence, 0))
+                    cursor.cursor
              FROM coordination_workspace_projection workspace
              LEFT JOIN coordination_workspace_runtime runtime USING (workspace_id)
-             LEFT JOIN coordination_projection_metadata core USING (workspace_id)
-             LEFT JOIN coordination_role_projection_metadata role USING (workspace_id)
+             LEFT JOIN coordination_workspace_cursor cursor USING (workspace_id)
              GROUP BY workspace.workspace_id, runtime.provenance_key,
-                      runtime.canonical_repository, workspace.title
+                      runtime.canonical_repository, workspace.title, cursor.cursor
              ORDER BY COALESCE(runtime.provenance_key, workspace.workspace_id)",
             Vec::<Value>::new(),
         )
