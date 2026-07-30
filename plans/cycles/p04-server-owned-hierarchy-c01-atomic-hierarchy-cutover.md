@@ -9,40 +9,35 @@
 - Reviewed specification:
   `plans/specs/p04-server-owned-hierarchy.md`
 - Specification revision:
-  `07134f8ff0018957d63bfb96f7cfa9356b274f536f267faf58300d93b205e31e`
+  `8f8a328650435298ee41d0e3c3a327e5cac918e30dd849696b171465e2febd74`
 - Specification commit:
-  `c9a08d872e66841a2fba602e5a4266f86f2ad3df`
+  `fe035b8af5ec9db0a41e85bbf4c69771c1b114ca`
 - Applicable specification sections: 5-12, 15-16, 18, acceptance 1-3, 6-13,
   and 15-16, and the v5 implementation portion of acceptance 25.
 - Reviewed sequence:
   `plans/sequences/p04-server-owned-hierarchy.md`
 - Sequence revision:
-  `20f1edff1d1f5c3ec7436da002d3fe708dd0014d77bf2850aa28e5416f527fcc`
+  `7b5318f4a14d010d6b8a693d2cbaa9bd6066e18a4dfd58788d9fca04520bd0e5`
 - Sequence commit:
-  `ea74069588d5913d5abaff7018255d90e3b4ce7a`
+  `f0c7c3c8d6de74e7f3fe420dbd215c78828beb90`
 - Sequence entry: `C01 Atomic Hierarchy Cutover`
-- Bounded outcome: replace the v4 caller-authored hierarchy with one coherent v5
-  storage, authority, import, lifecycle, MCP, read, dashboard, generated-plan,
-  and instruction contract for normal first-response operation.
+- Bounded outcome: one coherent v5 storage, replayable execution authority,
+  import, lifecycle, MCP, read, dashboard, generated-plan, and instruction
+  contract for normal first-response operation.
 
 ## 2. Boundary
 
 Current source still has schema identity v4, a combined core/role cursor,
 truncated workspace-key authority, globally unique revision paths, incomplete
 parent replay validation, caller-authored ordinary creation, generated-plan
-manifest v1, bootstrap review stranding, and deferred task review. The exact
-source baseline is the cycle base above; the planning-only commits after it do
-not change implementation behavior.
+manifest v1, bootstrap review stranding, and deferred task review. The cycle base
+above is authoritative; later planning commits change no baseline behavior.
 
-`stash@{0}` at object
-`0e8682ebeb967c01c989b9041b39b3e68324ac55` preserves an earlier unreviewed
-partial attempt limited to `path.rs`, `schema.rs`, `store.rs`, and `tests.rs`.
-Only T01 may inspect it, and only after recording genuine RED evidence against
-the current source. It is reference material, not accepted implementation or
-test evidence. T01 must re-evaluate every adopted line against the reviewed
-specification, omit stale decisions, commit the final result normally, and
-leave the stash untouched. The stash predates this cycle, is not a cycle-owned
-resource, and is neither a cleanup target nor a completion condition.
+Stash object `0e8682ebeb967c01c989b9041b39b3e68324ac55` remains preserved pre-cycle
+reference material, not accepted evidence or a cleanup target.
+
+Final holistic review found T08's direct projection rewrite nonconstructible and
+nonreplayable; the revised spec closes binding, incarnation, purge, and checkout.
 
 All implementation and fixes use a fresh `surgeist-worker`; every completed task
 range receives an immediate fresh `surgeist-task-reviewer` before the next
@@ -67,7 +62,7 @@ This cycle does not:
 
 | Area | C01 classification |
 | --- | --- |
-| Public API | incompatible pre-1.0 MCP cutover: one new `coordinator_create`, removal of all ordinary explicit-path creation, final 23-tool inventory |
+| Public API | incompatible pre-1.0 MCP cutover: one new `coordinator_create`, closed owner-selected `coordinator_start`, removal of ordinary explicit-path creation, final 23-tool inventory |
 | Dependencies and features | unchanged; no acquisition and no feature change |
 | Persistence | incompatible local Turso v5 only; no migration or fallback |
 | Generated artifacts | generated-plan manifest v2 changes with renderer/import fixtures; no root-owned product API artifact |
@@ -325,33 +320,40 @@ This cycle does not:
 
 ### T08 Normal Production-Boundary Conformance
 
-- Files/area: `tests/mcp_conformance.rs`, `tests/conformance/`, and only directly
-  implicated C01 production source or `docs/conformance.md`.
-- Outcome: prove the final 23-tool/resource contract and normal first-response
-  project/child allocation, import, workspace isolation, cross-workspace
-  authority, candidate gating, immediate task review, compact/JSON parity, and
-  dashboard selection through the production stdio boundary.
-- RED evidence: add production-boundary tests with the common prefix
-  `p04_c01_t08_` plus a source-owned normal-cutover coverage assertion for every
-  case required by this task. Run the prefix command below before implementation
-  and record the missing `coordinator_create`, coverage, and normal hierarchy
-  failures.
-- Acceptance: fast conformance covers every C01 public operation change and
-  normal rejection family through MCP with real temporary Git/Turso fixtures;
-  a clean v5 family allocates ordinary P01 through the canonical creation path;
-  scenarios remain bounded and clean up. This task adds no C02 declarative
-  language/catalog and no C04 exact-retry recovery, restart, interruption,
-  replay-failure, lost-response, or multi-process contention case.
+- Files/area: `src/coordination/{schema.rs,planning_store.rs,lifecycle.rs,role.rs,
+  mcp.rs,mcp_support.rs,tool_registry.rs,git_store.rs,store.rs,tests.rs}`,
+  `src/lib.rs`, `tests/{mcp_conformance.rs,conformance/}`,
+  `docs/{mcp-reference.md,conformance.md}`, and `skills/coordination/SKILL.md`.
+- Outcome: expose owner-selected execution workspace on `coordinator_start`;
+  atomically persist its workspace/incarnation/repository identity in
+  `ProjectStarted`; defer policy, worktree registration, and Git-basis freeze to
+  executor checkout; and prove normal C01 behavior only through production MCP.
+- RED evidence: extend `p04_c01_t08_` before production changes for exact start
+  schema/errors, owner/executor precedence, zero/one/many and stale foreign
+  resolution, replay/reopen, executor purge/rebootstrap, and a source guard that
+  rejects direct Turso projection mutation. Record the expected missing-field,
+  non-replayable-binding, stale-incarnation, and forbidden-fixture failures.
+- Acceptance: the v5 catalog stores frozen execution workspace ID, incarnation,
+  provenance, and repository link; start is owner-only, atomic, idempotent only
+  for the exact active identity, and Git-inert; path resolution fails closed
+  before local fallback or checkout for stale/ambiguous bindings. Fast
+  conformance constructs cross-workspace authority through MCP, survives reopen,
+  proves purge staleness and exact error fields, and leaves no process/database
+  residue. Help, schema, exports, skill, and docs agree. No C02 catalog language
+  or C04 retry/restart/interruption/replay-failure/contention semantics are added.
 - Commands:
+  `cargo test --offline --locked --all-targets p04_c01_t08_ -- --nocapture`;
   `cargo test --offline --locked --test mcp_conformance p04_c01_t08_ -- --nocapture`;
   `cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`;
   `cargo fmt --check`;
   `cargo test --offline --locked --all-targets`;
   `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
   `cargo build --offline --locked --release --bin surgeist-agent-mcp`;
+  `cargo run --offline --locked --bin surgeist-agent-mcp -- --help`;
+  `checks/plugin-validation`;
   `git diff --check`.
 - Dependency: task-clean T07.
-- Intended commit: `test(conformance): prove normal hierarchy cutover`.
+- Intended commit: `fix(authority): persist replayable execution binding`.
 
 ## 5. Completion
 
