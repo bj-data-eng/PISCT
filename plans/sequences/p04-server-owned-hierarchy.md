@@ -5,9 +5,9 @@
 - Specification:
   `plans/specs/p04-server-owned-hierarchy.md`
 - Reviewed normalized SHA-256:
-  `07134f8ff0018957d63bfb96f7cfa9356b274f536f267faf58300d93b205e31e`
+  `8f8a328650435298ee41d0e3c3a327e5cac918e30dd849696b171465e2febd74`
 - Specification commit:
-  `c9a08d872e66841a2fba602e5a4266f86f2ad3df`
+  `fe035b8af5ec9db0a41e85bbf4c69771c1b114ca`
 - Design-owning and implementation-owning repository:
   `surgeist-agent`
 - Initial cycle base:
@@ -41,10 +41,10 @@ defects they reveal, but they do not reopen the public hierarchy design.
   receipt and parent-identity storage models required by Sections 6, 9, and 10
   but claims none of their recovery or replay-failure evidence.
 - Outcome: one internally coherent v5 server in which canonical repository
-  provenance, allocation cursor, immutable history, receipts, strict import,
-  valid-ledger rebuilding, planning eligibility, public MCP creation, reads,
-  dashboard selection, and instructions all enforce the no-alias server-owned
-  hierarchy.
+  provenance, replayable owner-selected execution binding, allocation cursor,
+  immutable history, receipts, strict import, valid-ledger rebuilding, planning
+  eligibility, public MCP creation, reads, dashboard selection, and instructions
+  all enforce the no-alias server-owned hierarchy.
 - Prerequisites: clean reviewed specification revision above; the exact
   `f63c8810082f34f41566e780d6f7c89bbb2cfcd1` source baseline; no implementation
   from the superseded packet accepted without fresh worker evidence.
@@ -55,12 +55,13 @@ defects they reveal, but they do not reopen the public hierarchy design.
   and valid-ledger projection rebuild satisfy focused source/store tests;
   ordinary creation has one public operation and no explicit-path alias; normal
   first-response allocation, import, cursor, provenance, revision, parent,
-  cross-workspace, and immediate-review behavior passes focused evidence; all
-  C01-changed help, schemas, reads, dashboard behavior, profiles, skills, docs,
-  and generated-plan manifest agree. Receipt recovery after uncertain
-  acknowledgement, lost-response or exact-retry readback, corrupt-ledger and
-  replay-failure cases, concurrent retries, and multi-writer evidence are
-  exclusively C04 and are not claimed by C01.
+  cross-workspace, owner/executor incarnation, purge-staleness, and immediate-
+  review behavior passes focused evidence through public MCP without direct
+  projection mutation; all C01-changed help, schemas, reads, dashboard behavior,
+  profiles, skills, docs, and generated-plan manifest agree. Receipt recovery
+  after uncertain acknowledgement, lost-response or exact-retry readback,
+  corrupt-ledger and replay-failure cases, concurrent retries, and multi-writer
+  evidence are exclusively C04 and are not claimed by C01.
 - Handoff: publish the clean cycle candidate before C02 and freeze the final
   public operation and wire schemas as conformance inputs.
 
