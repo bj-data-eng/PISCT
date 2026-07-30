@@ -2,6 +2,34 @@ use std::{collections::BTreeMap, fmt};
 
 use serde_json::Value;
 
+use super::scenario_normalization::normalize_public_value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReadbackResultId<'a>(&'a str);
+
+impl<'a> ReadbackResultId<'a> {
+    pub(crate) fn for_step(step_id: &'a str) -> Self {
+        Self(step_id)
+    }
+
+    pub(crate) fn capture_id(self) -> &'a str {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BarrierResultId<'a>(&'a str);
+
+impl<'a> BarrierResultId<'a> {
+    pub(crate) fn for_group(group_id: &'a str) -> Self {
+        Self(group_id)
+    }
+
+    pub(crate) fn capture_id(self) -> &'a str {
+        self.0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CaptureSource {
     FixturePath,
@@ -9,6 +37,42 @@ pub(crate) enum CaptureSource {
     Response,
     GitCommit,
     ParallelResponse,
+    ReadbackResult,
+    BarrierResult,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NormalizedReadbackResult {
+    value: Value,
+}
+
+impl NormalizedReadbackResult {
+    pub(crate) fn new(value: &Value) -> Self {
+        Self {
+            value: normalize_public_value(value),
+        }
+    }
+
+    pub(crate) fn value(&self) -> &Value {
+        &self.value
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OrderedBarrierResult {
+    values: Vec<Value>,
+}
+
+impl OrderedBarrierResult {
+    pub(crate) fn new<'a>(values: impl IntoIterator<Item = &'a Value>) -> Self {
+        Self {
+            values: values.into_iter().map(normalize_public_value).collect(),
+        }
+    }
+
+    pub(crate) fn values(&self) -> &[Value] {
+        &self.values
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +181,30 @@ impl CaptureStore {
         Ok(())
     }
 
+    pub(crate) fn publish_readback(
+        &mut self,
+        id: ReadbackResultId<'_>,
+        result: NormalizedReadbackResult,
+    ) -> Result<(), CaptureError> {
+        self.publish(id.capture_id(), result.value, CaptureSource::ReadbackResult)
+    }
+
+    pub(crate) fn reserve_barrier(&mut self, id: BarrierResultId<'_>) -> Result<(), CaptureError> {
+        self.reserve_parallel([id.capture_id()])
+    }
+
+    pub(crate) fn publish_barrier(
+        &mut self,
+        id: BarrierResultId<'_>,
+        result: OrderedBarrierResult,
+    ) -> Result<(), CaptureError> {
+        self.publish_parallel(
+            id.capture_id(),
+            Value::Array(result.values),
+            CaptureSource::BarrierResult,
+        )
+    }
+
     pub(crate) fn get(&self, id: &str) -> Result<&Value, CaptureError> {
         if let Some(value) = self.values.get(id) {
             return Ok(&value.value);
@@ -129,6 +217,36 @@ impl CaptureStore {
 
     pub(crate) fn source(&self, id: &str) -> Option<CaptureSource> {
         self.values.get(id).map(|capture| capture.source)
+    }
+
+    pub(crate) fn retained_readbacks(&self) -> BTreeMap<String, NormalizedReadbackResult> {
+        self.values
+            .iter()
+            .filter(|(_, captured)| captured.source == CaptureSource::ReadbackResult)
+            .map(|(id, captured)| {
+                (
+                    id.clone(),
+                    NormalizedReadbackResult {
+                        value: captured.value.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn ordered_barrier_results(&self) -> BTreeMap<String, OrderedBarrierResult> {
+        self.values
+            .iter()
+            .filter(|(_, captured)| captured.source == CaptureSource::BarrierResult)
+            .map(|(id, captured)| {
+                let values = captured
+                    .value
+                    .as_array()
+                    .expect("barrier publication stores one ordered array")
+                    .clone();
+                (id.clone(), OrderedBarrierResult { values })
+            })
+            .collect()
     }
 
     pub(crate) fn substitute(&self, authored: &Value) -> Result<Value, CaptureError> {

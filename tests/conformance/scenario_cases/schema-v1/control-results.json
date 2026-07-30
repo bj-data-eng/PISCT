@@ -1,0 +1,137 @@
+{
+  "schema": 1,
+  "id": "control-results",
+  "summary": "Retain normalized readback results and declared-order barrier results without explicit call captures.",
+  "tier": "fast",
+  "platform": "any",
+  "database_fixture": "exact_v5",
+  "coverage": [
+    {
+      "kind": "tool",
+      "tool": "coordinator_status"
+    },
+    {
+      "kind": "invariant",
+      "id": "retained-control-results"
+    }
+  ],
+  "repositories": [
+    {
+      "id": "main",
+      "fixture": "repositories/canonical",
+      "linked_worktrees": []
+    }
+  ],
+  "clients": [
+    {
+      "id": "primary",
+      "repository": "main",
+      "worktree": {
+        "kind": "primary"
+      },
+      "metadata": "canonical"
+    }
+  ],
+  "steps": [
+    {
+      "id": "json-readback",
+      "kind": "readback",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "compact-readback",
+      "kind": "readback",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {},
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "captured_equal",
+          "left": "json-readback",
+          "right": "json-readback"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "start-status-reads",
+      "kind": "parallel",
+      "group": "status-reads",
+      "calls": [
+        {
+          "kind": "mcp_call",
+          "id": "parallel-json",
+          "client": "primary",
+          "tool": "coordinator_status",
+          "arguments": {
+            "format": "json"
+          },
+          "expected": "success",
+          "assertions": [],
+          "captures": [],
+          "state_effect": {
+            "kind": "none"
+          }
+        },
+        {
+          "kind": "mcp_call",
+          "id": "parallel-compact",
+          "client": "primary",
+          "tool": "coordinator_status",
+          "arguments": {},
+          "expected": "success",
+          "assertions": [],
+          "captures": [],
+          "state_effect": {
+            "kind": "none"
+          }
+        }
+      ]
+    },
+    {
+      "id": "finish-status-reads",
+      "kind": "barrier",
+      "group": "status-reads"
+    },
+    {
+      "id": "assert-control-results",
+      "kind": "readback",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "captured_equal",
+          "left": "status-reads",
+          "right": "status-reads"
+        },
+        {
+          "kind": "captured_equal",
+          "left": "compact-readback",
+          "right": "compact-readback"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    }
+  ]
+}

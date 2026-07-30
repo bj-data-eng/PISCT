@@ -12,7 +12,8 @@ use super::{
     scenario_report::{FailureReport, rerun_command},
     scenario_runner::{
         ExpectedObservation, classify_expected_result, confined_target,
-        run_checked_in_scenario_by_id, run_failing_validated_scenario_for_test,
+        run_checked_in_scenario_by_id, run_checked_in_scenario_reversing_parallel_for_test,
+        run_failing_validated_scenario_for_test,
     },
 };
 
@@ -594,4 +595,42 @@ fn p04_c02_t03_every_control_state_effect_and_cleanup_path_execute() {
         "successful runner retained fixture root"
     );
     assert_eq!(report.process_live_after_cleanup(), 0);
+}
+
+#[test]
+fn p04_c02_t03_empty_capture_controls_retain_typed_normalized_ordered_results() {
+    let report = run_checked_in_scenario_reversing_parallel_for_test("control-results")
+        .expect("control-result scenario");
+    let json_readback = report
+        .retained_readback("json-readback")
+        .expect("typed retained JSON readback");
+    let compact_readback = report
+        .retained_readback("compact-readback")
+        .expect("typed retained compact readback");
+    let barrier = report
+        .ordered_barrier_result("status-reads")
+        .expect("typed ordered barrier result");
+
+    assert_eq!(
+        barrier.values(),
+        [
+            json_readback.value().clone(),
+            compact_readback.value().clone()
+        ],
+        "barrier order must follow declared siblings even when responses are finished in reverse"
+    );
+    assert_eq!(
+        json_readback.value(),
+        &normalize_public_value(json_readback.value()),
+        "readback retention must use the closed normalizer"
+    );
+    assert_eq!(
+        barrier.values(),
+        barrier
+            .values()
+            .iter()
+            .map(normalize_public_value)
+            .collect::<Vec<_>>(),
+        "barrier retention must normalize every ordered result"
+    );
 }

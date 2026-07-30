@@ -524,6 +524,121 @@ fn p04_c02_t02_parallel_sibling_cannot_reference_capture_before_barrier() {
 }
 
 #[test]
+fn p04_c02_t03_control_results_are_closed_captures_only_after_completion() {
+    let mut document = valid_document();
+    document["steps"] = json!([
+        {
+            "id":"read-status",
+            "kind":"readback",
+            "client":"primary",
+            "tool":"coordinator_status",
+            "arguments":{"format":"json"},
+            "expected":"success",
+            "assertions":[],
+            "captures":[],
+            "state_effect":{"kind":"none"}
+        },
+        {
+            "id":"start-reads",
+            "kind":"parallel",
+            "group":"status-reads",
+            "calls":[{
+                "kind":"mcp_call",
+                "id":"parallel-status",
+                "client":"primary",
+                "tool":"coordinator_status",
+                "arguments":{"format":"json"},
+                "expected":"success",
+                "assertions":[{
+                    "kind":"captured_equal",
+                    "left":"read-status",
+                    "right":"read-status"
+                }],
+                "captures":[],
+                "state_effect":{"kind":"none"}
+            }]
+        },
+        {"id":"finish-reads","kind":"barrier","group":"status-reads"},
+        {
+            "id":"assert-results",
+            "kind":"readback",
+            "client":"primary",
+            "tool":"coordinator_status",
+            "arguments":{"format":"json"},
+            "expected":"success",
+            "assertions":[
+                {"kind":"captured_equal","left":"read-status","right":"read-status"},
+                {"kind":"captured_equal","left":"status-reads","right":"status-reads"}
+            ],
+            "captures":[],
+            "state_effect":{"kind":"none"}
+        }
+    ]);
+
+    let mut self_reference = document.clone();
+    self_reference["steps"][0]["assertions"] = json!([{
+        "kind":"captured_equal",
+        "left":"read-status",
+        "right":"read-status"
+    }]);
+    rejected(&self_reference, "incomplete capture");
+
+    parse(&document).expect("completed control results must be valid capture sources");
+
+    document["steps"][1]["calls"][0]["arguments"] = json!({"path":{"$ref":"status-reads"}});
+    rejected(&document, "incomplete capture");
+}
+
+#[test]
+fn p04_c02_t03_control_result_ids_have_single_owners_and_groups_are_single_use() {
+    let mut duplicate_readback_result = valid_document();
+    duplicate_readback_result["steps"][0]["id"] = json!("status-result");
+    duplicate_readback_result["steps"][0]["kind"] = json!("readback");
+    duplicate_readback_result["steps"][0]["captures"] =
+        json!([{"id":"status-result","pointer":""}]);
+    rejected(&duplicate_readback_result, "duplicate capture");
+
+    let mut reused_group = valid_document();
+    reused_group["steps"] = json!([
+        {
+            "id":"start-first",
+            "kind":"parallel",
+            "group":"status-reads",
+            "calls":[{
+                "kind":"mcp_call",
+                "id":"first-status",
+                "client":"primary",
+                "tool":"coordinator_status",
+                "arguments":{},
+                "expected":"success",
+                "assertions":[],
+                "captures":[],
+                "state_effect":{"kind":"none"}
+            }]
+        },
+        {"id":"finish-first","kind":"barrier","group":"status-reads"},
+        {
+            "id":"start-second",
+            "kind":"parallel",
+            "group":"status-reads",
+            "calls":[{
+                "kind":"mcp_call",
+                "id":"second-status",
+                "client":"primary",
+                "tool":"coordinator_status",
+                "arguments":{},
+                "expected":"success",
+                "assertions":[],
+                "captures":[],
+                "state_effect":{"kind":"none"}
+            }]
+        },
+        {"id":"finish-second","kind":"barrier","group":"status-reads"}
+    ]);
+    rejected(&reused_group, "duplicate parallel group");
+}
+
+#[test]
 fn p04_c02_t02_dangerous_execution_and_filesystem_controls_are_not_in_the_language() {
     for (field, value) in [
         ("executable", json!("/bin/sh")),

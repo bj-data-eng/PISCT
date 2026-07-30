@@ -16,7 +16,10 @@ use super::{
     metrics::ScenarioMetrics,
     process::McpProcess,
     scenario_assertion::{AssertionContext, StateObservation, apply_assertion},
-    scenario_capture::{CaptureSource, CaptureStore},
+    scenario_capture::{
+        BarrierResultId, CaptureSource, CaptureStore, NormalizedReadbackResult,
+        OrderedBarrierResult, ReadbackResultId,
+    },
     scenario_loader::{discover_scenario_files, load_scenario_file},
     scenario_model::{
         Assertion, Capture, Client, DatabaseFixture, ExpectedResult, FileChange, ParallelCall,
@@ -88,6 +91,8 @@ pub(crate) struct ScenarioRunReport {
     controls: Vec<&'static str>,
     state_effects: Vec<&'static str>,
     process_live_after_cleanup: u64,
+    retained_readbacks: BTreeMap<String, NormalizedReadbackResult>,
+    ordered_barrier_results: BTreeMap<String, OrderedBarrierResult>,
 }
 
 impl ScenarioRunReport {
@@ -105,6 +110,14 @@ impl ScenarioRunReport {
 
     pub(crate) fn process_live_after_cleanup(&self) -> u64 {
         self.process_live_after_cleanup
+    }
+
+    pub(crate) fn retained_readback(&self, id: &str) -> Option<&NormalizedReadbackResult> {
+        self.retained_readbacks.get(id)
+    }
+
+    pub(crate) fn ordered_barrier_result(&self, group: &str) -> Option<&OrderedBarrierResult> {
+        self.ordered_barrier_results.get(group)
     }
 }
 
@@ -160,6 +173,18 @@ struct PendingGroup {
     calls: Vec<PendingRuntimeCall>,
 }
 
+#[derive(Debug)]
+struct CompletedRuntimeCall {
+    observed: Value,
+    publications: Vec<(String, Value)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ParallelFinishOrder {
+    Declared,
+    ReverseForTest,
+}
+
 struct CallFailureEvidence<'a> {
     observed: Option<&'a Value>,
     oracle_state: Option<&'a Value>,
@@ -190,10 +215,25 @@ struct ScenarioRuntime<'a> {
     controls: BTreeSet<&'static str>,
     state_effects: BTreeSet<&'static str>,
     metrics: ScenarioMetrics,
+    parallel_finish_order: ParallelFinishOrder,
 }
 
 pub(crate) fn run_checked_in_scenario_by_id(
     scenario_id: &str,
+) -> Result<ScenarioRunReport, String> {
+    run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::Declared)
+}
+
+#[cfg(test)]
+pub(crate) fn run_checked_in_scenario_reversing_parallel_for_test(
+    scenario_id: &str,
+) -> Result<ScenarioRunReport, String> {
+    run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::ReverseForTest)
+}
+
+fn run_checked_in_scenario_by_id_with_order(
+    scenario_id: &str,
+    parallel_finish_order: ParallelFinishOrder,
 ) -> Result<ScenarioRunReport, String> {
     let root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/scenario_cases/schema-v1");
@@ -201,7 +241,7 @@ pub(crate) fn run_checked_in_scenario_by_id(
     for path in paths {
         let scenario = load_scenario_file(&path).map_err(|error| error.to_string())?;
         if scenario.document().id() == scenario_id {
-            return run_validated_scenario(&scenario);
+            return run_validated_scenario(&scenario, parallel_finish_order);
         }
     }
     Err(format!("checked-in scenario {scenario_id:?} was not found"))
@@ -213,7 +253,8 @@ pub(crate) fn run_t03_checked_in_scenarios() {
     let paths = discover_scenario_files(&root).expect("discover checked-in T03 scenarios");
     for path in paths {
         let scenario = load_scenario_file(&path).expect("load checked-in T03 scenario");
-        run_validated_scenario(&scenario).unwrap_or_else(|error| panic!("{error}"));
+        run_validated_scenario(&scenario, ParallelFinishOrder::Declared)
+            .unwrap_or_else(|error| panic!("{error}"));
     }
 }
 
@@ -223,8 +264,11 @@ pub(crate) fn run_t03_selected_scenario() {
     run_checked_in_scenario_by_id(&scenario).unwrap_or_else(|error| panic!("{error}"));
 }
 
-fn run_validated_scenario(validated: &ValidatedScenario) -> Result<ScenarioRunReport, String> {
-    let mut runtime = ScenarioRuntime::new(validated)?;
+fn run_validated_scenario(
+    validated: &ValidatedScenario,
+    parallel_finish_order: ParallelFinishOrder,
+) -> Result<ScenarioRunReport, String> {
+    let mut runtime = ScenarioRuntime::new(validated, parallel_finish_order)?;
     if let Err(error) = runtime.execute() {
         runtime.fixture.retain_on_failure();
         let _ = runtime.stop_gracefully();
@@ -237,7 +281,7 @@ fn run_validated_scenario(validated: &ValidatedScenario) -> Result<ScenarioRunRe
 pub(crate) fn run_failing_validated_scenario_for_test(
     validated: &ValidatedScenario,
 ) -> Result<(String, PathBuf), String> {
-    let mut runtime = ScenarioRuntime::new(validated)?;
+    let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
     let fixture_root = runtime.fixture.root().to_owned();
     let error = runtime
         .execute()
@@ -248,7 +292,10 @@ pub(crate) fn run_failing_validated_scenario_for_test(
 }
 
 impl<'a> ScenarioRuntime<'a> {
-    fn new(validated: &'a ValidatedScenario) -> Result<Self, String> {
+    fn new(
+        validated: &'a ValidatedScenario,
+        parallel_finish_order: ParallelFinishOrder,
+    ) -> Result<Self, String> {
         let document = validated.document();
         let metrics = ScenarioMetrics::new();
         let fixture = ScenarioFixture::new(document.id(), metrics.clone())?;
@@ -318,6 +365,7 @@ impl<'a> ScenarioRuntime<'a> {
             controls: BTreeSet::new(),
             state_effects: BTreeSet::new(),
             metrics,
+            parallel_finish_order,
         })
     }
 
@@ -361,7 +409,7 @@ impl<'a> ScenarioRuntime<'a> {
                     state_effect,
                 } => {
                     self.controls.insert("readback");
-                    self.execute_call(
+                    let completed = self.execute_call(
                         index,
                         RuntimeCall {
                             id: id.clone(),
@@ -375,6 +423,14 @@ impl<'a> ScenarioRuntime<'a> {
                         },
                         CaptureSource::Response,
                     )?;
+                    self.captures
+                        .publish_readback(
+                            ReadbackResultId::for_step(id),
+                            NormalizedReadbackResult::new(&completed.observed),
+                        )
+                        .map_err(|error| {
+                            self.control_failure(index, id, "-", Value::Null, error.to_string())
+                        })?;
                 }
                 Step::GitCommit {
                     id,
@@ -482,7 +538,7 @@ impl<'a> ScenarioRuntime<'a> {
         index: usize,
         call: RuntimeCall,
         source: CaptureSource,
-    ) -> Result<(), String> {
+    ) -> Result<CompletedRuntimeCall, String> {
         let arguments = self
             .captures
             .substitute(&Value::Object(call.arguments.clone()))
@@ -506,7 +562,6 @@ impl<'a> ScenarioRuntime<'a> {
         self.complete_call(
             index, call, request, repository, before, result, source, false,
         )
-        .map(|_| ())
     }
 
     fn begin_parallel(
@@ -516,6 +571,11 @@ impl<'a> ScenarioRuntime<'a> {
         group: &str,
         calls: &[ParallelCall],
     ) -> Result<(), String> {
+        self.captures
+            .reserve_barrier(BarrierResultId::for_group(group))
+            .map_err(|error| {
+                self.control_failure(index, id, "-", json!({"group":group}), error.to_string())
+            })?;
         for capture in calls.iter().flat_map(ParallelCall::captures) {
             self.captures
                 .reserve_parallel([capture.id()])
@@ -572,15 +632,22 @@ impl<'a> ScenarioRuntime<'a> {
                 "parallel group is not active",
             )
         })?;
-        let mut publications = Vec::new();
-        for pending_call in pending.calls {
+        let mut pending_calls = pending.calls.into_iter().enumerate().collect::<Vec<_>>();
+        if matches!(
+            self.parallel_finish_order,
+            ParallelFinishOrder::ReverseForTest
+        ) {
+            pending_calls.reverse();
+        }
+        let mut completions = Vec::with_capacity(pending_calls.len());
+        for (declared_index, pending_call) in pending_calls {
             let (_, _, repository) = self.client_context(&pending_call.call.client)?;
             let client = self.active_client();
             let result = match pending_call.pending {
                 Ok(pending) => client.finish_tool_call(pending),
                 Err(error) => Err(error),
             };
-            publications.extend(self.complete_call(
+            let completed = self.complete_call(
                 index,
                 pending_call.call,
                 pending_call.request,
@@ -589,15 +656,32 @@ impl<'a> ScenarioRuntime<'a> {
                 result,
                 CaptureSource::ParallelResponse,
                 true,
-            )?);
+            )?;
+            completions.push((declared_index, completed));
         }
-        for (capture, value) in publications {
-            self.captures
-                .publish_parallel(&capture, value, CaptureSource::ParallelResponse)
-                .map_err(|error| {
-                    self.control_failure(index, id, "-", json!({"group":group}), error.to_string())
-                })?;
+        completions.sort_by_key(|(declared_index, _)| *declared_index);
+        for (_, completed) in &completions {
+            for (capture, value) in &completed.publications {
+                self.captures
+                    .publish_parallel(capture, value.clone(), CaptureSource::ParallelResponse)
+                    .map_err(|error| {
+                        self.control_failure(
+                            index,
+                            id,
+                            "-",
+                            json!({"group":group}),
+                            error.to_string(),
+                        )
+                    })?;
+            }
         }
+        let barrier =
+            OrderedBarrierResult::new(completions.iter().map(|(_, completed)| &completed.observed));
+        self.captures
+            .publish_barrier(BarrierResultId::for_group(group), barrier)
+            .map_err(|error| {
+                self.control_failure(index, id, "-", json!({"group":group}), error.to_string())
+            })?;
         Ok(())
     }
 
@@ -615,7 +699,7 @@ impl<'a> ScenarioRuntime<'a> {
         result: Result<Value, HarnessError>,
         source: CaptureSource,
         defer_publication: bool,
-    ) -> Result<Vec<(String, Value)>, String> {
+    ) -> Result<CompletedRuntimeCall, String> {
         let observed_class = classify_expected_result(&result);
         if observed_class.is_harness_failure() || !observed_class.matches(call.expected) {
             let observed = observed_value(&result);
@@ -715,7 +799,10 @@ impl<'a> ScenarioRuntime<'a> {
             }
         }
         let _repository = repository;
-        Ok(publications)
+        Ok(CompletedRuntimeCall {
+            observed,
+            publications,
+        })
     }
 
     fn capture_before_state(&mut self, call: &RuntimeCall) -> Result<Option<Value>, String> {
@@ -848,6 +935,8 @@ impl<'a> ScenarioRuntime<'a> {
         self.stop_gracefully()?;
         let controls = self.controls.iter().copied().collect();
         let state_effects = self.state_effects.iter().copied().collect();
+        let retained_readbacks = self.captures.retained_readbacks();
+        let ordered_barrier_results = self.captures.ordered_barrier_results();
         let root = self.fixture.cleanup()?;
         let process_live_after_cleanup = self.metrics.snapshot().process_live;
         Ok(ScenarioRunReport {
@@ -855,6 +944,8 @@ impl<'a> ScenarioRuntime<'a> {
             controls,
             state_effects,
             process_live_after_cleanup,
+            retained_readbacks,
+            ordered_barrier_results,
         })
     }
 

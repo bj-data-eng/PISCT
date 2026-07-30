@@ -6,7 +6,10 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::contract::{EXPECTED_RESOURCE_URI, EXPECTED_TOOLS};
+use super::{
+    contract::{EXPECTED_RESOURCE_URI, EXPECTED_TOOLS},
+    scenario_capture::{BarrierResultId, ReadbackResultId},
+};
 
 pub(crate) const MAX_REPOSITORIES: usize = 32;
 pub(crate) const MAX_CLIENTS: usize = 64;
@@ -521,6 +524,7 @@ struct ValidationState<'a> {
     reserved_captures: BTreeSet<String>,
     available_captures: BTreeSet<String>,
     active_groups: BTreeMap<String, ActiveParallel>,
+    declared_groups: BTreeSet<String>,
     dirty_paths: BTreeMap<&'a str, BTreeSet<String>>,
     captures_and_assertions: usize,
     execution_step_count: usize,
@@ -535,6 +539,7 @@ impl<'a> ValidationState<'a> {
             reserved_captures: BTreeSet::new(),
             available_captures: BTreeSet::new(),
             active_groups: BTreeMap::new(),
+            declared_groups: BTreeSet::new(),
             dirty_paths: BTreeMap::new(),
             captures_and_assertions: 0,
             execution_step_count: 0,
@@ -855,6 +860,9 @@ fn validate_steps<'a>(
                 state_effect,
             } => {
                 validate_step_id(&location, id, state)?;
+                let result = ReadbackResultId::for_step(id);
+                reserve_capture(&format!("{location}.id"), result.capture_id(), state)?;
+                state.account_captures_and_assertions(&format!("{location}.id"), 1, 0)?;
                 validate_call(
                     &location,
                     CallSpec {
@@ -870,6 +878,9 @@ fn validate_steps<'a>(
                     },
                     state,
                 )?;
+                state
+                    .available_captures
+                    .insert(result.capture_id().to_owned());
             }
             Step::GitCommit {
                 id,
@@ -942,12 +953,15 @@ fn validate_steps<'a>(
                         "parallel group must contain at least one MCP call",
                     ));
                 }
-                if state.active_groups.contains_key(group) {
+                if !state.declared_groups.insert(group.clone()) {
                     return Err(ModelError::at(
                         format!("{location}.group"),
-                        format!("duplicate active parallel group {group:?}"),
+                        format!("duplicate parallel group {group:?}"),
                     ));
                 }
+                let result = BarrierResultId::for_group(group);
+                reserve_capture(&format!("{location}.group"), result.capture_id(), state)?;
+                state.account_captures_and_assertions(&format!("{location}.group"), 1, 0)?;
                 let mut group_captures = Vec::new();
                 for (call_index, call) in calls.iter().enumerate() {
                     state.execution_step_count += 1;
@@ -993,6 +1007,9 @@ fn validate_steps<'a>(
                     ));
                 };
                 state.available_captures.extend(active.captures);
+                state
+                    .available_captures
+                    .insert(BarrierResultId::for_group(group).capture_id().to_owned());
             }
         }
     }
