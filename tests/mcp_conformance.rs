@@ -33,6 +33,11 @@ fn p04_c02_t03_run_one_scenario() {
 }
 
 #[test]
+fn p04_c02_t04_public_operation_catalog_is_closed() {
+    conformance::run_t04_catalog_coverage();
+}
+
+#[test]
 #[ignore = "run the documented comprehensive conformance tier"]
 fn comprehensive() {
     conformance::run_comprehensive();

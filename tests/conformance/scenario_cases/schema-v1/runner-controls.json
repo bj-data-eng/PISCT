@@ -15,6 +15,16 @@
       "tool": "coordinator_create"
     },
     {
+      "kind": "request_variant",
+      "tool": "coordinator_status",
+      "variant": "coordinator_status"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_create",
+      "variant": "coordinator_create"
+    },
+    {
       "kind": "invariant",
       "id": "typed-runner-controls"
     }

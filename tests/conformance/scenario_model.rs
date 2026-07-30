@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{
-    contract::{EXPECTED_RESOURCE_URI, EXPECTED_TOOLS},
+    coverage_registry::{ToolId, validate_scenario_key},
     scenario_capture::{BarrierResultId, ReadbackResultId, fixture_capture_ids},
 };
 
@@ -62,6 +62,14 @@ impl ScenarioDocument {
         self.tier
     }
 
+    pub(crate) fn platform(&self) -> Platform {
+        self.platform
+    }
+
+    pub(crate) fn coverage(&self) -> &[Coverage] {
+        &self.coverage
+    }
+
     pub(crate) fn database_fixture(&self) -> DatabaseFixture {
         self.database_fixture
     }
@@ -79,7 +87,7 @@ impl ScenarioDocument {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Tier {
     Fast,
@@ -87,7 +95,7 @@ pub(crate) enum Tier {
     Stress,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Platform {
     Any,
@@ -698,55 +706,8 @@ fn validate_coverage(coverage: &[Coverage]) -> Result<(), ModelError> {
     let mut represented = BTreeSet::new();
     for (index, key) in coverage.iter().enumerate() {
         let location = format!("$.coverage[{index}]");
-        let identity = match key {
-            Coverage::Tool { tool } => {
-                require_tool(&format!("{location}.tool"), tool)?;
-                format!("tool:{tool}")
-            }
-            Coverage::Resource { uri } => {
-                if uri != EXPECTED_RESOURCE_URI {
-                    return Err(ModelError::at(
-                        format!("{location}.uri"),
-                        format!("unknown coverage resource {uri:?}"),
-                    ));
-                }
-                format!("resource:{uri}")
-            }
-            Coverage::RequestVariant { tool, variant } => {
-                require_tool(&format!("{location}.tool"), tool)?;
-                validate_token(&format!("{location}.variant"), variant)?;
-                format!("request:{tool}:{variant}")
-            }
-            Coverage::LifecycleStage { stage } => {
-                validate_token(&format!("{location}.stage"), stage)?;
-                format!("lifecycle:{stage}")
-            }
-            Coverage::AssignmentState { state } => {
-                validate_token(&format!("{location}.state"), state)?;
-                format!("assignment:{state}")
-            }
-            Coverage::SubmissionOutcome { outcome } => {
-                validate_token(&format!("{location}.outcome"), outcome)?;
-                format!("submission:{outcome}")
-            }
-            Coverage::PathKind { path_kind } => {
-                validate_token(&format!("{location}.path_kind"), path_kind)?;
-                format!("path:{path_kind}")
-            }
-            Coverage::ErrorCode { code } => {
-                validate_token(&format!("{location}.code"), code)?;
-                format!("error:{code}")
-            }
-            Coverage::Invariant { id } => {
-                validate_id(&format!("{location}.id"), id)?;
-                format!("invariant:{id}")
-            }
-            Coverage::Transition { edge, from, to } => {
-                validate_token(&format!("{location}.from"), from)?;
-                validate_token(&format!("{location}.to"), to)?;
-                format!("transition:{edge:?}:{from}:{to}")
-            }
-        };
+        let identity = validate_scenario_key(key)
+            .map_err(|detail| ModelError::at(location.clone(), detail))?;
         if !represented.insert(identity) {
             return Err(ModelError::at(location, "duplicate coverage key"));
         }
@@ -1520,11 +1481,9 @@ fn require_repository(
 }
 
 fn require_tool(location: &str, tool: &str) -> Result<bool, ModelError> {
-    EXPECTED_TOOLS
-        .iter()
-        .find(|expected| expected.name == tool)
-        .map(|expected| expected.is_read_only())
-        .ok_or_else(|| ModelError::at(location, format!("unknown tool {tool:?}")))
+    ToolId::parse(tool)
+        .map(ToolId::is_read_only)
+        .map_err(|_| ModelError::at(location, format!("unknown tool {tool:?}")))
 }
 
 fn validate_id(location: &str, value: &str) -> Result<(), ModelError> {

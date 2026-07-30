@@ -1,9 +1,11 @@
 mod client;
 mod contract;
+mod coverage_registry;
 mod error;
 mod fixture;
 mod lifecycle;
 mod metrics;
+mod operation_catalog;
 mod process;
 mod protocol;
 mod scenario_assertion;
@@ -28,6 +30,7 @@ pub(crate) use contract::{
 pub(crate) use error::FailureClass;
 pub(crate) use fixture::ScenarioFixture;
 pub(crate) use lifecycle::{Action, LifecycleScenario, revision_paths};
+pub(crate) use operation_catalog::run_t04_catalog_coverage;
 pub(crate) use process::McpProcess;
 pub(crate) use protocol::parse_protocol_line;
 pub(crate) use scenario_runner::{run_t03_checked_in_scenarios, run_t03_selected_scenario};

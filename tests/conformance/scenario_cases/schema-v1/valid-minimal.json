@@ -11,6 +11,11 @@
       "tool": "coordinator_status"
     },
     {
+      "kind": "request_variant",
+      "tool": "coordinator_status",
+      "variant": "coordinator_status"
+    },
+    {
       "kind": "invariant",
       "id": "status-is-public"
     }
