@@ -58,8 +58,8 @@
       "assertions": [
         {
           "kind": "captured_equal",
-          "left": "json-readback",
-          "right": "json-readback"
+          "left": "readback-result-json-readback",
+          "right": "readback-result-json-readback"
         }
       ],
       "captures": [],
@@ -119,13 +119,13 @@
       "assertions": [
         {
           "kind": "captured_equal",
-          "left": "status-reads",
-          "right": "status-reads"
+          "left": "barrier-result-status-reads",
+          "right": "barrier-result-status-reads"
         },
         {
           "kind": "captured_equal",
-          "left": "compact-readback",
-          "right": "compact-readback"
+          "left": "readback-result-compact-readback",
+          "right": "readback-result-compact-readback"
         }
       ],
       "captures": [],

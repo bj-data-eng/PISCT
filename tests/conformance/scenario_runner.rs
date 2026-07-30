@@ -113,11 +113,13 @@ impl ScenarioRunReport {
     }
 
     pub(crate) fn retained_readback(&self, id: &str) -> Option<&NormalizedReadbackResult> {
-        self.retained_readbacks.get(id)
+        self.retained_readbacks
+            .get(ReadbackResultId::for_step(id).capture_id())
     }
 
     pub(crate) fn ordered_barrier_result(&self, group: &str) -> Option<&OrderedBarrierResult> {
-        self.ordered_barrier_results.get(group)
+        self.ordered_barrier_results
+            .get(BarrierResultId::for_group(group).capture_id())
     }
 }
 

@@ -38,7 +38,7 @@
       "metadata": "canonical"
     },
     {
-      "id": "secondary",
+      "id": "secondary-client",
       "repository": "main",
       "worktree": {
         "kind": "named",
@@ -283,7 +283,7 @@
         {
           "kind": "mcp_call",
           "id": "parallel-secondary",
-          "client": "secondary",
+          "client": "secondary-client",
           "tool": "coordinator_status",
           "arguments": {
             "format": "json"

@@ -40,6 +40,165 @@ fn rejected(value: &Value, expected: &str) {
     );
 }
 
+fn rejected_with_all(value: &Value, expected: &[&str]) {
+    let error = parse(value).expect_err("invalid scenario was admitted");
+    let diagnostic = error.to_string();
+    for fragment in expected {
+        assert!(
+            diagnostic.contains(fragment),
+            "expected {fragment:?} in {diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn p04_c02_t03_step_id_colliding_with_explicit_capture_is_rejected_before_startup() {
+    let mut document = valid_document();
+    document["steps"][0]["id"] = json!("shared-result");
+    document["steps"][0]["captures"] = json!([{"id":"shared-result","pointer":""}]);
+
+    rejected_with_all(
+        &document,
+        &[
+            "identifier collision",
+            "capture",
+            "step",
+            "$.steps[0].captures[0].id",
+            "$.steps[0].id",
+        ],
+    );
+}
+
+#[test]
+fn p04_c02_t03_step_id_colliding_with_fixture_capture_is_rejected_before_startup() {
+    let mut document = valid_document();
+    document["steps"][0]["id"] = json!("repository-main-path");
+
+    rejected_with_all(
+        &document,
+        &[
+            "identifier collision",
+            "step",
+            "fixture repository-path capture",
+        ],
+    );
+}
+
+#[test]
+fn p04_c02_t03_step_ids_colliding_with_control_results_are_rejected_before_startup() {
+    let mut readback_document = valid_document();
+    readback_document["steps"] = json!([
+        {"id":"readback-result-status","kind":"server_restart"},
+        {
+            "id":"status",
+            "kind":"readback",
+            "client":"primary",
+            "tool":"coordinator_status",
+            "arguments":{},
+            "expected":"success",
+            "assertions":[],
+            "captures":[],
+            "state_effect":{"kind":"none"}
+        }
+    ]);
+    rejected(&readback_document, "identifier collision");
+
+    let mut barrier_document = valid_document();
+    barrier_document["steps"] = json!([
+        {"id":"barrier-result-status-reads","kind":"server_restart"},
+        {
+            "id":"start-reads",
+            "kind":"parallel",
+            "group":"status-reads",
+            "calls":[{
+                "kind":"mcp_call",
+                "id":"status",
+                "client":"primary",
+                "tool":"coordinator_status",
+                "arguments":{},
+                "expected":"success",
+                "assertions":[],
+                "captures":[],
+                "state_effect":{"kind":"none"}
+            }]
+        },
+        {"id":"finish-reads","kind":"barrier","group":"status-reads"}
+    ]);
+    rejected(&barrier_document, "identifier collision");
+}
+
+#[test]
+fn p04_c02_t03_authored_identifier_kinds_share_one_scenario_registry() {
+    let mut repository_and_client = valid_document();
+    repository_and_client["clients"][0]["id"] = json!("main");
+    rejected(&repository_and_client, "identifier collision");
+
+    let mut worktree_and_client = valid_document();
+    worktree_and_client["repositories"][0]["linked_worktrees"] = json!(["secondary"]);
+    worktree_and_client["clients"][0]["id"] = json!("secondary");
+    worktree_and_client["clients"][0]["worktree"] = json!({"kind":"named","id":"secondary"});
+    rejected(&worktree_and_client, "identifier collision");
+
+    let mut step_and_group = valid_document();
+    step_and_group["steps"] = json!([{
+        "id":"shared",
+        "kind":"parallel",
+        "group":"shared",
+        "calls":[{
+            "kind":"mcp_call",
+            "id":"status",
+            "client":"primary",
+            "tool":"coordinator_status",
+            "arguments":{},
+            "expected":"success",
+            "assertions":[],
+            "captures":[],
+            "state_effect":{"kind":"none"}
+        }]
+    }]);
+    rejected(&step_and_group, "identifier collision");
+}
+
+#[test]
+fn p04_c02_t03_ambiguous_linked_worktree_capture_ids_are_rejected_before_startup() {
+    let mut document = valid_document();
+    document["repositories"] = json!([
+        {
+            "id":"a-b",
+            "fixture":"repositories/canonical",
+            "linked_worktrees":["c"]
+        },
+        {
+            "id":"a",
+            "fixture":"repositories/canonical",
+            "linked_worktrees":["b-c"]
+        }
+    ]);
+    document["clients"] = json!([]);
+    document["steps"] = json!([{"id":"restart","kind":"server_restart"}]);
+
+    rejected(&document, "identifier collision");
+}
+
+#[test]
+fn p04_c02_t03_fixture_captures_count_toward_the_aggregate_limit_before_startup() {
+    let mut document = valid_document();
+    document["repositories"][0]["linked_worktrees"] = Value::Array(
+        (0..4094)
+            .map(|index| json!(format!("linked-{index}")))
+            .collect(),
+    );
+    document["clients"] = json!([]);
+    document["steps"] = json!([{"id":"restart","kind":"server_restart"}]);
+    parse(&document).expect("4096 fixture-derived captures are admitted");
+
+    document["repositories"][0]["linked_worktrees"]
+        .as_array_mut()
+        .expect("linked worktree array")
+        .push(json!("linked-4094"));
+    rejected(&document, "4096");
+}
+
 #[test]
 fn p04_c02_t02_wrong_schema_unknown_fields_and_variants_are_rejected_before_startup() {
     let mut wrong_schema = valid_document();
@@ -257,7 +416,7 @@ fn p04_c02_t02_closed_enums_admit_every_declared_schema_v1_variant() {
         .as_array_mut()
         .expect("clients array")
         .push(json!({
-            "id":"secondary",
+            "id":"secondary-client",
             "repository":"main",
             "worktree":{"kind":"named","id":"secondary"},
             "metadata":"canonical"
@@ -291,7 +450,7 @@ fn p04_c02_t02_closed_enums_admit_every_declared_schema_v1_variant() {
         {
             "id":"start-parallel","kind":"parallel","group":"reads",
             "calls":[{
-                "kind":"mcp_call","id":"parallel-status","client":"secondary",
+                "kind":"mcp_call","id":"parallel-status","client":"secondary-client",
                 "tool":"coordinator_status","arguments":{"path":{"$ref":"commit-id"}},
                 "expected":"success","assertions":[],"captures":[{"id":"parallel-result","pointer":""}],
                 "state_effect":{"kind":"none"}
@@ -433,15 +592,16 @@ fn p04_c02_t02_declared_repository_client_step_and_capture_bounds_are_enforced()
     let mut maximum_assertions = valid_document();
     maximum_assertions["steps"][0]["captures"] = json!([]);
     maximum_assertions["steps"][0]["assertions"] = Value::Array(
-        (0..4096)
+        (0..4094)
             .map(|_| json!({"kind":"exact","value":null}))
             .collect(),
     );
     parse(&maximum_assertions).expect("4096 captures plus assertions are admitted");
 
     let mut too_many_assertions = valid_document();
+    too_many_assertions["steps"][0]["captures"] = json!([]);
     too_many_assertions["steps"][0]["assertions"] = Value::Array(
-        (0..4097)
+        (0..4095)
             .map(|_| json!({"kind":"exact","value":null}))
             .collect(),
     );
@@ -551,8 +711,8 @@ fn p04_c02_t03_control_results_are_closed_captures_only_after_completion() {
                 "expected":"success",
                 "assertions":[{
                     "kind":"captured_equal",
-                    "left":"read-status",
-                    "right":"read-status"
+                    "left":"readback-result-read-status",
+                    "right":"readback-result-read-status"
                 }],
                 "captures":[],
                 "state_effect":{"kind":"none"}
@@ -567,8 +727,16 @@ fn p04_c02_t03_control_results_are_closed_captures_only_after_completion() {
             "arguments":{"format":"json"},
             "expected":"success",
             "assertions":[
-                {"kind":"captured_equal","left":"read-status","right":"read-status"},
-                {"kind":"captured_equal","left":"status-reads","right":"status-reads"}
+                {
+                    "kind":"captured_equal",
+                    "left":"readback-result-read-status",
+                    "right":"readback-result-read-status"
+                },
+                {
+                    "kind":"captured_equal",
+                    "left":"barrier-result-status-reads",
+                    "right":"barrier-result-status-reads"
+                }
             ],
             "captures":[],
             "state_effect":{"kind":"none"}
@@ -578,14 +746,15 @@ fn p04_c02_t03_control_results_are_closed_captures_only_after_completion() {
     let mut self_reference = document.clone();
     self_reference["steps"][0]["assertions"] = json!([{
         "kind":"captured_equal",
-        "left":"read-status",
-        "right":"read-status"
+        "left":"readback-result-read-status",
+        "right":"readback-result-read-status"
     }]);
     rejected(&self_reference, "incomplete capture");
 
     parse(&document).expect("completed control results must be valid capture sources");
 
-    document["steps"][1]["calls"][0]["arguments"] = json!({"path":{"$ref":"status-reads"}});
+    document["steps"][1]["calls"][0]["arguments"] =
+        json!({"path":{"$ref":"barrier-result-status-reads"}});
     rejected(&document, "incomplete capture");
 }
 
@@ -595,8 +764,8 @@ fn p04_c02_t03_control_result_ids_have_single_owners_and_groups_are_single_use()
     duplicate_readback_result["steps"][0]["id"] = json!("status-result");
     duplicate_readback_result["steps"][0]["kind"] = json!("readback");
     duplicate_readback_result["steps"][0]["captures"] =
-        json!([{"id":"status-result","pointer":""}]);
-    rejected(&duplicate_readback_result, "duplicate capture");
+        json!([{"id":"readback-result-status-result","pointer":""}]);
+    rejected(&duplicate_readback_result, "identifier collision");
 
     let mut reused_group = valid_document();
     reused_group["steps"] = json!([

@@ -4,29 +4,32 @@ use serde_json::Value;
 
 use super::scenario_normalization::normalize_public_value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ReadbackResultId<'a>(&'a str);
+const READBACK_RESULT_PREFIX: &str = "readback-result-";
+const BARRIER_RESULT_PREFIX: &str = "barrier-result-";
 
-impl<'a> ReadbackResultId<'a> {
-    pub(crate) fn for_step(step_id: &'a str) -> Self {
-        Self(step_id)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadbackResultId(String);
+
+impl ReadbackResultId {
+    pub(crate) fn for_step(step_id: &str) -> Self {
+        Self(format!("{READBACK_RESULT_PREFIX}{step_id}"))
     }
 
-    pub(crate) fn capture_id(self) -> &'a str {
-        self.0
+    pub(crate) fn capture_id(&self) -> &str {
+        &self.0
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BarrierResultId<'a>(&'a str);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BarrierResultId(String);
 
-impl<'a> BarrierResultId<'a> {
-    pub(crate) fn for_group(group_id: &'a str) -> Self {
-        Self(group_id)
+impl BarrierResultId {
+    pub(crate) fn for_group(group_id: &str) -> Self {
+        Self(format!("{BARRIER_RESULT_PREFIX}{group_id}"))
     }
 
-    pub(crate) fn capture_id(self) -> &'a str {
-        self.0
+    pub(crate) fn capture_id(&self) -> &str {
+        &self.0
     }
 }
 
@@ -183,19 +186,19 @@ impl CaptureStore {
 
     pub(crate) fn publish_readback(
         &mut self,
-        id: ReadbackResultId<'_>,
+        id: ReadbackResultId,
         result: NormalizedReadbackResult,
     ) -> Result<(), CaptureError> {
         self.publish(id.capture_id(), result.value, CaptureSource::ReadbackResult)
     }
 
-    pub(crate) fn reserve_barrier(&mut self, id: BarrierResultId<'_>) -> Result<(), CaptureError> {
+    pub(crate) fn reserve_barrier(&mut self, id: BarrierResultId) -> Result<(), CaptureError> {
         self.reserve_parallel([id.capture_id()])
     }
 
     pub(crate) fn publish_barrier(
         &mut self,
-        id: BarrierResultId<'_>,
+        id: BarrierResultId,
         result: OrderedBarrierResult,
     ) -> Result<(), CaptureError> {
         self.publish_parallel(

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::{Component, Path, PathBuf},
 };
 
@@ -497,6 +497,47 @@ struct ActiveParallel {
     captures: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdentifierKind {
+    Scenario,
+    Repository,
+    Worktree,
+    Client,
+    Step,
+    Group,
+    Capture,
+    FixtureRepositoryPath,
+    FixtureRepositoryHead,
+    FixtureWorktreePath,
+    ReadbackResult,
+    BarrierResult,
+}
+
+impl IdentifierKind {
+    fn description(self) -> &'static str {
+        match self {
+            Self::Scenario => "scenario",
+            Self::Repository => "repository",
+            Self::Worktree => "linked worktree",
+            Self::Client => "client",
+            Self::Step => "step",
+            Self::Group => "parallel group",
+            Self::Capture => "capture",
+            Self::FixtureRepositoryPath => "fixture repository-path capture",
+            Self::FixtureRepositoryHead => "fixture repository-head capture",
+            Self::FixtureWorktreePath => "fixture worktree-path capture",
+            Self::ReadbackResult => "readback-result capture",
+            Self::BarrierResult => "barrier-result capture",
+        }
+    }
+}
+
+#[derive(Debug)]
+struct IdentifierDeclaration {
+    kind: IdentifierKind,
+    location: String,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct CallSpec<'a> {
     client: &'a str,
@@ -520,11 +561,9 @@ enum CapturePublication {
 struct ValidationState<'a> {
     repositories: BTreeMap<&'a str, BTreeSet<&'a str>>,
     clients: BTreeSet<&'a str>,
-    step_ids: BTreeSet<&'a str>,
-    reserved_captures: BTreeSet<String>,
+    identifiers: BTreeMap<String, IdentifierDeclaration>,
     available_captures: BTreeSet<String>,
     active_groups: BTreeMap<String, ActiveParallel>,
-    declared_groups: BTreeSet<String>,
     dirty_paths: BTreeMap<&'a str, BTreeSet<String>>,
     captures_and_assertions: usize,
     execution_step_count: usize,
@@ -535,11 +574,9 @@ impl<'a> ValidationState<'a> {
         Self {
             repositories: BTreeMap::new(),
             clients: BTreeSet::new(),
-            step_ids: BTreeSet::new(),
-            reserved_captures: BTreeSet::new(),
+            identifiers: BTreeMap::new(),
             available_captures: BTreeSet::new(),
             active_groups: BTreeMap::new(),
-            declared_groups: BTreeSet::new(),
             dirty_paths: BTreeMap::new(),
             captures_and_assertions: 0,
             execution_step_count: 0,
@@ -554,8 +591,14 @@ impl<'a> ValidationState<'a> {
     ) -> Result<(), ModelError> {
         self.captures_and_assertions = self
             .captures_and_assertions
-            .saturating_add(captures)
-            .saturating_add(assertions);
+            .checked_add(captures)
+            .and_then(|count| count.checked_add(assertions))
+            .ok_or_else(|| {
+                ModelError::at(
+                    location,
+                    "capture plus assertion count overflowed the platform limit",
+                )
+            })?;
         if self.captures_and_assertions > MAX_CAPTURES_AND_ASSERTIONS {
             Err(ModelError::at(
                 location,
@@ -618,6 +661,7 @@ pub(crate) fn validate_scenario(
 
     validate_coverage(&document.coverage)?;
     let mut state = ValidationState::new();
+    register_identifier("$.id", &document.id, IdentifierKind::Scenario, &mut state)?;
     validate_repositories(&document.repositories, fixture_packets, &mut state)?;
     validate_clients(&document.clients, &mut state)?;
     validate_steps(&document.steps, &mut state)?;
@@ -725,7 +769,12 @@ fn validate_repositories<'a>(
 ) -> Result<(), ModelError> {
     for (index, repository) in repositories.iter().enumerate() {
         let location = format!("$.repositories[{index}]");
-        validate_id(&format!("{location}.id"), &repository.id)?;
+        register_identifier(
+            &format!("{location}.id"),
+            &repository.id,
+            IdentifierKind::Repository,
+            state,
+        )?;
         validate_relative_path(&format!("{location}.fixture"), &repository.fixture)?;
         if !fixture_packets.contains(&repository.fixture) {
             return Err(ModelError::at(
@@ -735,13 +784,16 @@ fn validate_repositories<'a>(
         }
         let mut worktrees = BTreeSet::new();
         for (worktree_index, worktree) in repository.linked_worktrees.iter().enumerate() {
-            validate_id(
-                &format!("{location}.linked_worktrees[{worktree_index}]"),
+            let worktree_location = format!("{location}.linked_worktrees[{worktree_index}]");
+            register_identifier(
+                &worktree_location,
                 worktree,
+                IdentifierKind::Worktree,
+                state,
             )?;
             if !worktrees.insert(worktree.as_str()) {
                 return Err(ModelError::at(
-                    format!("{location}.linked_worktrees[{worktree_index}]"),
+                    worktree_location,
                     format!("duplicate linked worktree {worktree:?}"),
                 ));
             }
@@ -759,9 +811,24 @@ fn validate_repositories<'a>(
         state
             .dirty_paths
             .insert(repository.id.as_str(), BTreeSet::new());
-        for capture in fixture_capture_ids(repository) {
-            state.reserved_captures.insert(capture.clone());
-            state.available_captures.insert(capture);
+        for (capture_index, capture) in fixture_capture_ids(repository).into_iter().enumerate() {
+            let (capture_location, kind) = match capture_index {
+                0 => (
+                    format!("{location}.id"),
+                    IdentifierKind::FixtureRepositoryPath,
+                ),
+                1 => (
+                    format!("{location}.id"),
+                    IdentifierKind::FixtureRepositoryHead,
+                ),
+                _ => (
+                    format!("{location}.linked_worktrees[{}]", capture_index - 2),
+                    IdentifierKind::FixtureWorktreePath,
+                ),
+            };
+            register_identifier(&capture_location, &capture, kind, state)?;
+            state.account_captures_and_assertions(&capture_location, 1, 0)?;
+            publish_capture(&capture_location, capture, state)?;
         }
     }
     Ok(())
@@ -787,7 +854,12 @@ fn validate_clients<'a>(
 ) -> Result<(), ModelError> {
     for (index, client) in clients.iter().enumerate() {
         let location = format!("$.clients[{index}]");
-        validate_id(&format!("{location}.id"), &client.id)?;
+        register_identifier(
+            &format!("{location}.id"),
+            &client.id,
+            IdentifierKind::Client,
+            state,
+        )?;
         let Some(worktrees) = state.repositories.get(client.repository.as_str()) else {
             return Err(ModelError::at(
                 format!("{location}.repository"),
@@ -861,7 +933,12 @@ fn validate_steps<'a>(
             } => {
                 validate_step_id(&location, id, state)?;
                 let result = ReadbackResultId::for_step(id);
-                reserve_capture(&format!("{location}.id"), result.capture_id(), state)?;
+                register_identifier(
+                    &format!("{location}.id"),
+                    result.capture_id(),
+                    IdentifierKind::ReadbackResult,
+                    state,
+                )?;
                 state.account_captures_and_assertions(&format!("{location}.id"), 1, 0)?;
                 validate_call(
                     &location,
@@ -878,9 +955,11 @@ fn validate_steps<'a>(
                     },
                     state,
                 )?;
-                state
-                    .available_captures
-                    .insert(result.capture_id().to_owned());
+                publish_capture(
+                    &format!("{location}.id"),
+                    result.capture_id().to_owned(),
+                    state,
+                )?;
             }
             Step::GitCommit {
                 id,
@@ -903,7 +982,7 @@ fn validate_steps<'a>(
                 )?;
                 reserve_capture(&format!("{location}.capture"), capture, state)?;
                 state.account_captures_and_assertions(&format!("{location}.capture"), 1, 0)?;
-                state.available_captures.insert(capture.clone());
+                publish_capture(&format!("{location}.capture"), capture.clone(), state)?;
             }
             Step::GitDirty {
                 id,
@@ -946,21 +1025,25 @@ fn validate_steps<'a>(
             }
             Step::Parallel { id, group, calls } => {
                 validate_step_id(&location, id, state)?;
-                validate_id(&format!("{location}.group"), group)?;
+                register_identifier(
+                    &format!("{location}.group"),
+                    group,
+                    IdentifierKind::Group,
+                    state,
+                )?;
                 if calls.is_empty() {
                     return Err(ModelError::at(
                         format!("{location}.calls"),
                         "parallel group must contain at least one MCP call",
                     ));
                 }
-                if !state.declared_groups.insert(group.clone()) {
-                    return Err(ModelError::at(
-                        format!("{location}.group"),
-                        format!("duplicate parallel group {group:?}"),
-                    ));
-                }
                 let result = BarrierResultId::for_group(group);
-                reserve_capture(&format!("{location}.group"), result.capture_id(), state)?;
+                register_identifier(
+                    &format!("{location}.group"),
+                    result.capture_id(),
+                    IdentifierKind::BarrierResult,
+                    state,
+                )?;
                 state.account_captures_and_assertions(&format!("{location}.group"), 1, 0)?;
                 let mut group_captures = Vec::new();
                 for (call_index, call) in calls.iter().enumerate() {
@@ -990,12 +1073,21 @@ fn validate_steps<'a>(
                     )?;
                     group_captures.extend(call.captures.iter().map(|capture| capture.id.clone()));
                 }
-                state.active_groups.insert(
-                    group.clone(),
-                    ActiveParallel {
-                        captures: group_captures,
-                    },
-                );
+                if state
+                    .active_groups
+                    .insert(
+                        group.clone(),
+                        ActiveParallel {
+                            captures: group_captures,
+                        },
+                    )
+                    .is_some()
+                {
+                    return Err(ModelError::at(
+                        format!("{location}.group"),
+                        format!("duplicate active parallel group {group:?}"),
+                    ));
+                }
             }
             Step::Barrier { id, group } => {
                 validate_step_id(&location, id, state)?;
@@ -1006,10 +1098,15 @@ fn validate_steps<'a>(
                         format!("barrier references undeclared or completed group {group:?}"),
                     ));
                 };
-                state.available_captures.extend(active.captures);
-                state
-                    .available_captures
-                    .insert(BarrierResultId::for_group(group).capture_id().to_owned());
+                for capture in active.captures {
+                    publish_capture(&format!("{location}.group"), capture, state)?;
+                }
+                let result = BarrierResultId::for_group(group);
+                publish_capture(
+                    &format!("{location}.group"),
+                    result.capture_id().to_owned(),
+                    state,
+                )?;
             }
         }
     }
@@ -1055,9 +1152,9 @@ fn validate_call(
     }
     state.account_captures_and_assertions(location, call.captures.len(), call.assertions.len())?;
     if matches!(call.capture_publication, CapturePublication::Immediate) {
-        state
-            .available_captures
-            .extend(call.captures.iter().map(|capture| capture.id.clone()));
+        for capture in call.captures {
+            publish_capture(&format!("{location}.captures"), capture.id.clone(), state)?;
+        }
     }
     Ok(())
 }
@@ -1296,14 +1393,7 @@ fn validate_step_id<'a>(
     id: &'a str,
     state: &mut ValidationState<'a>,
 ) -> Result<(), ModelError> {
-    validate_id(&format!("{location}.id"), id)?;
-    if !state.step_ids.insert(id) {
-        return Err(ModelError::at(
-            format!("{location}.id"),
-            format!("duplicate step id {id:?}"),
-        ));
-    }
-    Ok(())
+    register_identifier(&format!("{location}.id"), id, IdentifierKind::Step, state)
 }
 
 fn reserve_capture(
@@ -1311,14 +1401,57 @@ fn reserve_capture(
     id: &str,
     state: &mut ValidationState<'_>,
 ) -> Result<(), ModelError> {
+    register_identifier(location, id, IdentifierKind::Capture, state)
+}
+
+fn register_identifier(
+    location: &str,
+    id: &str,
+    kind: IdentifierKind,
+    state: &mut ValidationState<'_>,
+) -> Result<(), ModelError> {
     validate_id(location, id)?;
-    if !state.reserved_captures.insert(id.to_owned()) {
-        return Err(ModelError::at(
-            location,
-            format!("duplicate capture id {id:?}"),
-        ));
+    match state.identifiers.entry(id.to_owned()) {
+        Entry::Vacant(entry) => {
+            entry.insert(IdentifierDeclaration {
+                kind,
+                location: location.to_owned(),
+            });
+            Ok(())
+        }
+        Entry::Occupied(entry) => {
+            let previous = entry.get();
+            let duplicate = if previous.kind == kind {
+                format!("duplicate {} identifier; ", kind.description())
+            } else {
+                String::new()
+            };
+            Err(ModelError::at(
+                location,
+                format!(
+                    "scenario identifier collision for {id:?}: {duplicate}{} at {location} conflicts with {} at {}",
+                    kind.description(),
+                    previous.kind.description(),
+                    previous.location
+                ),
+            ))
+        }
     }
-    Ok(())
+}
+
+fn publish_capture(
+    location: &str,
+    id: String,
+    state: &mut ValidationState<'_>,
+) -> Result<(), ModelError> {
+    if state.available_captures.insert(id.clone()) {
+        Ok(())
+    } else {
+        Err(ModelError::at(
+            location,
+            format!("capture {id:?} was already published"),
+        ))
+    }
 }
 
 fn require_capture(
