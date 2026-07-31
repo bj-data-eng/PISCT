@@ -44,12 +44,18 @@ admitted operation. It imports no production lifecycle enum, reducer, selector,
 decision ID, catalog result, expected error, or state-transition helper.
 
 The oracle uses closed private fixture enums and private constructors so invalid
-oracle states cannot be assembled accidentally. Its transition method consumes
-one test-owned normalized action, returns the expected public observation or
-stable rejection plus the next oracle state, and records no backend detail.
-Scenario execution converts raw public MCP reads into a separately parsed
-observation before comparison. Generated and pairwise cases use the same
-validated schema-v1 model and runner as checked-in cases.
+oracle states cannot be assembled accidentally. A test-owned normalized intent
+layer covers every lifecycle-affecting MCP request class and lowers the actual
+tool plus normalized request arguments and pre-oracle state to one semantic
+oracle action or stable rejection; scenario IDs, step IDs, catalog rows, and
+observed production state cannot select an expectation. The transition method
+returns the expected public observation or stable rejection plus the next
+oracle state and records no backend detail. Scenario execution converts raw
+public MCP results and explicit public readbacks into a separately parsed
+observation before comparison. It commits the oracle successor only after that
+comparison; a mutation requiring readback owns one typed pending expectation
+that must be closed before a later mutation. Generated and pairwise cases use
+the same validated schema-v1 model and runner as checked-in cases.
 
 Deterministic generation uses no new dependency. Seed set, operation alphabet,
 state and step budgets, pairwise axes, ordering, prefix minimization, and
@@ -100,21 +106,26 @@ This cycle does not:
 
 - Files/area: new oracle model and unit-test modules under
   `tests/conformance/`; `tests/conformance/mod.rs`; no production module.
-- Outcome: encode the closed fixture-phase lifecycle state, normalized actions,
-  public observations, legal transitions, stable rejections, dependency
-  readiness, invalidation, reservation, and cursor effects without importing
-  production semantics.
+- Outcome: encode the closed fixture-phase lifecycle state, normalized MCP
+  intents and semantic actions, public observations, legal transitions, stable
+  rejections, dependency readiness, invalidation, reservation, and cursor
+  effects without importing production semantics.
 - RED evidence: add `p04_c03_t01_` mutation/meta-tests that intentionally alter
-  one expected stage, action, dependency release, invalidation closure, error,
-  or cursor effect and first fail against the absent oracle; prove production
-  lifecycle types and reducers cannot be named from the oracle module.
+  one expected stage, intent/action lowering, dependency release, invalidation
+  closure, error, or cursor effect and first fail against the absent oracle;
+  prove production lifecycle types and reducers cannot be named from the oracle
+  module.
 - Acceptance: initial and terminal states, every admitted action, legal and
   illegal adjacent transition, duplicate/out-of-order action, stale generation,
   worker/reviewer return, immediate task-review insertion, dependency
   readiness, correction, holistic closure, and publication eligibility have
   one exhaustive oracle result; invalid oracle combinations are
-  unconstructable or deterministically rejected; oracle unit tests use only
-  test-owned values.
+  unconstructable or deterministically rejected; a closed intent inventory
+  covers coordinator start/next/prompt/verify/submit/generate/publish,
+  worker/reviewer prompt and verify, and lifecycle-affecting correction requests
+  from their actual normalized arguments; every request/pre-state pair lowers
+  without scenario-step identity or observed-state input; oracle unit tests use
+  only test-owned values.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c03_t01_ -- --nocapture`;
   `cargo fmt --check`;
@@ -129,21 +140,31 @@ This cycle does not:
 - Files/area: scenario runner, public-observation adapter, assertion/report
   modules, canonical lifecycle scenario files, registry/catalog evidence, and
   directly replaced imperative cases under `tests/conformance/`.
-- Outcome: compare each ordinary lifecycle call and public readback to the
-  independent oracle while proving author-review-implement-immediate-task-review-
-  holistic ordering through production stdio.
+- Outcome: derive one test-owned normalized intent from each ordinary lifecycle
+  call before execution, compare its raw result and required public readback to
+  the independent oracle, and only then advance the oracle while proving
+  author-review-implement-immediate-task-review-holistic ordering through
+  production stdio.
 - RED evidence: add `p04_c03_t02_` black-box cases for missing immediate review,
   premature dependency release, illegal role/stage action, stale prompt,
-  correction return, and premature holistic/publication eligibility; inject a
-  test-only oracle expectation mismatch and prove deterministic divergence
-  diagnostics before wiring the adapter.
+  correction return, premature holistic/publication eligibility, mismatched
+  completion readback, and premature final completion; rename and reorder step
+  IDs and inject test-only oracle expectation mismatches to prove intent
+  selection is request-derived and divergence diagnostics are deterministic
+  before wiring the adapter.
 - Acceptance: readable checked-in cases cover initial authoring, planning
   review, task checkout/completion/review, findings and correction, dependency
   release, holistic closure, generation, publication eligibility, every public
   role prompt/verify path, and their ordinary invalid adjacent transitions;
-  each mutating step compares declared effect and post-state to the oracle;
-  diagnostics contain prior oracle state, expected/observed public state, exact
-  step, and rerun filter; critical lifecycle evidence remains in `fast`.
+  each mutating step maps its actual request to one normalized intent before
+  execution, compares exact success or stable rejection and normalized
+  post-state to the oracle, and commits the successor only afterward; an
+  explicit public readback must close any typed pending expectation before the
+  next mutation; no expectation depends on scenario/step ID, catalog data, or
+  observed state; comparison continues through generation, publication, and
+  final completion; diagnostics contain prior oracle state, expected/observed
+  public state, exact step, and rerun filter; critical lifecycle evidence
+  remains in `fast`.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c03_t02_ -- --nocapture`;
   `cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`;
