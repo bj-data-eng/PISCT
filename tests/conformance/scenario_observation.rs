@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::lifecycle_oracle::{
-    ActionKind, IntentLowering, LifecycleAction, LifecycleOracle, McpSemanticAction, OracleStage,
-    Path, PublicObservation, PublicationAssignment, ReservationState, Role, TaskReadiness,
-    WorkState, lower_mcp_intent,
+    ActionKind, IntentBranch, IntentLowering, LifecycleAction, LifecycleOracle, McpSemanticAction,
+    OracleStage, Path, PublicObservation, PublicationAssignment, ReservationState, Role,
+    StableErrorCode, StableRejection, TaskReadiness, WorkState, lower_mcp_intent,
 };
 
 #[derive(Debug)]
@@ -26,8 +26,10 @@ pub(crate) struct LifecycleObservationAdapter {
 }
 
 impl LifecycleObservationAdapter {
-    pub(crate) fn for_scenario(id: &str) -> Option<Self> {
-        (id == "canonical-lifecycle-oracle").then(|| Self {
+    pub(crate) fn for_fixture(source: &std::path::Path) -> Option<Self> {
+        (source.file_name().and_then(|name| name.to_str())
+            == Some("canonical-lifecycle-oracle.json"))
+        .then(|| Self {
             oracle: LifecycleOracle::initial(),
             receipts: BTreeSet::new(),
             implementation_completion_pending: None,
@@ -69,24 +71,55 @@ impl LifecycleObservationAdapter {
         let lowered = oracle_intent_call(tool)
             .then(|| lower_mcp_intent(tool, &normalized_arguments, &self.oracle));
         if !successful {
-            self.observe_rejection(step, tool);
-            let rejection = expected_rejection(step).ok_or_else(|| OracleMismatch {
+            let rejection = match lowered.as_ref() {
+                Some(IntentLowering::Rejected(rejection)) => *rejection,
+                Some(IntentLowering::Action(action)) => {
+                    return Err(OracleMismatch {
+                        prior: oracle_value(&prior),
+                        expected: json!({"normalized_intent": format!("{:?}", action.branch())}),
+                        observed: normalized_stable_error(result),
+                        detail: format!(
+                            "production rejected an oracle-admitted normalized request at {step}"
+                        ),
+                    });
+                }
+                None => {
+                    return Err(OracleMismatch {
+                        prior: oracle_value(&prior),
+                        expected: json!({"normalized_intent":"lifecycle request"}),
+                        observed: normalized_stable_error(result),
+                        detail: format!(
+                            "production rejected a request outside the lifecycle intent seam at {step}"
+                        ),
+                    });
+                }
+            };
+            self.observe_semantic_receipts(&IntentLowering::Rejected(rejection), false);
+            let stable_rejection = rejection.stable_rejection().ok_or_else(|| OracleMismatch {
                 prior: oracle_value(&prior),
-                expected: json!({"stable_rejection":"cataloged canonical rejection"}),
+                expected: json!({"stable_rejection":"request-derived lifecycle rejection"}),
                 observed: normalized_stable_error(result),
-                detail: format!("uncataloged canonical rejection at {step}"),
+                detail: format!(
+                    "normalized request lowered to a non-lifecycle rejection at {step}: {:?}",
+                    rejection.code()
+                ),
             })?;
-            compare_stable_rejection(rejection, result, public_state).map_err(
-                |(expected, observed, detail)| OracleMismatch {
-                    prior: oracle_value(&prior),
-                    expected,
-                    observed,
-                    detail: format!("oracle divergence at {step}: {detail}"),
-                },
-            )?;
+            compare_stable_rejection(
+                stable_rejection,
+                &normalized_arguments,
+                &self.oracle,
+                result,
+                public_state,
+            )
+            .map_err(|(expected, observed, detail)| OracleMismatch {
+                prior: oracle_value(&prior),
+                expected,
+                observed,
+                detail: format!("oracle divergence at {step}: {detail}"),
+            })?;
             if let Some(public_state) = public_state {
                 let mut expected = oracle_value(&prior);
-                expected["last_error"] = json!(rejection.oracle_label());
+                expected["last_error"] = json!(stable_rejection.code().oracle_label());
                 compare_public_observation_value(
                     expected,
                     result,
@@ -105,28 +138,6 @@ impl LifecycleObservationAdapter {
             return Ok(());
         }
 
-        match tool {
-            "coordinator_prompt" => {
-                self.receipts.insert("coordinator-prompt".to_owned());
-            }
-            "coordinator_verify" => {
-                self.receipts.insert("coordinator-verify".to_owned());
-            }
-            "worker_prompt" => {
-                self.receipts.insert("worker-prompt".to_owned());
-            }
-            "worker_verify" => {
-                self.receipts.insert("worker-verify".to_owned());
-            }
-            "reviewer_prompt" => {
-                self.receipts.insert("reviewer-prompt".to_owned());
-            }
-            "reviewer_verify" => {
-                self.receipts.insert("reviewer-verify".to_owned());
-            }
-            _ => {}
-        }
-
         if tool == "coordinator_next" {
             self.selected_action = result.get("structuredContent").cloned();
         } else if tool == "coordinator_submit"
@@ -143,19 +154,6 @@ impl LifecycleObservationAdapter {
                 "Accepted" => json!("accepted"),
                 _ => selected["state"].clone(),
             };
-        }
-
-        if tool == "coordinator_generate" {
-            self.receipts.insert("generation-eligible".to_owned());
-        }
-        if tool == "coordinator_publish"
-            && step.contains("publication")
-            && arguments
-                .pointer("/command/operation")
-                .and_then(Value::as_str)
-                == Some("publication_attestation")
-        {
-            self.receipts.insert("publication-eligible".to_owned());
         }
 
         if !oracle_observation_call(tool) {
@@ -179,29 +177,15 @@ impl LifecycleObservationAdapter {
             }
             None => None,
         };
+        if let Some(lowered) = semantic
+            .as_ref()
+            .map(|action| IntentLowering::Action(action.clone()))
+        {
+            self.observe_semantic_receipts(&lowered, true);
+        }
         if tool == "coordinator_next" {
             let action = self.current_action(&self.oracle.observation(), step)?;
             self.assert_assignment_result(step, &action, result, &prior)?;
-        }
-        if tool == "coordinator_submit"
-            && arguments.get("outcome").and_then(Value::as_str) == Some("returned")
-        {
-            self.receipts.insert("correction-return".to_owned());
-        }
-        if tool == "coordinator_submit"
-            && arguments.get("outcome").and_then(Value::as_str) == Some("accepted")
-            && let Some(action) = prior.eligible_action()
-        {
-            if action.kind() == ActionKind::TaskReview && action.path() == Path::TaskOne {
-                self.receipts
-                    .insert("dependency-release-after-review".to_owned());
-            }
-            if action.kind() == ActionKind::HolisticReview
-                && action.publication_assignment().is_none()
-            {
-                self.receipts
-                    .insert("holistic-and-publication-gates".to_owned());
-            }
         }
         if let Some(McpSemanticAction::Mutate {
             lifecycle: Some(action),
@@ -216,9 +200,6 @@ impl LifecycleObservationAdapter {
                     ) && arguments.get("outcome").and_then(Value::as_str)
                         == Some("completed") =>
                 {
-                    if step.contains("task-one") || step.contains("worker-two") {
-                        self.receipts.insert("immediate-task-review".to_owned());
-                    }
                     self.implementation_completion_pending = Some(completed);
                 }
                 action => self.accept_transition(action),
@@ -301,24 +282,90 @@ impl LifecycleObservationAdapter {
         }
     }
 
-    fn observe_rejection(&mut self, step: &str, tool: &str) {
-        if matches!(
-            tool,
-            "worker_prompt" | "reviewer_prompt" | "coordinator_prompt"
-        ) {
-            if step.contains("stale") {
-                self.receipts.insert("stale-prompt".to_owned());
-            } else {
-                self.receipts.insert("illegal-role-stage".to_owned());
+    fn observe_semantic_receipts(&mut self, lowered: &IntentLowering, successful: bool) {
+        match (lowered, successful) {
+            (IntentLowering::Action(action), true) => {
+                match action.branch() {
+                    IntentBranch::CoordinatorPrompt => {
+                        self.receipts.insert("coordinator-prompt".to_owned());
+                    }
+                    IntentBranch::CoordinatorVerify => {
+                        self.receipts.insert("coordinator-verify".to_owned());
+                    }
+                    IntentBranch::WorkerPrompt => {
+                        self.receipts.insert("worker-prompt".to_owned());
+                    }
+                    IntentBranch::WorkerVerify => {
+                        self.receipts.insert("worker-verify".to_owned());
+                    }
+                    IntentBranch::ReviewerPrompt => {
+                        self.receipts.insert("reviewer-prompt".to_owned());
+                    }
+                    IntentBranch::ReviewerVerify => {
+                        self.receipts.insert("reviewer-verify".to_owned());
+                    }
+                    IntentBranch::CoordinatorGeneratePreview
+                    | IntentBranch::CoordinatorGenerateApply => {
+                        self.receipts.insert("generation-eligible".to_owned());
+                    }
+                    IntentBranch::CoordinatorPublishAttestationPush
+                    | IntentBranch::CoordinatorPublishAttestationFsck => {
+                        self.receipts.insert("publication-eligible".to_owned());
+                    }
+                    IntentBranch::CoordinatorSubmitReturned => {
+                        self.receipts.insert("correction-return".to_owned());
+                    }
+                    _ => {}
+                }
+                if let Some(lifecycle) = action.lifecycle_action() {
+                    match lifecycle {
+                        LifecycleAction::Complete(completed)
+                            if matches!(
+                                completed.kind(),
+                                ActionKind::Implement | ActionKind::Correct
+                            ) =>
+                        {
+                            self.receipts.insert("immediate-task-review".to_owned());
+                        }
+                        LifecycleAction::AcceptReview(review)
+                            if review.kind() == ActionKind::TaskReview
+                                && review.path() == Path::TaskOne =>
+                        {
+                            self.receipts
+                                .insert("dependency-release-after-review".to_owned());
+                        }
+                        LifecycleAction::AcceptReview(review)
+                            if review.kind() == ActionKind::HolisticReview
+                                && review.publication_assignment().is_none() =>
+                        {
+                            self.receipts
+                                .insert("holistic-and-publication-gates".to_owned());
+                        }
+                        _ => {}
+                    }
+                }
             }
-        }
-        if tool == "coordinator_next" && step.contains("dependency") {
-            self.receipts
-                .insert("dependency-release-after-review".to_owned());
-        }
-        if tool == "coordinator_publish" && step.contains("premature") {
-            self.receipts
-                .insert("holistic-and-publication-gates".to_owned());
+            (IntentLowering::Rejected(rejection), false) => match rejection.branch() {
+                Some(IntentBranch::WorkerPrompt) => {
+                    self.receipts.insert("illegal-role-stage".to_owned());
+                }
+                Some(IntentBranch::CoordinatorPrompt | IntentBranch::ReviewerPrompt) => {
+                    self.receipts.insert("stale-prompt".to_owned());
+                }
+                Some(IntentBranch::CoordinatorNext) => {
+                    self.receipts
+                        .insert("dependency-release-after-review".to_owned());
+                }
+                Some(
+                    IntentBranch::CoordinatorPublishPreparePush
+                    | IntentBranch::CoordinatorPublishPrepareFsck,
+                ) => {
+                    self.receipts
+                        .insert("holistic-and-publication-gates".to_owned());
+                }
+                _ => {}
+            },
+            _ => {}
         }
     }
 }
@@ -520,71 +567,15 @@ fn action_dependencies_ready(actions: &[Value], action: &Value) -> bool {
         })
 }
 
-#[derive(Clone, Copy)]
-enum CanonicalRejection {
-    CoordinationRejected,
-    AuthorizationDeniedAtProject,
-}
-
-impl CanonicalRejection {
-    const fn code(self) -> &'static str {
-        match self {
-            Self::CoordinationRejected => "coordination_rejected",
-            Self::AuthorizationDeniedAtProject => "authorization_denied",
-        }
-    }
-
-    const fn oracle_label(self) -> &'static str {
-        match self {
-            Self::CoordinationRejected => "CoordinationRejected",
-            Self::AuthorizationDeniedAtProject => "AuthorizationDenied",
-        }
-    }
-
-    fn normalized_value(self, public_state: Option<&Value>) -> Value {
-        let (path, actor_workspace) = match self {
-            Self::CoordinationRejected => (Value::Null, Value::Null),
-            Self::AuthorizationDeniedAtProject => (
-                json!("P01"),
-                public_state
-                    .and_then(|status| status.pointer("/structuredContent/workspace/workspace_key"))
-                    .cloned()
-                    .unwrap_or(Value::Null),
-            ),
-        };
-        json!({
-            "code": self.code(),
-            "message": "<nonempty>",
-            "retryable": false,
-            "path": path,
-            "expected_generation": null,
-            "observed_generation": null,
-            "actor_workspace": actor_workspace,
-            "target_workspace": null
-        })
-    }
-}
-
-fn expected_rejection(step: &str) -> Option<CanonicalRejection> {
-    if step == "reject-stale-coordinator-prompt-after-author" {
-        return Some(CanonicalRejection::AuthorizationDeniedAtProject);
-    }
-    matches!(
-        step,
-        "reject-illegal-worker-prompt-during-planning-review"
-            | "reject-stale-reviewer-prompt-after-correction-return"
-            | "reject-premature-dependency-release-before-review-acceptance"
-            | "reject-premature-publication-before-holistic-review"
-    )
-    .then_some(CanonicalRejection::CoordinationRejected)
-}
-
 fn compare_stable_rejection(
-    expected: CanonicalRejection,
+    expected: StableRejection,
+    normalized_arguments: &Value,
+    oracle: &LifecycleOracle,
     result: &Value,
     public_state: Option<&Value>,
 ) -> Result<(), (Value, Value, String)> {
-    let expected = expected.normalized_value(public_state);
+    let expected =
+        normalized_expected_stable_rejection(expected, normalized_arguments, oracle, public_state);
     let observed = normalized_stable_error(result);
     if expected == observed {
         Ok(())
@@ -595,6 +586,53 @@ fn compare_stable_rejection(
             "exact normalized stable rejection fields differ".to_owned(),
         ))
     }
+}
+
+fn normalized_expected_stable_rejection(
+    rejection: StableRejection,
+    normalized_arguments: &Value,
+    oracle: &LifecycleOracle,
+    public_state: Option<&Value>,
+) -> Value {
+    let code = rejection.code();
+    let path = matches!(
+        code,
+        StableErrorCode::AuthorizationDenied | StableErrorCode::StaleGeneration
+    )
+    .then(|| normalized_arguments.get("path").cloned())
+    .flatten()
+    .unwrap_or(Value::Null);
+    let expected_generation = (code == StableErrorCode::StaleGeneration)
+        .then(|| {
+            oracle
+                .observation()
+                .eligible_action()
+                .map(|action| json!(action.generation()))
+        })
+        .flatten()
+        .unwrap_or(Value::Null);
+    let observed_generation = (code == StableErrorCode::StaleGeneration)
+        .then(|| normalized_arguments.get("generation").cloned())
+        .flatten()
+        .unwrap_or(Value::Null);
+    let actor_workspace = (code == StableErrorCode::AuthorizationDenied)
+        .then(|| {
+            public_state
+                .and_then(|status| status.pointer("/structuredContent/workspace/workspace_key"))
+                .cloned()
+        })
+        .flatten()
+        .unwrap_or(Value::Null);
+    json!({
+        "code": code.public_code(),
+        "message": "<nonempty>",
+        "retryable": rejection.retryable(),
+        "path": path,
+        "expected_generation": expected_generation,
+        "observed_generation": observed_generation,
+        "actor_workspace": actor_workspace,
+        "target_workspace": null
+    })
 }
 
 fn normalized_stable_error(result: &Value) -> Value {
@@ -1094,6 +1132,40 @@ mod tests {
         })
     }
 
+    fn adapter_with_oracle(oracle: LifecycleOracle) -> LifecycleObservationAdapter {
+        LifecycleObservationAdapter {
+            oracle,
+            receipts: BTreeSet::new(),
+            implementation_completion_pending: None,
+            selected_action: None,
+            last_public_state: None,
+        }
+    }
+
+    fn reserved_planning_review() -> LifecycleOracle {
+        let started = LifecycleOracle::initial()
+            .transition(LifecycleAction::start_fresh())
+            .expect_accepted("start fixture");
+        let author = started
+            .observation()
+            .eligible_action()
+            .cloned()
+            .expect("author action");
+        let planning = started
+            .transition(LifecycleAction::reserve(author.clone()))
+            .expect_accepted("reserve author")
+            .transition(LifecycleAction::complete(author))
+            .expect_accepted("complete author");
+        let review = planning
+            .observation()
+            .eligible_action()
+            .cloned()
+            .expect("planning review action");
+        planning
+            .transition(LifecycleAction::reserve(review))
+            .expect_accepted("reserve planning review")
+    }
+
     #[test]
     fn p04_c03_t02_raw_generation_and_selection_do_not_substitute_oracle_values() {
         let planning = LifecycleOracle::initial()
@@ -1545,8 +1617,156 @@ mod tests {
     }
 
     #[test]
+    fn p04_c03_t01_lifecycle_observation_capability_ignores_scenario_id_label() {
+        let fixture = std::path::Path::new(
+            "tests/conformance/scenario_cases/schema-v1/canonical-lifecycle-oracle.json",
+        );
+        let mut renamed: Value = serde_json::from_str(include_str!(
+            "scenario_cases/schema-v1/canonical-lifecycle-oracle.json"
+        ))
+        .expect("canonical lifecycle scenario");
+        renamed["id"] = json!("renamed-lifecycle-fixture");
+        for (index, step) in renamed["steps"]
+            .as_array_mut()
+            .expect("scenario steps")
+            .iter_mut()
+            .enumerate()
+        {
+            step["id"] = json!(format!("renamed-step-{index:04}"));
+        }
+        let renamed = serde_json::to_vec(&renamed).expect("renamed scenario JSON");
+        let validated =
+            crate::conformance::scenario_loader::parse_scenario_bytes(fixture, &renamed)
+                .expect("renamed labels remain a valid scenario");
+        assert_eq!(validated.document().id(), "renamed-lifecycle-fixture");
+        assert!(LifecycleObservationAdapter::for_fixture(validated.source()).is_some());
+        assert!(
+            LifecycleObservationAdapter::for_fixture(std::path::Path::new(
+                "tests/conformance/scenario_cases/schema-v1/runner-controls.json"
+            ))
+            .is_none(),
+            "unrelated fixtures must not acquire lifecycle semantics"
+        );
+    }
+
+    #[test]
+    fn p04_c03_t01_failed_request_rejection_ignores_step_id_label() {
+        let oracle = reserved_planning_review();
+        let arguments = json!({"path":"P01", "format":"json"});
+        let result = json!({
+            "isError": true,
+            "structuredContent": {
+                "code": "authorization_denied",
+                "message": "reserved by a reviewer",
+                "retryable": false,
+                "path": "P01"
+            }
+        });
+        let before = oracle.observation();
+        let mut observations = Vec::new();
+
+        for step_id in [
+            "reject-stale-coordinator-prompt-after-author",
+            "arbitrary-renamed-step",
+            "label-with-no-semantic-hint",
+        ] {
+            let mut adapter = adapter_with_oracle(oracle.clone());
+            adapter
+                .observe(step_id, "coordinator_prompt", &arguments, &result, None)
+                .expect("request-derived authorization rejection");
+            observations.push((adapter.oracle.observation(), adapter.receipts.clone()));
+        }
+
+        assert!(observations.iter().all(|(next, _)| next == &before));
+        assert!(observations.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+
+    #[test]
+    fn p04_c03_t01_failed_request_receipts_ignore_step_id_label() {
+        let oracle = reserved_planning_review();
+        let arguments = json!({"path":"P01", "format":"json"});
+        let lowered = lower_mcp_intent("coordinator_prompt", &arguments, &oracle);
+        let mut canonical = adapter_with_oracle(oracle.clone());
+        let mut renamed = adapter_with_oracle(oracle);
+
+        canonical.observe_semantic_receipts(&lowered, false);
+        renamed.observe_semantic_receipts(&lowered, false);
+
+        assert_eq!(renamed.receipts(), canonical.receipts());
+        assert_eq!(
+            renamed.receipts(),
+            &BTreeSet::from(["stale-prompt".to_owned()])
+        );
+    }
+
+    #[test]
+    fn p04_c03_t01_rejection_and_receipts_change_only_with_request_or_pre_state() {
+        let planning = reserved_planning_review();
+        let project = json!({"path":"P01", "format":"json"});
+        let task = json!({"path":"P01/I01/S01/C01/T01", "format":"json"});
+        let stale = lower_mcp_intent("coordinator_prompt", &project, &planning);
+        let wrong_tool = lower_mcp_intent("worker_prompt", &project, &planning);
+        let wrong_path = lower_mcp_intent("coordinator_prompt", &task, &planning);
+
+        assert_eq!(
+            stale
+                .clone()
+                .expect_rejected("reserved stale coordinator prompt")
+                .stable_rejection()
+                .expect("stable rejection")
+                .code(),
+            StableErrorCode::AuthorizationDenied
+        );
+        for changed in [wrong_tool.clone(), wrong_path] {
+            assert_eq!(
+                changed
+                    .expect_rejected("request mutation changes the rejection")
+                    .stable_rejection()
+                    .expect("stable rejection")
+                    .code(),
+                StableErrorCode::CoordinationRejected
+            );
+        }
+
+        let started = LifecycleOracle::initial()
+            .transition(LifecycleAction::start_fresh())
+            .expect_accepted("start fixture");
+        let author = started
+            .observation()
+            .eligible_action()
+            .cloned()
+            .expect("author action");
+        let reserved_author = started
+            .transition(LifecycleAction::reserve(author))
+            .expect_accepted("reserve author");
+        assert!(
+            lower_mcp_intent("coordinator_prompt", &project, &reserved_author).is_action(),
+            "pre-state mutation must change rejection to an admitted intent"
+        );
+
+        let mut stale_receipts = adapter_with_oracle(planning.clone());
+        stale_receipts.observe_semantic_receipts(&stale, false);
+        let mut wrong_tool_receipts = adapter_with_oracle(planning);
+        wrong_tool_receipts.observe_semantic_receipts(&wrong_tool, false);
+        assert_eq!(
+            stale_receipts.receipts(),
+            &BTreeSet::from(["stale-prompt".to_owned()])
+        );
+        assert_eq!(
+            wrong_tool_receipts.receipts(),
+            &BTreeSet::from(["illegal-role-stage".to_owned()])
+        );
+    }
+
+    #[test]
     fn p04_c03_t02_every_stable_rejection_field_is_compared_exactly() {
         let public_state = status("planning_review", 5, json!([]));
+        let oracle = reserved_planning_review();
+        let arguments = json!({"path":"P01", "format":"json"});
+        let rejection = lower_mcp_intent("coordinator_prompt", &arguments, &oracle)
+            .expect_rejected("reserved stale coordinator prompt")
+            .stable_rejection()
+            .expect("stable rejection");
         let base = json!({
             "isError": true,
             "structuredContent": {
@@ -1579,7 +1799,9 @@ mod tests {
             }
             assert!(
                 compare_stable_rejection(
-                    CanonicalRejection::AuthorizationDeniedAtProject,
+                    rejection,
+                    &arguments,
+                    &oracle,
                     &mutated,
                     Some(&public_state),
                 )

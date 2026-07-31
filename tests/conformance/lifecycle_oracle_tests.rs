@@ -256,6 +256,34 @@ fn p04_c03_t01_stale_coordinator_prompt_during_planning_review_is_authorization_
 }
 
 #[test]
+fn p04_c03_t01_returned_reviewer_prompt_is_request_derived_coordination_rejection() {
+    let planning_review = reserve(reserve_and_complete(accept(
+        LifecycleOracle::initial(),
+        LifecycleAction::start_fresh(),
+    )));
+    let reviewer = planning_review
+        .observation()
+        .eligible_action()
+        .cloned()
+        .expect("planning reviewer");
+    let returned = accept(
+        planning_review,
+        LifecycleAction::return_assignment(reviewer),
+    );
+
+    assert_eq!(
+        lower_mcp_intent(
+            "reviewer_prompt",
+            &json!({"path": "P01", "format": "json"}),
+            &returned,
+        )
+        .expect_rejected("returned reviewer prompt requires a fresh reservation")
+        .code(),
+        IntentRejectionCode::CoordinationRejected
+    );
+}
+
+#[test]
 fn p04_c03_t01_post_holistic_lifecycle_selects_four_ordered_assignments() {
     let mut oracle = canonical_through_holistic_acceptance();
     let expected_assignments = [

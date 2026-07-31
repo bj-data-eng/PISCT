@@ -15,10 +15,52 @@ use crate::conformance::{
 };
 
 use super::{
+    ParallelFinishOrder,
     run_checked_in_scenario_by_id_for_characterization as run_checked_in_scenario_by_id,
     run_checked_in_scenario_reversing_parallel_for_characterization as run_checked_in_scenario_reversing_parallel_for_test,
     run_failing_validated_scenario_for_characterization as run_failing_validated_scenario_for_test,
+    run_validated_scenario,
 };
+
+#[test]
+fn p04_c03_t01_renamed_scenario_and_steps_preserve_black_box_oracle_behavior() {
+    let source =
+        Path::new("tests/conformance/scenario_cases/schema-v1/canonical-lifecycle-oracle.json");
+    let mut document: serde_json::Value = serde_json::from_str(include_str!(
+        "scenario_cases/schema-v1/canonical-lifecycle-oracle.json"
+    ))
+    .expect("canonical lifecycle scenario JSON");
+    document["id"] = json!("renamed-lifecycle-fixture");
+    for (index, step) in document["steps"]
+        .as_array_mut()
+        .expect("scenario steps")
+        .iter_mut()
+        .enumerate()
+    {
+        step["id"] = json!(format!("renamed-step-{index:04}"));
+    }
+    let bytes = serde_json::to_vec(&document).expect("renamed scenario JSON");
+    let scenario = parse_scenario_bytes(source, &bytes).expect("renamed scenario");
+
+    let report = run_validated_scenario(&scenario, ParallelFinishOrder::Declared)
+        .expect("renamed labels preserve exact rejection, successor, and receipt behavior");
+    for receipt in [
+        "immediate-task-review",
+        "dependency-release-after-review",
+        "illegal-role-stage",
+        "stale-prompt",
+        "correction-return",
+        "holistic-and-publication-gates",
+        "generation-eligible",
+        "publication-eligible",
+    ] {
+        assert!(
+            report.oracle_receipts().contains(receipt),
+            "renamed scenario lost request-derived receipt {receipt:?}: {:?}",
+            report.oracle_receipts()
+        );
+    }
+}
 
 fn p04_c03_t02_black_box_oracle_receipts() -> &'static Result<BTreeSet<String>, String> {
     static RECEIPTS: OnceLock<Result<BTreeSet<String>, String>> = OnceLock::new();

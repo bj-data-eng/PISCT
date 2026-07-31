@@ -77,6 +77,24 @@ pub(crate) enum StableErrorCode {
     AuthorizationDenied,
 }
 
+impl StableErrorCode {
+    pub(crate) const fn public_code(self) -> &'static str {
+        match self {
+            Self::CoordinationRejected => "coordination_rejected",
+            Self::StaleGeneration => "stale_generation",
+            Self::AuthorizationDenied => "authorization_denied",
+        }
+    }
+
+    pub(crate) const fn oracle_label(self) -> &'static str {
+        match self {
+            Self::CoordinationRejected => "CoordinationRejected",
+            Self::StaleGeneration => "StaleGeneration",
+            Self::AuthorizationDenied => "AuthorizationDenied",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PublicResult {
     LifecycleStarted,
@@ -207,11 +225,31 @@ pub(crate) enum IntentRejectionCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IntentRejection {
     code: IntentRejectionCode,
+    branch: Option<IntentBranch>,
 }
 
 impl IntentRejection {
     pub(crate) const fn code(self) -> IntentRejectionCode {
         self.code
+    }
+
+    pub(crate) const fn branch(self) -> Option<IntentBranch> {
+        self.branch
+    }
+
+    pub(crate) const fn stable_rejection(self) -> Option<StableRejection> {
+        let code = match self.code {
+            IntentRejectionCode::CoordinationRejected => StableErrorCode::CoordinationRejected,
+            IntentRejectionCode::StaleGeneration => StableErrorCode::StaleGeneration,
+            IntentRejectionCode::AuthorizationDenied => StableErrorCode::AuthorizationDenied,
+            IntentRejectionCode::UnknownTool
+            | IntentRejectionCode::UnknownDiscriminator
+            | IntentRejectionCode::MalformedArguments => return None,
+        };
+        Some(StableRejection {
+            code,
+            retryable: matches!(code, StableErrorCode::StaleGeneration),
+        })
     }
 }
 
@@ -272,6 +310,13 @@ impl IntentLowering {
             Self::Rejected(rejection) => rejection,
             Self::Action(action) => panic!("{message}: lowered as {action:?}"),
         }
+    }
+
+    fn with_rejection_branch(mut self, branch: IntentBranch) -> Self {
+        if let Self::Rejected(rejection) = &mut self {
+            rejection.branch = Some(branch);
+        }
+        self
     }
 }
 
@@ -1215,7 +1260,7 @@ fn canonical_path(path: &str) -> Result<Path, IntentRejectionCode> {
 
 fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> IntentLowering {
     let branch = intent.branches[0];
-    match branch {
+    let lowered = match branch {
         IntentBranch::CoordinatorCreate => mutate_intent(branch, None),
         IntentBranch::CoordinatorEditDocumentInsert
         | IntentBranch::CoordinatorEditDocumentReplace
@@ -1328,7 +1373,8 @@ fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> Intent
                 rejected_intent(IntentRejectionCode::CoordinationRejected)
             }
         }
-    }
+    };
+    lowered.with_rejection_branch(branch)
 }
 
 fn lower_next(
@@ -1368,6 +1414,9 @@ fn lower_prompt(
         {
             return rejected_intent(IntentRejectionCode::AuthorizationDenied);
         }
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    }
+    if before.reservation == ReservationState::Returned {
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     }
     if before.reservation != ReservationState::Reserved {
@@ -1523,7 +1572,7 @@ fn mutate_intent(branch: IntentBranch, lifecycle: Option<LifecycleAction>) -> In
 }
 
 const fn rejected_intent(code: IntentRejectionCode) -> IntentLowering {
-    IntentLowering::Rejected(IntentRejection { code })
+    IntentLowering::Rejected(IntentRejection { code, branch: None })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

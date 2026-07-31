@@ -391,7 +391,7 @@ impl<'a> ScenarioRuntime<'a> {
             state_effects: BTreeSet::new(),
             metrics,
             parallel_finish_order,
-            oracle_adapter: LifecycleObservationAdapter::for_scenario(document.id()),
+            oracle_adapter: LifecycleObservationAdapter::for_fixture(validated.source()),
         })
     }
 
