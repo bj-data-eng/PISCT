@@ -390,7 +390,7 @@ impl<'a> ScenarioRuntime<'a> {
         let transport_client = process.client();
         let clients = build_clients(document.clients(), &repositories, &fixture)?;
         let oracle_adapter =
-            LifecycleObservationAdapter::for_fixture(validated.source(), fixture.root());
+            LifecycleObservationAdapter::for_scenario(validated.document(), fixture.root());
         Ok(Self {
             validated,
             fixture,

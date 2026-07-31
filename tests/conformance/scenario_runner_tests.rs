@@ -62,6 +62,24 @@ fn p04_c03_t01_renamed_scenario_and_steps_preserve_black_box_oracle_behavior() {
     }
 }
 
+#[test]
+fn p04_c03_t01_administrative_stdio_closes_oracle_import_seed_and_purge_receipts() {
+    let report = run_checked_in_scenario_by_id("admin-import-contract")
+        .expect("administrative scenario must cross the production stdio boundary");
+    for receipt in [
+        "administrative-import",
+        "imported-review-seed",
+        "administrative-purge-preview",
+        "administrative-purge-apply",
+    ] {
+        assert!(
+            report.oracle_receipts().contains(receipt),
+            "real administrative stdio path omitted oracle receipt {receipt:?}: {:?}",
+            report.oracle_receipts()
+        );
+    }
+}
+
 fn p04_c03_t02_black_box_oracle_receipts() -> &'static Result<BTreeSet<String>, String> {
     static RECEIPTS: OnceLock<Result<BTreeSet<String>, String>> = OnceLock::new();
     RECEIPTS.get_or_init(|| {

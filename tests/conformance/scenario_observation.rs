@@ -8,6 +8,7 @@ use super::lifecycle_oracle::{
     PublicResult, PublicationAssignment, PurgeEffect, ReservationState, Role, StableErrorCode,
     StableRejection, TaskReadiness, WorkState, lower_mcp_intent,
 };
+use super::scenario_model::{ScenarioDocument, StateEffect, Step};
 
 #[derive(Debug)]
 pub(crate) struct OracleMismatch {
@@ -36,13 +37,11 @@ struct PreparedLifecycleIntent {
 }
 
 impl LifecycleObservationAdapter {
-    pub(crate) fn for_fixture(
-        source: &std::path::Path,
+    pub(crate) fn for_scenario(
+        scenario: &ScenarioDocument,
         fixture_workspace: &std::path::Path,
     ) -> Option<Self> {
-        (source.file_name().and_then(|name| name.to_str())
-            == Some("canonical-lifecycle-oracle.json"))
-        .then(|| Self {
+        scenario_supports_lifecycle_oracle(scenario).then(|| Self {
             oracle: LifecycleOracle::initial_for_fixture(
                 fixture_workspace.to_string_lossy().into_owned(),
             ),
@@ -106,10 +105,16 @@ impl LifecycleObservationAdapter {
         public_state: Option<&Value>,
         assignment_workspace: Option<&str>,
     ) -> Result<(), OracleMismatch> {
-        if self.prepared.is_none() {
-            self.prepare(step, tool, arguments)?;
-        }
-        let prepared = self.prepared.clone().expect("request preparation above");
+        let Some(prepared) = self.prepared.clone() else {
+            return Err(OracleMismatch {
+                prior: oracle_value(&self.oracle.observation()),
+                expected: json!({
+                    "pre_execution_expectation": "prepared before transport execution"
+                }),
+                observed: json!({"step":step, "tool":tool, "arguments":arguments}),
+                detail: "executed lifecycle request had no pre-execution expectation".to_owned(),
+            });
+        };
         if prepared.step != step || prepared.tool != tool || prepared.arguments != *arguments {
             return Err(OracleMismatch {
                 prior: oracle_value(&prepared.before.observation()),
@@ -281,14 +286,21 @@ impl LifecycleObservationAdapter {
                     ),
                 });
             };
-            compare_administrative_readback(effect, result, public_state).map_err(
-                |(expected, observed, detail)| OracleMismatch {
-                    prior: oracle_value(&prior),
-                    expected,
-                    observed,
-                    detail: format!("administrative readback divergence at {step}: {detail}"),
-                },
-            )?;
+            compare_administrative_readback(
+                effect,
+                &expected_oracle,
+                result,
+                self.last_public_state.as_ref(),
+                public_state,
+                assignment_workspace,
+                self.last_selection_context.as_deref(),
+            )
+            .map_err(|(expected, observed, detail)| OracleMismatch {
+                prior: oracle_value(&prior),
+                expected,
+                observed,
+                detail: format!("administrative readback divergence at {step}: {detail}"),
+            })?;
             self.oracle = expected_oracle;
             self.last_public_state = Some(public_state.clone());
             self.prepared = None;
@@ -386,6 +398,19 @@ impl LifecycleObservationAdapter {
         })
     }
 
+    #[cfg(test)]
+    fn observe_prepared_for_test(
+        &mut self,
+        step: &str,
+        tool: &str,
+        arguments: &Value,
+        result: &Value,
+        public_state: Option<&Value>,
+    ) -> Result<(), OracleMismatch> {
+        self.prepare(step, tool, arguments)?;
+        self.observe(step, tool, arguments, result, public_state)
+    }
+
     fn current_action(
         &self,
         observation: &PublicObservation,
@@ -468,10 +493,27 @@ impl LifecycleObservationAdapter {
                     IntentBranch::CoordinatorSubmitReturned => {
                         self.receipts.insert("correction-return".to_owned());
                     }
+                    IntentBranch::AdminImport => {
+                        self.receipts.insert("administrative-import".to_owned());
+                    }
+                    IntentBranch::AdminPurge => match action.mutation_effect() {
+                        Some(MutationEffect::Purge(PurgeEffect::Preview { .. })) => {
+                            self.receipts
+                                .insert("administrative-purge-preview".to_owned());
+                        }
+                        Some(MutationEffect::Purge(PurgeEffect::Execute { .. })) => {
+                            self.receipts
+                                .insert("administrative-purge-apply".to_owned());
+                        }
+                        _ => {}
+                    },
                     _ => {}
                 }
                 if let Some(lifecycle) = action.lifecycle_action() {
                     match lifecycle {
+                        LifecycleAction::StartImportedCandidate => {
+                            self.receipts.insert("imported-review-seed".to_owned());
+                        }
                         LifecycleAction::Complete(completed)
                             if matches!(
                                 completed.kind(),
@@ -521,6 +563,90 @@ impl LifecycleObservationAdapter {
             _ => {}
         }
     }
+}
+
+fn scenario_supports_lifecycle_oracle(scenario: &ScenarioDocument) -> bool {
+    let calls = scenario
+        .steps()
+        .iter()
+        .filter_map(|step| match step {
+            Step::McpCall {
+                tool, state_effect, ..
+            }
+            | Step::Readback {
+                tool, state_effect, ..
+            } => Some((tool.as_str(), state_effect)),
+            Step::GitCommit { .. }
+            | Step::GitDirty { .. }
+            | Step::GitClean { .. }
+            | Step::ServerRestart { .. }
+            | Step::LeaderKill { .. }
+            | Step::Parallel { .. }
+            | Step::Barrier { .. } => None,
+        })
+        .collect::<Vec<_>>();
+    let has = |tool: &str| calls.iter().any(|(candidate, _)| *candidate == tool);
+    let has_readback = |tool: &str| {
+        calls.iter().any(|(candidate, effect)| {
+            *candidate == tool
+                && matches!(
+                    effect,
+                    StateEffect::Readback {
+                        tool,
+                        ..
+                    } if tool == "coordinator_status"
+                )
+        })
+    };
+
+    let canonical_lifecycle = !has("admin_import")
+        && !has("admin_purge")
+        && [
+            "coordinator_create",
+            "coordinator_start",
+            "coordinator_next",
+            "coordinator_submit",
+            "coordinator_status",
+            "worker_prompt",
+            "worker_verify",
+            "reviewer_prompt",
+            "reviewer_verify",
+        ]
+        .into_iter()
+        .all(has);
+    let administrative_lifecycle = !has("coordinator_create")
+        && [
+            "admin_import",
+            "coordinator_start",
+            "coordinator_next",
+            "coordinator_status",
+            "admin_purge",
+        ]
+        .into_iter()
+        .all(has)
+        && has_readback("admin_import")
+        && has_readback("coordinator_start")
+        && calls
+            .iter()
+            .filter(|(tool, _)| *tool == "admin_purge")
+            .count()
+            == 2
+        && calls
+            .iter()
+            .filter(|(tool, effect)| {
+                *tool == "admin_purge"
+                    && matches!(
+                        effect,
+                        StateEffect::Readback {
+                            tool,
+                            ..
+                        } if tool == "coordinator_status"
+                    )
+            })
+            .count()
+            == 2;
+
+    canonical_lifecycle || administrative_lifecycle
 }
 
 pub(crate) fn compare_public_observation(
@@ -1119,63 +1245,60 @@ fn canonical_workspace_key(value: &str) -> bool {
 
 fn compare_administrative_readback(
     effect: &MutationEffect,
+    expected_oracle: &LifecycleOracle,
     result: &Value,
+    prior_status: Option<&Value>,
     public_state: &Value,
+    assignment_workspace: Option<&str>,
+    selection_context: Option<&str>,
 ) -> Result<(), (Value, Value, String)> {
     let structured = result.get("structuredContent").unwrap_or(&Value::Null);
     let workspace = public_state
         .pointer("/structuredContent/workspace")
         .unwrap_or(&Value::Null);
+    let raw_workspace = match effect {
+        MutationEffect::Create(_) => structured
+            .get("actor_workspace")
+            .filter(|actor| Some(*actor) == structured.get("target_workspace")),
+        MutationEffect::Import(_) | MutationEffect::Purge(_) => structured.get("workspace"),
+        MutationEffect::None | MutationEffect::Lifecycle(_) => None,
+    };
+    let observed_workspace = workspace.get("workspace_key").and_then(Value::as_str);
+    let workspace_matches = raw_workspace
+        .and_then(Value::as_str)
+        .is_some_and(|raw| observed_workspace == Some(raw) && canonical_workspace_key(raw));
+    let observed_lifecycle = parse_public_observation_in_workspace(
+        result,
+        prior_status,
+        public_state,
+        assignment_workspace.is_some(),
+        selection_context,
+    );
     let observed = json!({
         "registered": workspace.get("registered").cloned().unwrap_or(Value::Null),
         "cursor": workspace.get("cursor").cloned().unwrap_or(Value::Null),
-        "workspace_key": workspace.get("workspace_key").cloned().unwrap_or(Value::Null),
+        "workspace_key": if workspace_matches { json!("<raw-readback-canonical-workspace>") } else { workspace.get("workspace_key").cloned().unwrap_or(Value::Null) },
         "project_paths": workspace.get("project_paths").cloned().unwrap_or(Value::Null),
-        "lifecycle_stage": public_state.pointer("/structuredContent/scope/lifecycle_stage").cloned().unwrap_or(Value::Null),
-        "actions": public_state.pointer("/structuredContent/scope/actions").cloned().unwrap_or_else(|| json!([]))
+        "lifecycle_stage": observed_lifecycle["stage"],
+        "lifecycle_revision": observed_lifecycle["lifecycle_revision"],
+        "eligible_action": observed_lifecycle["eligible_action"],
+        "assignment_workspace": observed_lifecycle.get("assignment_workspace").cloned().unwrap_or(Value::Null)
     });
+    let expected_lifecycle =
+        oracle_value_in_workspace(&expected_oracle.observation(), assignment_workspace);
     let expected = match effect {
-        MutationEffect::Create(effect) => {
-            let raw_workspace = structured
-                .get("actor_workspace")
-                .filter(|actor| Some(*actor) == structured.get("target_workspace"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            json!({
-                "registered": true,
-                "cursor": effect.resulting_cursor(),
-                "workspace_key": raw_workspace,
-                "project_paths": ["P01"],
-                "lifecycle_stage": observed["lifecycle_stage"],
-                "actions": observed["actions"]
-            })
-        }
-        MutationEffect::Import(effect) => json!({
-            "registered": true,
-            "cursor": effect.resulting_cursor(),
-            "workspace_key": structured.get("workspace").cloned().unwrap_or(Value::Null),
-            "project_paths": [effect.project_path().normalized()],
-            "lifecycle_stage": null,
-            "actions": []
-        }),
-        MutationEffect::Purge(PurgeEffect::Preview {
-            project_path,
-            cursor,
-        }) => json!({
-            "registered": true,
-            "cursor": cursor,
-            "workspace_key": structured.get("workspace").cloned().unwrap_or(Value::Null),
-            "project_paths": [project_path.normalized()],
-            "lifecycle_stage": observed["lifecycle_stage"],
-            "actions": observed["actions"]
-        }),
-        MutationEffect::Purge(PurgeEffect::Execute { .. }) => json!({
-            "registered": false,
-            "cursor": null,
-            "workspace_key": structured.get("workspace").cloned().unwrap_or(Value::Null),
-            "project_paths": [],
-            "lifecycle_stage": null,
-            "actions": []
+        MutationEffect::Create(_)
+        | MutationEffect::Import(_)
+        | MutationEffect::Purge(PurgeEffect::Preview { .. })
+        | MutationEffect::Purge(PurgeEffect::Execute { .. }) => json!({
+            "registered": expected_oracle.registered(),
+            "cursor": expected_oracle.allocation_cursor(),
+            "workspace_key": "<raw-readback-canonical-workspace>",
+            "project_paths": expected_oracle.project_paths().iter().map(|path| path.normalized()).collect::<Vec<_>>(),
+            "lifecycle_stage": expected_lifecycle["stage"],
+            "lifecycle_revision": expected_lifecycle["lifecycle_revision"],
+            "eligible_action": expected_lifecycle["eligible_action"],
+            "assignment_workspace": expected_lifecycle.get("assignment_workspace").cloned().unwrap_or(Value::Null)
         }),
         MutationEffect::None | MutationEffect::Lifecycle(_) => {
             return Ok(());
@@ -1306,7 +1429,8 @@ fn oracle_intent_call(tool: &str) -> bool {
 fn oracle_observation_call(tool: &str) -> bool {
     matches!(
         tool,
-        "coordinator_start"
+        "admin_correct"
+            | "coordinator_start"
             | "coordinator_next"
             | "coordinator_prompt"
             | "coordinator_submit"
@@ -1762,6 +1886,128 @@ mod tests {
         planning
             .transition(LifecycleAction::reserve(review))
             .expect_accepted("reserve planning review")
+    }
+
+    fn return_planning_review_arguments() -> Value {
+        json!({
+            "correction": {
+                "operation": "return_assignment",
+                "path": "P01",
+                "generation": 1,
+                "context_digest": "sha256:fixture-context",
+                "reason": "fixture return"
+            }
+        })
+    }
+
+    #[test]
+    fn p04_c03_t01_observation_without_pre_execution_prepare_fails_closed() {
+        let initial = LifecycleOracle::initial();
+        let mut adapter = adapter_with_oracle(initial.clone());
+        let mismatch = adapter
+            .observe(
+                "start-without-prepare",
+                "coordinator_start",
+                &json!({"path":"P01"}),
+                &json!({
+                    "isError": false,
+                    "structuredContent": {
+                        "path": "P01",
+                        "operation": "coordinator_start",
+                        "detail": "accepted"
+                    }
+                }),
+                Some(&status(
+                    "authored_planning",
+                    0,
+                    json!([action(
+                        "P01",
+                        1,
+                        "coordinator",
+                        "author",
+                        "authored_planning",
+                        "pending"
+                    )]),
+                )),
+            )
+            .expect_err("post-execution observation must not derive a missing expectation");
+
+        assert!(mismatch.detail.contains("no pre-execution expectation"));
+        assert_eq!(adapter.oracle, initial);
+        assert!(adapter.prepared.is_none());
+    }
+
+    #[test]
+    fn p04_c03_t01_admin_correct_requires_exact_post_state_readback_before_commit() {
+        let before = reserved_planning_review();
+        let arguments = return_planning_review_arguments();
+        let result = json!({"isError": false, "structuredContent": {}});
+        let planning_actions = |state| {
+            json!([
+                action(
+                    "P01",
+                    1,
+                    "coordinator",
+                    "author",
+                    "authored_planning",
+                    "accepted"
+                ),
+                action("P01", 1, "reviewer", "review", "planning_review", state)
+            ])
+        };
+        let checked_out = status("planning_review", 5, planning_actions("checked_out"));
+        let returned = status("planning_review", 5, planning_actions("returned"));
+
+        let mut missing = adapter_with_oracle(before.clone());
+        missing.last_public_state = Some(checked_out.clone());
+        missing
+            .prepare("missing-correction-readback", "admin_correct", &arguments)
+            .expect("correction expectation");
+        missing
+            .observe(
+                "missing-correction-readback",
+                "admin_correct",
+                &arguments,
+                &result,
+                None,
+            )
+            .expect_err("admitted correction must retain its successor until readback");
+        assert_eq!(missing.oracle, before);
+
+        for (label, crossed) in [
+            ("wrong-stage", status("authored_planning", 5, json!([]))),
+            ("wrong-action", checked_out.clone()),
+        ] {
+            let mut adapter = adapter_with_oracle(before.clone());
+            adapter.last_public_state = Some(checked_out.clone());
+            adapter
+                .observe_prepared_for_test(
+                    label,
+                    "admin_correct",
+                    &arguments,
+                    &result,
+                    Some(&crossed),
+                )
+                .expect_err("divergent correction post-state must not commit");
+            assert_eq!(adapter.oracle, before, "{label} committed a successor");
+        }
+
+        let mut closed = adapter_with_oracle(before.clone());
+        closed.last_public_state = Some(checked_out);
+        closed
+            .observe_prepared_for_test(
+                "closed-correction-readback",
+                "admin_correct",
+                &arguments,
+                &result,
+                Some(&returned),
+            )
+            .expect("exact returned correction readback closes");
+        assert_ne!(closed.oracle, before);
+        assert_eq!(
+            closed.oracle.observation().reservation(),
+            ReservationState::Returned
+        );
     }
 
     #[test]
@@ -2351,7 +2597,7 @@ mod tests {
         ] {
             let mut adapter = adapter_with_oracle(LifecycleOracle::initial());
             adapter
-                .observe(
+                .observe_prepared_for_test(
                     label,
                     "coordinator_create",
                     &request,
@@ -2389,7 +2635,13 @@ mod tests {
         ] {
             let mut adapter = adapter_with_oracle(LifecycleOracle::initial());
             adapter
-                .observe(label, "admin_import", &request, &mutated, Some(&readback))
+                .observe_prepared_for_test(
+                    label,
+                    "admin_import",
+                    &request,
+                    &mutated,
+                    Some(&readback),
+                )
                 .expect_err("import cursor and imported-candidate state must close together");
         }
     }
@@ -2414,7 +2666,7 @@ mod tests {
         let readback = unscoped_status(Some(1), json!(["P01"]));
         let mut adapter = adapter_with_oracle(LifecycleOracle::initial());
         adapter
-            .observe("import", "admin_import", &request, &raw, Some(&readback))
+            .observe_prepared_for_test("import", "admin_import", &request, &raw, Some(&readback))
             .expect("exact import raw/readback closes");
         assert!(adapter.oracle.is_imported_candidate());
         assert_eq!(adapter.oracle.observation().lifecycle_revision(), 0);
@@ -2424,7 +2676,7 @@ mod tests {
         let review = action("P01", 1, "reviewer", "review", "planning_review", "pending");
         let started = status("planning_review", 1, json!([review]));
         adapter
-            .observe(
+            .observe_prepared_for_test(
                 "start-imported",
                 "coordinator_start",
                 &start_request,
@@ -2480,7 +2732,7 @@ mod tests {
             }
             let mut rejected = adapter_with_oracle(LifecycleOracle::initial());
             rejected
-                .observe(
+                .observe_prepared_for_test(
                     label,
                     "admin_import",
                     &request,
@@ -2489,6 +2741,194 @@ mod tests {
                 )
                 .expect_err("wrong import target/path/state cannot commit");
             assert_eq!(rejected.oracle, LifecycleOracle::initial());
+        }
+    }
+
+    #[test]
+    fn p04_c03_t01_imported_start_rejects_stage_revision_and_seed_action_mutations() {
+        let import_request = json!({
+            "project_folder": "plans/P01-fixture",
+            "expected_workspace_cursor": 0
+        });
+        let import_raw = json!({
+            "isError": false,
+            "structuredContent": {
+                "workspace": "repo-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "project_path": "P01",
+                "packet_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "workspace_cursor": 1,
+                "document_count": 1,
+                "retired_allocation_count": 0
+            }
+        });
+        let import_readback = unscoped_status(Some(1), json!(["P01"]));
+        let start_request = json!({"path":"P01"});
+        let start_raw = json!({
+            "isError": false,
+            "structuredContent": {
+                "path":"P01",
+                "operation":"coordinator_start",
+                "workspace_cursor":1,
+                "context_digest":null,
+                "detail":"accepted"
+            }
+        });
+        let review = action("P01", 1, "reviewer", "review", "planning_review", "pending");
+        let wrong_readbacks = [
+            (
+                "wrong-imported-stage",
+                status(
+                    "authored_planning",
+                    1,
+                    json!([action(
+                        "P01",
+                        1,
+                        "coordinator",
+                        "author",
+                        "authored_planning",
+                        "pending"
+                    )]),
+                ),
+            ),
+            (
+                "wrong-imported-lifecycle-revision",
+                status(
+                    "planning_review",
+                    1,
+                    json!([
+                        action(
+                            "P01",
+                            1,
+                            "coordinator",
+                            "author",
+                            "authored_planning",
+                            "accepted"
+                        ),
+                        review.clone()
+                    ]),
+                ),
+            ),
+            (
+                "wrong-imported-seed-action",
+                status(
+                    "planning_review",
+                    1,
+                    json!([action(
+                        "P01",
+                        1,
+                        "worker",
+                        "implement",
+                        "planning_review",
+                        "pending"
+                    )]),
+                ),
+            ),
+        ];
+
+        for (label, wrong_readback) in wrong_readbacks {
+            let mut adapter = adapter_with_oracle(LifecycleOracle::initial());
+            adapter
+                .observe_prepared_for_test(
+                    "import",
+                    "admin_import",
+                    &import_request,
+                    &import_raw,
+                    Some(&import_readback),
+                )
+                .expect("import fixture");
+            let imported = adapter.oracle.clone();
+            adapter
+                .observe_prepared_for_test(
+                    label,
+                    "coordinator_start",
+                    &start_request,
+                    &start_raw,
+                    Some(&wrong_readback),
+                )
+                .expect_err("wrong imported planning-review seed must not commit");
+            assert_eq!(adapter.oracle, imported, "{label} committed the start");
+        }
+    }
+
+    #[test]
+    fn p04_c03_t01_purge_preview_rejects_cursor_and_lifecycle_residual_mutations() {
+        let import = lower_mcp_intent(
+            "admin_import",
+            &json!({
+                "project_folder": "plans/P01-fixture",
+                "expected_workspace_cursor": 0
+            }),
+            &LifecycleOracle::initial(),
+        )
+        .expect_action("fixture import");
+        let imported = LifecycleOracle::initial()
+            .apply_mutation_effect(import.mutation_effect().expect("import effect"))
+            .expect("imported oracle");
+        let planning = imported
+            .transition(LifecycleAction::start_imported_candidate())
+            .expect_accepted("planning review seed");
+        let review = planning
+            .observation()
+            .eligible_action()
+            .cloned()
+            .expect("planning review");
+        let reserved = planning
+            .transition(LifecycleAction::reserve(review))
+            .expect_accepted("reserved planning review");
+        let request = json!({"path":"P01"});
+        let raw = json!({
+            "isError": false,
+            "structuredContent": {
+                "workspace": "repo-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "incarnation": "fixture",
+                "cursor": 1,
+                "project_paths": ["P01"],
+                "confirmation": "purge:repo-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#fixture@1",
+                "purged": false
+            }
+        });
+        let correct_action = action(
+            "P01",
+            1,
+            "reviewer",
+            "review",
+            "planning_review",
+            "checked_out",
+        );
+        let correct = status("planning_review", 1, json!([correct_action.clone()]));
+        let mut wrong_cursor = correct.clone();
+        wrong_cursor["structuredContent"]["workspace"]["cursor"] = json!(2);
+        let mut residual_after_execute = correct.clone();
+        residual_after_execute["structuredContent"]["workspace"]["registered"] = json!(false);
+        residual_after_execute["structuredContent"]["workspace"]["project_paths"] = json!([]);
+        let wrong_revision = status(
+            "planning_review",
+            1,
+            json!([
+                action(
+                    "P01",
+                    1,
+                    "coordinator",
+                    "author",
+                    "authored_planning",
+                    "accepted"
+                ),
+                correct_action
+            ]),
+        );
+
+        for (label, readback) in [
+            ("preview-cursor", wrong_cursor),
+            ("preview-residual", residual_after_execute),
+            ("preview-lifecycle-revision", wrong_revision),
+            ("preview-action", status("planning_review", 1, json!([]))),
+        ] {
+            let mut adapter = adapter_with_oracle(reserved.clone());
+            adapter.last_public_state = Some(correct.clone());
+            adapter
+                .observe_prepared_for_test(label, "admin_purge", &request, &raw, Some(&readback))
+                .expect_err("purge preview mutation must not commit");
+            assert_eq!(adapter.oracle, reserved, "{label} changed the oracle");
         }
     }
 
@@ -2527,7 +2967,7 @@ mod tests {
         let mut adapter = adapter_with_oracle(oracle);
 
         adapter
-            .observe(
+            .observe_prepared_for_test(
                 "partial-purge",
                 "admin_purge",
                 &request,
@@ -2572,7 +3012,7 @@ mod tests {
         let mut adapter = adapter_with_oracle(oracle);
 
         adapter
-            .observe("purge", "admin_purge", &request, &raw, Some(&removed))
+            .observe_prepared_for_test("purge", "admin_purge", &request, &raw, Some(&removed))
             .expect("confirmed purge closes only after exact unregistered readback");
         assert_eq!(adapter.oracle, LifecycleOracle::initial());
     }
@@ -2598,7 +3038,7 @@ mod tests {
         let mut adapter = adapter_with_oracle(LifecycleOracle::initial());
 
         adapter
-            .observe(
+            .observe_prepared_for_test(
                 "create-without-readback",
                 "coordinator_create",
                 &create,
@@ -2649,6 +3089,25 @@ mod tests {
             }
         }
 
+        let correction_branches = inventory
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.branch(),
+                    IntentBranch::AdminCorrectReturnAssignment
+                        | IntentBranch::AdminCorrectReopenAccepted
+                        | IntentBranch::AdminCorrectResolveFinding
+                        | IntentBranch::AdminCorrectReleaseReservation
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(correction_branches.len(), 4);
+        assert!(
+            correction_branches
+                .iter()
+                .all(|entry| oracle_observation_call(entry.tool())),
+            "every admitted administrative correction branch requires observation closure"
+        );
         assert_eq!(routed, 34 * states.len());
     }
 
@@ -2676,21 +3135,42 @@ mod tests {
                 .expect("renamed labels remain a valid scenario");
         assert_eq!(validated.document().id(), "renamed-lifecycle-fixture");
         assert!(
-            LifecycleObservationAdapter::for_fixture(
-                validated.source(),
+            LifecycleObservationAdapter::for_scenario(
+                validated.document(),
                 std::path::Path::new("fixture-workspace/renamed"),
             )
             .is_some()
         );
+        let unrelated = crate::conformance::scenario_loader::load_scenario_file(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/conformance/scenario_cases/schema-v1/runner-controls.json"),
+        )
+        .expect("unrelated scenario");
         assert!(
-            LifecycleObservationAdapter::for_fixture(
-                std::path::Path::new(
-                    "tests/conformance/scenario_cases/schema-v1/runner-controls.json"
-                ),
+            LifecycleObservationAdapter::for_scenario(
+                unrelated.document(),
                 std::path::Path::new("fixture-workspace/unrelated"),
             )
             .is_none(),
             "unrelated fixtures must not acquire lifecycle semantics"
+        );
+
+        let mut administrative: Value = serde_json::from_str(include_str!(
+            "scenario_cases/schema-v1/admin-import-contract.json"
+        ))
+        .expect("administrative lifecycle scenario");
+        administrative["id"] = json!("renamed-administrative-fixture");
+        let administrative = serde_json::to_vec(&administrative).expect("administrative JSON");
+        let administrative =
+            crate::conformance::scenario_loader::parse_scenario_bytes(fixture, &administrative)
+                .expect("renamed administrative scenario");
+        assert!(
+            LifecycleObservationAdapter::for_scenario(
+                administrative.document(),
+                std::path::Path::new("fixture-workspace/administrative"),
+            )
+            .is_some(),
+            "administrative stdio/readback capabilities must activate the oracle"
         );
     }
 
@@ -2717,7 +3197,7 @@ mod tests {
         ] {
             let mut adapter = adapter_with_oracle(oracle.clone());
             adapter
-                .observe(step_id, "coordinator_prompt", &arguments, &result, None)
+                .observe_prepared_for_test(step_id, "coordinator_prompt", &arguments, &result, None)
                 .expect("request-derived authorization rejection");
             observations.push((adapter.oracle.observation(), adapter.receipts.clone()));
         }

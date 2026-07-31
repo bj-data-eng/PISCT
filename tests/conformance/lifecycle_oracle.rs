@@ -1700,11 +1700,19 @@ fn lower_import(
 }
 
 fn fixture_import_receipt(project_folder: &str) -> Option<(&'static str, u32, u32)> {
-    (project_folder == "plans/P01-fixture").then_some((
-        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        1,
-        0,
-    ))
+    match project_folder {
+        "plans/P01-fixture" => Some((
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            1,
+            0,
+        )),
+        "plans/P01-imported-fixture" => Some((
+            "sha256:edd79aea2079c121357708bddfb8f2db1096a90dfffef1287d5402d787eb3e20",
+            1,
+            0,
+        )),
+        _ => None,
+    }
 }
 
 fn lower_purge(
@@ -2393,6 +2401,18 @@ impl LifecycleOracle {
 
     pub(crate) const fn allocation_cursor(&self) -> Option<u64> {
         self.allocation_cursor
+    }
+
+    pub(crate) fn registered(&self) -> bool {
+        self.project_origin.is_some()
+    }
+
+    pub(crate) fn project_paths(&self) -> Vec<Path> {
+        self.allocated_paths
+            .iter()
+            .copied()
+            .filter(|path| path.parent().is_none())
+            .collect()
     }
 
     pub(crate) fn is_imported_candidate(&self) -> bool {
