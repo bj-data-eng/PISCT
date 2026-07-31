@@ -268,18 +268,30 @@ impl CreateBoundaryDecision {
             (Some(_), None) => Self::RejectMissingChildAuthorization,
         }
     }
-
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        let decision = match self {
-            Self::Parentless => "parentless",
-            Self::Child => "child",
-            Self::RejectParentlessAuthorization => "reject_parentless_authorization",
-            Self::RejectMissingChildAuthorization => "reject_missing_child_authorization",
-        };
-        ("mcp.create_boundary", decision, "coordinator_create")
-    }
 }
+
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    CreateBoundaryDecision,
+    {
+        CreateBoundaryDecision::Parentless => (
+            "mcp.create_boundary",
+            "parentless",
+            "coordinator_create",
+        ),
+        CreateBoundaryDecision::Child => ("mcp.create_boundary", "child", "coordinator_create"),
+        CreateBoundaryDecision::RejectParentlessAuthorization => (
+            "mcp.create_boundary",
+            "reject_parentless_authorization",
+            "coordinator_create",
+        ),
+        CreateBoundaryDecision::RejectMissingChildAuthorization => (
+            "mcp.create_boundary",
+            "reject_missing_child_authorization",
+            "coordinator_create",
+        ),
+    }
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StartBoundaryDecision {
@@ -294,16 +306,24 @@ impl StartBoundaryDecision {
             Some(workspace) => Self::ExplicitWorkspace(workspace),
         }
     }
-
-    #[cfg(test)]
-    const fn catalog_mapping(&self) -> (&'static str, &'static str, &'static str) {
-        let decision = match self {
-            Self::OwnerWorkspace => "owner_workspace",
-            Self::ExplicitWorkspace(_) => "explicit_workspace",
-        };
-        ("mcp.start_boundary", decision, "coordinator_start")
-    }
 }
+
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    StartBoundaryDecision,
+    {
+        StartBoundaryDecision::OwnerWorkspace => (
+            "mcp.start_boundary",
+            "owner_workspace",
+            "coordinator_start",
+        ),
+        StartBoundaryDecision::ExplicitWorkspace(_) => (
+            "mcp.start_boundary",
+            "explicit_workspace",
+            "coordinator_start",
+        ),
+    }
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NextReservationDecision {
@@ -322,16 +342,24 @@ impl NextReservationDecision {
             | StoredAssignmentState::Accepted => Self::KeepCurrent,
         }
     }
-
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        let decision = match self {
-            Self::RetryReturned => "retry_returned",
-            Self::KeepCurrent => "keep_current",
-        };
-        ("mcp.next_reservation", decision, "coordinator_next")
-    }
 }
+
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    NextReservationDecision,
+    {
+        NextReservationDecision::RetryReturned => (
+            "mcp.next_reservation",
+            "retry_returned",
+            "coordinator_next",
+        ),
+        NextReservationDecision::KeepCurrent => (
+            "mcp.next_reservation",
+            "keep_current",
+            "coordinator_next",
+        ),
+    }
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NextCheckoutDecision {
@@ -363,17 +391,29 @@ impl NextCheckoutDecision {
             ) => Self::CheckoutNew,
         }
     }
-
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        let decision = match self {
-            Self::ResumeBlocked => "resume_blocked",
-            Self::ReturnCurrent => "return_current",
-            Self::CheckoutNew => "checkout_new",
-        };
-        ("mcp.next_checkout", decision, "coordinator_next")
-    }
 }
+
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    NextCheckoutDecision,
+    {
+        NextCheckoutDecision::ResumeBlocked => (
+            "mcp.next_checkout",
+            "resume_blocked",
+            "coordinator_next",
+        ),
+        NextCheckoutDecision::ReturnCurrent => (
+            "mcp.next_checkout",
+            "return_current",
+            "coordinator_next",
+        ),
+        NextCheckoutDecision::CheckoutNew => (
+            "mcp.next_checkout",
+            "checkout_new",
+            "coordinator_next",
+        ),
+    }
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GenerationDecision {
@@ -388,15 +428,20 @@ impl GenerationDecision {
             GenerationMode::Apply => Self::Apply,
         }
     }
-
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Preview => ("mcp.generation", "preview", "coordinator_generate.preview"),
-            Self::Apply => ("mcp.generation", "apply", "coordinator_generate.apply"),
-        }
-    }
 }
+
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    GenerationDecision,
+    {
+        GenerationDecision::Preview => (
+            "mcp.generation",
+            "preview",
+            "coordinator_generate.preview",
+        ),
+        GenerationDecision::Apply => ("mcp.generation", "apply", "coordinator_generate.apply"),
+    }
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PublicationDecision {
@@ -499,43 +544,44 @@ impl PublicationDecision {
             },
         }
     }
+}
 
-    #[cfg(test)]
-    const fn catalog_mapping(&self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::DocumentRevision { .. } => (
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    PublicationDecision,
+    {
+        PublicationDecision::DocumentRevision { .. } => (
                 "mcp.publication",
                 "document_revision",
                 "coordinator_publish.document_revision",
             ),
-            Self::PlanningSnapshot { .. } => (
+        PublicationDecision::PlanningSnapshot { .. } => (
                 "mcp.publication",
                 "planning_snapshot",
                 "coordinator_publish.planning_snapshot",
             ),
-            Self::PreparePush { .. } => (
+        PublicationDecision::PreparePush { .. } => (
                 "mcp.publication",
                 "prepare_push",
                 "coordinator_publish.publication_prepare_push",
             ),
-            Self::PrepareFsck { .. } => (
+        PublicationDecision::PrepareFsck { .. } => (
                 "mcp.publication",
                 "prepare_fsck",
                 "coordinator_publish.publication_prepare_fsck",
             ),
-            Self::AttestPush { .. } => (
+        PublicationDecision::AttestPush { .. } => (
                 "mcp.publication",
                 "attest_push",
                 "coordinator_publish.publication_attestation_push",
             ),
-            Self::AttestFsck { .. } => (
+        PublicationDecision::AttestFsck { .. } => (
                 "mcp.publication",
                 "attest_fsck",
                 "coordinator_publish.publication_attestation_fsck",
             ),
-        }
     }
-}
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CorrectionDecision {
@@ -614,33 +660,34 @@ impl CorrectionDecision {
             },
         }
     }
+}
 
-    #[cfg(test)]
-    const fn catalog_mapping(&self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::ReturnAssignment { .. } => (
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    CorrectionDecision,
+    {
+        CorrectionDecision::ReturnAssignment { .. } => (
                 "mcp.correction",
                 "return_assignment",
                 "admin_correct.return_assignment",
             ),
-            Self::ReopenAccepted { .. } => (
+        CorrectionDecision::ReopenAccepted { .. } => (
                 "mcp.correction",
                 "reopen_accepted",
                 "admin_correct.reopen_accepted",
             ),
-            Self::ResolveFinding { .. } => (
+        CorrectionDecision::ResolveFinding { .. } => (
                 "mcp.correction",
                 "resolve_finding",
                 "admin_correct.resolve_finding",
             ),
-            Self::ReleaseReservation { .. } => (
+        CorrectionDecision::ReleaseReservation { .. } => (
                 "mcp.correction",
                 "release_reservation",
                 "admin_correct.release_reservation",
             ),
-        }
     }
-}
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SubmissionMutationDecision {
@@ -717,25 +764,54 @@ impl SubmissionMutationDecision {
                 | Self::Accept
         )
     }
-
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        let (decision, operation) = match self {
-            Self::Block => ("block", "coordinator_submit.blocked"),
-            Self::ReturnPlanningReview => ("return_planning_review", "coordinator_submit.returned"),
-            Self::ReturnAndRelease => ("return_and_release", "coordinator_submit.returned"),
-            Self::CompleteWorkerGit => ("complete_worker_git", "coordinator_submit.completed"),
-            Self::CompleteGeneratedPlanning => (
-                "complete_generated_planning",
-                "coordinator_submit.completed",
-            ),
-            Self::CompletePublication => ("complete_publication", "coordinator_submit.completed"),
-            Self::CompleteAndRelease => ("complete_and_release", "coordinator_submit.completed"),
-            Self::Accept => ("accept", "coordinator_submit.accepted"),
-        };
-        ("mcp.submission_mutation", decision, operation)
-    }
 }
+
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    SubmissionMutationDecision,
+    {
+        SubmissionMutationDecision::Block => (
+            "mcp.submission_mutation",
+            "block",
+            "coordinator_submit.blocked",
+        ),
+        SubmissionMutationDecision::ReturnPlanningReview => (
+            "mcp.submission_mutation",
+            "return_planning_review",
+            "coordinator_submit.returned",
+        ),
+        SubmissionMutationDecision::ReturnAndRelease => (
+            "mcp.submission_mutation",
+            "return_and_release",
+            "coordinator_submit.returned",
+        ),
+        SubmissionMutationDecision::CompleteWorkerGit => (
+            "mcp.submission_mutation",
+            "complete_worker_git",
+            "coordinator_submit.completed",
+        ),
+        SubmissionMutationDecision::CompleteGeneratedPlanning => (
+            "mcp.submission_mutation",
+            "complete_generated_planning",
+            "coordinator_submit.completed",
+        ),
+        SubmissionMutationDecision::CompletePublication => (
+            "mcp.submission_mutation",
+            "complete_publication",
+            "coordinator_submit.completed",
+        ),
+        SubmissionMutationDecision::CompleteAndRelease => (
+            "mcp.submission_mutation",
+            "complete_and_release",
+            "coordinator_submit.completed",
+        ),
+        SubmissionMutationDecision::Accept => (
+            "mcp.submission_mutation",
+            "accept",
+            "coordinator_submit.accepted",
+        ),
+    }
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PurgeDecision {
@@ -750,16 +826,16 @@ impl PurgeDecision {
             Some(_) => Self::Execute,
         }
     }
-
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        let decision = match self {
-            Self::Preview => "preview",
-            Self::Execute => "execute",
-        };
-        ("mcp.purge", decision, "admin_purge")
-    }
 }
+
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    PurgeDecision,
+    {
+        PurgeDecision::Preview => ("mcp.purge", "preview", "admin_purge"),
+        PurgeDecision::Execute => ("mcp.purge", "execute", "admin_purge"),
+    }
+);
 
 #[derive(Debug, Clone)]
 pub struct CoordinationService {
@@ -3640,105 +3716,18 @@ impl CompactRead for DashboardOpenResult {
 
 #[cfg(test)]
 fn p04_c02_t05_stateful_decision_mappings() -> Vec<(&'static str, &'static str, &'static str)> {
-    let mut mappings = vec![
-        CorrectionDecision::select(AdminCorrectionOperation::ReleaseReservation {
-            path: String::new(),
-            generation: 0,
-            reason: String::new(),
-        })
-        .catalog_mapping(),
-        CorrectionDecision::select(AdminCorrectionOperation::ReopenAccepted {
-            path: String::new(),
-            generation: 0,
-            context_digest: String::new(),
-            reason: String::new(),
-        })
-        .catalog_mapping(),
-        CorrectionDecision::select(AdminCorrectionOperation::ResolveFinding {
-            path: String::new(),
-            generation: 0,
-            context_digest: String::new(),
-            finding_id: String::new(),
-            reason: String::new(),
-        })
-        .catalog_mapping(),
-        CorrectionDecision::select(AdminCorrectionOperation::ReturnAssignment {
-            path: String::new(),
-            generation: 0,
-            context_digest: String::new(),
-            reason: String::new(),
-        })
-        .catalog_mapping(),
-        CreateBoundaryDecision::Child.catalog_mapping(),
-        CreateBoundaryDecision::Parentless.catalog_mapping(),
-        CreateBoundaryDecision::RejectMissingChildAuthorization.catalog_mapping(),
-        CreateBoundaryDecision::RejectParentlessAuthorization.catalog_mapping(),
-        GenerationDecision::Apply.catalog_mapping(),
-        GenerationDecision::Preview.catalog_mapping(),
-        NextCheckoutDecision::CheckoutNew.catalog_mapping(),
-        NextCheckoutDecision::ResumeBlocked.catalog_mapping(),
-        NextCheckoutDecision::ReturnCurrent.catalog_mapping(),
-        NextReservationDecision::KeepCurrent.catalog_mapping(),
-        NextReservationDecision::RetryReturned.catalog_mapping(),
-        PublicationDecision::select(CoordinatorPublishOperation::PublicationAttestation {
-            path: String::new(),
-            target: PublicationTargetInput::Fsck,
-            snapshot_digest: String::new(),
-            expected_head: String::new(),
-            prepared_operation_digest: String::new(),
-            one_use_proof: String::new(),
-        })
-        .catalog_mapping(),
-        PublicationDecision::select(CoordinatorPublishOperation::PublicationAttestation {
-            path: String::new(),
-            target: PublicationTargetInput::Push {
-                remote: String::new(),
-                destination: String::new(),
-            },
-            snapshot_digest: String::new(),
-            expected_head: String::new(),
-            prepared_operation_digest: String::new(),
-            one_use_proof: String::new(),
-        })
-        .catalog_mapping(),
-        PublicationDecision::select(CoordinatorPublishOperation::DocumentRevision {
-            path: String::new(),
-            expected_generation: 0,
-        })
-        .catalog_mapping(),
-        PublicationDecision::select(CoordinatorPublishOperation::PlanningSnapshot {
-            path: String::new(),
-            revisions: Vec::new(),
-        })
-        .catalog_mapping(),
-        PublicationDecision::select(CoordinatorPublishOperation::PublicationPrepare {
-            path: String::new(),
-            target: PublicationTargetInput::Fsck,
-            snapshot_digest: String::new(),
-        })
-        .catalog_mapping(),
-        PublicationDecision::select(CoordinatorPublishOperation::PublicationPrepare {
-            path: String::new(),
-            target: PublicationTargetInput::Push {
-                remote: String::new(),
-                destination: String::new(),
-            },
-            snapshot_digest: String::new(),
-        })
-        .catalog_mapping(),
-        PurgeDecision::Execute.catalog_mapping(),
-        PurgeDecision::Preview.catalog_mapping(),
-        StartBoundaryDecision::select(Some(String::new())).catalog_mapping(),
-        StartBoundaryDecision::select(None).catalog_mapping(),
-        SubmissionMutationDecision::Accept.catalog_mapping(),
-        SubmissionMutationDecision::Block.catalog_mapping(),
-        SubmissionMutationDecision::CompleteAndRelease.catalog_mapping(),
-        SubmissionMutationDecision::CompleteGeneratedPlanning.catalog_mapping(),
-        SubmissionMutationDecision::CompletePublication.catalog_mapping(),
-        SubmissionMutationDecision::CompleteWorkerGit.catalog_mapping(),
-        SubmissionMutationDecision::ReturnAndRelease.catalog_mapping(),
-        SubmissionMutationDecision::ReturnPlanningReview.catalog_mapping(),
-    ];
+    let mut mappings = CorrectionDecision::CATALOG_MAPPINGS
+        .iter()
+        .chain(CreateBoundaryDecision::CATALOG_MAPPINGS)
+        .chain(GenerationDecision::CATALOG_MAPPINGS)
+        .chain(NextCheckoutDecision::CATALOG_MAPPINGS)
+        .chain(NextReservationDecision::CATALOG_MAPPINGS)
+        .chain(PublicationDecision::CATALOG_MAPPINGS)
+        .chain(PurgeDecision::CATALOG_MAPPINGS)
+        .chain(StartBoundaryDecision::CATALOG_MAPPINGS)
+        .chain(SubmissionMutationDecision::CATALOG_MAPPINGS)
+        .copied()
+        .collect::<Vec<_>>();
     mappings.extend(super::command_boundary::p04_c02_t05_stateful_decision_mappings());
     mappings.extend(super::git_operation::p04_c02_t05_stateful_decision_mappings());
     mappings.extend(super::git_publication::p04_c02_t05_stateful_decision_mappings());
@@ -3751,7 +3740,7 @@ fn p04_c02_t05_stateful_decision_mappings() -> Vec<(&'static str, &'static str, 
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::BTreeSet,
+        collections::{BTreeMap, BTreeSet},
         fs,
         net::{IpAddr, Ipv4Addr, SocketAddr},
         process::Command,
@@ -3760,14 +3749,15 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn p04_c02_t05_source_decisions_have_exhaustive_catalog_mappings() {
-        let mappings = p04_c02_t05_stateful_decision_mappings();
-        let catalog: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/conformance/catalog/stateful-decisions.json"
-        ))
-        .expect("stateful decision catalog JSON");
-        let mut catalog_mappings = catalog["decisions"]
+    fn validate_stateful_source_catalog_exact(
+        source_mappings: &[crate::coordination::StatefulDecisionCatalogMapping],
+        catalog: &serde_json::Value,
+    ) -> Result<(), String> {
+        let mut source_counts = BTreeMap::new();
+        for mapping in source_mappings {
+            *source_counts.entry(*mapping).or_insert(0_usize) += 1;
+        }
+        let catalog_mappings = catalog["decisions"]
             .as_array()
             .expect("stateful decision rows")
             .iter()
@@ -3779,11 +3769,108 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        catalog_mappings.sort_unstable();
+        let mut catalog_counts = BTreeMap::new();
+        for mapping in catalog_mappings {
+            *catalog_counts.entry(mapping).or_insert(0_usize) += 1;
+        }
+        let mut source_only = Vec::new();
+        for (mapping, source_count) in &source_counts {
+            let catalog_count = catalog_counts.get(mapping).copied().unwrap_or(0);
+            if *source_count > catalog_count {
+                let (boundary, decision, operation) = *mapping;
+                source_only.push(format!(
+                    "{boundary}.{decision} -> {operation} x{}",
+                    *source_count - catalog_count
+                ));
+            }
+        }
+        let mut catalog_only = Vec::new();
+        for (mapping, catalog_count) in &catalog_counts {
+            let source_count = source_counts.get(mapping).copied().unwrap_or(0);
+            if *catalog_count > source_count {
+                let (boundary, decision, operation) = *mapping;
+                catalog_only.push(format!(
+                    "{boundary}.{decision} -> {operation} x{}",
+                    *catalog_count - source_count
+                ));
+            }
+        }
+        if source_only.is_empty() && catalog_only.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "stateful decision inventory drift; source-only: {source_only:?}; \
+                 catalog-only: {catalog_only:?}"
+            ))
+        }
+    }
+
+    #[test]
+    fn p04_c02_t05_source_decisions_have_exhaustive_catalog_mappings() {
+        let mappings = p04_c02_t05_stateful_decision_mappings();
+        let catalog: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/conformance/catalog/stateful-decisions.json"
+        ))
+        .expect("stateful decision catalog JSON");
+        validate_stateful_source_catalog_exact(&mappings, &catalog)
+            .expect("private source variants and independent catalog rows must be exact");
+    }
+
+    #[test]
+    fn p04_c02_t05_generated_source_inventory_is_unique_stable_and_exact() {
+        let first = p04_c02_t05_stateful_decision_mappings();
+        let second = p04_c02_t05_stateful_decision_mappings();
+        assert_eq!(first, second, "generated source order must be stable");
         assert_eq!(
-            mappings, catalog_mappings,
-            "private source variants and independent catalog rows must be exact"
+            first.len(),
+            70,
+            "the frozen T05 source inventory has 70 rows"
         );
+        assert!(
+            first.windows(2).all(|pair| pair[0] < pair[1]),
+            "generated source inventory must be sorted and unique"
+        );
+    }
+
+    #[test]
+    fn p04_c02_t05_independent_catalog_corruption_fails_both_directions() {
+        let source = p04_c02_t05_stateful_decision_mappings();
+        let catalog: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/conformance/catalog/stateful-decisions.json"
+        ))
+        .expect("stateful decision catalog JSON");
+
+        let mut omitted = catalog.clone();
+        omitted["decisions"]
+            .as_array_mut()
+            .expect("stateful decision rows")
+            .remove(0);
+        let omission = validate_stateful_source_catalog_exact(&source, &omitted)
+            .expect_err("catalog omission must expose a source-only row");
+        assert!(omission.contains("source-only: [\""));
+        assert!(omission.contains("catalog-only: []"));
+
+        let mut added = catalog.clone();
+        added["decisions"]
+            .as_array_mut()
+            .expect("stateful decision rows")
+            .push(serde_json::json!({
+                "boundary": "test_only",
+                "decision": "catalog_addition",
+                "operation_id": "coordinator_status"
+            }));
+        let addition = validate_stateful_source_catalog_exact(&source, &added)
+            .expect_err("catalog addition must expose a catalog-only row");
+        assert!(addition.contains("source-only: []"));
+        assert!(addition.contains("catalog-only: [\""));
+
+        let mut corrupted = catalog;
+        corrupted["decisions"][0]["operation_id"] =
+            serde_json::Value::String("coordinator_status".to_owned());
+        let corruption = validate_stateful_source_catalog_exact(&source, &corrupted)
+            .expect_err("catalog corruption must expose both directional differences");
+        assert!(corruption.contains("source-only: [\""));
+        assert!(corruption.contains("catalog-only: [\""));
     }
 
     #[test]

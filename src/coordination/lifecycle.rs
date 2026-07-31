@@ -6090,38 +6090,39 @@ impl AssignmentTransitionDecision {
             Self::Accept => StoredAssignmentState::Accepted,
         }
     }
+}
 
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Block => (
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    AssignmentTransitionDecision,
+    {
+        AssignmentTransitionDecision::Block => (
                 "lifecycle.assignment_transition",
                 "block_checked_out",
                 "coordinator_submit.blocked",
             ),
-            Self::ReturnCheckedOut => (
+        AssignmentTransitionDecision::ReturnCheckedOut => (
                 "lifecycle.assignment_transition",
                 "return_checked_out",
                 "coordinator_submit.returned",
             ),
-            Self::ReturnBlocked => (
+        AssignmentTransitionDecision::ReturnBlocked => (
                 "lifecycle.assignment_transition",
                 "return_blocked",
                 "coordinator_submit.returned",
             ),
-            Self::Complete => (
+        AssignmentTransitionDecision::Complete => (
                 "lifecycle.assignment_transition",
                 "complete_checked_out",
                 "coordinator_submit.completed",
             ),
-            Self::Accept => (
+        AssignmentTransitionDecision::Accept => (
                 "lifecycle.assignment_transition",
                 "accept_completed",
                 "coordinator_submit.accepted",
             ),
-        }
     }
-}
+);
 
 fn transition_state(
     from: StoredAssignmentState,
@@ -6133,14 +6134,7 @@ fn transition_state(
 #[cfg(test)]
 pub(super) fn p04_c02_t05_stateful_decision_mappings()
 -> Vec<(&'static str, &'static str, &'static str)> {
-    [
-        AssignmentTransitionDecision::Accept.catalog_mapping(),
-        AssignmentTransitionDecision::Block.catalog_mapping(),
-        AssignmentTransitionDecision::Complete.catalog_mapping(),
-        AssignmentTransitionDecision::ReturnBlocked.catalog_mapping(),
-        AssignmentTransitionDecision::ReturnCheckedOut.catalog_mapping(),
-    ]
-    .into()
+    AssignmentTransitionDecision::CATALOG_MAPPINGS.to_vec()
 }
 
 fn validate_returned_retry(

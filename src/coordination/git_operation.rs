@@ -190,21 +190,29 @@ impl GeneratedAdvanceDecision {
             }
         }
     }
-
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        let decision = match self {
-            Self::AdvancePrepared => "advance_prepared",
-            Self::ReturnGitCommitted => "return_git_committed",
-            Self::ReturnRecorded => "return_recorded",
-        };
-        (
-            "git_operation.generated_advance",
-            decision,
-            "coordinator_generate.apply",
-        )
-    }
 }
+
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    GeneratedAdvanceDecision,
+    {
+        GeneratedAdvanceDecision::AdvancePrepared => (
+            "git_operation.generated_advance",
+            "advance_prepared",
+            "coordinator_generate.apply",
+        ),
+        GeneratedAdvanceDecision::ReturnGitCommitted => (
+            "git_operation.generated_advance",
+            "return_git_committed",
+            "coordinator_generate.apply",
+        ),
+        GeneratedAdvanceDecision::ReturnRecorded => (
+            "git_operation.generated_advance",
+            "return_recorded",
+            "coordinator_generate.apply",
+        ),
+    }
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GeneratedHeadDecision {
@@ -219,20 +227,24 @@ impl GeneratedHeadDecision {
             false => Self::RecoverCandidateTree,
         }
     }
-
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        let decision = match self {
-            Self::ApplyAtExpectedHead => "apply_at_expected_head",
-            Self::RecoverCandidateTree => "recover_candidate_tree",
-        };
-        (
-            "git_operation.generated_head",
-            decision,
-            "coordinator_generate.apply",
-        )
-    }
 }
+
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    GeneratedHeadDecision,
+    {
+        GeneratedHeadDecision::ApplyAtExpectedHead => (
+            "git_operation.generated_head",
+            "apply_at_expected_head",
+            "coordinator_generate.apply",
+        ),
+        GeneratedHeadDecision::RecoverCandidateTree => (
+            "git_operation.generated_head",
+            "recover_candidate_tree",
+            "coordinator_generate.apply",
+        ),
+    }
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GeneratedReconcileDecision {
@@ -254,21 +266,29 @@ impl GeneratedReconcileDecision {
             }
         }
     }
-
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        let decision = match self {
-            Self::AdvancePrepared => "advance_prepared",
-            Self::UseGitCommitted => "use_git_committed",
-            Self::UseRecorded => "use_recorded",
-        };
-        (
-            "git_operation.generated_reconcile",
-            decision,
-            "coordinator_generate.apply",
-        )
-    }
 }
+
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    GeneratedReconcileDecision,
+    {
+        GeneratedReconcileDecision::AdvancePrepared => (
+            "git_operation.generated_reconcile",
+            "advance_prepared",
+            "coordinator_generate.apply",
+        ),
+        GeneratedReconcileDecision::UseGitCommitted => (
+            "git_operation.generated_reconcile",
+            "use_git_committed",
+            "coordinator_generate.apply",
+        ),
+        GeneratedReconcileDecision::UseRecorded => (
+            "git_operation.generated_reconcile",
+            "use_recorded",
+            "coordinator_generate.apply",
+        ),
+    }
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GeneratedRecordDecision {
@@ -289,20 +309,24 @@ impl GeneratedRecordDecision {
             }
         }
     }
-
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        let decision = match self {
-            Self::RecordGitCommitted => "record_git_committed",
-            Self::AlreadyRecorded => "already_recorded",
-        };
-        (
-            "git_operation.generated_record",
-            decision,
-            "coordinator_generate.apply",
-        )
-    }
 }
+
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    GeneratedRecordDecision,
+    {
+        GeneratedRecordDecision::RecordGitCommitted => (
+            "git_operation.generated_record",
+            "record_git_committed",
+            "coordinator_generate.apply",
+        ),
+        GeneratedRecordDecision::AlreadyRecorded => (
+            "git_operation.generated_record",
+            "already_recorded",
+            "coordinator_generate.apply",
+        ),
+    }
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PreparedGeneratedOperation {
@@ -688,19 +712,13 @@ impl CoordinationStore {
 #[cfg(test)]
 pub(super) fn p04_c02_t05_stateful_decision_mappings()
 -> Vec<(&'static str, &'static str, &'static str)> {
-    [
-        GeneratedAdvanceDecision::AdvancePrepared.catalog_mapping(),
-        GeneratedAdvanceDecision::ReturnGitCommitted.catalog_mapping(),
-        GeneratedAdvanceDecision::ReturnRecorded.catalog_mapping(),
-        GeneratedHeadDecision::ApplyAtExpectedHead.catalog_mapping(),
-        GeneratedHeadDecision::RecoverCandidateTree.catalog_mapping(),
-        GeneratedReconcileDecision::AdvancePrepared.catalog_mapping(),
-        GeneratedReconcileDecision::UseGitCommitted.catalog_mapping(),
-        GeneratedReconcileDecision::UseRecorded.catalog_mapping(),
-        GeneratedRecordDecision::AlreadyRecorded.catalog_mapping(),
-        GeneratedRecordDecision::RecordGitCommitted.catalog_mapping(),
-    ]
-    .into()
+    GeneratedAdvanceDecision::CATALOG_MAPPINGS
+        .iter()
+        .chain(GeneratedHeadDecision::CATALOG_MAPPINGS)
+        .chain(GeneratedReconcileDecision::CATALOG_MAPPINGS)
+        .chain(GeneratedRecordDecision::CATALOG_MAPPINGS)
+        .copied()
+        .collect()
 }
 
 async fn checkpoint_generated_prepared(

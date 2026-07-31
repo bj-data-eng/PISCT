@@ -358,43 +358,44 @@ impl PublicationAdvanceDecision {
             ) => Ok(Self::InspectExternalFsck),
         }
     }
+}
 
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::CompleteRecordedPush => (
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    PublicationAdvanceDecision,
+    {
+        PublicationAdvanceDecision::CompleteRecordedPush => (
                 "git_publication.advance",
                 "complete_recorded_push",
                 "coordinator_publish.publication_attestation_push",
             ),
-            Self::CompleteRecordedFsck => (
+        PublicationAdvanceDecision::CompleteRecordedFsck => (
                 "git_publication.advance",
                 "complete_recorded_fsck",
                 "coordinator_publish.publication_attestation_fsck",
             ),
-            Self::RecordExternalAppliedPush => (
+        PublicationAdvanceDecision::RecordExternalAppliedPush => (
                 "git_publication.advance",
                 "record_external_applied_push",
                 "coordinator_publish.publication_attestation_push",
             ),
-            Self::RecordExternalAppliedFsck => (
+        PublicationAdvanceDecision::RecordExternalAppliedFsck => (
                 "git_publication.advance",
                 "record_external_applied_fsck",
                 "coordinator_publish.publication_attestation_fsck",
             ),
-            Self::InspectExternalPush => (
+        PublicationAdvanceDecision::InspectExternalPush => (
                 "git_publication.advance",
                 "inspect_external_push",
                 "coordinator_publish.publication_attestation_push",
             ),
-            Self::InspectExternalFsck => (
+        PublicationAdvanceDecision::InspectExternalFsck => (
                 "git_publication.advance",
                 "inspect_external_fsck",
                 "coordinator_publish.publication_attestation_fsck",
             ),
-        }
     }
-}
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PublicationExternalDecision {
@@ -419,38 +420,39 @@ impl PublicationExternalDecision {
             },
         }
     }
+}
 
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::RecordObservedPush => (
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    PublicationExternalDecision,
+    {
+        PublicationExternalDecision::RecordObservedPush => (
                 "git_publication.external",
                 "record_observed_push",
                 "coordinator_publish.publication_attestation_push",
             ),
-            Self::RejectChangedPush => (
+        PublicationExternalDecision::RejectChangedPush => (
                 "git_publication.external",
                 "reject_changed_push",
                 "coordinator_publish.publication_attestation_push",
             ),
-            Self::RejectChangedFsck => (
+        PublicationExternalDecision::RejectChangedFsck => (
                 "git_publication.external",
                 "reject_changed_fsck",
                 "coordinator_publish.publication_attestation_fsck",
             ),
-            Self::ExecutePush => (
+        PublicationExternalDecision::ExecutePush => (
                 "git_publication.external",
                 "execute_push",
                 "coordinator_publish.publication_attestation_push",
             ),
-            Self::ExecuteFsck => (
+        PublicationExternalDecision::ExecuteFsck => (
                 "git_publication.external",
                 "execute_fsck",
                 "coordinator_publish.publication_attestation_fsck",
             ),
-        }
     }
-}
+);
 
 impl CoordinationStore {
     pub(super) async fn require_recorded_publication_operation(
@@ -871,20 +873,11 @@ impl CoordinationStore {
 #[cfg(test)]
 pub(super) fn p04_c02_t05_stateful_decision_mappings()
 -> Vec<(&'static str, &'static str, &'static str)> {
-    [
-        PublicationAdvanceDecision::CompleteRecordedFsck.catalog_mapping(),
-        PublicationAdvanceDecision::CompleteRecordedPush.catalog_mapping(),
-        PublicationAdvanceDecision::InspectExternalFsck.catalog_mapping(),
-        PublicationAdvanceDecision::InspectExternalPush.catalog_mapping(),
-        PublicationAdvanceDecision::RecordExternalAppliedFsck.catalog_mapping(),
-        PublicationAdvanceDecision::RecordExternalAppliedPush.catalog_mapping(),
-        PublicationExternalDecision::ExecuteFsck.catalog_mapping(),
-        PublicationExternalDecision::ExecutePush.catalog_mapping(),
-        PublicationExternalDecision::RecordObservedPush.catalog_mapping(),
-        PublicationExternalDecision::RejectChangedFsck.catalog_mapping(),
-        PublicationExternalDecision::RejectChangedPush.catalog_mapping(),
-    ]
-    .into()
+    PublicationAdvanceDecision::CATALOG_MAPPINGS
+        .iter()
+        .chain(PublicationExternalDecision::CATALOG_MAPPINGS)
+        .copied()
+        .collect()
 }
 
 async fn execute_external_attempt(

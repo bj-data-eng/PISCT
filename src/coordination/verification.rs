@@ -161,29 +161,34 @@ impl VerificationDecision {
             Self::CoordinatorObserve | Self::WorkerObserve | Self::ReviewerObserve => false,
         }
     }
+}
 
-    #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::CoordinatorObserve => (
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    VerificationDecision,
+    {
+        VerificationDecision::CoordinatorObserve => (
                 "verification.boundary",
                 "coordinator_observe",
                 "coordinator_verify",
             ),
-            Self::CoordinatorPersist => (
+        VerificationDecision::CoordinatorPersist => (
                 "verification.boundary",
                 "coordinator_persist",
                 "coordinator_verify",
             ),
-            Self::WorkerObserve => ("verification.boundary", "worker_observe", "worker_verify"),
-            Self::ReviewerObserve => (
+        VerificationDecision::WorkerObserve => (
+            "verification.boundary",
+            "worker_observe",
+            "worker_verify",
+        ),
+        VerificationDecision::ReviewerObserve => (
                 "verification.boundary",
                 "reviewer_observe",
                 "reviewer_verify",
             ),
-        }
     }
-}
+);
 
 pub(super) struct ValidatedFrozenAssignment {
     pub(super) action: ActionRecord,
@@ -360,13 +365,7 @@ pub(super) fn verification_outcome(
 #[cfg(test)]
 pub(super) fn p04_c02_t05_stateful_decision_mappings()
 -> Vec<(&'static str, &'static str, &'static str)> {
-    [
-        VerificationDecision::CoordinatorObserve.catalog_mapping(),
-        VerificationDecision::CoordinatorPersist.catalog_mapping(),
-        VerificationDecision::ReviewerObserve.catalog_mapping(),
-        VerificationDecision::WorkerObserve.catalog_mapping(),
-    ]
-    .into()
+    VerificationDecision::CATALOG_MAPPINGS.to_vec()
 }
 
 fn validate_frozen(

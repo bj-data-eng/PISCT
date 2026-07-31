@@ -225,38 +225,39 @@ impl DocumentMutationDecision {
             }),
         }
     }
+}
 
-    #[cfg(test)]
-    const fn catalog_mapping(&self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Insert { .. } => (
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    DocumentMutationDecision,
+    {
+        DocumentMutationDecision::Insert { .. } => (
                 "command_boundary.document_mutation",
                 "insert",
                 "coordinator_edit.document_insert",
             ),
-            Self::Replace { .. } => (
+        DocumentMutationDecision::Replace { .. } => (
                 "command_boundary.document_mutation",
                 "replace",
                 "coordinator_edit.document_replace",
             ),
-            Self::Move { .. } => (
+        DocumentMutationDecision::Move { .. } => (
                 "command_boundary.document_mutation",
                 "move",
                 "coordinator_edit.document_move",
             ),
-            Self::Archive { .. } => (
+        DocumentMutationDecision::Archive { .. } => (
                 "command_boundary.document_mutation",
                 "archive",
                 "coordinator_edit.document_archive",
             ),
-            Self::Restore { .. } => (
+        DocumentMutationDecision::Restore { .. } => (
                 "command_boundary.document_mutation",
                 "restore",
                 "coordinator_edit.document_restore",
             ),
-        }
     }
-}
+);
 
 #[derive(Debug)]
 enum DependencyMutationDecision {
@@ -271,23 +272,24 @@ impl DependencyMutationDecision {
             DependencyEditInput::Remove { depends_on } => Self::Remove(depends_on),
         }
     }
+}
 
-    #[cfg(test)]
-    const fn catalog_mapping(&self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Add(_) => (
+#[cfg(test)]
+define_stateful_decision_catalog!(
+    DependencyMutationDecision,
+    {
+        DependencyMutationDecision::Add(_) => (
                 "command_boundary.dependency_mutation",
                 "add",
                 "coordinator_edit.dependency_add",
             ),
-            Self::Remove(_) => (
+        DependencyMutationDecision::Remove(_) => (
                 "command_boundary.dependency_mutation",
                 "remove",
                 "coordinator_edit.dependency_remove",
             ),
-        }
     }
-}
+);
 
 fn section_placement(parent: Option<String>, ordinal: u32) -> Result<SectionPlacement, ToolError> {
     SectionPlacement::new(
@@ -696,48 +698,11 @@ impl CoordinationCommandBoundary {
 #[cfg(test)]
 pub(super) fn p04_c02_t05_stateful_decision_mappings()
 -> Vec<(&'static str, &'static str, &'static str)> {
-    [
-        DocumentMutationDecision::select(DocumentEditInput::Archive {
-            section_id: "section".into(),
-        })
-        .catalog_mapping(),
-        DocumentMutationDecision::select(DocumentEditInput::Insert {
-            parent_section_id: None,
-            ordinal: 0,
-            heading: String::new(),
-            body: String::new(),
-            section_kind: SectionKindInput::Narrative,
-        })
-        .catalog_mapping(),
-        DocumentMutationDecision::select(DocumentEditInput::Move {
-            section_id: "section".into(),
-            parent_section_id: None,
-            ordinal: 0,
-        })
-        .catalog_mapping(),
-        DocumentMutationDecision::select(DocumentEditInput::Replace {
-            section_id: "section".into(),
-            heading: String::new(),
-            body: String::new(),
-            section_kind: SectionKindInput::Narrative,
-        })
-        .catalog_mapping(),
-        DocumentMutationDecision::select(DocumentEditInput::Restore {
-            section_id: "section".into(),
-            parent_section_id: None,
-            ordinal: 0,
-        })
-        .catalog_mapping(),
-        DependencyMutationDecision::select(DependencyEditInput::Add {
-            depends_on: "P01".into(),
-        })
-        .catalog_mapping(),
-        DependencyMutationDecision::select(DependencyEditInput::Remove {
-            depends_on: "P01".into(),
-        })
-        .catalog_mapping(),
-    ]
-    .into()
+    DocumentMutationDecision::CATALOG_MAPPINGS
+        .iter()
+        .chain(DependencyMutationDecision::CATALOG_MAPPINGS)
+        .copied()
+        .collect()
 }
 
 async fn dashboard_snapshot(
