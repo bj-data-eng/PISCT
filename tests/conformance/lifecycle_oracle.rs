@@ -1415,16 +1415,17 @@ fn lower_next(
     let Some(current) = before.current_action() else {
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     };
-    if !matches!(
-        before.reservation,
-        ReservationState::Available | ReservationState::Returned
-    ) {
+    if before.assignment_completed {
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     }
-    let lifecycle = if before.reservation == ReservationState::Returned {
-        LifecycleAction::reseed(current)
-    } else {
-        LifecycleAction::reserve(current)
+    let lifecycle = match before.reservation {
+        ReservationState::Available | ReservationState::Reserved => {
+            LifecycleAction::reserve(current)
+        }
+        ReservationState::Returned => LifecycleAction::reseed(current),
+        ReservationState::None => {
+            return rejected_intent(IntentRejectionCode::CoordinationRejected);
+        }
     };
     mutate_intent(branch, Some(lifecycle))
 }
@@ -1509,9 +1510,12 @@ fn lower_submit(
             mutate_intent(branch, Some(LifecycleAction::return_assignment(current)))
         }
         IntentBranch::CoordinatorSubmitCompleted => {
-            let lifecycle = matches!(current.kind, ActionKind::Implement | ActionKind::Correct)
-                .then(|| LifecycleAction::complete(current));
-            mutate_intent(branch, lifecycle)
+            let lifecycle = if matches!(current.kind, ActionKind::Implement | ActionKind::Correct) {
+                LifecycleAction::complete(current)
+            } else {
+                LifecycleAction::record_completion(current)
+            };
+            mutate_intent(branch, Some(lifecycle))
         }
         IntentBranch::CoordinatorSubmitAccepted => match current.kind {
             ActionKind::Author => mutate_intent(branch, Some(LifecycleAction::complete(current))),
@@ -1671,6 +1675,7 @@ impl AssignmentLedger {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EligibleAction {
+    workspace: FixtureWorkspace,
     role: Role,
     kind: ActionKind,
     path: Path,
@@ -1808,6 +1813,7 @@ impl PublicObservation {
             }
             FixtureMutation::Action => {
                 self.eligible_action = Some(EligibleAction {
+                    workspace: FixtureWorkspace::new("fixture-workspace/mutation"),
                     role: Role::Coordinator,
                     kind: ActionKind::Author,
                     path: Path::Project,
@@ -1885,6 +1891,7 @@ pub(crate) enum LifecycleAction {
     StartImportedCandidate,
     Reserve(EligibleAction),
     Reseed(EligibleAction),
+    RecordCompletion(EligibleAction),
     Complete(EligibleAction),
     AcceptReview(EligibleAction),
     RequestCorrection(EligibleAction),
@@ -1913,6 +1920,10 @@ impl LifecycleAction {
 
     pub(crate) fn complete(action: EligibleAction) -> Self {
         Self::Complete(action)
+    }
+
+    pub(crate) fn record_completion(action: EligibleAction) -> Self {
+        Self::RecordCompletion(action)
     }
 
     pub(crate) fn accept_review(action: EligibleAction) -> Self {
@@ -1983,6 +1994,7 @@ pub(crate) struct LifecycleOracle {
     lifecycle_revision: u64,
     assignment_ledger: AssignmentLedger,
     reservation: ReservationState,
+    assignment_completed: bool,
     task_one: TaskProgress,
     task_two: TaskProgress,
     invalidation: Invalidation,
@@ -2001,6 +2013,7 @@ impl LifecycleOracle {
             lifecycle_revision: 0,
             assignment_ledger: AssignmentLedger::default(),
             reservation: ReservationState::None,
+            assignment_completed: false,
             task_one: TaskProgress::Pending,
             task_two: TaskProgress::Pending,
             invalidation: Invalidation::None,
@@ -2052,6 +2065,7 @@ impl LifecycleOracle {
             }
             LifecycleAction::Reserve(action) => self.reserve_current(action),
             LifecycleAction::Reseed(action) => self.reseed_current(action),
+            LifecycleAction::RecordCompletion(action) => self.record_current_completion(action),
             LifecycleAction::Complete(action) => self.complete_current(action),
             LifecycleAction::AcceptReview(action) => self.accept_current_review(action),
             LifecycleAction::RequestCorrection(action) => self.request_current_correction(action),
@@ -2226,10 +2240,11 @@ impl LifecycleOracle {
             .collect()
     }
 
-    fn assignment_actions(action: EligibleAction) -> [LifecycleAction; 6] {
+    fn assignment_actions(action: EligibleAction) -> [LifecycleAction; 7] {
         [
             LifecycleAction::reserve(action.clone()),
             LifecycleAction::reseed(action.clone()),
+            LifecycleAction::record_completion(action.clone()),
             LifecycleAction::complete(action.clone()),
             LifecycleAction::accept_review(action.clone()),
             LifecycleAction::request_correction(action.clone()),
@@ -2307,6 +2322,19 @@ impl LifecycleOracle {
                 next.allocate_assignment_for_state(next.state);
                 next.reservation = ReservationState::Reserved;
                 self.expected_matrix_accept(next, PublicResult::AssignmentReserved)
+            }
+            LifecycleAction::RecordCompletion(supplied) => {
+                if let Some(error) = self.expected_assignment_error(supplied, true) {
+                    return self.expected_matrix_rejection(error);
+                }
+                if self.assignment_completed
+                    || matches!(supplied.kind, ActionKind::Implement | ActionKind::Correct)
+                {
+                    return self.expected_matrix_rejection(StableErrorCode::CoordinationRejected);
+                }
+                let mut next = self.clone();
+                next.assignment_completed = true;
+                self.expected_matrix_accept(next, PublicResult::SubmissionAccepted)
             }
             LifecycleAction::Complete(supplied) => {
                 if let Some(error) = self.expected_assignment_error(supplied, true) {
@@ -2483,7 +2511,8 @@ impl LifecycleOracle {
         if supplied.generation != current.generation {
             return Some(StableErrorCode::StaleGeneration);
         }
-        if supplied.role != current.role
+        if supplied.workspace != current.workspace
+            || supplied.role != current.role
             || supplied.kind != current.kind
             || supplied.path != current.path
             || supplied.publication_assignment != current.publication_assignment
@@ -2509,6 +2538,7 @@ impl LifecycleOracle {
         next.state = state;
         next.lifecycle_revision += 1;
         next.allocate_assignment_for_state(state);
+        next.assignment_completed = false;
         next.reservation = if matches!(state, LifecycleState::Work(_)) {
             ReservationState::Available
         } else {
@@ -2559,6 +2589,7 @@ impl LifecycleOracle {
             lifecycle_revision: 7,
             assignment_ledger: Self::fixture_assignment_ledger(state),
             reservation,
+            assignment_completed: false,
             task_one,
             task_two,
             invalidation: Invalidation::None,
@@ -2569,6 +2600,9 @@ impl LifecycleOracle {
     fn reserve_current(mut self, action: EligibleAction) -> Transition {
         if let Err(error) = self.validate_current(&action) {
             return self.reject(error);
+        }
+        if self.assignment_completed {
+            return self.reject(StableErrorCode::CoordinationRejected);
         }
         if self.reservation == ReservationState::Reserved {
             return self.accept(PublicResult::AssignmentReserved);
@@ -2592,7 +2626,21 @@ impl LifecycleOracle {
         }
         self.allocate_assignment_for_state(self.state);
         self.reservation = ReservationState::Reserved;
+        self.assignment_completed = false;
         self.accept(PublicResult::AssignmentReserved)
+    }
+
+    fn record_current_completion(mut self, action: EligibleAction) -> Transition {
+        if let Err(error) = self.validate_reserved(&action) {
+            return self.reject(error);
+        }
+        if self.assignment_completed
+            || matches!(action.kind, ActionKind::Implement | ActionKind::Correct)
+        {
+            return self.reject(StableErrorCode::CoordinationRejected);
+        }
+        self.assignment_completed = true;
+        self.accept(PublicResult::SubmissionAccepted)
     }
 
     fn complete_current(mut self, action: EligibleAction) -> Transition {
@@ -2756,7 +2804,8 @@ impl LifecycleOracle {
         if supplied.generation != current.generation {
             return Err(StableErrorCode::StaleGeneration);
         }
-        if supplied.role != current.role
+        if supplied.workspace != current.workspace
+            || supplied.role != current.role
             || supplied.kind != current.kind
             || supplied.path != current.path
             || supplied.publication_assignment != current.publication_assignment
@@ -2778,6 +2827,7 @@ impl LifecycleOracle {
         self.state = state;
         self.lifecycle_revision += 1;
         self.allocate_assignment_for_state(state);
+        self.assignment_completed = false;
         self.reservation = if matches!(state, LifecycleState::Work(_)) {
             ReservationState::Available
         } else {
@@ -2900,6 +2950,7 @@ impl LifecycleOracle {
             ReservationState::Available | ReservationState::None => WorkState::Eligible,
         };
         Some(EligibleAction {
+            workspace: self.workspace.clone(),
             role,
             kind,
             path,

@@ -10,6 +10,7 @@ fn assignment_envelope(action: &LifecycleAction) -> Option<&EligibleAction> {
     match action {
         LifecycleAction::Reserve(action)
         | LifecycleAction::Reseed(action)
+        | LifecycleAction::RecordCompletion(action)
         | LifecycleAction::Complete(action)
         | LifecycleAction::AcceptReview(action)
         | LifecycleAction::RequestCorrection(action)
@@ -26,6 +27,7 @@ fn assignment_operation(action: &LifecycleAction) -> Option<&'static str> {
     match action {
         LifecycleAction::Reserve(_) => Some("reserve"),
         LifecycleAction::Reseed(_) => Some("reseed"),
+        LifecycleAction::RecordCompletion(_) => Some("record_completion"),
         LifecycleAction::Complete(_) => Some("complete"),
         LifecycleAction::AcceptReview(_) => Some("accept_review"),
         LifecycleAction::RequestCorrection(_) => Some("request_correction"),
@@ -284,7 +286,7 @@ fn p04_c03_t01_reachable_matrix_and_ledger_cardinalities_are_frozen() {
     assert_eq!(states.len(), 43);
     assert_eq!(requests.len(), 34);
     assert_eq!(states.len() * requests.len(), 1_462);
-    assert_eq!(LifecycleOracle::closed_action_matrix().len(), 1_129);
+    assert_eq!(LifecycleOracle::closed_action_matrix().len(), 1_267);
 
     let mut complete = canonical_through_holistic_acceptance();
     for _ in 0..4 {
@@ -352,24 +354,41 @@ fn p04_c03_t01_author_completed_retains_assignment_until_accepted_submission() {
     let completed = lower_mcp_intent("coordinator_submit", &completed_arguments, &author)
         .expect_action("completed author submission is admitted without advancing");
     assert_eq!(completed.branch(), IntentBranch::CoordinatorSubmitCompleted);
-    assert_eq!(completed.lifecycle_action(), None);
-    assert_eq!(author.observation().stage(), OracleStage::AuthoredPlanning);
+    let completed = accept(
+        author,
+        completed
+            .lifecycle_action()
+            .expect("completed author submission records its retained state")
+            .clone(),
+    );
     assert_eq!(
-        author.observation().reservation(),
+        completed.observation().stage(),
+        OracleStage::AuthoredPlanning
+    );
+    assert_eq!(
+        completed.observation().reservation(),
         ReservationState::Reserved
     );
+    let duplicate = lower_mcp_intent("coordinator_submit", &completed_arguments, &completed)
+        .expect_action("duplicate completion remains a request-derived semantic intent")
+        .lifecycle_action()
+        .expect("duplicate completion carries its retained-state transition")
+        .clone();
+    let rejection = completed
+        .clone()
+        .transition(duplicate)
+        .expect_rejected("an already-completed assignment cannot complete twice");
     assert_eq!(
-        lower_mcp_intent("coordinator_submit", &completed_arguments, &author)
-            .expect_action("duplicate completed author submissions retain the same assignment")
-            .lifecycle_action(),
-        None
+        rejection.error().code(),
+        StableErrorCode::CoordinationRejected
     );
+    assert_eq!(rejection.next_state(), &completed);
 
     let accepted_arguments = submit_arguments(&assignment, "accepted");
-    let accepted = lower_mcp_intent("coordinator_submit", &accepted_arguments, &author)
+    let accepted = lower_mcp_intent("coordinator_submit", &accepted_arguments, &completed)
         .expect_action("accepted author submission advances planning");
     let next = accept(
-        author,
+        completed,
         accepted
             .lifecycle_action()
             .expect("accepted author submission must carry its lifecycle action")
@@ -503,7 +522,13 @@ fn p04_c03_t01_post_holistic_lifecycle_selects_four_ordered_assignments() {
             &oracle,
         )
         .expect_action("post-holistic completion is retained until acceptance");
-        assert_eq!(completed.lifecycle_action(), None);
+        oracle = accept(
+            oracle,
+            completed
+                .lifecycle_action()
+                .expect("completion records the retained assignment state")
+                .clone(),
+        );
         assert_eq!(
             oracle.observation().reservation(),
             ReservationState::Reserved
@@ -618,17 +643,182 @@ fn p04_c03_t01_publication_attestation_retains_authorized_assignment_until_accep
 }
 
 #[test]
-fn p04_c03_t01_coordinator_next_before_review_acceptance_is_request_derived_rejection() {
-    let reserved_task_review = reserve(reserve_and_complete(canonical_through_planning()));
+fn p04_c03_t01_coordinator_next_exact_reserved_retry_retains_the_assignment() {
+    let reserved = reserve(reserve_and_complete(canonical_through_planning()));
+    let before = reserved.observation();
+    let retained = before
+        .eligible_action()
+        .expect("checked-out review must remain observable")
+        .clone();
+    let ledger_len = reserved.assignment_ledger_len();
 
-    let rejection = lower_mcp_intent(
-        "coordinator_next",
-        &json!({"path": "P01"}),
-        &reserved_task_review,
+    for attempt in 1..=2 {
+        let retry = lower_mcp_intent("coordinator_next", &json!({"path": "P01"}), &reserved)
+            .expect_action("the exact checked-out assignment must be returned idempotently");
+        let lifecycle = retry
+            .lifecycle_action()
+            .expect("same-key retry must retain a reservation transition")
+            .clone();
+        assert!(
+            matches!(&lifecycle, LifecycleAction::Reserve(action) if action == &retained),
+            "retry {attempt} changed the current assignment envelope: {lifecycle:?}"
+        );
+
+        let transition = reserved.clone().transition(lifecycle);
+        assert_eq!(transition.result(), Some(PublicResult::AssignmentReserved));
+        let retried = transition.expect_accepted("same-key retry must remain admitted");
+        assert_eq!(retried, reserved);
+        assert_eq!(
+            retried.observation().lifecycle_revision(),
+            before.lifecycle_revision()
+        );
+        assert_eq!(
+            retried
+                .observation()
+                .eligible_action()
+                .expect("retry must retain the assignment")
+                .generation(),
+            retained.generation()
+        );
+        assert_eq!(retried.assignment_ledger_len(), ledger_len);
+        assert_eq!(
+            retried.observation().task_two_readiness(),
+            before.task_two_readiness(),
+            "same-key retry must not release a successor"
+        );
+    }
+}
+
+#[test]
+fn p04_c03_t01_reserved_retry_rejects_wrong_key_and_non_assignment_controls() {
+    let foreign = accept(
+        LifecycleOracle::initial_for_fixture("fixture-workspace/foreign"),
+        LifecycleAction::start_fresh(),
     )
-    .expect_rejected("checked-out review must be accepted or returned before another selection");
+    .observation()
+    .eligible_action()
+    .expect("foreign author assignment")
+    .clone();
+    let local = reserve(accept(
+        LifecycleOracle::initial_for_fixture("fixture-workspace/local"),
+        LifecycleAction::start_fresh(),
+    ));
+    let foreign_retry = local
+        .clone()
+        .transition(LifecycleAction::reserve(foreign))
+        .expect_rejected("a foreign-workspace envelope must not select local reserved work");
+    assert_eq!(
+        foreign_retry.error().code(),
+        StableErrorCode::CoordinationRejected
+    );
+    assert_eq!(foreign_retry.next_state(), &local);
 
-    assert_eq!(rejection.code(), IntentRejectionCode::CoordinationRejected);
+    let reserved_review = reserve(reserve_and_complete(canonical_through_planning()));
+    assert_eq!(
+        lower_mcp_intent(
+            "coordinator_next",
+            &json!({"path": "P01/I01/S01/C01/T01"}),
+            &reserved_review,
+        )
+        .expect_rejected("coordinator_next accepts only the exact project selection path")
+        .code(),
+        IntentRejectionCode::CoordinationRejected
+    );
+    let current = reserved_review
+        .observation()
+        .eligible_action()
+        .expect("reserved task review")
+        .clone();
+    let stale = reserved_review
+        .clone()
+        .transition(LifecycleAction::reserve(current.clone().stale()))
+        .expect_rejected("stale-generation retry must remain rejected");
+    assert_eq!(stale.error().code(), StableErrorCode::StaleGeneration);
+    assert_eq!(stale.next_state(), &reserved_review);
+
+    let completed_review = accept(reserved_review, LifecycleAction::record_completion(current));
+    assert_eq!(
+        lower_mcp_intent(
+            "coordinator_next",
+            &json!({"path": "P01"}),
+            &completed_review,
+        )
+        .expect_rejected("completed review is not a checked-out same-key retry")
+        .code(),
+        IntentRejectionCode::CoordinationRejected
+    );
+
+    let old_task_two = canonical_through_task_one_review()
+        .observation()
+        .eligible_action()
+        .expect("task-two implementation before invalidation")
+        .clone();
+    let invalidated = accept(
+        canonical_through_task_one_review(),
+        LifecycleAction::invalidate_from(Path::TaskOne),
+    );
+    let invalidated_retry = invalidated
+        .clone()
+        .transition(LifecycleAction::reserve(old_task_two))
+        .expect_rejected("an invalidated assignment cannot be recovered as the current key");
+    assert_eq!(
+        invalidated_retry.error().code(),
+        StableErrorCode::CoordinationRejected
+    );
+    assert_eq!(invalidated_retry.next_state(), &invalidated);
+
+    for non_assignment in [LifecycleOracle::initial(), {
+        let mut terminal = canonical_through_holistic_acceptance();
+        for _ in 0..4 {
+            terminal = accept_current_post_holistic_assignment(terminal);
+        }
+        terminal
+    }] {
+        assert_eq!(
+            lower_mcp_intent("coordinator_next", &json!({"path": "P01"}), &non_assignment,)
+                .expect_rejected("non-assignment state must not admit coordinator_next")
+                .code(),
+            IntentRejectionCode::CoordinationRejected
+        );
+    }
+}
+
+#[test]
+fn p04_c03_t01_returned_next_remains_a_distinct_reseed_intent() {
+    let reserved = reserve(accept(
+        LifecycleOracle::initial(),
+        LifecycleAction::start_fresh(),
+    ));
+    let assignment = reserved
+        .observation()
+        .eligible_action()
+        .expect("reserved author assignment")
+        .clone();
+    let returned = accept(
+        reserved,
+        LifecycleAction::return_assignment(assignment.clone()),
+    );
+    let reseed = lower_mcp_intent("coordinator_next", &json!({"path": "P01"}), &returned)
+        .expect_action("returned assignment must retain its reseed behavior");
+    let lifecycle = reseed
+        .lifecycle_action()
+        .expect("returned assignment selection must mutate")
+        .clone();
+    assert!(
+        matches!(&lifecycle, LifecycleAction::Reseed(action) if action == returned.observation().eligible_action().expect("returned envelope")),
+        "returned selection was weakened into an ordinary reserve: {lifecycle:?}"
+    );
+    let reseeded = returned
+        .transition(lifecycle)
+        .expect_accepted("returned assignment reseed must remain admitted");
+    assert_eq!(
+        reseeded
+            .observation()
+            .eligible_action()
+            .expect("reseeded author assignment")
+            .generation(),
+        assignment.generation() + 1
+    );
 }
 
 #[test]
@@ -1281,10 +1471,10 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
     let non_assignment_cells =
         matrix.len() - same_generation_assignment_cells - stale_generation_assignment_cells;
 
-    assert_eq!(same_generation_assignment_cells, 582);
-    assert_eq!(stale_generation_assignment_cells, 246);
+    assert_eq!(same_generation_assignment_cells, 679);
+    assert_eq!(stale_generation_assignment_cells, 287);
     assert_eq!(non_assignment_cells, 301);
-    assert_eq!(matrix.len(), 1_129);
+    assert_eq!(matrix.len(), 1_267);
 
     let reachable_pairs = [
         (ReservationState::Available, WorkState::Eligible),
@@ -1299,6 +1489,7 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
         for operation in [
             "reserve",
             "reseed",
+            "record_completion",
             "complete",
             "accept_review",
             "request_correction",
@@ -1388,7 +1579,7 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
             "closed matrix omitted public result {result:?}"
         );
     }
-    assert_eq!(authorization_denials, 220);
+    assert_eq!(authorization_denials, 275);
     assert_eq!(stale_generations, stale_generation_assignment_cells);
 }
 
