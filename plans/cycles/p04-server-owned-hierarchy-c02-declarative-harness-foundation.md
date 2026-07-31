@@ -268,14 +268,18 @@ This cycle does not:
   predicate.
 - RED evidence: add `p04_c02_t07_` tests that fail for any unclassified
   procedure, point, normalized command/lifecycle/planning/Git/publication
-  variant, missing focused test, or omitted rollback/commit/replay predicate;
-  first demonstrate representative pre-commit and committed-but-unacknowledged
-  failures through test-only activation.
+  variant, missing focused test, or omitted rollback/commit, replay, or cleanup
+  predicate; first demonstrate pre-commit and committed-but-unacknowledged
+  failures through test-only activation and require every mutating procedure's
+  focused evidence to cover those interruption boundaries plus replay and
+  cleanup.
 - Acceptance: adding a mutation or failpoint variant cannot compile or pass
   meta-tests until classified; every existing row has the Section 13.6
-  in-process focused evidence; activation is impossible in production builds;
-  C04 retains production-process restart, crash, lost-response, replay-failure,
-  and contention coverage.
+  in-process focused evidence, with exhaustive per-procedure coverage at
+  pre-commit, committed-but-unacknowledged, replay, and cleanup boundaries;
+  activation is impossible in production builds; C04 retains
+  production-process restart, crash, lost-response, replay-failure, and
+  contention coverage.
 - Commands:
   `cargo test --offline --locked --all-targets p04_c02_t07_ -- --nocapture`;
   `cargo fmt --check`;
