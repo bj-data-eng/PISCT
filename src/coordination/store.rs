@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{
     collections::BTreeMap,
     fmt,
@@ -674,9 +676,9 @@ impl CoordinationStore {
             MutationProcedure::InitializeSchema,
         )
         .await?;
-        transaction.execute_batch(SCHEMA_V5).await?;
+        transaction.sql_execute_batch(SCHEMA_V5).await?;
         transaction
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_schema_metadata (key, value)
                  VALUES ('schema_identity', ?), ('schema_contract_digest', ?)",
                 vec![
@@ -969,7 +971,7 @@ async fn active_create_workspace(
     canonical_repository: &CanonicalRepositoryRoot,
 ) -> Result<Option<FrozenWorkspaceAuthority>, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT workspace_id, incarnation, provenance_key, canonical_repository
              FROM coordination_workspace_runtime
              WHERE provenance_key = ? OR canonical_repository = ?
@@ -1110,7 +1112,7 @@ async fn active_workspace_allocation_cursor(
     workspace: &FrozenWorkspaceAuthority,
 ) -> Result<WorkspaceAllocationCursor, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT cursor
              FROM coordination_workspace_cursor
              WHERE workspace_id = ? AND incarnation = ?
@@ -1242,7 +1244,7 @@ async fn active_import_workspace(
             ],
         )
     };
-    let mut rows = connection.query(query, parameters).await?;
+    let mut rows = connection.sql_query(query, parameters).await?;
     let Some(row) = rows.next().await? else {
         return Ok(None);
     };
@@ -1263,7 +1265,7 @@ async fn active_import_workspace(
     }
     let workspace_sequence = workspace_sequence(connection, &workspace_id).await?;
     let mut cursor_rows = connection
-        .query(
+        .sql_query(
             "SELECT incarnation, cursor
              FROM coordination_workspace_cursor
              WHERE workspace_id = ?
@@ -1304,7 +1306,7 @@ async fn semantic_create_result(
     request_key: &CreateRequestKey,
 ) -> Result<Option<CoordinatorCreateResult>, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT receipt.target_workspace_id, receipt.target_incarnation,
                     receipt.intent_digest, receipt.intent_json, receipt.event_id,
                     receipt.kind, receipt.canonical_path, receipt.result_cursor,
@@ -1483,7 +1485,7 @@ async fn semantic_import_result(
 ) -> Result<Option<CommandResult>, CoordinationStoreError> {
     let request_key = command.request_key();
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT receipt.canonical_repository, receipt.workspace_id,
                     receipt.incarnation, receipt.packet_digest,
                     receipt.expected_cursor, receipt.event_id,
@@ -1646,7 +1648,7 @@ async fn execute_bound_command(
         .transpose()?;
     let event_id = EventId::generate();
     transaction
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_events (
                 event_id, workspace_sequence, workspace_id, incarnation,
                 allocation_cursor, command_id, kind, subject_path, command_json,
@@ -1702,7 +1704,7 @@ async fn execute_bound_command(
             .await?;
 
     transaction
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_command_receipts (
                 workspace_id, command_id, command_json, event_sequence, workspace_sequence
              ) VALUES (?, ?, ?, ?, ?)",
@@ -1738,7 +1740,7 @@ pub(super) async fn published_snapshot_for_result(
     result: &CommandResult,
 ) -> Result<(PlanningSnapshotId, ContentDigest), CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT payload_json FROM coordination_events WHERE sequence = ? LIMIT 1",
             vec![Value::Integer(to_i64(result.event.sequence)?)],
         )
@@ -1784,14 +1786,14 @@ impl CoordinationStore {
         )
         .await?;
         transaction
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_purge_guard (workspace_id)
                  VALUES ('surgeist-projection-rebuild')",
                 Vec::<Value>::new(),
             )
             .await?;
         transaction
-            .execute_batch(
+            .sql_execute_batch(
                 "DELETE FROM coordination_findings;
                  DELETE FROM coordination_verification_runs;
                  DELETE FROM coordination_role_assignment_context;
@@ -1836,7 +1838,7 @@ impl CoordinationStore {
                 reason: error.to_string(),
             })?;
         transaction
-            .execute(
+            .sql_execute(
                 "DELETE FROM coordination_purge_guard
                  WHERE workspace_id = 'surgeist-projection-rebuild'",
                 Vec::<Value>::new(),
@@ -1878,7 +1880,7 @@ impl CoordinationStore {
     ) -> Result<String, CoordinationStoreError> {
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT payload_json FROM coordination_events WHERE sequence = ?",
                 vec![Value::Integer(to_i64(sequence)?)],
             )
@@ -1900,7 +1902,7 @@ impl CoordinationStore {
     ) -> Result<String, CoordinationStoreError> {
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT command_json FROM coordination_events WHERE sequence = ?",
                 vec![Value::Integer(to_i64(sequence)?)],
             )
@@ -1923,10 +1925,10 @@ impl CoordinationStore {
     ) -> Result<(), CoordinationStoreError> {
         let connection = self.database.connect()?;
         connection
-            .execute_batch("DROP TRIGGER coordination_events_no_update;")
+            .sql_execute_batch("DROP TRIGGER coordination_events_no_update;")
             .await?;
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_events SET payload_json = ? WHERE sequence = ?",
                 vec![Value::Text(payload_json), Value::Integer(to_i64(sequence)?)],
             )
@@ -1965,10 +1967,10 @@ impl CoordinationStore {
         };
         let connection = self.database.connect()?;
         connection
-            .execute_batch("DROP TRIGGER IF EXISTS coordination_events_no_update;")
+            .sql_execute_batch("DROP TRIGGER IF EXISTS coordination_events_no_update;")
             .await?;
         connection
-            .execute(sql, vec![value, Value::Integer(to_i64(sequence)?)])
+            .sql_execute(sql, vec![value, Value::Integer(to_i64(sequence)?)])
             .await?;
         Ok(())
     }
@@ -1976,7 +1978,7 @@ impl CoordinationStore {
     #[cfg(test)]
     pub(super) async fn execute_test_sql(&self, sql: &str) -> Result<(), CoordinationStoreError> {
         let connection = self.database.connect()?;
-        connection.execute_batch(sql).await?;
+        connection.sql_execute_batch(sql).await?;
         Ok(())
     }
 
@@ -1989,7 +1991,7 @@ impl CoordinationStore {
 #[cfg(test)]
 async fn table_names(connection: &Connection) -> Result<Vec<String>, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT name
              FROM sqlite_schema
              WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
@@ -2009,7 +2011,7 @@ async fn schema_metadata(
     connection: &Connection,
 ) -> Result<Vec<(String, String)>, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT key, value
              FROM coordination_schema_metadata
              ORDER BY key",
@@ -2029,7 +2031,7 @@ async fn idempotent_result(
     command_json: &str,
 ) -> Result<Option<CommandResult>, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT command_json, event_sequence, workspace_sequence
              FROM coordination_command_receipts
              WHERE workspace_id = ? AND command_id = ?
@@ -2154,7 +2156,7 @@ async fn apply_payload(
     )
     .await?;
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_projection_metadata (
                 workspace_id, last_workspace_sequence, last_event_sequence, schema_identity
              ) VALUES (?, ?, ?, ?)
@@ -2182,7 +2184,7 @@ async fn apply_workspace_bootstrap(
 ) -> Result<(), CoordinationStoreError> {
     let provenance_key = WorkspaceProvenanceKey::for_repository(canonical_repository);
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_workspace_projection (workspace_id, title) VALUES (?, ?)",
             vec![
                 Value::Text(workspace_id.to_string()),
@@ -2191,7 +2193,7 @@ async fn apply_workspace_bootstrap(
         )
         .await?;
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_workspace_runtime (
                 workspace_id, provenance_key, incarnation, canonical_repository,
                 display_label
@@ -2223,7 +2225,7 @@ async fn event_incarnation(
     }
     let workspace_id = payload.workspace_id();
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT incarnation
              FROM coordination_workspace_runtime
              WHERE workspace_id = ?
@@ -2245,7 +2247,7 @@ async fn allocation_cursor_before_event(
     payload: &StoredEventPayload,
 ) -> Result<WorkspaceAllocationCursor, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT incarnation, cursor
              FROM coordination_workspace_cursor
              WHERE workspace_id = ?
@@ -2320,7 +2322,7 @@ async fn apply_workspace_allocation_cursor(
         .await?
     {
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_workspace_cursor (
                     workspace_id, incarnation, cursor, last_event_id
                  ) VALUES (?, ?, ?, ?)",
@@ -2334,7 +2336,7 @@ async fn apply_workspace_allocation_cursor(
             .await?
     } else {
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_workspace_cursor
                  SET cursor = ?, last_event_id = ?
                  WHERE workspace_id = ? AND incarnation = ? AND cursor = ?",
@@ -2386,7 +2388,7 @@ pub(super) async fn insert_allocation_history(
         .parent_entity_id
         .map_or_else(|| "workspace".to_owned(), ToString::to_string);
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_allocation_history (
                 workspace_id, incarnation, owner_key, owner_entity_id, entity_id,
                 kind, numeric_code, canonical_path, disposition, event_id, cursor
@@ -2449,7 +2451,7 @@ async fn insert_specialized_receipt(
                 .transpose()?
                 .map_or(Value::Null, Value::Text);
             connection
-                .execute(
+                .sql_execute(
                     "INSERT INTO coordination_create_receipts (
                         actor_workspace_id, actor_incarnation, request_key,
                         target_workspace_id, target_incarnation, intent_digest,
@@ -2515,7 +2517,7 @@ async fn insert_specialized_receipt(
             };
             let result_json = serde_json::to_string(&result)?;
             connection
-                .execute(
+                .sql_execute(
                     "INSERT INTO coordination_import_receipts (
                         provenance_key, request_key, canonical_repository, workspace_id,
                         incarnation, packet_digest, expected_cursor, event_id,
@@ -2593,7 +2595,7 @@ pub(super) async fn validate_specialized_receipts_read_only(
         });
     }
     let mut create_rows = connection
-        .query(
+        .sql_query(
             "SELECT receipt.actor_workspace_id, receipt.actor_incarnation,
                     receipt.request_key, receipt.target_workspace_id,
                     receipt.target_incarnation, receipt.intent_digest,
@@ -2772,7 +2774,7 @@ pub(super) async fn validate_specialized_receipts_read_only(
         });
     }
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT receipt.provenance_key, receipt.request_key,
                     receipt.canonical_repository, receipt.workspace_id,
                     receipt.incarnation, receipt.packet_digest,
@@ -2855,7 +2857,7 @@ async fn workspace_runtime_storage(
     workspace_id: &WorkspaceId,
 ) -> Result<(WorkspaceProvenanceKey, CanonicalRepositoryRoot), CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT provenance_key, canonical_repository
              FROM coordination_workspace_runtime
              WHERE workspace_id = ?
@@ -2893,7 +2895,7 @@ async fn workspace_sequence(
     workspace_id: &WorkspaceId,
 ) -> Result<u64, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT last_workspace_sequence
              FROM coordination_projection_metadata
              WHERE workspace_id = ?
@@ -2911,7 +2913,7 @@ async fn exists(
     sql: &str,
     parameters: Vec<Value>,
 ) -> Result<bool, CoordinationStoreError> {
-    let mut rows = connection.query(sql, parameters).await?;
+    let mut rows = connection.sql_query(sql, parameters).await?;
     Ok(rows.next().await?.is_some())
 }
 
@@ -2941,7 +2943,7 @@ pub(super) async fn validate_core_ledger_read_only(
     }
     let scratch = Builder::new_local(":memory:").build().await?;
     let scratch_connection = scratch.connect()?;
-    scratch_connection.execute_batch(SCHEMA_V5).await?;
+    scratch_connection.sql_execute_batch(SCHEMA_V5).await?;
     apply_replay_events(&scratch_connection, &events).await
 }
 
@@ -2949,7 +2951,7 @@ async fn validate_raw_event_relations(
     connection: &Connection,
 ) -> Result<(), CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT sequence, command_json, payload_json
              FROM coordination_events
              ORDER BY sequence",
@@ -3022,7 +3024,7 @@ async fn decode_all_events(
 ) -> Result<Vec<ReplayEvent>, CoordinationStoreError> {
     validate_command_receipt_relations(connection).await?;
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT sequence, workspace_sequence, event_id, workspace_id,
                     incarnation, allocation_cursor, command_id, kind, subject_path,
                     command_json, payload_json
@@ -3209,7 +3211,7 @@ async fn validate_command_receipt_relations(
     connection: &Connection,
 ) -> Result<(), CoordinationStoreError> {
     let mut event_rows = connection
-        .query(
+        .sql_query(
             "SELECT event.sequence
              FROM coordination_events event
              LEFT JOIN coordination_command_receipts receipt
@@ -3233,7 +3235,7 @@ async fn validate_command_receipt_relations(
     }
 
     let mut receipt_rows = connection
-        .query(
+        .sql_query(
             "SELECT receipt.event_sequence
              FROM coordination_command_receipts receipt
              LEFT JOIN coordination_events event
@@ -3405,7 +3407,7 @@ async fn read_event(
     expected_workspace_sequence: u64,
 ) -> Result<StoredEvent, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT event_id, workspace_id, incarnation, allocation_cursor,
                     command_id, kind, subject_path, workspace_sequence
              FROM coordination_events
@@ -3480,7 +3482,7 @@ async fn projection_snapshot(
 ) -> Result<ProjectionSnapshot, CoordinationStoreError> {
     let connection = database.connect()?;
     let mut workspace_rows = connection
-        .query(
+        .sql_query(
             "SELECT workspace.workspace_id, workspace.title,
                     metadata.last_workspace_sequence
              FROM coordination_workspace_projection workspace
@@ -3494,7 +3496,7 @@ async fn projection_snapshot(
     while let Some(row) = workspace_rows.next().await? {
         let workspace_id = WorkspaceId::parse(row.get::<String>(0)?)?;
         let mut project_rows = connection
-            .query(
+            .sql_query(
                 "SELECT entity.canonical_path, entity.title, repository.canonical_root
                  FROM coordination_entity_projection entity
                  JOIN coordination_project_repository_projection project_repository
@@ -3529,7 +3531,7 @@ async fn scalar_u64(
     sql: &str,
     parameters: Vec<Value>,
 ) -> Result<u64, CoordinationStoreError> {
-    let mut rows = connection.query(sql, parameters).await?;
+    let mut rows = connection.sql_query(sql, parameters).await?;
     let row = rows
         .next()
         .await?

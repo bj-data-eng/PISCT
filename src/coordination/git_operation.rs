@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -406,7 +408,7 @@ impl CoordinationStore {
     ) -> Result<(), GitOperationError> {
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT state FROM coordination_git_operations
                  WHERE assignment_id = ? AND operation_kind = 'generated_plans'
                  ORDER BY rowid DESC LIMIT 2",
@@ -489,7 +491,7 @@ impl CoordinationStore {
             prior_drift_digest,
         };
         transaction
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_git_operations (
                     operation_id, workspace_id, assignment_id, project_path, operation_kind,
                     state, prepared_digest, expected_head, resulting_commit, worktree_root,
@@ -514,7 +516,7 @@ impl CoordinationStore {
             .await?;
         for (index, file) in candidate.files().iter().enumerate() {
             transaction
-                .execute(
+                .sql_execute(
                     "INSERT INTO coordination_git_operation_files (
                         operation_id, ordinal, relative_path, content, content_digest
                      ) VALUES (?, ?, ?, ?, ?)",
@@ -601,7 +603,7 @@ impl CoordinationStore {
         }
         align_generated_path_in_index(&operation, &commit)?;
         transaction
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_git_operations
                  SET state = 'git_committed', resulting_commit = ?
                  WHERE operation_id = ? AND state = 'prepared'",
@@ -664,7 +666,7 @@ impl CoordinationStore {
                 )
                 .await?;
                 transaction
-                    .execute(
+                    .sql_execute(
                         "UPDATE coordination_git_operations SET state = 'recorded'
                          WHERE operation_id = ? AND state = 'git_committed'",
                         vec![Value::Text(operation_id.to_string())],
@@ -699,7 +701,7 @@ impl CoordinationStore {
         .await?;
         let operation = read_generated_operation(&transaction, operation_id).await?;
         transaction
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_git_operations SET state = 'cancelled'
                  WHERE operation_id = ? AND state = 'prepared'",
                 vec![Value::Text(operation_id.to_string())],
@@ -753,7 +755,7 @@ async fn matching_generated_operation(
     candidate: &GeneratedProjectCandidate,
 ) -> Result<Option<StoredGeneratedOperation>, GitOperationError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT operation_id FROM coordination_git_operations
              WHERE assignment_id = ? AND operation_kind = 'generated_plans'
                AND state IN ('prepared', 'git_committed', 'recorded')
@@ -789,7 +791,7 @@ async fn operation_basis(
     assignment_id: &AssignmentId,
 ) -> Result<OperationBasis, GitOperationError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT assignment.workspace_id, basis.basis_json, worktree.active_assignment_id
              FROM coordination_assignments assignment
              JOIN coordination_git_bases basis ON basis.git_basis_id = assignment.git_basis_id
@@ -819,7 +821,7 @@ async fn read_generated_operation(
     operation_id: &GitOperationId,
 ) -> Result<StoredGeneratedOperation, GitOperationError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT workspace_id, assignment_id, project_path, state, prepared_digest,
                     expected_head, resulting_commit, worktree_root, git_directory,
                     head_reference, snapshot_digest, project_folder, target_json
@@ -834,7 +836,7 @@ async fn read_generated_operation(
         .await?
         .ok_or_else(|| GitOperationError::UnknownOperation(operation_id.clone()))?;
     let mut file_rows = connection
-        .query(
+        .sql_query(
             "SELECT relative_path, content, content_digest
              FROM coordination_git_operation_files WHERE operation_id = ? ORDER BY ordinal",
             vec![Value::Text(operation_id.to_string())],

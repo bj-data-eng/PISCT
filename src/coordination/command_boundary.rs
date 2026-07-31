@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::collections::BTreeMap;
 
 use serde::Serialize;
@@ -652,7 +654,7 @@ impl CoordinationCommandBoundary {
     ) -> Result<(), ToolError> {
         let connection = self.store.database.connect().map_err(tool_error)?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT 1 FROM coordination_entity_projection
                  WHERE workspace_id = ? AND canonical_path = ? LIMIT 1",
                 vec![
@@ -711,7 +713,7 @@ async fn dashboard_snapshot(
     let connection = store.database.connect()?;
     let mut revisions = BTreeMap::<(String, String), Vec<String>>::new();
     let mut revision_rows = connection
-        .query(
+        .sql_query(
             "SELECT workspace_id, entity_path, revision_path FROM coordination_document_revisions
              ORDER BY workspace_id, entity_path, revision_number DESC",
             Vec::<Value>::new(),
@@ -725,7 +727,7 @@ async fn dashboard_snapshot(
     }
 
     let mut workspace_rows = connection
-        .query(
+        .sql_query(
             "SELECT workspace.workspace_id,
                     runtime.provenance_key,
                     runtime.canonical_repository,
@@ -751,7 +753,7 @@ async fn dashboard_snapshot(
             &workspace_id,
         )?;
         let mut project_rows = connection
-            .query(
+            .sql_query(
                 "SELECT entity.canonical_path, entity.title, repository.canonical_root
                  FROM coordination_entity_projection entity
                  JOIN coordination_project_repository_projection link
@@ -892,7 +894,7 @@ async fn load_entities(
     revisions: &BTreeMap<(String, String), Vec<String>>,
 ) -> Result<Vec<DashboardEntity>, CoordinationStoreError> {
     let mut entity_rows = connection
-        .query(
+        .sql_query(
             "SELECT entity.canonical_path, parent.canonical_path, entity.kind, entity.title,
                     entity.archived, document.generation
              FROM coordination_entity_projection entity
@@ -933,7 +935,7 @@ async fn load_assignments(
     path: &str,
 ) -> Result<Vec<DashboardAssignment>, CoordinationStoreError> {
     let mut assignment_rows = connection
-        .query(
+        .sql_query(
             "SELECT action.action_id, action.target_path, action.generation, action.role,
                     action.action_kind, action.lifecycle_stage, action.state
              FROM coordination_action_projection action
@@ -949,7 +951,7 @@ async fn load_assignments(
     while let Some(row) = assignment_rows.next().await? {
         let action_id = row.get::<String>(0)?;
         let mut dependency_rows = connection
-            .query(
+            .sql_query(
                 "SELECT dependency_path FROM coordination_action_dependencies
                  WHERE action_id = ? ORDER BY dependency_path",
                 vec![Value::Text(action_id)],
@@ -978,7 +980,7 @@ async fn load_findings(
     path: &str,
 ) -> Result<Vec<DashboardFinding>, CoordinationStoreError> {
     let mut finding_rows = connection
-        .query(
+        .sql_query(
             "SELECT finding.finding_id, finding.finding_kind, finding.section_id,
                     finding.severity, finding.summary, finding.detail,
                     finding.disposition, finding.invalidated_sequence
@@ -1078,7 +1080,7 @@ async fn load_git(
     )
     .await?;
     let mut span_rows = connection
-        .query(
+        .sql_query(
             "SELECT span.target_path, span.head_commit
              FROM coordination_git_spans span
              JOIN coordination_assignments assignment
@@ -1111,7 +1113,7 @@ async fn load_generation(
     path: &str,
 ) -> Result<Vec<DashboardGeneration>, CoordinationStoreError> {
     let mut generation_rows = connection
-        .query(
+        .sql_query(
             "SELECT state, snapshot_digest, resulting_commit, project_folder, failure
              FROM coordination_git_operations
              WHERE workspace_id = ? AND project_path = ? AND operation_kind = 'generated_plans'
@@ -1141,7 +1143,7 @@ async fn load_stage(
     path: &str,
 ) -> Result<Option<String>, CoordinationStoreError> {
     let mut stage_rows = connection
-        .query(
+        .sql_query(
             "SELECT lifecycle_stage FROM coordination_action_projection
              WHERE workspace_id = ? AND project_path = ?
              ORDER BY last_sequence DESC LIMIT 1",
@@ -1164,7 +1166,7 @@ async fn json_rows(
     parameters: Vec<Value>,
     evidence_kind: &str,
 ) -> Result<Vec<JsonValue>, CoordinationStoreError> {
-    let mut rows = connection.query(sql, parameters).await?;
+    let mut rows = connection.sql_query(sql, parameters).await?;
     let mut values = Vec::new();
     while let Some(row) = rows.next().await? {
         let text = row.get::<String>(0)?;

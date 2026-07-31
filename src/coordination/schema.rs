@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::fmt;
 
 use serde::Serialize;
@@ -50,7 +52,7 @@ impl SchemaContract {
     pub(super) async fn compiled() -> Result<Self, SchemaContractError> {
         let database = Builder::new_local(":memory:").build().await?;
         let connection = database.connect()?;
-        connection.execute_batch(SCHEMA_V5).await?;
+        connection.sql_execute_batch(SCHEMA_V5).await?;
         Self::from_sorted_objects(read_schema_objects(&connection).await?).map_err(Into::into)
     }
 
@@ -115,7 +117,7 @@ async fn read_schema_objects(
     connection: &Connection,
 ) -> Result<Vec<SchemaObject>, SchemaContractError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT type, name, tbl_name, COALESCE(sql, '')
              FROM sqlite_schema
              WHERE name NOT LIKE 'sqlite_%'",

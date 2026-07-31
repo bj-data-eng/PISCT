@@ -1,4 +1,7 @@
-use turso::{Connection, Error as TursoError, transaction::Transaction};
+use turso::{
+    Connection, Error as TursoError, IntoParams, Rows,
+    transaction::{Transaction, TransactionBehavior},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MutationProcedure {
@@ -41,9 +44,282 @@ pub(super) async fn begin_mutation(
     connection: &mut Connection,
     _procedure: MutationProcedure,
 ) -> Result<Transaction<'_>, TursoError> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this is the sole classified write-transaction constructor"
+    )]
     connection
-        .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .await
+}
+
+pub(super) async fn begin_deferred_read(
+    connection: &mut Connection,
+) -> Result<Transaction<'_>, TursoError> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this is the sole explicitly classified read-transaction constructor"
+    )]
+    connection
+        .transaction_with_behavior(TransactionBehavior::Deferred)
+        .await
+}
+
+pub(super) trait StoreSql {
+    async fn sql_query(
+        &self,
+        sql: impl AsRef<str>,
+        params: impl IntoParams,
+    ) -> Result<Rows, TursoError>;
+
+    async fn sql_execute(
+        &self,
+        sql: impl AsRef<str>,
+        params: impl IntoParams,
+    ) -> Result<u64, TursoError>;
+
+    async fn sql_execute_batch(&self, sql: impl AsRef<str>) -> Result<(), TursoError>;
+}
+
+impl StoreSql for Connection {
+    async fn sql_query(
+        &self,
+        sql: impl AsRef<str>,
+        params: impl IntoParams,
+    ) -> Result<Rows, TursoError> {
+        let sql = sql.as_ref();
+        validate_executable_sql(sql)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "validated SQL enters Turso only at this private boundary"
+        )]
+        self.query(sql, params).await
+    }
+
+    async fn sql_execute(
+        &self,
+        sql: impl AsRef<str>,
+        params: impl IntoParams,
+    ) -> Result<u64, TursoError> {
+        let sql = sql.as_ref();
+        validate_executable_sql(sql)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "validated SQL enters Turso only at this private boundary"
+        )]
+        self.execute(sql, params).await
+    }
+
+    async fn sql_execute_batch(&self, sql: impl AsRef<str>) -> Result<(), TursoError> {
+        let sql = sql.as_ref();
+        validate_executable_sql(sql)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "validated SQL enters Turso only at this private boundary"
+        )]
+        self.execute_batch(sql).await
+    }
+}
+
+fn validate_executable_sql(sql: &str) -> Result<(), TursoError> {
+    if opens_transaction(sql) {
+        Err(TursoError::Misuse(
+            "transaction control must use the classified coordination boundary".to_owned(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn opens_transaction(sql: &str) -> bool {
+    let mut statement = StatementContext::default();
+    let mut lexer = SqlLexer::new(sql);
+    while let Some(token) = lexer.next_token() {
+        match token {
+            SqlToken::Semicolon => statement.finish_segment(),
+            SqlToken::Word(word) => {
+                if statement.observe_word(&word) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[derive(Default)]
+struct StatementContext {
+    prefix: Vec<String>,
+    trigger: TriggerContext,
+}
+
+impl StatementContext {
+    fn observe_word(&mut self, word: &str) -> bool {
+        if self.trigger.active {
+            self.trigger.observe_word(word);
+            return false;
+        }
+
+        if self.prefix.is_empty() && matches!(word, "BEGIN" | "SAVEPOINT") {
+            return true;
+        }
+
+        if self.prefix.len() < 3 {
+            self.prefix.push(word.to_owned());
+        }
+        if is_trigger_prefix(&self.prefix) {
+            self.trigger.active = true;
+        }
+        false
+    }
+
+    fn finish_segment(&mut self) {
+        if self.trigger.active {
+            if self.trigger.terminal_end {
+                *self = Self::default();
+            }
+        } else {
+            self.prefix.clear();
+        }
+    }
+}
+
+fn is_trigger_prefix(prefix: &[String]) -> bool {
+    matches!(
+        prefix,
+        [create, trigger] if create == "CREATE" && trigger == "TRIGGER"
+    ) || matches!(
+        prefix,
+        [create, temporary, trigger]
+            if create == "CREATE"
+                && matches!(temporary.as_str(), "TEMP" | "TEMPORARY")
+                && trigger == "TRIGGER"
+    )
+}
+
+#[derive(Default)]
+struct TriggerContext {
+    active: bool,
+    body_started: bool,
+    case_depth: usize,
+    terminal_end: bool,
+}
+
+impl TriggerContext {
+    fn observe_word(&mut self, word: &str) {
+        if !self.body_started {
+            self.body_started = word == "BEGIN";
+            return;
+        }
+
+        match word {
+            "CASE" => self.case_depth += 1,
+            "END" if self.case_depth > 0 => self.case_depth -= 1,
+            "END" => self.terminal_end = true,
+            _ => {}
+        }
+    }
+}
+
+enum SqlToken {
+    Word(String),
+    Semicolon,
+}
+
+struct SqlLexer<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> SqlLexer<'a> {
+    fn new(sql: &'a str) -> Self {
+        Self {
+            bytes: sql.as_bytes(),
+            offset: 0,
+        }
+    }
+
+    fn next_token(&mut self) -> Option<SqlToken> {
+        while self.offset < self.bytes.len() {
+            match self.bytes[self.offset] {
+                b';' => {
+                    self.offset += 1;
+                    return Some(SqlToken::Semicolon);
+                }
+                b'-' if self.peek(1) == Some(b'-') => self.skip_line_comment(),
+                b'/' if self.peek(1) == Some(b'*') => self.skip_block_comment(),
+                b'\'' | b'"' | b'`' => {
+                    let delimiter = self.bytes[self.offset];
+                    self.skip_quoted(delimiter);
+                }
+                b'[' => self.skip_bracketed(),
+                byte if byte.is_ascii_alphabetic() || byte == b'_' => {
+                    let start = self.offset;
+                    self.offset += 1;
+                    while self.offset < self.bytes.len()
+                        && (self.bytes[self.offset].is_ascii_alphanumeric()
+                            || self.bytes[self.offset] == b'_')
+                    {
+                        self.offset += 1;
+                    }
+                    let word = String::from_utf8_lossy(&self.bytes[start..self.offset])
+                        .to_ascii_uppercase();
+                    return Some(SqlToken::Word(word));
+                }
+                _ => self.offset += 1,
+            }
+        }
+        None
+    }
+
+    fn peek(&self, distance: usize) -> Option<u8> {
+        self.bytes.get(self.offset + distance).copied()
+    }
+
+    fn skip_line_comment(&mut self) {
+        self.offset += 2;
+        while self.offset < self.bytes.len() && self.bytes[self.offset] != b'\n' {
+            self.offset += 1;
+        }
+    }
+
+    fn skip_block_comment(&mut self) {
+        self.offset += 2;
+        while self.offset < self.bytes.len() {
+            if self.bytes[self.offset] == b'*' && self.peek(1) == Some(b'/') {
+                self.offset += 2;
+                return;
+            }
+            self.offset += 1;
+        }
+    }
+
+    fn skip_quoted(&mut self, delimiter: u8) {
+        self.offset += 1;
+        while self.offset < self.bytes.len() {
+            if self.bytes[self.offset] == delimiter {
+                if self.peek(1) == Some(delimiter) {
+                    self.offset += 2;
+                } else {
+                    self.offset += 1;
+                    return;
+                }
+            } else {
+                self.offset += 1;
+            }
+        }
+    }
+
+    fn skip_bracketed(&mut self) {
+        self.offset += 1;
+        while self.offset < self.bytes.len() {
+            if self.bytes[self.offset] == b']' {
+                self.offset += 1;
+                return;
+            }
+            self.offset += 1;
+        }
+    }
 }
 
 #[cfg(test)]

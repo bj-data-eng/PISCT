@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -462,7 +464,7 @@ impl CoordinationStore {
     ) -> Result<(), PublicationError> {
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT operation.state, attestation.state
                  FROM coordination_git_operations operation
                  LEFT JOIN coordination_publication_attestations attestation
@@ -551,7 +553,7 @@ impl CoordinationStore {
             &basis.expected_head,
         )?;
         transaction
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_git_operations (
                     operation_id, workspace_id, assignment_id, project_path, operation_kind,
                     state, prepared_digest, expected_head, resulting_commit, worktree_root,
@@ -608,7 +610,7 @@ impl CoordinationStore {
         validate_attestation_scope(&operation, attestation)?;
         let digest = attestation.digest()?;
         let mut existing = transaction
-            .query(
+            .sql_query(
                 "SELECT attestation_digest FROM coordination_publication_attestations
                  WHERE operation_id = ? LIMIT 1",
                 vec![Value::Text(operation_id.to_string())],
@@ -627,7 +629,7 @@ impl CoordinationStore {
             return Err(PublicationError::AttestationMismatch);
         }
         transaction
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_publication_attestations (
                     attestation_digest, operation_id, project_path, publication_kind,
                     target_json, snapshot_digest, expected_head, prepared_operation_digest, state
@@ -809,7 +811,7 @@ impl CoordinationStore {
         .await?;
         let operation = read_publication(&transaction, operation_id).await?;
         transaction
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_publication_attestations SET state = 'cancelled'
                  WHERE operation_id = ? AND state = 'available'",
                 vec![Value::Text(operation_id.to_string())],
@@ -840,7 +842,7 @@ impl CoordinationStore {
         )
         .await?;
         let mut rows = transaction
-            .query(
+            .sql_query(
                 "SELECT operation.operation_id, operation.workspace_id
                  FROM coordination_publication_attestations attestation
                  JOIN coordination_git_operations operation
@@ -858,7 +860,7 @@ impl CoordinationStore {
         }
         drop(rows);
         transaction
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_publication_attestations SET state = 'superseded'
                  WHERE project_path = ? AND state = 'available'",
                 vec![Value::Text(project_path.to_string())],
@@ -956,14 +958,14 @@ async fn persist_consuming_attempt(
     )
     .await?;
     transaction
-        .execute(
+        .sql_execute(
             "UPDATE coordination_publication_attestations SET state = 'consuming'
              WHERE attestation_digest = ? AND state IN ('available', 'retryable', 'consuming')",
             vec![Value::Text(digest.as_str().to_owned())],
         )
         .await?;
     transaction
-        .execute(
+        .sql_execute(
             "UPDATE coordination_git_operations
              SET state = 'prepared', external_before = ?, failure = NULL
              WHERE operation_id = ? AND state IN ('prepared', 'failed_no_mutation')",
@@ -1005,7 +1007,7 @@ async fn matching_publication_operation(
 ) -> Result<Option<PreparedPublication>, PublicationError> {
     let target_json = serde_json::to_string(target)?;
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT operation_id FROM coordination_git_operations
              WHERE assignment_id = ? AND operation_kind = 'publication'
                AND project_path = ? AND snapshot_digest = ? AND target_json = ?
@@ -1050,7 +1052,7 @@ async fn publication_basis(
     assignment_id: &AssignmentId,
 ) -> Result<PublicationBasis, PublicationError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT assignment.workspace_id, worktree.active_assignment_id,
                     basis.base_commit, worktree.canonical_root, worktree.git_directory,
                     basis.head_reference, repository.common_directory
@@ -1088,7 +1090,7 @@ async fn read_publication(
     operation_id: &GitOperationId,
 ) -> Result<StoredPublication, PublicationError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT operation.workspace_id, operation.assignment_id, operation.project_path,
                     operation.state, operation.prepared_digest, operation.expected_head,
                     operation.worktree_root, operation.git_directory, operation.head_reference,
@@ -1252,7 +1254,7 @@ async fn read_operation_attestation_digest(
     operation_id: &GitOperationId,
 ) -> Result<ContentDigest, PublicationError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT attestation_digest FROM coordination_publication_attestations
              WHERE operation_id = ? LIMIT 1",
             vec![Value::Text(operation_id.to_string())],
@@ -1271,7 +1273,7 @@ async fn validate_stored_attestation(
     digest: &ContentDigest,
 ) -> Result<(), PublicationError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT state, project_path, publication_kind, target_json,
                     snapshot_digest, expected_head, prepared_operation_digest
              FROM coordination_publication_attestations
@@ -1314,7 +1316,7 @@ async fn mark_external_applied(
     )
     .await?;
     transaction
-        .execute(
+        .sql_execute(
             "UPDATE coordination_git_operations
              SET state = 'external_applied', resulting_commit = ?, failure = NULL
              WHERE operation_id = ? AND state IN ('prepared', 'failed_no_mutation', 'external_applied')",
@@ -1325,7 +1327,7 @@ async fn mark_external_applied(
         )
         .await?;
     transaction
-        .execute(
+        .sql_execute(
             "UPDATE coordination_publication_attestations SET state = 'consuming'
              WHERE attestation_digest = ? AND state IN ('available', 'retryable', 'consuming')",
             vec![Value::Text(digest.as_str().to_owned())],
@@ -1356,7 +1358,7 @@ async fn mark_known_no_mutation(
     )
     .await?;
     transaction
-        .execute(
+        .sql_execute(
             "UPDATE coordination_git_operations SET state = 'failed_no_mutation', failure = ?
              WHERE operation_id = ? AND state = 'prepared'",
             vec![
@@ -1366,7 +1368,7 @@ async fn mark_known_no_mutation(
         )
         .await?;
     transaction
-        .execute(
+        .sql_execute(
             "UPDATE coordination_publication_attestations SET state = 'retryable'
              WHERE attestation_digest = ? AND state = 'consuming'",
             vec![Value::Text(digest.as_str().to_owned())],
@@ -1396,14 +1398,14 @@ async fn record_publication(
     )
     .await?;
     transaction
-        .execute(
+        .sql_execute(
             "UPDATE coordination_git_operations SET state = 'recorded'
              WHERE operation_id = ? AND state = 'external_applied'",
             vec![Value::Text(operation.operation_id.to_string())],
         )
         .await?;
     transaction
-        .execute(
+        .sql_execute(
             "UPDATE coordination_publication_attestations SET state = 'consumed'
              WHERE attestation_digest = ? AND state = 'consuming'",
             vec![Value::Text(digest.as_str().to_owned())],

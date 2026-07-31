@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Serialize};
@@ -209,7 +211,7 @@ pub(super) async fn projection_snapshot(
             "SELECT {} FROM {} ORDER BY {}",
             table.columns, table.name, table.order
         );
-        let mut rows = connection.query(&sql, Vec::<Value>::new()).await?;
+        let mut rows = connection.sql_query(&sql, Vec::<Value>::new()).await?;
         let mut stored = Vec::new();
         while let Some(row) = rows.next().await? {
             let mut values = Vec::with_capacity(row.column_count());
@@ -221,7 +223,7 @@ pub(super) async fn projection_snapshot(
         tables.insert(table.name.to_owned(), stored);
     }
     let mut repository_rows = connection
-        .query(
+        .sql_query(
             "SELECT repository_id, object_format, common_directory
              FROM coordination_repository_projection
              WHERE object_format IS NOT NULL OR common_directory IS NOT NULL
@@ -271,7 +273,7 @@ pub(super) async fn append_checkpoint(
         projection,
     };
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_git_events (
                 operation_id, event_kind, envelope_json, content_json
              ) VALUES (?, ?, ?, ?)",
@@ -292,7 +294,7 @@ pub(super) async fn reduce_events(
 ) -> Result<GitProjectionSnapshot, GitJournalError> {
     let connection = database.connect()?;
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT sequence, operation_id, event_kind, envelope_json, content_json
              FROM coordination_git_events ORDER BY sequence",
             Vec::<Value>::new(),
@@ -347,7 +349,7 @@ pub(super) async fn apply_snapshot(
     {
         for row in rows {
             connection
-                .execute(
+                .sql_execute(
                     "UPDATE coordination_repository_projection
                      SET object_format = ?, common_directory = ?
                      WHERE repository_id = ?",
@@ -370,7 +372,7 @@ pub(super) async fn apply_snapshot(
         );
         for row in rows {
             connection
-                .execute(
+                .sql_execute(
                     &sql,
                     row.iter().cloned().map(Value::from).collect::<Vec<_>>(),
                 )

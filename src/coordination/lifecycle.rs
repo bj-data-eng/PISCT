@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -555,7 +557,7 @@ pub(super) async fn read_role_events(
 ) -> Result<Vec<RoleLedgerEvent>, LifecycleError> {
     let connection = database.connect()?;
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT sequence, workspace_sequence, workspace_id, command_json,
                     command_digest, payload_json
              FROM coordination_role_events ORDER BY sequence",
@@ -626,7 +628,7 @@ pub(super) async fn apply_role_events(
         )
         .await?;
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_role_projection_metadata (
                     workspace_id, last_workspace_sequence, last_event_sequence
                  ) VALUES (?, ?, ?)
@@ -649,7 +651,7 @@ pub(super) async fn apply_role_assignment_digests(
     connection: &Connection,
 ) -> Result<(), LifecycleError> {
     connection
-        .execute(
+        .sql_execute(
             "UPDATE coordination_assignments
              SET context_digest = (
                 SELECT context.context_digest
@@ -670,7 +672,7 @@ async fn query_workspace_runtime(
     query: &str,
     parameters: Vec<Value>,
 ) -> Result<Option<WorkspaceRuntime>, LifecycleError> {
-    let mut rows = connection.query(query, parameters).await?;
+    let mut rows = connection.sql_query(query, parameters).await?;
     let Some(row) = rows.next().await? else {
         return Ok(None);
     };
@@ -796,7 +798,7 @@ async fn execution_binding_for_runtime(
     runtime: &WorkspaceRuntime,
 ) -> Result<ProjectExecutionBinding, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT repository_id
              FROM coordination_repository_projection
              WHERE workspace_id = ? AND canonical_root = ?
@@ -832,7 +834,7 @@ async fn read_project_execution_binding(
     project_path: &HierarchyPath,
 ) -> Result<StoredProjectExecutionBinding, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT project_repository.execution_workspace_id,
                     project_repository.execution_incarnation,
                     project_repository.execution_provenance_key,
@@ -929,7 +931,7 @@ impl CoordinationStore {
         )
         .await?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT runtime.workspace_id, runtime.provenance_key, runtime.incarnation,
                     runtime.canonical_repository, runtime.display_label,
                     project_repository.execution_workspace_id,
@@ -1380,14 +1382,12 @@ impl CoordinationStore {
         path: &HierarchyPath,
     ) -> Result<CoordinatorPromptSnapshot, LifecycleError> {
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Deferred)
-            .await?;
+        let transaction = super::transaction_boundary::begin_deferred_read(&mut connection).await?;
         let actor_runtime =
             actor_runtime_for_identity(&transaction, actor_provenance, actor_repository).await?;
 
         let mut rows = transaction
-            .query(
+            .sql_query(
                 "SELECT DISTINCT workspace_id
                  FROM coordination_action_projection
                  WHERE workspace_id = ?
@@ -1481,13 +1481,11 @@ impl CoordinationStore {
             expected_cursor,
         } = request;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Deferred)
-            .await?;
+        let transaction = super::transaction_boundary::begin_deferred_read(&mut connection).await?;
         let actor_runtime =
             actor_runtime_for_identity(&transaction, actor_provenance, actor_repository).await?;
         let mut rows = transaction
-            .query(
+            .sql_query(
                 "SELECT action.action_id
                  FROM coordination_action_projection action
                  JOIN coordination_role_assignment_context context
@@ -2325,9 +2323,7 @@ impl CoordinationStore {
         canonical_repository: &CanonicalRepositoryRoot,
     ) -> Result<StatusView, LifecycleError> {
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Deferred)
-            .await?;
+        let transaction = super::transaction_boundary::begin_deferred_read(&mut connection).await?;
         let runtime = query_workspace_runtime(
             &transaction,
             "SELECT workspace_id, provenance_key, incarnation, canonical_repository,
@@ -2581,7 +2577,7 @@ impl CoordinationStore {
             .ok_or(LifecycleError::IncompleteVerificationGate)?;
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT context_digest, policy_blob_id, policy_digest, bundle_digest, bundle_json,
                         git_observation_digest, git_observation_json
                  FROM coordination_verification_runs
@@ -2655,7 +2651,7 @@ impl CoordinationStore {
     pub(super) async fn role_projection_bytes(&self) -> Result<Vec<u8>, LifecycleError> {
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT payload_json FROM coordination_role_events ORDER BY sequence",
                 Vec::<Value>::new(),
             )
@@ -2666,7 +2662,7 @@ impl CoordinationStore {
             payloads.push(payload);
         }
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT workspace_id, project_path, accepted_snapshot_id,
                         accepted_snapshot_digest, candidate_snapshot_id,
                         candidate_snapshot_digest, interrupted_stage, last_sequence
@@ -2699,7 +2695,7 @@ impl CoordinationStore {
     pub(super) async fn assignment_projection_bytes(&self) -> Result<Vec<u8>, LifecycleError> {
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT assignment_id, workspace_id, target_path, generation, role,
                         action_kind, state, context_digest, planning_snapshot_id,
                         git_basis_id, last_sequence
@@ -2739,7 +2735,7 @@ impl CoordinationStore {
         .await?;
         let workspace = Value::Text(workspace_id.to_string());
         transaction
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_purge_guard (workspace_id) VALUES (?)",
                 vec![workspace.clone()],
             )
@@ -2776,7 +2772,7 @@ impl CoordinationStore {
         ] {
             let parameter_count = statement.bytes().filter(|byte| *byte == b'?').count();
             transaction
-                .execute(statement, vec![workspace.clone(); parameter_count])
+                .sql_execute(statement, vec![workspace.clone(); parameter_count])
                 .await?;
         }
         for table in [
@@ -2815,18 +2811,18 @@ impl CoordinationStore {
         ] {
             let statement = format!("DELETE FROM {table} WHERE workspace_id = ?");
             transaction
-                .execute(&statement, vec![workspace.clone()])
+                .sql_execute(&statement, vec![workspace.clone()])
                 .await?;
         }
         transaction
-            .execute(
+            .sql_execute(
                 "DELETE FROM coordination_git_events
                  WHERE json_extract(envelope_json, '$.workspace_id') = ?",
                 vec![workspace.clone()],
             )
             .await?;
         transaction
-            .execute(
+            .sql_execute(
                 "DELETE FROM coordination_purge_guard WHERE workspace_id = ?",
                 vec![workspace],
             )
@@ -2875,7 +2871,7 @@ async fn append_role_event_in_transaction<C: Serialize>(
     let command_json = serde_json::to_string(command)?;
     let command_digest = sha256::digest_hex(command_json.as_bytes());
     let mut prior = connection
-        .query(
+        .sql_query(
             "SELECT command_json, workspace_sequence
              FROM coordination_role_events WHERE workspace_id = ? AND command_digest = ? LIMIT 1",
             vec![
@@ -2902,7 +2898,7 @@ async fn append_role_event_in_transaction<C: Serialize>(
     )
     .await?;
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_role_events (
                 sequence, event_id, workspace_sequence, workspace_id, command_digest,
                 command_kind, subject_path, command_json, payload_json
@@ -2922,7 +2918,7 @@ async fn append_role_event_in_transaction<C: Serialize>(
         .await?;
     apply_role_payload(connection, workspace_id, payload, event_sequence).await?;
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_role_projection_metadata (
                 workspace_id, last_workspace_sequence, last_event_sequence
              ) VALUES (?, ?, ?)
@@ -2970,7 +2966,7 @@ async fn apply_role_payload(
             apply_project_execution_binding(connection, workspace_id, project_path, execution)
                 .await?;
             connection
-                .execute(
+                .sql_execute(
                     "INSERT INTO coordination_lifecycle_decisions (
                         decision_id, workspace_id, project_path, from_stage, to_stage,
                         basis_digest, recorded_sequence
@@ -3011,7 +3007,7 @@ async fn apply_role_payload(
             validate_static_assignment_authority(action, context, authority)?;
             upsert_action(connection, action, event_sequence).await?;
             connection
-                .execute(
+                .sql_execute(
                     "INSERT INTO coordination_role_assignment_context (
                         assignment_id, workspace_id, target_path, generation, context_digest,
                         policy_blob_id, policy_digest, snapshot_digest, planning_context_digest,
@@ -3046,7 +3042,7 @@ async fn apply_role_payload(
             upsert_action(connection, action, event_sequence).await?;
             for id in invalidated_action_ids {
                 connection
-                    .execute(
+                    .sql_execute(
                         "UPDATE coordination_action_projection
                          SET invalidated_sequence = ?, state = 'returned', last_sequence = ?
                          WHERE action_id = ?",
@@ -3317,7 +3313,7 @@ async fn apply_role_payload(
             to,
         } => {
             connection
-                .execute(
+                .sql_execute(
                     "INSERT INTO coordination_lifecycle_decisions (
                         decision_id, workspace_id, project_path, from_stage, to_stage,
                         basis_digest, recorded_sequence
@@ -3342,7 +3338,7 @@ async fn apply_role_payload(
                 active_action_by_id(connection, workspace_id, returned_action_id).await?;
             validate_returned_retry(&returned, returned_action_id, new_action)?;
             connection
-                .execute(
+                .sql_execute(
                     "UPDATE coordination_action_projection
                      SET invalidated_sequence = ?, last_sequence = ?
                      WHERE action_id = ? AND invalidated_sequence IS NULL",
@@ -3380,7 +3376,7 @@ async fn apply_role_payload(
             }
             for assignment_id in released_assignment_ids {
                 let mut rows = connection
-                    .query(
+                    .sql_query(
                         "SELECT action_id FROM coordination_action_projection
                          WHERE workspace_id = ? AND assignment_id = ? LIMIT 1",
                         vec![
@@ -3455,7 +3451,7 @@ async fn apply_role_payload(
             require_action_mutation_allowed(connection, &action).await?;
             require_resolvable_finding(connection, workspace_id, path, finding_id).await?;
             let changed = connection
-                .execute(
+                .sql_execute(
                     "UPDATE coordination_findings SET disposition = 'resolved'
                      WHERE workspace_id = ? AND finding_id = ? AND disposition = 'open'",
                     vec![
@@ -3482,7 +3478,7 @@ async fn apply_role_payload(
             git_observation_json,
         } => {
             connection
-                .execute(
+                .sql_execute(
                     "INSERT OR IGNORE INTO coordination_verification_runs (
                         run_id, workspace_id, assignment_id, context_digest, policy_blob_id,
                         policy_digest, bundle_digest, bundle_json, git_observation_digest,
@@ -3665,7 +3661,7 @@ async fn apply_project_execution_binding(
         ));
     }
     let mut repositories = connection
-        .query(
+        .sql_query(
             "SELECT repository_id, workspace_id, canonical_root
              FROM coordination_repository_projection
              WHERE repository_id = ?
@@ -3692,7 +3688,7 @@ async fn apply_project_execution_binding(
         }
     } else {
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_repository_projection (
                     repository_id, workspace_id, canonical_root
                  ) VALUES (?, ?, ?)",
@@ -3705,7 +3701,7 @@ async fn apply_project_execution_binding(
             .await?;
     }
     let changed = connection
-        .execute(
+        .sql_execute(
             "UPDATE coordination_project_repository_projection
              SET repository_id = ?,
                  execution_workspace_id = ?,
@@ -3961,7 +3957,7 @@ async fn validate_planning_reconciliation(
     }
     for assignment_id in released_assignment_ids {
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT action_id FROM coordination_action_projection
                  WHERE workspace_id = ? AND assignment_id = ? LIMIT 1",
                 vec![
@@ -4007,7 +4003,7 @@ async fn invalidate_actions(
 ) -> Result<(), LifecycleError> {
     for action_id in action_ids {
         let changed = connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_action_projection
                  SET invalidated_sequence = ?, state = 'returned', last_sequence = ?
                  WHERE workspace_id = ? AND action_id = ? AND invalidated_sequence IS NULL",
@@ -4026,7 +4022,7 @@ async fn invalidate_actions(
         }
     }
     connection
-        .execute(
+        .sql_execute(
             "UPDATE coordination_findings SET invalidated_sequence = ?
              WHERE workspace_id = ? AND assignment_id IN (
                 SELECT assignment_id FROM coordination_action_projection
@@ -4095,7 +4091,7 @@ async fn invalidate_planning_evidence(
     ] {
         for id in ids {
             let changed = connection
-                .execute(
+                .sql_execute(
                     &format!(
                         "UPDATE {table} SET invalidated_sequence = ?
                          WHERE workspace_id = ? AND {id_column} = ?
@@ -4124,7 +4120,7 @@ async fn upsert_action(
     event_sequence: u64,
 ) -> Result<(), LifecycleError> {
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_action_projection (
                 action_id, workspace_id, project_path, target_path, generation, role,
                 action_kind, lifecycle_stage, state, precedence, assignment_id,
@@ -4167,14 +4163,14 @@ async fn upsert_action(
         )
         .await?;
     connection
-        .execute(
+        .sql_execute(
             "DELETE FROM coordination_action_dependencies WHERE action_id = ?",
             vec![Value::Text(action.action_id.clone())],
         )
         .await?;
     for dependency in &action.dependencies {
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_action_dependencies (action_id, dependency_path)
                  VALUES (?, ?)",
                 vec![
@@ -4195,7 +4191,7 @@ async fn insert_lifecycle_advance(
     event_sequence: u64,
 ) -> Result<(), LifecycleError> {
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_lifecycle_decisions (
                 decision_id, workspace_id, project_path, from_stage, to_stage,
                 basis_digest, recorded_sequence
@@ -4400,7 +4396,7 @@ async fn project_task_paths(
     snapshot_id: &PlanningSnapshotId,
 ) -> Result<Vec<HierarchyPath>, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT selection.entity_path
              FROM coordination_snapshot_revisions selection
              JOIN coordination_planning_snapshots snapshot
@@ -4729,7 +4725,7 @@ async fn planning_evidence_invalidations(
     replacement_snapshot: &SnapshotBasis,
 ) -> Result<(Vec<String>, Vec<String>), LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT prior.revision_id
              FROM coordination_snapshot_revisions prior
              LEFT JOIN coordination_snapshot_revisions replacement
@@ -4755,7 +4751,7 @@ async fn planning_evidence_invalidations(
     let mut finding_ids = Vec::new();
     for revision_id in replaced_revision_ids {
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT finding_id FROM coordination_findings
                  WHERE workspace_id = ? AND revision_id = ?
                    AND invalidated_sequence IS NULL
@@ -4774,7 +4770,7 @@ async fn planning_evidence_invalidations(
     finding_ids.dedup();
 
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT evidence_id FROM coordination_planning_review_evidence
              WHERE workspace_id = ? AND snapshot_id = ?
                AND invalidated_sequence IS NULL
@@ -5174,7 +5170,7 @@ async fn planning_projection_state(
     project_path: &HierarchyPath,
 ) -> Result<PlanningProjectionState, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT accepted_snapshot_id, accepted_snapshot_digest,
                     candidate_snapshot_id, candidate_snapshot_digest, interrupted_stage
              FROM coordination_project_planning_projection
@@ -5234,7 +5230,7 @@ async fn write_planning_projection(
     event_sequence: u64,
 ) -> Result<(), LifecycleError> {
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_project_planning_projection (
                 workspace_id, project_path, accepted_snapshot_id, accepted_snapshot_digest,
                 candidate_snapshot_id, candidate_snapshot_digest, interrupted_stage,
@@ -5343,7 +5339,7 @@ async fn latest_published_snapshot_basis(
     project: &HierarchyPath,
 ) -> Result<Option<SnapshotBasis>, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT snapshot_id, content_digest FROM coordination_planning_snapshots
              WHERE workspace_id = ? AND scope_path = ?
              ORDER BY published_sequence DESC LIMIT 1",
@@ -5368,7 +5364,7 @@ async fn recorded_dependencies(
     tasks: &[HierarchyPath],
 ) -> Result<BTreeSet<(HierarchyPath, HierarchyPath)>, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT section.body
              FROM coordination_snapshot_revisions selection
              JOIN coordination_revision_sections section ON section.revision_id = selection.revision_id
@@ -5494,7 +5490,7 @@ async fn read_actions(
     scope: &HierarchyPath,
 ) -> Result<Vec<ActionRecord>, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT action_id FROM coordination_action_projection
              WHERE workspace_id = ? AND invalidated_sequence IS NULL
                AND (target_path = ? OR target_path LIKE ?)",
@@ -5521,7 +5517,7 @@ async fn read_actions_bounded(
     let exact_scope = Value::Text(scope.to_string());
     let descendant_scope = Value::Text(format!("{scope}/%"));
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT action_id FROM coordination_action_projection
              WHERE workspace_id = ? AND invalidated_sequence IS NULL
                AND (target_path = ? OR target_path LIKE ?)
@@ -5547,7 +5543,7 @@ async fn read_actions_bounded(
     }
 
     let mut dependency_rows = connection
-        .query(
+        .sql_query(
             "SELECT dependency.action_id, dependency.dependency_path
              FROM coordination_action_dependencies dependency
              JOIN coordination_action_projection action
@@ -5594,7 +5590,7 @@ async fn current_action(
     path: &HierarchyPath,
 ) -> Result<ActionRecord, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT action_id FROM coordination_action_projection
              WHERE workspace_id = ? AND target_path = ? AND invalidated_sequence IS NULL
                AND state IN ('checked_out', 'blocked', 'completed')
@@ -5620,7 +5616,7 @@ async fn current_actions_for_path(
     path: &HierarchyPath,
 ) -> Result<Vec<ActionRecord>, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT DISTINCT workspace_id FROM coordination_action_projection
              WHERE target_path = ? AND invalidated_sequence IS NULL
                AND state IN ('checked_out', 'blocked', 'completed')
@@ -5644,7 +5640,7 @@ async fn action_for_request(
     context_digest: &ContextDigest,
 ) -> Result<ActionRecord, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT action.action_id
              FROM coordination_action_projection action
              JOIN coordination_role_assignment_context context
@@ -5674,7 +5670,7 @@ async fn action_for_request_unscoped(
     context_digest: &ContextDigest,
 ) -> Result<ActionRecord, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT action.action_id
              FROM coordination_action_projection action
              JOIN coordination_role_assignment_context context
@@ -5712,7 +5708,7 @@ async fn action_for_recovery(
     context_digest: &ContextDigest,
 ) -> Result<ActionRecord, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT action.action_id
              FROM coordination_action_projection action
              JOIN coordination_role_assignment_context context
@@ -5741,7 +5737,7 @@ async fn latest_action(
     path: &HierarchyPath,
 ) -> Result<ActionRecord, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT action_id FROM coordination_action_projection
              WHERE workspace_id = ? AND target_path = ? AND invalidated_sequence IS NULL
              ORDER BY generation DESC, precedence, action_id LIMIT 1",
@@ -5764,7 +5760,7 @@ async fn active_action_by_id(
     action_id: &str,
 ) -> Result<ActionRecord, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT 1 FROM coordination_action_projection
              WHERE workspace_id = ? AND action_id = ?
                AND invalidated_sequence IS NULL LIMIT 1",
@@ -5857,7 +5853,7 @@ async fn completed_implementation(
     path: &HierarchyPath,
 ) -> Result<Option<ActionRecord>, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT action_id FROM coordination_action_projection
              WHERE workspace_id = ? AND target_path = ? AND action_kind = 'implement'
                AND state = 'completed' AND invalidated_sequence IS NULL
@@ -5882,7 +5878,7 @@ async fn read_action(
 ) -> Result<ActionRecord, LifecycleError> {
     let mut action = read_action_projection(connection, action_id).await?;
     let mut dependency_rows = connection
-        .query(
+        .sql_query(
             "SELECT dependency_path FROM coordination_action_dependencies
              WHERE action_id = ? ORDER BY dependency_path",
             vec![Value::Text(action_id.to_owned())],
@@ -5901,7 +5897,7 @@ async fn read_action_projection(
     action_id: &str,
 ) -> Result<ActionRecord, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT workspace_id, project_path, target_path, generation, role, action_kind,
                     lifecycle_stage, state, precedence, assignment_id, planning_snapshot_id,
                     planning_snapshot_digest
@@ -5948,7 +5944,7 @@ async fn dependencies_satisfied(
 ) -> Result<bool, LifecycleError> {
     for dependency in &action.dependencies {
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT 1 FROM coordination_action_projection
                  WHERE workspace_id = ? AND target_path = ? AND state = 'accepted'
                    AND invalidated_sequence IS NULL LIMIT 1",
@@ -6465,7 +6461,7 @@ async fn validate_live_assignment_snapshot(
         return Ok(());
     }
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT content_digest
              FROM coordination_planning_snapshots
              WHERE workspace_id = ? AND snapshot_id = ?
@@ -6545,7 +6541,7 @@ async fn active_entity_id(
     path: &HierarchyPath,
 ) -> Result<EntityId, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT entity_id FROM coordination_entity_projection
              WHERE workspace_id = ? AND canonical_path = ? AND archived = 0
              ORDER BY entity_id
@@ -6582,7 +6578,7 @@ async fn read_frozen_context_and_authority(
     assignment_id: &AssignmentId,
 ) -> Result<(FrozenAssignmentContext, FrozenCoordinatorAuthority), LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT context_digest, policy_blob_id, policy_digest, snapshot_digest,
                     planning_context_digest, prompt_json, repository_basis_json
              FROM coordination_role_assignment_context WHERE assignment_id = ? LIMIT 1",
@@ -6659,7 +6655,7 @@ async fn workspace_status_by_id(
     workspace_id: &WorkspaceId,
 ) -> Result<WorkspaceStatusView, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT provenance_key, canonical_repository
              FROM coordination_workspace_runtime
              WHERE workspace_id = ? LIMIT 1",
@@ -6678,7 +6674,7 @@ async fn workspace_status_by_id(
         ));
     }
     let mut project_rows = connection
-        .query(
+        .sql_query(
             "SELECT canonical_path FROM coordination_entity_projection
              WHERE workspace_id = ? AND kind = 'project' AND archived = 0
              ORDER BY numeric_code
@@ -6750,7 +6746,7 @@ async fn reservation_status(
     assignment_id: &AssignmentId,
 ) -> Result<Option<ReservationStatusView>, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT worktree.canonical_root, worktree.active_assignment_id
              FROM coordination_git_bases basis
              JOIN coordination_git_worktrees worktree
@@ -6773,7 +6769,7 @@ async fn persisted_gate(
     assignment_id: &AssignmentId,
 ) -> Result<Option<PersistedGateView>, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT bundle_digest, bundle_json, git_observation_digest, recorded_sequence
              FROM coordination_verification_runs
              WHERE assignment_id = ? ORDER BY recorded_sequence DESC LIMIT 1",
@@ -6831,7 +6827,7 @@ async fn scoped_findings(
     scope: &HierarchyPath,
 ) -> Result<Vec<FindingStatusView>, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT finding.finding_id,
                     COALESCE(revision.entity_path, assignment.target_path),
                     finding.finding_kind, finding.severity, finding.summary,
@@ -6910,7 +6906,7 @@ async fn current_git_operation(
         )));
     }
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT operation.operation_id, operation.state, operation.prepared_digest,
                     operation.expected_head, operation.resulting_commit,
                     operation.snapshot_digest, operation.target_json, operation.failure,
@@ -6964,7 +6960,7 @@ async fn project_stage(
     project: &HierarchyPath,
 ) -> Result<Option<LifecycleStage>, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT to_stage FROM coordination_lifecycle_decisions
              WHERE workspace_id = ? AND project_path = ?
              ORDER BY recorded_sequence DESC LIMIT 1",
@@ -7005,7 +7001,7 @@ async fn workspace_allocation_cursor(
     workspace_id: &WorkspaceId,
 ) -> Result<WorkspaceAllocationCursor, LifecycleError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT cursor FROM coordination_workspace_cursor
              WHERE workspace_id = ? LIMIT 1",
             vec![Value::Text(workspace_id.to_string())],
@@ -7267,7 +7263,7 @@ async fn scalar_u64(
     sql: &str,
     parameters: Vec<Value>,
 ) -> Result<u64, LifecycleError> {
-    let mut rows = connection.query(sql, parameters).await?;
+    let mut rows = connection.sql_query(sql, parameters).await?;
     let row = rows
         .next()
         .await?

@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -146,7 +148,7 @@ async fn prepare_canonical_entity(
         .parent_entity_id()
         .map_or_else(|| "workspace".to_owned(), ToString::to_string);
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT MAX(numeric_code)
              FROM coordination_allocation_history
              WHERE workspace_id = ? AND incarnation = ?
@@ -230,7 +232,7 @@ async fn repository_id_for_root(
     repository_root: &CanonicalRepositoryRoot,
 ) -> Result<Option<RepositoryId>, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT repository_id
              FROM coordination_repository_projection
              WHERE workspace_id = ? AND canonical_root = ?
@@ -498,7 +500,7 @@ async fn bootstrap_repository_id(
     command: &NormalizedBootstrapImport,
 ) -> Result<RepositoryId, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT repository_id FROM coordination_repository_projection
              WHERE workspace_id = ? AND canonical_root = ? LIMIT 1",
             vec![
@@ -575,7 +577,7 @@ async fn load_existing_allocations(
     incarnation: &WorkspaceIncarnationId,
 ) -> Result<Vec<ExistingAllocation>, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT entity_id, canonical_path, disposition
              FROM coordination_allocation_history
              WHERE workspace_id = ? AND incarnation = ?
@@ -959,7 +961,7 @@ async fn apply_canonical_entity(
                         reason: "project creation event omits its repository identity".into(),
                     })?;
             connection
-                .execute(
+                .sql_execute(
                     "INSERT OR IGNORE INTO coordination_repository_projection (
                         repository_id, workspace_id, canonical_root
                      ) VALUES (?, ?, ?)",
@@ -986,7 +988,7 @@ async fn apply_canonical_entity(
     .await?;
     if let Some(repository_id) = event.repository_id() {
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_project_repository_projection (
                     project_entity_id, repository_id, execution_workspace_id,
                     execution_incarnation, execution_provenance_key
@@ -1010,7 +1012,7 @@ async fn apply_document_edit(
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
     connection
-        .execute(
+        .sql_execute(
             "UPDATE coordination_document_projection
              SET generation = ?, title = ?, last_sequence = ?
              WHERE document_id = ? AND workspace_id = ?",
@@ -1024,7 +1026,7 @@ async fn apply_document_edit(
         )
         .await?;
     connection
-        .execute(
+        .sql_execute(
             "DELETE FROM coordination_document_sections WHERE document_id = ?",
             vec![Value::Text(event.document_id.to_string())],
         )
@@ -1060,7 +1062,7 @@ async fn apply_snapshot(
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
     connection
-        .execute(
+        .sql_execute(
             "INSERT OR IGNORE INTO coordination_planning_snapshots (
                 snapshot_id, workspace_id, scope_path, content_digest, published_sequence
              ) VALUES (?, ?, ?, ?, ?)",
@@ -1075,7 +1077,7 @@ async fn apply_snapshot(
         .await?;
     for (entity_path, revision_id) in &event.revisions {
         connection
-            .execute(
+            .sql_execute(
                 "INSERT OR IGNORE INTO coordination_snapshot_revisions (
                     snapshot_id, revision_id, entity_path
                  ) VALUES (?, ?, ?)",
@@ -1096,7 +1098,7 @@ async fn apply_finding(
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
     connection
-        .execute(
+        .sql_execute(
             "INSERT OR IGNORE INTO coordination_findings (
                 finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
                 section_id, assignment_id, severity, summary, detail, disposition,
@@ -1252,7 +1254,7 @@ async fn apply_bootstrap(
             reason: "bootstrap event has no project entity".to_owned(),
         })?;
     connection
-        .execute(
+        .sql_execute(
             "INSERT OR IGNORE INTO coordination_repository_projection (
                 repository_id, workspace_id, canonical_root, object_format, common_directory
              ) VALUES (?, ?, ?, NULL, ?)",
@@ -1265,7 +1267,7 @@ async fn apply_bootstrap(
         )
         .await?;
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_project_repository_projection (
                 project_entity_id, repository_id, execution_workspace_id,
                 execution_incarnation, execution_provenance_key
@@ -1281,7 +1283,7 @@ async fn apply_bootstrap(
         .await?;
     apply_snapshot(connection, &event.snapshot, event_sequence).await?;
     connection
-        .execute(
+        .sql_execute(
             "INSERT OR IGNORE INTO coordination_bootstrap_packets (
                 packet_digest, workspace_id, project_path, normalized_packet_json,
                 published_sequence
@@ -1485,7 +1487,7 @@ async fn insert_entity_projection(
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_entity_projection (
                 entity_id, workspace_id, kind, parent_entity_id, owner_key,
                 canonical_path, numeric_code, title, archived, last_sequence
@@ -1519,7 +1521,7 @@ async fn insert_document_projection(
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_document_projection (
                 document_id, workspace_id, entity_id, generation, title, last_sequence
              ) VALUES (?, ?, ?, ?, ?, ?)",
@@ -1545,7 +1547,7 @@ async fn insert_draft_sections(
 ) -> Result<(), CoordinationStoreError> {
     for section in sections {
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_document_sections (
                     section_id, workspace_id, document_id, parent_section_id, ordinal,
                     heading, body, section_kind, archived, last_sequence
@@ -1564,7 +1566,7 @@ async fn insert_revision(
     event_sequence: u64,
 ) -> Result<(), CoordinationStoreError> {
     connection
-        .execute(
+        .sql_execute(
             "INSERT OR IGNORE INTO coordination_document_revisions (
                 revision_id, workspace_id, document_id, revision_number, revision_path,
                 entity_path, title, content_digest, published_sequence
@@ -1584,7 +1586,7 @@ async fn insert_revision(
         .await?;
     for section in &revision.sections {
         connection
-            .execute(
+            .sql_execute(
                 "INSERT OR IGNORE INTO coordination_revision_sections (
                     revision_id, section_id, parent_section_id, ordinal, heading,
                     body, section_kind, archived
@@ -1636,7 +1638,7 @@ pub(super) async fn load_document(
     path: &HierarchyPath,
 ) -> Result<(DocumentId, DocumentDraft), CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT document.document_id, document.title, document.generation
              FROM coordination_entity_projection entity
              JOIN coordination_document_projection document
@@ -1668,7 +1670,7 @@ async fn load_draft_sections(
     document_id: &DocumentId,
 ) -> Result<Vec<SectionSnapshot>, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT section_id, parent_section_id, ordinal, heading, body,
                     section_kind, archived, last_sequence
              FROM coordination_document_sections
@@ -1690,7 +1692,7 @@ pub(super) async fn load_revision_by_path(
     path: &RevisionPath,
 ) -> Result<RevisionSnapshot, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT revision_id, document_id, entity_path, title, content_digest
              FROM coordination_document_revisions
              WHERE workspace_id = ? AND revision_path = ?
@@ -1707,7 +1709,7 @@ pub(super) async fn load_revision_by_path(
         .ok_or_else(|| CoordinationStoreError::UnknownRevision(path.clone()))?;
     let revision_id = DocumentRevisionId::parse(row.get::<String>(0)?)?;
     let mut section_rows = connection
-        .query(
+        .sql_query(
             "SELECT section_id, parent_section_id, ordinal, heading, body,
                     section_kind, archived
              FROM coordination_revision_sections
@@ -1807,7 +1809,7 @@ async fn scoped_active_entity_paths(
     scope: &HierarchyPath,
 ) -> Result<BTreeSet<HierarchyPath>, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT canonical_path
              FROM coordination_entity_projection
              WHERE workspace_id = ?
@@ -2167,7 +2169,7 @@ async fn exists(
     sql: &str,
     parameters: Vec<Value>,
 ) -> Result<bool, CoordinationStoreError> {
-    let mut rows = connection.query(sql, parameters).await?;
+    let mut rows = connection.sql_query(sql, parameters).await?;
     Ok(rows.next().await?.is_some())
 }
 
@@ -2176,7 +2178,7 @@ async fn optional_text(
     sql: &str,
     parameters: Vec<Value>,
 ) -> Result<Option<String>, CoordinationStoreError> {
-    let mut rows = connection.query(sql, parameters).await?;
+    let mut rows = connection.sql_query(sql, parameters).await?;
     rows.next()
         .await?
         .map_or(Ok(None), |row| row.get::<String>(0).map(Some))
@@ -2188,7 +2190,7 @@ async fn scalar_u64(
     sql: &str,
     parameters: Vec<Value>,
 ) -> Result<u64, CoordinationStoreError> {
-    let mut rows = connection.query(sql, parameters).await?;
+    let mut rows = connection.sql_query(sql, parameters).await?;
     let row = rows.next().await?.ok_or_else(|| {
         CoordinationStoreError::CorruptPlanningData("missing scalar row".to_owned())
     })?;

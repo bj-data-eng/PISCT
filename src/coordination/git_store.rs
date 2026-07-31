@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -336,7 +338,7 @@ impl CoordinationStore {
         let _writer = self.writer.lock().await;
         let connection = self.database.connect()?;
         let changed = connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_assignments SET context_digest = ? WHERE assignment_id = ?",
                 vec![
                     Value::Text(context_digest.as_str().to_owned()),
@@ -385,7 +387,7 @@ impl CoordinationStore {
         }
         let worktree_id = WorktreeId::generate();
         transaction
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_git_worktrees (
                     worktree_id, workspace_id, repository_id, canonical_root,
                     git_directory, active_assignment_id
@@ -450,7 +452,7 @@ impl CoordinationStore {
             return Err(GitStoreError::WorktreeIdentityMismatch("repository"));
         }
         let changed = transaction
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_git_worktrees
                  SET active_assignment_id = ?
                  WHERE worktree_id = ? AND active_assignment_id IS NULL",
@@ -510,7 +512,7 @@ impl CoordinationStore {
                 git_directory: initial_observation.git_directory().as_str().to_owned(),
             };
             transaction
-                .execute(
+                .sql_execute(
                     "INSERT INTO coordination_git_worktrees (
                         worktree_id, workspace_id, repository_id, canonical_root,
                         git_directory, active_assignment_id
@@ -546,7 +548,7 @@ impl CoordinationStore {
             return Err(GitStoreError::WorktreeIdentityMismatch("repository"));
         }
         let changed = transaction
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_git_worktrees
                  SET active_assignment_id = ?
                  WHERE worktree_id = ? AND active_assignment_id IS NULL",
@@ -603,7 +605,7 @@ impl CoordinationStore {
             .ok_or_else(|| GitStoreError::UnknownWorktree(worktree_root.to_path_buf()))?;
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT active_assignment_id FROM coordination_git_worktrees
                  WHERE workspace_id = ? AND canonical_root = ? LIMIT 1",
                 vec![
@@ -733,7 +735,7 @@ impl CoordinationStore {
     ) -> Result<ReviewGitEvidence, GitStoreError> {
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT span.git_span_id, span.target_path
                  FROM coordination_git_spans span
                  JOIN coordination_assignments assignment
@@ -782,7 +784,7 @@ async fn read_current_evidence_spans(
 ) -> Result<Vec<EvidenceSpan>, GitStoreError> {
     let descendant_pattern = format!("{scope}/%");
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT span.target_path, span.head_commit, span.git_span_id,
                     length(CAST(basis.basis_json AS BLOB)),
                     CASE WHEN length(CAST(basis.basis_json AS BLOB)) <= ?
@@ -967,7 +969,7 @@ pub(super) async fn release_git_reservation_in_transaction(
         ReservationRelease::CoordinatorRecovery => "returned",
     };
     connection
-        .execute(
+        .sql_execute(
             "UPDATE coordination_assignments SET state = ?
              WHERE assignment_id = ? AND state IN ('checked_out', 'blocked', 'completed', 'returned')",
             vec![
@@ -977,7 +979,7 @@ pub(super) async fn release_git_reservation_in_transaction(
         )
         .await?;
     let mut assignment_rows = connection
-        .query(
+        .sql_query(
             "SELECT workspace_id, target_path FROM coordination_assignments
              WHERE assignment_id = ? LIMIT 1",
             vec![Value::Text(assignment_id.to_string())],
@@ -992,7 +994,7 @@ pub(super) async fn release_git_reservation_in_transaction(
     let target_path = HierarchyPath::parse(&assignment_row.get::<String>(1)?)
         .map_err(|error| GitStoreError::Corrupt(error.to_string()))?;
     connection
-        .execute(
+        .sql_execute(
             "UPDATE coordination_git_worktrees SET active_assignment_id = NULL
              WHERE active_assignment_id = ?",
             vec![Value::Text(assignment_id.to_string())],
@@ -1018,7 +1020,7 @@ async fn persist_submission_span(
     let commit_payloads = encode_span_commit_payloads(span)?;
     let span_id = GitSpanId::generate();
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_git_spans (
                 git_span_id, workspace_id, git_basis_id, assignment_id,
                 target_path, head_commit
@@ -1042,13 +1044,13 @@ async fn persist_submission_span(
     )
     .await?;
     connection
-        .execute(
+        .sql_execute(
             "UPDATE coordination_assignments SET state = 'completed' WHERE assignment_id = ?",
             vec![Value::Text(assignment_id.to_string())],
         )
         .await?;
     connection
-        .execute(
+        .sql_execute(
             "UPDATE coordination_git_worktrees SET active_assignment_id = NULL
              WHERE active_assignment_id = ?",
             vec![Value::Text(assignment_id.to_string())],
@@ -1083,7 +1085,7 @@ async fn persist_span_commits(
         let ordinal = u64::try_from(index + 1)
             .map_err(|_| GitStoreError::Corrupt("span ordinal overflow".to_owned()))?;
         let result = connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_git_span_commits (
                     git_span_id, repository_id, ordinal, commit_id, tree_id,
                     parents_json, changed_paths_json
@@ -1176,7 +1178,7 @@ async fn persist_checkout(
         MAX_GIT_BASIS_JSON_BYTES,
     )?;
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_git_bases (
                 git_basis_id, workspace_id, assignment_id, repository_id, worktree_id,
                 head_reference, base_commit, base_tree, status_digest, status_json,
@@ -1200,7 +1202,7 @@ async fn persist_checkout(
         )
         .await?;
     connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_assignments (
                 assignment_id, workspace_id, target_path, generation, role, action_kind,
                 state, context_digest, planning_snapshot_id, git_basis_id, last_sequence
@@ -1250,7 +1252,7 @@ async fn read_registered_worktree(
     canonical_root: &str,
 ) -> Result<Option<RegisteredRow>, GitStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT worktree_id, repository_id, canonical_root, git_directory
              FROM coordination_git_worktrees
              WHERE workspace_id = ? AND canonical_root = ?
@@ -1292,7 +1294,7 @@ async fn project_repository_id(
     project_path: &HierarchyPath,
 ) -> Result<RepositoryId, GitStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT project_repository.repository_id
              FROM coordination_entity_projection entity
              JOIN coordination_project_repository_projection project_repository
@@ -1319,7 +1321,7 @@ async fn validate_or_record_repository(
     observation: &RepositoryObservation,
 ) -> Result<(), GitStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT object_format, common_directory
              FROM coordination_repository_projection WHERE repository_id = ? LIMIT 1",
             vec![Value::Text(repository_id.to_string())],
@@ -1344,7 +1346,7 @@ async fn validate_or_record_repository(
         return Err(GitStoreError::WorktreeIdentityMismatch("common directory"));
     }
     connection
-        .execute(
+        .sql_execute(
             "UPDATE coordination_repository_projection
              SET object_format = ?, common_directory = ?
              WHERE repository_id = ?",
@@ -1372,7 +1374,7 @@ async fn read_assignment_basis(
     assignment_id: &AssignmentId,
 ) -> Result<StoredBasis, GitStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT assignment.workspace_id, basis.repository_id, assignment.git_basis_id,
                     assignment.target_path, worktree.active_assignment_id, basis.basis_json
              FROM coordination_assignments assignment
@@ -1410,7 +1412,7 @@ async fn read_assignment_span(
     assignment_id: &AssignmentId,
 ) -> Result<Option<DerivedGitSpan>, GitStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT git_span_id, head_commit
              FROM coordination_git_spans WHERE assignment_id = ? LIMIT 1",
             vec![Value::Text(assignment_id.to_string())],
@@ -1441,7 +1443,7 @@ async fn read_bounded_span_commits(
 ) -> Result<Vec<DerivedCommit>, GitStoreError> {
     inspect_span_commit_payload(connection, span_id, payload_budget).await?;
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT commit_id, tree_id, parents_json, changed_paths_json
              FROM coordination_git_span_commits
              WHERE git_span_id = ? ORDER BY ordinal LIMIT ?",
@@ -1475,7 +1477,7 @@ async fn inspect_span_commit_payload(
     payload_budget: &mut EvidencePayloadBudget,
 ) -> Result<(), GitStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT COUNT(*),
                     COALESCE(MAX(length(CAST(parents_json AS BLOB))), 0),
                     COALESCE(MAX(length(CAST(changed_paths_json AS BLOB))), 0),
@@ -1796,7 +1798,7 @@ mod evidence_bound_tests {
         let oversized_unicode = "\u{00e9}".repeat(MAX_GIT_BASIS_JSON_BYTES / 2 + 1);
 
         let result = connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_git_bases (
                     git_basis_id, workspace_id, assignment_id, repository_id, worktree_id,
                     head_reference, base_commit, base_tree, status_digest, status_json,

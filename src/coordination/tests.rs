@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use turso::{Builder, Value};
 
 use super::{
@@ -107,7 +109,7 @@ async fn fresh_database_is_exact_coordination_and_foreign_schema_is_rejected_wit
         .expect("test database");
     let connection = database.connect().expect("connection");
     connection
-        .execute_batch(
+        .sql_execute_batch(
             "CREATE TABLE foreign_schema (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              INSERT INTO foreign_schema (key, value) VALUES ('identity', 'other');",
         )
@@ -143,7 +145,7 @@ async fn existing_database_rejects_any_schema_definition_drift_without_mutation(
         let database = database_with_schema(SCHEMA_V5).await;
         let connection = database.connect().expect("alter connection");
         connection
-            .execute_batch(alteration)
+            .sql_execute_batch(alteration)
             .await
             .expect("schema alteration");
         assert_schema_rejected_without_mutation(database).await;
@@ -666,7 +668,7 @@ async fn p04_c01_t08_v5_project_projection_freezes_complete_execution_binding() 
     let store = CoordinationStore::open_memory().await.expect("v5 store");
     let connection = store.database.connect().expect("catalog connection");
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT name
              FROM pragma_table_info('coordination_project_repository_projection')
              ORDER BY cid",
@@ -805,7 +807,7 @@ async fn p04_c01_t01_owner_scoped_allocation_history_never_reuses_codes() {
 
     let connection = store.database.connect().expect("history connection");
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT history.owner_key, history.owner_entity_id, history.kind,
                     history.numeric_code, history.canonical_path
              FROM coordination_allocation_history history
@@ -845,7 +847,7 @@ async fn p04_c01_t01_owner_scoped_allocation_history_never_reuses_codes() {
     );
 
     let duplicate = connection
-        .execute(
+        .sql_execute(
             "INSERT INTO coordination_allocation_history (
                 workspace_id, incarnation, owner_key, owner_entity_id, entity_id,
                 kind, numeric_code, canonical_path, disposition, event_id, cursor
@@ -867,7 +869,7 @@ async fn p04_c01_t01_owner_scoped_allocation_history_never_reuses_codes() {
     );
     assert!(
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_allocation_history
                  SET disposition = 'archived'
                  WHERE workspace_id = ? AND canonical_path = 'P02/I01'",
@@ -892,7 +894,7 @@ async fn p04_c01_t01_only_allocation_events_advance_workspace_cursor() {
 
     let connection = store.database.connect().expect("cursor connection");
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT event.allocation_cursor, history.cursor, receipt.result_cursor
              FROM coordination_allocation_history history
              JOIN coordination_events event ON event.event_id = history.event_id
@@ -961,7 +963,7 @@ async fn p04_c01_t01_only_allocation_events_advance_workspace_cursor() {
         import_cursor
     );
     let mut import_rows = connection
-        .query(
+        .sql_query(
             "SELECT receipt.expected_cursor, receipt.result_cursor,
                     event.allocation_cursor, history.cursor
              FROM coordination_import_receipts receipt
@@ -1059,7 +1061,7 @@ async fn p04_c01_t01_revision_paths_are_scoped_by_workspace() {
         assert_eq!(revision.revision_path, revision_path);
     }
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT COUNT(*) FROM coordination_document_revisions
              WHERE revision_path = 'P02/V01'",
             Vec::<Value>::new(),
@@ -1105,7 +1107,7 @@ async fn p04_c01_t01_valid_replay_preserves_parent_path_and_uuid() {
     store.rebuild_projections().await.expect("valid replay");
     let rebuilt = store.database.connect().expect("rebuilt connection");
     let mut rows = rebuilt
-        .query(
+        .sql_query(
             "SELECT parent_entity_id, owner_key
              FROM coordination_entity_projection
              WHERE workspace_id = ? AND canonical_path = 'P02/I01'",
@@ -1193,7 +1195,7 @@ async fn p04_c01_t01_runtime_sql_uses_exact_catalog_without_workspace_key() {
         .connect()
         .expect("runtime catalog connection");
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT name
              FROM pragma_table_info('coordination_workspace_runtime')
              ORDER BY cid",
@@ -1295,7 +1297,7 @@ async fn p04_c01_t01_purge_removes_v5_allocation_state_before_workspace_recreati
         ),
     ] {
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_create_receipts (
                     actor_workspace_id, actor_incarnation, request_key,
                     target_workspace_id, target_incarnation, intent_digest,
@@ -1421,7 +1423,7 @@ async fn ledger_and_published_records_reject_mutation() {
 
 async fn non_system_table_names(connection: &turso::Connection) -> Vec<String> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT name
              FROM sqlite_schema
              WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
@@ -1445,7 +1447,7 @@ async fn database_with_schema(schema: &str) -> turso::Database {
     database
         .connect()
         .expect("schema connection")
-        .execute_batch(schema)
+        .sql_execute_batch(schema)
         .await
         .expect("test schema");
     database
@@ -1468,7 +1470,7 @@ async fn schema_description(
     connection: &turso::Connection,
 ) -> Vec<(String, String, String, String)> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT type, name, tbl_name, COALESCE(sql, '')
              FROM sqlite_schema
              WHERE name NOT LIKE 'sqlite_%'
@@ -1511,7 +1513,7 @@ async fn projection_bytes(store: &CoordinationStore) -> Vec<u8> {
 
 async fn text_pairs(connection: &turso::Connection, sql: &str) -> Vec<(String, String)> {
     let mut rows = connection
-        .query(sql, Vec::<Value>::new())
+        .sql_query(sql, Vec::<Value>::new())
         .await
         .expect("text-pair query");
     let mut pairs = Vec::new();
@@ -1551,7 +1553,7 @@ async fn catalog_digest(connection: &turso::Connection) -> String {
 async fn allocation_cursor(store: &CoordinationStore, workspace_id: &WorkspaceId) -> u64 {
     let connection = store.database.connect().expect("cursor connection");
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT cursor FROM coordination_workspace_cursor
              WHERE workspace_id = ?",
             vec![Value::Text(workspace_id.to_string())],
@@ -1575,7 +1577,7 @@ async fn v5_workspace_state_counts(
     incarnation: &str,
 ) -> [i64; 5] {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT
                 (SELECT COUNT(*) FROM coordination_workspace_cursor
                  WHERE workspace_id = ? AND incarnation = ?),
@@ -1622,7 +1624,7 @@ async fn optional_i64(
     parameters: Vec<Value>,
 ) -> Option<i64> {
     let mut rows = connection
-        .query(sql, parameters)
+        .sql_query(sql, parameters)
         .await
         .expect("optional integer query");
     rows.next()
@@ -1637,7 +1639,7 @@ async fn entity_identity(
     path: &str,
 ) -> String {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT entity_id FROM coordination_entity_projection
              WHERE workspace_id = ? AND canonical_path = ?",
             vec![

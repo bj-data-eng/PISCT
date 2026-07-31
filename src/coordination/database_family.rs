@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{
     fmt, fs,
     io::Read as _,
@@ -416,7 +418,7 @@ async fn schema_identity(
     let prefix_characters = i64::try_from(MAX_OBSERVED_SCHEMA_BYTES)
         .map_err(|_| TursoError::Error("observed schema bound is unsupported".into()))?;
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT length(CAST(value AS BLOB)), substr(value, 1, ?)
              FROM coordination_schema_metadata
              WHERE key = 'schema_identity'
@@ -468,7 +470,7 @@ fn bounded_observed_schema(mut prefix: String, original_bytes: i64) -> Result<St
 
 async fn schema_metadata(connection: &Connection) -> Result<Vec<(String, String)>, TursoError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT key, value
              FROM coordination_schema_metadata
              ORDER BY key",
@@ -484,7 +486,7 @@ async fn schema_metadata(connection: &Connection) -> Result<Vec<(String, String)
 
 async fn replay_invariants_hold(connection: &Connection) -> Result<bool, TursoError> {
     let mut integrity = connection
-        .query("PRAGMA quick_check", Vec::<Value>::new())
+        .sql_query("PRAGMA quick_check", Vec::<Value>::new())
         .await?;
     while let Some(row) = integrity.next().await? {
         if row.get::<String>(0)? != "ok" {
@@ -621,7 +623,7 @@ async fn replay_invariants_hold(connection: &Connection) -> Result<bool, TursoEr
 }
 
 async fn query_has_row(connection: &Connection, query: &str) -> Result<bool, TursoError> {
-    let mut rows = connection.query(query, Vec::<Value>::new()).await?;
+    let mut rows = connection.sql_query(query, Vec::<Value>::new()).await?;
     Ok(rows.next().await?.is_some())
 }
 
@@ -707,6 +709,8 @@ impl IO for ReadOnlyIo {
 
 #[cfg(test)]
 mod tests {
+    use super::super::transaction_boundary::StoreSql as _;
+
     use std::{
         collections::BTreeMap,
         ffi::OsString,
@@ -1222,7 +1226,7 @@ mod tests {
 
     async fn schema_objects(connection: &Connection) -> Vec<SchemaObject> {
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT type, name, tbl_name, COALESCE(sql, '')
                  FROM sqlite_schema
                  WHERE name NOT LIKE 'sqlite_%'",
@@ -1257,7 +1261,7 @@ mod tests {
             .expect("contract database");
         let connection = database.connect().expect("contract connection");
         connection
-            .execute_batch(SCHEMA_V5)
+            .sql_execute_batch(SCHEMA_V5)
             .await
             .expect("compiled v5 schema");
         SchemaContract::from_sorted_objects(schema_objects(&connection).await)
@@ -1272,7 +1276,7 @@ mod tests {
         database
             .connect()
             .expect("fixture connection")
-            .execute_batch(schema)
+            .sql_execute_batch(schema)
             .await
             .expect("fixture schema");
         database
@@ -1282,7 +1286,7 @@ mod tests {
         let connection = database.connect().expect("metadata connection");
         for (key, value) in rows {
             connection
-                .execute(
+                .sql_execute(
                     "INSERT INTO coordination_schema_metadata (key, value) VALUES (?, ?)",
                     vec![
                         Value::Text((*key).to_owned()),
@@ -1353,7 +1357,7 @@ mod tests {
     async fn import_receipt_result_json(store: &CoordinationStore) -> String {
         let connection = store.database.connect().expect("receipt read connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT result_json FROM coordination_import_receipts LIMIT 1",
                 Vec::<Value>::new(),
             )
@@ -1384,7 +1388,7 @@ mod tests {
             .connect()
             .expect("receipt corruption connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT sql
                  FROM sqlite_schema
                  WHERE type = 'trigger'
@@ -1402,15 +1406,15 @@ mod tests {
             .get::<String>(0)
             .expect("receipt trigger SQL");
         connection
-            .execute_batch("DROP TRIGGER coordination_import_receipts_no_update;")
+            .sql_execute_batch("DROP TRIGGER coordination_import_receipts_no_update;")
             .await
             .expect("drop immutable-receipt trigger");
         connection
-            .execute(update, vec![value])
+            .sql_execute(update, vec![value])
             .await
             .expect("replace import-receipt value");
         connection
-            .execute_batch(&trigger_sql)
+            .sql_execute_batch(&trigger_sql)
             .await
             .expect("restore exact immutable-receipt trigger");
     }
@@ -1422,7 +1426,7 @@ mod tests {
     ) {
         let connection = store.database.connect().expect("corruption connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT sql
                  FROM sqlite_schema
                  WHERE type = 'trigger' AND name = 'coordination_events_no_update'
@@ -1439,11 +1443,11 @@ mod tests {
             .get::<String>(0)
             .expect("event trigger SQL");
         connection
-            .execute_batch("DROP TRIGGER coordination_events_no_update;")
+            .sql_execute_batch("DROP TRIGGER coordination_events_no_update;")
             .await
             .expect("drop immutable-event trigger");
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_events SET payload_json = ? WHERE sequence = ?",
                 vec![
                     Value::Text(payload_json),
@@ -1453,7 +1457,7 @@ mod tests {
             .await
             .expect("replace event payload");
         connection
-            .execute_batch(&trigger_sql)
+            .sql_execute_batch(&trigger_sql)
             .await
             .expect("restore exact immutable-event trigger");
     }
@@ -1473,7 +1477,7 @@ mod tests {
         let contract = compiled_contract().await;
         assert_eq!(schema_objects(&connection).await, contract.objects());
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT key, value
                  FROM coordination_schema_metadata
                  ORDER BY key",
@@ -1627,7 +1631,7 @@ mod tests {
         altered
             .connect()
             .expect("altered connection")
-            .execute_batch("CREATE TABLE unexpected_v5_object (value TEXT NOT NULL);")
+            .sql_execute_batch("CREATE TABLE unexpected_v5_object (value TEXT NOT NULL);")
             .await
             .expect("unexpected catalog object");
         drop(altered);
@@ -1866,7 +1870,7 @@ mod tests {
         altered
             .connect()
             .expect("altered connection")
-            .execute_batch(
+            .sql_execute_batch(
                 "DROP INDEX coordination_events_workspace_sequence;
                  CREATE INDEX coordination_events_workspace_sequence
                      ON coordination_events (workspace_sequence, workspace_id);",
@@ -1895,7 +1899,7 @@ mod tests {
         altered
             .connect()
             .expect("altered connection")
-            .execute_batch(
+            .sql_execute_batch(
                 "DROP TRIGGER coordination_events_no_update;
                  CREATE TRIGGER coordination_events_no_update
                  BEFORE UPDATE ON coordination_events
@@ -1927,7 +1931,7 @@ mod tests {
         altered
             .connect()
             .expect("altered connection")
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_schema_metadata (key, value) VALUES ('extra', 'row')",
                 Vec::<Value>::new(),
             )
@@ -1955,7 +1959,7 @@ mod tests {
         altered
             .connect()
             .expect("altered connection")
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_schema_metadata
                  SET value = ?
                  WHERE key = 'schema_contract_digest'",

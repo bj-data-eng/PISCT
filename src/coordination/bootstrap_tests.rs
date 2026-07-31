@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use serde::Serialize;
@@ -612,7 +614,7 @@ async fn bootstrap_import_is_atomic_and_produces_complete_v01_snapshot() {
     assert_eq!(task.sections().len(), 1);
     let connection = store.database.connect().expect("connection");
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT repository.canonical_root
              FROM coordination_entity_projection project
              JOIN coordination_project_repository_projection link
@@ -1186,7 +1188,7 @@ pub(super) fn import_entry(entity: &str, title: &str) -> (String, Vec<u8>) {
 async fn allocation_cursor(store: &CoordinationStore, workspace_id: &WorkspaceId) -> u64 {
     let connection = store.database.connect().expect("connection");
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
             vec![turso::Value::Text(workspace_id.to_string())],
         )
@@ -1209,7 +1211,7 @@ async fn allocation_paths(
 ) -> Vec<(String, String)> {
     let connection = store.database.connect().expect("connection");
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT canonical_path, disposition
              FROM coordination_allocation_history
              WHERE workspace_id = ?
@@ -1234,7 +1236,7 @@ async fn scalar_count(
     workspace_id: &WorkspaceId,
 ) -> u64 {
     let mut rows = connection
-        .query(sql, vec![turso::Value::Text(workspace_id.to_string())])
+        .sql_query(sql, vec![turso::Value::Text(workspace_id.to_string())])
         .await
         .expect("count query");
     u64::try_from(
@@ -1255,7 +1257,7 @@ async fn immutable_project_rows(
 ) -> Vec<(String, String, String)> {
     let connection = store.database.connect().expect("connection");
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT entity.entity_id, revision.revision_id, revision.content_digest
              FROM coordination_entity_projection entity
              JOIN coordination_document_projection document

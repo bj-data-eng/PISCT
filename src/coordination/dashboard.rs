@@ -868,6 +868,7 @@ mod tests {
         domain::{CanonicalRepositoryRoot, CommandId, NormalizedCommand, WorkspaceId},
         path::HierarchyPath,
         role::{DocumentEditInput, SectionKindInput},
+        transaction_boundary::StoreSql as _,
     };
     use turso::Value;
 
@@ -1064,7 +1065,7 @@ mod tests {
         let ids = project_evidence_ids(connection, workspace_id, "P02").await;
         let revision_path = format!("P02/V{revision_number:02}");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_document_revisions (
                     revision_id, workspace_id, document_id, revision_number, revision_path,
                     entity_path, title, content_digest, published_sequence
@@ -1100,7 +1101,7 @@ mod tests {
         project: &str,
     ) -> ProjectEvidenceIds {
         let mut project_rows = connection
-            .query(
+            .sql_query(
                 "SELECT document.document_id, repository.repository_id
                  FROM coordination_entity_projection entity
                  JOIN coordination_document_projection document ON document.entity_id = entity.entity_id
@@ -1139,7 +1140,7 @@ mod tests {
         ids: &ProjectEvidenceIds,
     ) {
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_document_revisions (
                     revision_id, workspace_id, document_id, revision_number, revision_path,
                     entity_path, title, content_digest, published_sequence
@@ -1157,7 +1158,7 @@ mod tests {
             .await
             .expect("revision");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_planning_snapshots (
                     snapshot_id, workspace_id, scope_path, content_digest, published_sequence
                  ) VALUES (?, ?, ?, ?, 11)",
@@ -1171,7 +1172,7 @@ mod tests {
             .await
             .expect("snapshot");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_snapshot_revisions (snapshot_id, revision_id, entity_path)
                  VALUES (?, ?, ?)",
                 vec![
@@ -1201,7 +1202,7 @@ mod tests {
         ids: &ProjectEvidenceIds,
     ) {
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_assignments (
                     assignment_id, workspace_id, target_path, generation, role, action_kind,
                     state, context_digest, planning_snapshot_id, git_basis_id, last_sequence
@@ -1218,7 +1219,7 @@ mod tests {
             .await
             .expect("assignment");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_action_projection (
                     action_id, workspace_id, project_path, target_path, generation, role,
                     action_kind, lifecycle_stage, state, precedence, assignment_id,
@@ -1260,7 +1261,7 @@ mod tests {
         assignment: Option<&str>,
     ) {
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_findings (
                     finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
                     section_id, assignment_id, severity, summary, detail, disposition,
@@ -1288,7 +1289,7 @@ mod tests {
         ids: &ProjectEvidenceIds,
     ) {
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_verification_runs (
                     run_id, workspace_id, assignment_id, context_digest, policy_blob_id,
                     policy_digest, bundle_digest, bundle_json, git_observation_digest,
@@ -1309,7 +1310,7 @@ mod tests {
             .await
             .expect("verification");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_git_bases (
                     git_basis_id, workspace_id, assignment_id, repository_id, worktree_id,
                     head_reference, base_commit, base_tree, status_digest, status_json,
@@ -1331,7 +1332,7 @@ mod tests {
             .await
             .expect("Git basis");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_git_spans (
                     git_span_id, workspace_id, git_basis_id, assignment_id,
                     target_path, head_commit
@@ -1891,7 +1892,7 @@ mod tests {
             .database
             .connect()
             .expect("connection")
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_verification_runs SET bundle_json = '{' WHERE run_id = 'run-P07'",
                 Vec::<Value>::new(),
             )
@@ -1913,11 +1914,11 @@ mod tests {
         let (store, workspace_id, _) = same_repository_projects(&["P07"]).await;
         let connection = store.database.connect().expect("connection");
         connection
-            .execute("PRAGMA ignore_check_constraints = ON", Vec::<Value>::new())
+            .sql_execute("PRAGMA ignore_check_constraints = ON", Vec::<Value>::new())
             .await
             .expect("allow corruption fixture");
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_document_projection
                  SET generation = -1
                  WHERE workspace_id = ?",

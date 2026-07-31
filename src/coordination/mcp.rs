@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{
     collections::BTreeSet,
     fmt,
@@ -1829,7 +1831,7 @@ impl CoordinationService {
                 if path != project_path {
                     let connection = self.store.database.connect().map_err(tool_error)?;
                     let mut rows = connection
-                        .query(
+                        .sql_query(
                             "SELECT 1 FROM coordination_entity_projection
                              WHERE workspace_id = ? AND canonical_path = ? LIMIT 1",
                             vec![
@@ -2210,7 +2212,7 @@ impl CoordinationService {
         let workspace_id = runtime.workspace_id();
         let connection = self.store.database.connect().map_err(tool_error)?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT 1 FROM coordination_entity_projection
                  WHERE workspace_id = ? AND canonical_path = ? LIMIT 1",
                 vec![
@@ -3995,7 +3997,7 @@ mod tests {
 
             let connection = service.store.database.connect().expect("connection");
             let mut rows = connection
-                .query(
+                .sql_query(
                     "SELECT project_repository.execution_provenance_key
                      FROM coordination_entity_projection entity
                      JOIN coordination_project_repository_projection project_repository
@@ -4597,7 +4599,7 @@ mod tests {
 
         let connection = service.store.database.connect().expect("state connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT
                     (SELECT COUNT(*) FROM coordination_workspace_runtime),
                     (SELECT COUNT(*) FROM coordination_events),
@@ -5668,7 +5670,7 @@ mod tests {
 
         let connection = service.store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT
                     (SELECT COUNT(*) FROM coordination_workspace_runtime),
                     (SELECT COUNT(*) FROM coordination_workspace_cursor),
@@ -5825,7 +5827,7 @@ mod tests {
             .expect("single-event bootstrap and import receipt replay");
         let connection = service.store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT
                     (SELECT cursor FROM coordination_workspace_cursor LIMIT 1),
                     (SELECT COUNT(*) FROM coordination_allocation_history),
@@ -6089,7 +6091,7 @@ mod tests {
         let service = p04_c01_t03_service().await;
         let connection = service.store.database.connect().expect("connection");
         connection
-            .execute_batch(
+            .sql_execute_batch(
                 "CREATE TRIGGER p04_c01_t04_force_import_projection_failure
                  BEFORE INSERT ON coordination_entity_projection
                  BEGIN
@@ -6113,13 +6115,13 @@ mod tests {
             Ok(_) => panic!("forced projection failure must reject the import"),
         };
         connection
-            .execute_batch("DROP TRIGGER p04_c01_t04_force_import_projection_failure;")
+            .sql_execute_batch("DROP TRIGGER p04_c01_t04_force_import_projection_failure;")
             .await
             .expect("remove forced projection failure trigger");
         assert_eq!((failure.code, failure.retryable), ("backend_error", true));
 
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT
                     (SELECT COUNT(*) FROM coordination_workspace_runtime),
                     (SELECT COUNT(*) FROM coordination_workspace_cursor),
@@ -6210,7 +6212,7 @@ mod tests {
 
         let connection = service.store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT
                     (SELECT COUNT(*) FROM coordination_events),
                     (SELECT COUNT(*) FROM coordination_import_receipts),
@@ -6239,7 +6241,7 @@ mod tests {
     ) -> Option<(String, String, String, String)> {
         let connection = store.database.connect().expect("receipt connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT workspace_id, incarnation, event_id, result_json
                  FROM coordination_import_receipts
                  WHERE provenance_key = ?
@@ -6433,7 +6435,7 @@ mod tests {
 
         let connection = service.store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT
                     (SELECT COUNT(*) FROM coordination_workspace_runtime),
                     (SELECT COUNT(*) FROM coordination_events),
@@ -6570,7 +6572,7 @@ mod tests {
             .connect()
             .expect("collision connection");
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_workspace_runtime
                  SET canonical_repository = ?
                  WHERE provenance_key = ?",
@@ -6787,7 +6789,7 @@ mod tests {
         let expected_cursor = {
             let connection = service.store.database.connect().expect("cursor connection");
             let mut rows = connection
-                .query(
+                .sql_query(
                     "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
                     vec![Value::Text(workspace_id.to_string())],
                 )
@@ -6936,7 +6938,7 @@ mod tests {
         let expected_cursor = {
             let connection = service.store.database.connect().expect("cursor connection");
             let mut rows = connection
-                .query(
+                .sql_query(
                     "SELECT cursor FROM coordination_workspace_cursor WHERE workspace_id = ?",
                     vec![Value::Text(workspace_id.to_string())],
                 )
@@ -7171,7 +7173,7 @@ mod tests {
 
         let connection = service.store.database.connect().expect("stale connection");
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_action_projection
                  SET invalidated_sequence = 999
                  WHERE action_id = ?",
@@ -7324,7 +7326,7 @@ mod tests {
             .connect()
             .expect("worktree transfer connection");
         connection
-            .execute(
+            .sql_execute(
                 "DELETE FROM coordination_git_worktrees WHERE workspace_id = ?",
                 vec![Value::Text(target_workspace_id.to_string())],
             )
@@ -7447,7 +7449,7 @@ mod tests {
             .expect("coordinator checkout");
         let connection = service.store.database.connect().expect("frozen connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT context.assignment_id, context.repository_basis_json
                  FROM coordination_role_assignment_context context
                  JOIN coordination_action_projection action
@@ -7470,7 +7472,7 @@ mod tests {
                 .expect("stored authority object");
         stored["authority"]["generation"] = json!(assignment.generation + 1);
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_role_assignment_context
                  SET repository_basis_json = ?
                  WHERE assignment_id = ?",
@@ -8939,7 +8941,7 @@ mod tests {
             .expect("prior reservation");
         let connection = service.store.database.connect().expect("connection");
         connection
-            .execute_batch(
+            .sql_execute_batch(
                 "CREATE TRIGGER fail_planning_proposal
                  BEFORE INSERT ON coordination_role_events
                  WHEN NEW.command_kind = 'planning_snapshot_proposed'
@@ -8966,7 +8968,7 @@ mod tests {
             "forced planning proposal unexpectedly succeeded"
         );
         connection
-            .execute_batch("DROP TRIGGER fail_planning_proposal;")
+            .sql_execute_batch("DROP TRIGGER fail_planning_proposal;")
             .await
             .expect("drop failure trigger");
         assert_eq!(
@@ -9044,7 +9046,7 @@ mod tests {
         let foreign_digest = super::super::sha256::digest_hex(b"foreign project snapshot");
         let connection = service.store.database.connect().expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_planning_snapshots (
                     snapshot_id, workspace_id, scope_path, content_digest, published_sequence
                  ) VALUES (?, ?, 'P99', ?, 99999)",
@@ -9655,7 +9657,7 @@ mod tests {
             planning_basis(&service.store, &workspace_id, &project).await;
         let connection = service.store.database.connect().expect("connection");
         connection
-            .execute_batch(
+            .sql_execute_batch(
                 "CREATE TRIGGER fail_planning_return
                  BEFORE INSERT ON coordination_role_events
                  WHEN NEW.command_kind = 'planning_snapshot_returned'
@@ -9669,7 +9671,7 @@ mod tests {
             .await
             .expect_err("forced planning return must fail");
         connection
-            .execute_batch("DROP TRIGGER fail_planning_return;")
+            .sql_execute_batch("DROP TRIGGER fail_planning_return;")
             .await
             .expect("drop return failure trigger");
         assert_eq!(
@@ -9914,7 +9916,7 @@ mod tests {
         let basis_before = planning_basis(&service.store, &workspace_id, &project).await;
         let connection = service.store.database.connect().expect("connection");
         connection
-            .execute_batch(
+            .sql_execute_batch(
                 "CREATE TRIGGER fail_planning_promotion
                  BEFORE INSERT ON coordination_role_events
                  WHEN NEW.command_kind = 'planning_snapshot_accepted'
@@ -9928,7 +9930,7 @@ mod tests {
             .await
             .expect_err("forced planning promotion must fail");
         connection
-            .execute_batch("DROP TRIGGER fail_planning_promotion;")
+            .sql_execute_batch("DROP TRIGGER fail_planning_promotion;")
             .await
             .expect("drop promotion failure trigger");
 
@@ -10395,7 +10397,7 @@ mod tests {
         );
         let connection = service.store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT action_id FROM coordination_action_projection
                  WHERE workspace_id = ? AND target_path = ? AND action_kind = 'implement'",
                 vec![
@@ -10722,7 +10724,7 @@ mod tests {
             .0;
         let connection = service.store.database.connect().expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_action_projection (
                     action_id, workspace_id, project_path, target_path, generation, role,
                     action_kind, lifecycle_stage, state, precedence, assignment_id,
@@ -11045,7 +11047,7 @@ mod tests {
         let unregistered_caller = caller_workspace(&unregistered.canonical_path()).await;
         let connection = service.store.database.connect().expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_workspace_runtime
                  SET display_label = ? WHERE workspace_id = ?",
                 vec![
@@ -11186,7 +11188,7 @@ mod tests {
             .connect()
             .expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_action_projection (
                      action_id, workspace_id, project_path, target_path, generation,
                      role, action_kind, lifecycle_stage, state, precedence, assignment_id,
@@ -11308,7 +11310,7 @@ mod tests {
         accept_planning_actions(&service, &workspace_id, &project, &caller).await;
         let connection = service.store.database.connect().expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_action_projection
                  SET state = CASE WHEN action_kind = 'publish' THEN 'pending' ELSE 'accepted' END,
                      assignment_id = NULL
@@ -11318,7 +11320,7 @@ mod tests {
             .await
             .expect("seed publication prerequisites");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_lifecycle_decisions (
                      decision_id, workspace_id, project_path, from_stage, to_stage,
                      basis_digest, recorded_sequence
@@ -11566,7 +11568,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         connection
-            .execute(
+            .sql_execute(
                 &format!(
                     "INSERT INTO coordination_action_projection (
                          action_id, workspace_id, project_path, target_path, generation,
@@ -11596,7 +11598,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",");
             connection
-                .execute(
+                .sql_execute(
                     &format!(
                         "INSERT INTO coordination_action_dependencies (
                              action_id, dependency_path
@@ -11621,7 +11623,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         connection
-            .execute(
+            .sql_execute(
                 &format!(
                     "INSERT INTO coordination_entity_projection (
                          entity_id, workspace_id, kind, parent_entity_id, owner_key,
@@ -11657,7 +11659,7 @@ mod tests {
             .connect()
             .expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_git_operations (
                     operation_id, workspace_id, assignment_id, project_path, operation_kind,
                     state, prepared_digest, expected_head, resulting_commit, worktree_root,
@@ -11710,7 +11712,7 @@ mod tests {
             .connect()
             .expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_publication_attestations (
                     attestation_digest, operation_id, project_path, publication_kind,
                     target_json, snapshot_digest, expected_head, prepared_operation_digest, state
@@ -11741,7 +11743,7 @@ mod tests {
             .connect()
             .expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_git_operations SET state = ? WHERE operation_id = ?",
                 vec![
                     Value::Text(state.to_owned()),
@@ -11752,7 +11754,7 @@ mod tests {
             .expect("update status operation");
         if let Some(attestation_state) = attestation_state {
             connection
-                .execute(
+                .sql_execute(
                     "UPDATE coordination_publication_attestations
                      SET state = ? WHERE operation_id = ?",
                     vec![
@@ -11773,7 +11775,7 @@ mod tests {
     ) {
         let connection = store.database.connect().expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_findings (
                     finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
                     section_id, assignment_id, severity, summary, detail, disposition,
@@ -11798,7 +11800,7 @@ mod tests {
     ) {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT revision.revision_id, section.section_id, selection.snapshot_id
                  FROM coordination_document_revisions revision
                  JOIN coordination_revision_sections section
@@ -11821,7 +11823,7 @@ mod tests {
             .expect("planning finding revision row")
             .expect("planning finding revision exists");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_findings (
                     finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
                     section_id, assignment_id, severity, summary, detail, disposition,
@@ -11848,7 +11850,7 @@ mod tests {
     ) {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT assignment_id FROM coordination_assignments
                  WHERE workspace_id = ? AND target_path <> ?
                    AND target_path NOT LIKE ? || '/%'
@@ -11885,7 +11887,7 @@ mod tests {
     ) {
         let connection = store.database.connect().expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_findings (
                     finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
                     section_id, assignment_id, severity, summary, detail, disposition,
@@ -12006,7 +12008,7 @@ mod tests {
             .connect()
             .expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT generation, state, action_kind, lifecycle_stage
                  FROM coordination_action_projection
                  WHERE workspace_id = ? AND target_path = ?
@@ -12321,7 +12323,7 @@ mod tests {
         );
         let connection = service.store.database.connect().expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_verification_runs SET context_digest = ?",
                 vec![Value::Text("stale-context".into())],
             )
@@ -12396,7 +12398,7 @@ mod tests {
             ContextDigest::parse(assignment.context_digest.clone()).expect("assignment context");
         let connection = service.store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT bundle_json FROM coordination_verification_runs",
                 Vec::<Value>::new(),
             )
@@ -12434,7 +12436,7 @@ mod tests {
             bundle.bundle_digest = super::super::verification::verification_bundle_digest(&bundle)
                 .expect("wrong bundle digest");
             connection
-                .execute(
+                .sql_execute(
                     "UPDATE coordination_verification_runs
                      SET bundle_digest = ?, bundle_json = ?",
                     vec![
@@ -12590,7 +12592,7 @@ mod tests {
             ContextDigest::parse(reviewer_assignment.context_digest.clone()).expect("context");
         let connection = service.store.database.connect().expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_action_projection SET state = 'completed' WHERE action_id = ?",
                 vec![Value::Text(reviewer.action_id.clone())],
             )
@@ -12628,7 +12630,7 @@ mod tests {
             git_events_before
         );
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_action_projection SET state = 'checked_out' WHERE action_id = ?",
                 vec![Value::Text(reviewer.action_id.clone())],
             )
@@ -12991,7 +12993,7 @@ mod tests {
             .expect("publish replacement revision");
         let connection = service.store.database.connect().expect("connection");
         let mut revision_rows = connection
-            .query(
+            .sql_query(
                 "SELECT revision_path
                  FROM coordination_document_revisions
                  WHERE workspace_id = ? AND entity_path = ?
@@ -13137,7 +13139,7 @@ mod tests {
     ) -> String {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT action_id FROM coordination_action_projection
                  WHERE workspace_id = ? AND target_path = ? AND action_kind = ?
                    AND invalidated_sequence IS NULL
@@ -13166,7 +13168,7 @@ mod tests {
     ) -> (u64, String, Option<String>) {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT generation, state, planning_snapshot_id
                  FROM coordination_action_projection
                  WHERE workspace_id = ? AND target_path = ? AND action_kind = ?
@@ -13200,7 +13202,7 @@ mod tests {
     ) -> bool {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT 1 FROM coordination_action_projection
                  WHERE workspace_id = ? AND target_path = ? AND action_kind = ?
                    AND invalidated_sequence IS NULL LIMIT 1",
@@ -13225,7 +13227,7 @@ mod tests {
     ) -> (Option<String>, Option<String>, Option<String>) {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT accepted_snapshot_id, candidate_snapshot_id, interrupted_stage
                  FROM coordination_project_planning_projection
                  WHERE workspace_id = ? AND project_path = ? LIMIT 1",
@@ -13309,7 +13311,7 @@ mod tests {
             ),
         ] {
             let mut rows = connection
-                .query(query, vec![Value::Text(workspace_id.to_string())])
+                .sql_query(query, vec![Value::Text(workspace_id.to_string())])
                 .await
                 .expect("protected evidence query");
             while let Some(row) = rows.next().await.expect("protected evidence row") {
@@ -13326,7 +13328,7 @@ mod tests {
     ) {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT sequence, payload_json FROM coordination_role_events
                  WHERE command_kind = ? ORDER BY sequence DESC LIMIT 1",
                 vec![Value::Text(command_kind.to_owned())],
@@ -13346,11 +13348,11 @@ mod tests {
         let payload_json = serde_json::to_string(&payload).expect("tampered role payload JSON");
         let command_digest = super::super::sha256::digest_hex(payload_json.as_bytes());
         connection
-            .execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+            .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
             .await
             .expect("drop role event update guard");
         connection
-            .execute(
+            .sql_execute(
                 "UPDATE coordination_role_events
                  SET command_json = ?, payload_json = ?, command_digest = ?
                  WHERE sequence = ?",
@@ -13374,7 +13376,7 @@ mod tests {
     ) {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT
                     (SELECT COALESCE(MAX(sequence), 0) + 1
                      FROM coordination_role_events),
@@ -13394,7 +13396,7 @@ mod tests {
         let payload_json = serde_json::to_string(&payload).expect("role payload JSON");
         let command_digest = super::super::sha256::digest_hex(payload_json.as_bytes());
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_role_events (
                     sequence, event_id, workspace_sequence, workspace_id, command_digest,
                     command_kind, subject_path, command_json, payload_json
@@ -13422,7 +13424,7 @@ mod tests {
     ) -> Vec<String> {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT dependency_path
                  FROM coordination_action_dependencies
                  WHERE action_id = (
@@ -13463,7 +13465,7 @@ mod tests {
             .expect("target revision for finding");
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT section.section_id
                  FROM coordination_document_revisions revision
                  JOIN coordination_revision_sections section
@@ -13510,7 +13512,7 @@ mod tests {
             .expect("record planning finding");
         let connection = store.database.connect().expect("finding read connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT finding_id FROM coordination_findings
                  WHERE workspace_id = ? AND section_id = ?
                  ORDER BY recorded_sequence DESC LIMIT 1",
@@ -13532,7 +13534,7 @@ mod tests {
     async fn finding_is_current(store: &CoordinationStore, finding_id: &str) -> bool {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT invalidated_sequence IS NULL FROM coordination_findings
                  WHERE finding_id = ? LIMIT 1",
                 vec![Value::Text(finding_id.to_owned())],
@@ -13555,7 +13557,7 @@ mod tests {
     ) -> Vec<String> {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT action_id FROM coordination_action_projection
                  WHERE workspace_id = ? AND target_path = ? AND state = 'accepted'
                    AND invalidated_sequence IS NULL
@@ -13577,7 +13579,7 @@ mod tests {
     async fn action_is_invalidated(store: &CoordinationStore, action_id: &str) -> bool {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT invalidated_sequence IS NOT NULL FROM coordination_action_projection
                  WHERE action_id = ? LIMIT 1",
                 vec![Value::Text(action_id.to_owned())],
@@ -13694,7 +13696,7 @@ mod tests {
         );
         let connection = store.database.connect().expect("connection");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_document_revisions (
                     revision_id, workspace_id, document_id, revision_number, revision_path,
                     entity_path, title, content_digest, published_sequence
@@ -13713,7 +13715,7 @@ mod tests {
             .await
             .expect("changed selected revision");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_revision_sections (
                     revision_id, section_id, parent_section_id, ordinal, heading, body,
                     section_kind, archived
@@ -13737,7 +13739,7 @@ mod tests {
             .await
             .expect("changed selected sections");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_planning_snapshots (
                     snapshot_id, workspace_id, scope_path, content_digest, published_sequence
                  )
@@ -13753,7 +13755,7 @@ mod tests {
             .await
             .expect("changed dependency snapshot");
         connection
-            .execute(
+            .sql_execute(
                 "INSERT INTO coordination_snapshot_revisions (snapshot_id, revision_id, entity_path)
                  SELECT ?, CASE WHEN entity_path = ? THEN ? ELSE revision_id END, entity_path
                  FROM coordination_snapshot_revisions WHERE snapshot_id = ?",
@@ -13836,7 +13838,7 @@ mod tests {
         ));
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 &format!("SELECT COUNT(*) FROM {table}"),
                 Vec::<Value>::new(),
             )
@@ -13856,7 +13858,7 @@ mod tests {
     async fn action_projection_count(store: &CoordinationStore) -> u64 {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT COUNT(*) FROM coordination_action_projection",
                 Vec::<Value>::new(),
             )
@@ -13880,7 +13882,7 @@ mod tests {
     ) -> (u64, u64) {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT
                     (SELECT COUNT(*) FROM coordination_entity_projection
                      WHERE workspace_id = ? AND canonical_path = ?),
@@ -13911,7 +13913,7 @@ mod tests {
     async fn finding_disposition(store: &CoordinationStore, finding_id: &str) -> String {
         let connection = store.database.connect().expect("connection");
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT disposition FROM coordination_findings WHERE finding_id = ? LIMIT 1",
                 vec![Value::Text(finding_id.to_owned())],
             )

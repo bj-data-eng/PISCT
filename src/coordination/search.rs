@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
@@ -277,9 +279,7 @@ impl CoordinationStore {
         }
 
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Deferred)
-            .await?;
+        let transaction = super::transaction_boundary::begin_deferred_read(&mut connection).await?;
         let (snapshot_id, observed_snapshot_digest) =
             snapshot_header(&transaction, workspace_id, scope, basis).await?;
         let selected = snapshot_revisions(&transaction, workspace_id, &snapshot_id).await?;
@@ -401,7 +401,7 @@ impl CoordinationStore {
         let row_limit = i64::try_from(request.limit + 1)
             .map_err(|_| CoordinationStoreError::InvalidSearchBound("limit"))?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT entity_path, revision_path, section_id, heading, body
                  FROM (
                      SELECT entity.canonical_path AS entity_path,
@@ -497,7 +497,7 @@ impl CoordinationStore {
     ) -> Result<FindingRead, CoordinationStoreError> {
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT snapshot_id, revision_id, section_id, invalidated_sequence
                  FROM coordination_findings
                  WHERE finding_id = ?
@@ -526,7 +526,7 @@ impl CoordinationStore {
     ) -> Result<FindingRead, CoordinationStoreError> {
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT finding_id
                  FROM coordination_findings
                  WHERE workspace_id = ? AND section_id = ?
@@ -555,7 +555,7 @@ impl CoordinationStore {
     ) -> Result<SnapshotRead, CoordinationStoreError> {
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT snapshot_id, content_digest
                  FROM coordination_planning_snapshots
                  WHERE workspace_id = ? AND scope_path = ?
@@ -573,7 +573,7 @@ impl CoordinationStore {
             .ok_or_else(|| CoordinationStoreError::UnknownSnapshot(scope.clone()))?;
         let snapshot_id = PlanningSnapshotId::parse(row.get::<String>(0)?)?;
         let mut selection_rows = connection
-            .query(
+            .sql_query(
                 "SELECT selection.entity_path, revision.revision_path
                  FROM coordination_snapshot_revisions selection
                  JOIN coordination_document_revisions revision
@@ -677,7 +677,7 @@ impl CoordinationStore {
         ];
         let mut state = Vec::new();
         for (tag, sql) in queries {
-            let mut rows = connection.query(sql, Vec::<Value>::new()).await?;
+            let mut rows = connection.sql_query(sql, Vec::<Value>::new()).await?;
             while let Some(row) = rows.next().await? {
                 state.push((tag, row.get::<String>(0)?));
             }
@@ -697,7 +697,7 @@ async fn snapshot_header(
     let (query, parameters) = match basis {
         ProjectSnapshotBasis::Accepted => {
             let mut planning_rows = connection
-                .query(
+                .sql_query(
                     "SELECT accepted_snapshot_id
                      FROM coordination_project_planning_projection
                      WHERE workspace_id = ? AND project_path = ? LIMIT 1",
@@ -738,7 +738,7 @@ async fn snapshot_header(
             ],
         ),
     };
-    let mut rows = connection.query(query, parameters).await?;
+    let mut rows = connection.sql_query(query, parameters).await?;
     let row = rows
         .next()
         .await?
@@ -755,7 +755,7 @@ async fn snapshot_revisions(
     snapshot_id: &PlanningSnapshotId,
 ) -> Result<BTreeMap<HierarchyPath, RevisionSnapshot>, CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT selection.entity_path, selection.revision_id, revision.revision_path
              FROM coordination_snapshot_revisions selection
              LEFT JOIN coordination_document_revisions revision
@@ -814,7 +814,7 @@ async fn validate_selected_revisions(
     for (_, revision) in selected {
         if require_latest_revision {
             let mut rows = connection
-                .query(
+                .sql_query(
                     "SELECT MAX(revision_number)
                      FROM coordination_document_revisions
                      WHERE workspace_id = ? AND document_id = ?",
@@ -864,7 +864,7 @@ async fn scoped_entity_paths(
     scope: &HierarchyPath,
 ) -> Result<(BTreeSet<HierarchyPath>, BTreeSet<HierarchyPath>), CoordinationStoreError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT canonical_path, archived
              FROM coordination_entity_projection
              WHERE workspace_id = ?

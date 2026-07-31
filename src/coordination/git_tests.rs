@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -904,7 +906,7 @@ async fn rejected_non_force_push_enters_explicit_retryable_state() {
     ));
     let connection = store.database.connect().expect("connection");
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT operation.state, attestation.state
              FROM coordination_git_operations operation
              JOIN coordination_publication_attestations attestation
@@ -935,7 +937,7 @@ async fn p04_c02_t06_complete_git_journal_rebuilds_byte_identical_without_git_or
 
     let connection = store.database.connect().expect("connection");
     let mut kind_rows = connection
-        .query(
+        .sql_query(
             "SELECT DISTINCT event_kind FROM coordination_git_events ORDER BY event_kind",
             Vec::<turso::Value>::new(),
         )
@@ -975,7 +977,7 @@ async fn p04_c02_t06_complete_git_journal_rebuilds_byte_identical_without_git_or
         .canonical_bytes()
         .expect("before bytes");
     connection
-        .execute_batch(
+        .sql_execute_batch(
             "DELETE FROM coordination_publication_attestations;
              DELETE FROM coordination_git_operation_files;
              DELETE FROM coordination_git_operations;
@@ -1142,7 +1144,7 @@ async fn corrupt_git_event_is_rejected_before_projection_deletion() {
         .expect("before bytes");
     let connection = store.database.connect().expect("connection");
     connection
-        .execute_batch(
+        .sql_execute_batch(
             "DROP TRIGGER coordination_git_events_no_update;
              UPDATE coordination_git_events SET envelope_json = '{}'
              WHERE sequence = 1;",

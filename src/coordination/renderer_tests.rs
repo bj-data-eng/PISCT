@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -367,7 +369,7 @@ async fn manifest_is_typed_path_ordered_and_excludes_internal_identity_and_runti
         "SELECT document_id FROM coordination_document_projection",
     ] {
         let mut rows = connection
-            .query(sql, Vec::<Value>::new())
+            .sql_query(sql, Vec::<Value>::new())
             .await
             .expect("identity query");
         while let Some(row) = rows.next().await.expect("identity row") {

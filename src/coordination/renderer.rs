@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{collections::BTreeMap, fmt};
 
 use turso::Value;
@@ -235,7 +237,7 @@ impl CoordinationStore {
     ) -> Result<Vec<RetiredAllocation>, CoordinationStoreError> {
         let connection = self.database.connect()?;
         let mut rows = connection
-            .query(
+            .sql_query(
                 "SELECT history.canonical_path, history.disposition
                  FROM coordination_allocation_history history
                  JOIN coordination_workspace_runtime runtime

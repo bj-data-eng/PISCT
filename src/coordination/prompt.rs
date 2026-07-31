@@ -1,3 +1,5 @@
+use super::transaction_boundary::StoreSql as _;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -324,7 +326,7 @@ async fn snapshot_has_revisions(
     snapshot_id: &str,
 ) -> Result<bool, PromptError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT 1 FROM coordination_snapshot_revisions selection
              JOIN coordination_planning_snapshots snapshot
                ON snapshot.snapshot_id = selection.snapshot_id
@@ -351,7 +353,7 @@ async fn selected_planning_revisions(
     required_paths.extend(action.dependencies.iter().map(ToString::to_string));
     let complete_scope = complete_planning_scope(action);
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT selection.entity_path, revision.revision_id, revision.revision_path
              FROM coordination_snapshot_revisions selection
              JOIN coordination_document_revisions revision ON revision.revision_id = selection.revision_id
@@ -446,7 +448,7 @@ async fn relevant_sections(
 ) -> Result<Vec<PromptSection>, PromptError> {
     let snapshot_tasks = snapshot_task_paths(connection, workspace_id, snapshot_id).await?;
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT selection.entity_path, revision.revision_path, section.section_id,
                     section.parent_section_id, section.ordinal, section.section_kind,
                     section.heading, section.body
@@ -556,7 +558,7 @@ async fn snapshot_task_paths(
     snapshot_id: &str,
 ) -> Result<Vec<HierarchyPath>, PromptError> {
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT selection.entity_path
              FROM coordination_snapshot_revisions selection
              JOIN coordination_document_revisions revision ON revision.revision_id = selection.revision_id
@@ -589,7 +591,7 @@ async fn direct_dependency_revisions(
         return Ok(Vec::new());
     }
     let mut rows = connection
-        .query(
+        .sql_query(
             "SELECT selection.entity_path, revision.revision_path
              FROM coordination_snapshot_revisions selection
              JOIN coordination_document_revisions revision ON revision.revision_id = selection.revision_id

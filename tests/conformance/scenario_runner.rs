@@ -1258,6 +1258,10 @@ fn build_clients(
     Ok(clients)
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the conformance fixture corrupts an offline database without a production store connection"
+)]
 fn seed_corrupt_ledger(path: &Path) -> Result<(), String> {
     let sql = "DROP TRIGGER coordination_events_no_update;
                UPDATE coordination_events
