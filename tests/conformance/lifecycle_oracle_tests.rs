@@ -1,8 +1,8 @@
 use super::lifecycle_oracle::{
     ActionKind, CursorEffect, EligibleAction, FixtureMutation, IntentBranch, IntentRejectionCode,
-    LifecycleAction, LifecycleOracle, McpSemanticAction, OracleStage, Path, PublicResult,
-    PublicationAssignment, ReservationState, Role, StableErrorCode, TaskReadiness, WorkState,
-    intent_branch_inventory, lower_mcp_intent,
+    LifecycleAction, LifecycleOracle, McpSemanticAction, MutationEffect, OracleStage, Path,
+    PublicResult, PublicationAssignment, ReservationState, Role, StableErrorCode, TaskReadiness,
+    WorkState, intent_branch_inventory, lower_mcp_intent,
 };
 use serde_json::json;
 
@@ -78,6 +78,25 @@ fn canonical_through_planning() -> LifecycleOracle {
     let oracle = reserve(oracle);
     let review = oracle.observation().eligible_action().unwrap().clone();
     accept(oracle, LifecycleAction::accept_review(review))
+}
+
+fn imported_candidate() -> LifecycleOracle {
+    let initial = LifecycleOracle::initial();
+    let import = lower_mcp_intent(
+        "admin_import",
+        &json!({
+            "project_folder": "plans/P01-fixture",
+            "expected_workspace_cursor": 0
+        }),
+        &initial,
+    )
+    .expect_action("valid import must lower to a typed effect");
+    assert_eq!(import.branch(), IntentBranch::AdminImport);
+    let effect = import.mutation_effect().expect("typed import effect");
+    assert!(matches!(effect, MutationEffect::Import(_)));
+    initial
+        .apply_mutation_effect(effect)
+        .expect("import effect successor")
 }
 
 fn canonical_through_task_one_review() -> LifecycleOracle {
@@ -283,10 +302,10 @@ fn p04_c03_t01_same_path_action_in_two_fixture_workspaces_both_allocate_one() {
 fn p04_c03_t01_reachable_matrix_and_ledger_cardinalities_are_frozen() {
     let states = LifecycleOracle::fixtures_for_each_stage();
     let requests = intent_branch_inventory();
-    assert_eq!(states.len(), 43);
+    assert_eq!(states.len(), 44);
     assert_eq!(requests.len(), 34);
-    assert_eq!(states.len() * requests.len(), 1_462);
-    assert_eq!(LifecycleOracle::closed_action_matrix().len(), 1_267);
+    assert_eq!(states.len() * requests.len(), 1_496);
+    assert_eq!(LifecycleOracle::closed_action_matrix().len(), 1_274);
 
     let mut complete = canonical_through_holistic_acceptance();
     for _ in 0..4 {
@@ -294,6 +313,135 @@ fn p04_c03_t01_reachable_matrix_and_ledger_cardinalities_are_frozen() {
     }
     assert_eq!(complete.assignment_ledger_len(), 11);
     assert!(complete.observation().is_terminal());
+}
+
+#[test]
+fn p04_c03_t01_create_import_and_purge_have_closed_typed_cursor_effects() {
+    let initial = LifecycleOracle::initial();
+    let create = lower_mcp_intent(
+        "coordinator_create",
+        &json!({
+            "parent": null,
+            "title": "Fixture Project",
+            "expected_workspace_cursor": 0,
+            "authorization": null
+        }),
+        &initial,
+    )
+    .expect_action("fresh create");
+    let MutationEffect::Create(create_effect) =
+        create.mutation_effect().expect("typed create effect")
+    else {
+        panic!("create must not lower to a generic mutation")
+    };
+    assert_eq!(create_effect.expected_cursor(), 0);
+    assert_eq!(create_effect.resulting_cursor(), 1);
+    assert_eq!(create_effect.path(), Path::Project);
+    let created = initial
+        .clone()
+        .apply_mutation_effect(create.mutation_effect().unwrap())
+        .expect("create successor");
+    assert_eq!(created.allocation_cursor(), Some(1));
+    assert_eq!(created.observation().lifecycle_revision(), 0);
+    assert_eq!(created.assignment_ledger_len(), 0);
+
+    let import = lower_mcp_intent(
+        "admin_import",
+        &json!({
+            "project_folder": "plans/P01-fixture",
+            "expected_workspace_cursor": 0
+        }),
+        &initial,
+    )
+    .expect_action("fresh import");
+    let MutationEffect::Import(import_effect) =
+        import.mutation_effect().expect("typed import effect")
+    else {
+        panic!("import must not lower to a generic mutation")
+    };
+    assert_eq!(import_effect.expected_cursor(), 0);
+    assert_eq!(import_effect.resulting_cursor(), 1);
+    let imported = initial
+        .apply_mutation_effect(import.mutation_effect().unwrap())
+        .expect("import successor");
+    assert_eq!(imported.allocation_cursor(), Some(1));
+    assert_eq!(imported.observation().lifecycle_revision(), 0);
+    assert_eq!(imported.assignment_ledger_len(), 0);
+    assert!(imported.is_imported_candidate());
+
+    let preview = lower_mcp_intent(
+        "admin_purge",
+        &json!({"path":"P01", "confirmation":null}),
+        &created,
+    )
+    .expect_action("purge preview");
+    assert!(matches!(
+        preview.mutation_effect(),
+        Some(MutationEffect::Purge(
+            super::lifecycle_oracle::PurgeEffect::Preview { cursor: 1, .. }
+        ))
+    ));
+    assert_eq!(
+        created
+            .clone()
+            .apply_mutation_effect(preview.mutation_effect().unwrap()),
+        Some(created.clone()),
+        "purge preview is a typed no-effect control"
+    );
+
+    let execute = lower_mcp_intent(
+        "admin_purge",
+        &json!({
+            "path":"P01",
+            "confirmation":"purge:repo-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#fixture@1"
+        }),
+        &created,
+    )
+    .expect_action("confirmed purge");
+    let purged = created
+        .apply_mutation_effect(execute.mutation_effect().unwrap())
+        .expect("purge successor");
+    assert_eq!(purged.allocation_cursor(), None);
+    assert_eq!(purged.observation().stage(), OracleStage::NotStarted);
+    assert_eq!(purged.observation().lifecycle_revision(), 0);
+    assert_eq!(purged.assignment_ledger_len(), 0);
+}
+
+#[test]
+fn p04_c03_t01_rejected_allocation_requests_have_no_typed_effect() {
+    let initial = LifecycleOracle::initial();
+    for (tool, arguments, expected) in [
+        (
+            "coordinator_create",
+            json!({
+                "parent": null,
+                "title": "Fixture Project",
+                "expected_workspace_cursor": 1,
+                "authorization": null
+            }),
+            IntentRejectionCode::StaleGeneration,
+        ),
+        (
+            "admin_import",
+            json!({
+                "project_folder": "plans/P02-wrong-target",
+                "expected_workspace_cursor": 0
+            }),
+            IntentRejectionCode::MalformedArguments,
+        ),
+        (
+            "admin_purge",
+            json!({"path":"P01", "confirmation":null}),
+            IntentRejectionCode::CoordinationRejected,
+        ),
+    ] {
+        let rejection = lower_mcp_intent(tool, &arguments, &initial)
+            .expect_rejected("rejected administrative control");
+        assert_eq!(rejection.code(), expected);
+        assert_eq!(initial.allocation_cursor(), None);
+        assert_eq!(initial.observation().lifecycle_revision(), 0);
+        assert_eq!(initial.assignment_ledger_len(), 0);
+    }
 }
 
 fn request_correction_with_exact_target(
@@ -857,7 +1005,7 @@ fn p04_c03_t01_closed_intent_inventory_has_all_34_request_branches_for_every_pre
     );
 
     let states = LifecycleOracle::fixtures_for_each_stage();
-    assert_eq!(states.len(), 43);
+    assert_eq!(states.len(), 44);
     let mut cells = 0;
     for entry in inventory {
         let mut admitted = false;
@@ -889,7 +1037,7 @@ fn p04_c03_t01_closed_intent_inventory_has_all_34_request_branches_for_every_pre
             "inventory branch has no reachable admitted state: {entry:?}"
         );
     }
-    assert_eq!(cells, 34 * 43);
+    assert_eq!(cells, 34 * 44);
 }
 
 #[test]
@@ -1095,8 +1243,25 @@ fn p04_c03_t01_fresh_and_imported_starts_admit_exact_initial_actions() {
     assert_eq!(action.generation(), 1);
     assert_eq!(action.state(), WorkState::Eligible);
 
-    let transition =
-        LifecycleOracle::initial().transition(LifecycleAction::start_imported_candidate());
+    let imported_candidate = imported_candidate();
+    assert_eq!(imported_candidate.allocation_cursor(), Some(1));
+    assert!(imported_candidate.is_imported_candidate());
+    let lowered = lower_mcp_intent(
+        "coordinator_start",
+        &json!({"path": "P01"}),
+        &imported_candidate,
+    )
+    .expect_action("actual start request must consume imported-candidate state");
+    assert_eq!(
+        lowered.lifecycle_action(),
+        Some(&LifecycleAction::start_imported_candidate())
+    );
+    let transition = imported_candidate.transition(
+        lowered
+            .lifecycle_action()
+            .expect("imported start transition")
+            .clone(),
+    );
     assert_eq!(
         transition.result(),
         Some(PublicResult::ImportedReviewSeeded)
@@ -1178,7 +1343,7 @@ fn p04_c03_t01_worker_and_reviewer_returns_are_retryable_reservations() {
 #[test]
 fn p04_c03_t01_review_findings_insert_correction_before_review_retry() {
     let planning = accept(
-        LifecycleOracle::initial(),
+        imported_candidate(),
         LifecycleAction::start_imported_candidate(),
     );
     let planning = reserve(planning);
@@ -1473,8 +1638,8 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
 
     assert_eq!(same_generation_assignment_cells, 679);
     assert_eq!(stale_generation_assignment_cells, 287);
-    assert_eq!(non_assignment_cells, 301);
-    assert_eq!(matrix.len(), 1_267);
+    assert_eq!(non_assignment_cells, 308);
+    assert_eq!(matrix.len(), 1_274);
 
     let reachable_pairs = [
         (ReservationState::Available, WorkState::Eligible),

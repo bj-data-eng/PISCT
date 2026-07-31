@@ -816,6 +816,12 @@ impl<'a> ScenarioRuntime<'a> {
                     readback
                         .pointer("/structuredContent/scope/lifecycle_stage")
                         .is_some()
+                        || (matches!(
+                            call.tool.as_str(),
+                            "coordinator_create" | "admin_import" | "admin_purge"
+                        ) && readback
+                            .pointer("/structuredContent/workspace/registered")
+                            .is_some())
                 })
         };
         let assignment_workspace = self

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
@@ -69,6 +69,16 @@ impl Path {
             Self::TaskTwo => "P01/I01/S01/C01/T02",
         }
     }
+
+    const fn parent(self) -> Option<Self> {
+        match self {
+            Self::Project => None,
+            Self::Initiative => Some(Self::Project),
+            Self::Sequence => Some(Self::Initiative),
+            Self::Cycle => Some(Self::Sequence),
+            Self::TaskOne | Self::TaskTwo => Some(Self::Cycle),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +119,138 @@ pub(crate) enum TaskReadiness {
 pub(crate) enum CursorEffect {
     Unchanged,
     AdvancedOnce,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CreateKind {
+    Project,
+    Initiative,
+    Sequence,
+    Cycle,
+    Task,
+}
+
+impl CreateKind {
+    pub(crate) const fn public_label(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Initiative => "initiative",
+            Self::Sequence => "sequence",
+            Self::Cycle => "cycle",
+            Self::Task => "task",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CreateEffect {
+    kind: CreateKind,
+    path: Path,
+    expected_cursor: u64,
+    resulting_cursor: u64,
+}
+
+impl CreateEffect {
+    pub(crate) const fn kind(&self) -> CreateKind {
+        self.kind
+    }
+
+    pub(crate) const fn path(&self) -> Path {
+        self.path
+    }
+
+    pub(crate) const fn expected_cursor(&self) -> u64 {
+        self.expected_cursor
+    }
+
+    pub(crate) const fn resulting_cursor(&self) -> u64 {
+        self.resulting_cursor
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImportEffect {
+    project_path: Path,
+    expected_cursor: u64,
+    resulting_cursor: u64,
+    packet_digest: &'static str,
+    document_count: u32,
+    retired_allocation_count: u32,
+}
+
+impl ImportEffect {
+    pub(crate) const fn project_path(&self) -> Path {
+        self.project_path
+    }
+
+    pub(crate) const fn expected_cursor(&self) -> u64 {
+        self.expected_cursor
+    }
+
+    pub(crate) const fn resulting_cursor(&self) -> u64 {
+        self.resulting_cursor
+    }
+
+    pub(crate) const fn packet_digest(&self) -> &'static str {
+        self.packet_digest
+    }
+
+    pub(crate) const fn document_count(&self) -> u32 {
+        self.document_count
+    }
+
+    pub(crate) const fn retired_allocation_count(&self) -> u32 {
+        self.retired_allocation_count
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PurgeEffect {
+    Preview {
+        project_path: Path,
+        cursor: u64,
+    },
+    Execute {
+        project_path: Path,
+        cursor: u64,
+        confirmation: String,
+    },
+}
+
+impl PurgeEffect {
+    pub(crate) const fn project_path(&self) -> Path {
+        match self {
+            Self::Preview { project_path, .. } | Self::Execute { project_path, .. } => {
+                *project_path
+            }
+        }
+    }
+
+    pub(crate) const fn cursor(&self) -> u64 {
+        match self {
+            Self::Preview { cursor, .. } | Self::Execute { cursor, .. } => *cursor,
+        }
+    }
+
+    pub(crate) const fn purged(&self) -> bool {
+        matches!(self, Self::Execute { .. })
+    }
+
+    pub(crate) fn confirmation(&self) -> Option<&str> {
+        match self {
+            Self::Preview { .. } => None,
+            Self::Execute { confirmation, .. } => Some(confirmation),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MutationEffect {
+    None,
+    Lifecycle(LifecycleAction),
+    Create(CreateEffect),
+    Import(ImportEffect),
+    Purge(PurgeEffect),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,7 +444,7 @@ pub(crate) enum McpSemanticAction {
     },
     Mutate {
         branch: IntentBranch,
-        lifecycle: Option<LifecycleAction>,
+        effect: MutationEffect,
     },
     Edit {
         branches: Vec<IntentBranch>,
@@ -319,7 +461,18 @@ impl McpSemanticAction {
 
     pub(crate) fn lifecycle_action(&self) -> Option<&LifecycleAction> {
         match self {
-            Self::Mutate { lifecycle, .. } => lifecycle.as_ref(),
+            Self::Mutate {
+                effect: MutationEffect::Lifecycle(lifecycle),
+                ..
+            } => Some(lifecycle),
+            Self::Mutate { .. } => None,
+            Self::Inspect { .. } | Self::Edit { .. } => None,
+        }
+    }
+
+    pub(crate) fn mutation_effect(&self) -> Option<&MutationEffect> {
+        match self {
+            Self::Mutate { effect, .. } => Some(effect),
             Self::Inspect { .. } | Self::Edit { .. } => None,
         }
     }
@@ -388,6 +541,24 @@ struct ParsedIntent {
     branches: Vec<IntentBranch>,
     path: Option<Path>,
     generation: Option<u64>,
+    administrative: Option<ParsedAdministrativeIntent>,
+}
+
+#[derive(Debug)]
+enum ParsedAdministrativeIntent {
+    Create {
+        parent: Option<Path>,
+        expected_cursor: u64,
+    },
+    Import {
+        project_folder: String,
+        project_path: Path,
+        expected_cursor: u64,
+    },
+    Purge {
+        project_path: Path,
+        confirmation: Option<String>,
+    },
 }
 
 pub(crate) fn intent_branch_inventory() -> Vec<IntentInventoryEntry> {
@@ -749,8 +920,18 @@ fn parse_create(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> 
         &["title", "expected_workspace_cursor"],
     )?;
     optional_string_or_null(object, "parent")?;
+    let parent = object
+        .get("parent")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or(IntentRejectionCode::MalformedArguments)
+                .and_then(canonical_path)
+        })
+        .transpose()?;
     nonempty_string(object, "title")?;
-    unsigned(object, "expected_workspace_cursor")?;
+    let expected_cursor = unsigned(object, "expected_workspace_cursor")?;
     if let Some(authorization) = object.get("authorization")
         && !authorization.is_null()
     {
@@ -763,7 +944,13 @@ fn parse_create(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> 
         unsigned(authorization, "generation")?;
         nonempty_string(authorization, "context_digest")?;
     }
-    Ok(parsed(IntentBranch::CoordinatorCreate, None, None))
+    Ok(parsed_administrative(
+        IntentBranch::CoordinatorCreate,
+        ParsedAdministrativeIntent::Create {
+            parent,
+            expected_cursor,
+        },
+    ))
 }
 
 fn parse_edit(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
@@ -793,6 +980,7 @@ fn parse_edit(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
         branches,
         path: Some(path),
         generation: Some(generation),
+        administrative: None,
     })
 }
 
@@ -1189,15 +1377,39 @@ fn parse_import(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> 
     if !folder.starts_with("plans/P") || folder.contains("..") || folder.starts_with('/') {
         return Err(IntentRejectionCode::MalformedArguments);
     }
-    unsigned(object, "expected_workspace_cursor")?;
-    Ok(parsed(IntentBranch::AdminImport, None, None))
+    let project = folder
+        .strip_prefix("plans/")
+        .and_then(|folder| folder.split('-').next())
+        .and_then(Path::normalize)
+        .filter(|path| *path == Path::Project)
+        .ok_or(IntentRejectionCode::MalformedArguments)?;
+    let expected_cursor = unsigned(object, "expected_workspace_cursor")?;
+    Ok(parsed_administrative(
+        IntentBranch::AdminImport,
+        ParsedAdministrativeIntent::Import {
+            project_folder: folder.to_owned(),
+            project_path: project,
+            expected_cursor,
+        },
+    ))
 }
 
 fn parse_purge(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
     let object = exact_object(arguments, &["path", "confirmation"], &["path"])?;
     let path = canonical_path(nonempty_string(object, "path")?)?;
     optional_string_or_null(object, "confirmation")?;
-    Ok(parsed(IntentBranch::AdminPurge, Some(path), None))
+    let confirmation = object
+        .get("confirmation")
+        .filter(|value| !value.is_null())
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(parsed_administrative(
+        IntentBranch::AdminPurge,
+        ParsedAdministrativeIntent::Purge {
+            project_path: path,
+            confirmation,
+        },
+    ))
 }
 
 fn parsed(branch: IntentBranch, path: Option<Path>, generation: Option<u64>) -> ParsedIntent {
@@ -1205,6 +1417,19 @@ fn parsed(branch: IntentBranch, path: Option<Path>, generation: Option<u64>) -> 
         branches: vec![branch],
         path,
         generation,
+        administrative: None,
+    }
+}
+
+fn parsed_administrative(
+    branch: IntentBranch,
+    administrative: ParsedAdministrativeIntent,
+) -> ParsedIntent {
+    ParsedIntent {
+        branches: vec![branch],
+        path: None,
+        generation: None,
+        administrative: Some(administrative),
     }
 }
 
@@ -1288,7 +1513,9 @@ fn canonical_path(path: &str) -> Result<Path, IntentRejectionCode> {
 fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> IntentLowering {
     let branch = intent.branches[0];
     let lowered = match branch {
-        IntentBranch::CoordinatorCreate => mutate_intent(branch, None),
+        IntentBranch::CoordinatorCreate => {
+            lower_create(branch, intent.administrative.as_ref(), before)
+        }
         IntentBranch::CoordinatorEditDocumentInsert
         | IntentBranch::CoordinatorEditDocumentReplace
         | IntentBranch::CoordinatorEditDocumentMove
@@ -1306,7 +1533,12 @@ fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> Intent
         }
         IntentBranch::CoordinatorStart => {
             if before.state == LifecycleState::NotStarted && intent.path == Some(Path::Project) {
-                mutate_intent(branch, Some(LifecycleAction::start_fresh()))
+                let lifecycle = if before.project_origin == Some(ProjectOrigin::Imported) {
+                    LifecycleAction::start_imported_candidate()
+                } else {
+                    LifecycleAction::start_fresh()
+                };
+                mutate_intent(branch, MutationEffect::Lifecycle(lifecycle))
             } else {
                 rejected_intent(IntentRejectionCode::CoordinationRejected)
             }
@@ -1333,7 +1565,7 @@ fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> Intent
         }
         IntentBranch::CoordinatorGenerateApply => {
             if generation_is_available(before, intent.path) {
-                mutate_intent(branch, None)
+                mutate_intent(branch, MutationEffect::None)
             } else {
                 rejected_intent(IntentRejectionCode::CoordinationRejected)
             }
@@ -1341,7 +1573,7 @@ fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> Intent
         IntentBranch::CoordinatorPublishDocumentRevision
         | IntentBranch::CoordinatorPublishPlanningSnapshot => {
             if before.state != LifecycleState::Published {
-                mutate_intent(branch, None)
+                mutate_intent(branch, MutationEffect::None)
             } else {
                 rejected_intent(IntentRejectionCode::CoordinationRejected)
             }
@@ -1349,7 +1581,7 @@ fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> Intent
         IntentBranch::CoordinatorPublishPreparePush
         | IntentBranch::CoordinatorPublishPrepareFsck => {
             if before.publication_is_authorized() {
-                mutate_intent(branch, None)
+                mutate_intent(branch, MutationEffect::None)
             } else {
                 rejected_intent(IntentRejectionCode::CoordinationRejected)
             }
@@ -1357,7 +1589,10 @@ fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> Intent
         IntentBranch::CoordinatorPublishAttestationPush
         | IntentBranch::CoordinatorPublishAttestationFsck => {
             if before.publication_is_authorized() {
-                mutate_intent(branch, Some(LifecycleAction::attest_publication()))
+                mutate_intent(
+                    branch,
+                    MutationEffect::Lifecycle(LifecycleAction::attest_publication()),
+                )
             } else {
                 rejected_intent(IntentRejectionCode::CoordinationRejected)
             }
@@ -1386,22 +1621,122 @@ fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> Intent
         IntentBranch::AdminCorrectResolveFinding => {
             lower_admin_finding(branch, intent.path, intent.generation, before)
         }
-        IntentBranch::AdminImport => {
-            if before.state == LifecycleState::NotStarted {
-                mutate_intent(branch, None)
-            } else {
-                rejected_intent(IntentRejectionCode::CoordinationRejected)
-            }
-        }
-        IntentBranch::AdminPurge => {
-            if intent.path == Some(Path::Project) {
-                mutate_intent(branch, None)
-            } else {
-                rejected_intent(IntentRejectionCode::CoordinationRejected)
-            }
-        }
+        IntentBranch::AdminImport => lower_import(branch, intent.administrative.as_ref(), before),
+        IntentBranch::AdminPurge => lower_purge(branch, intent.administrative.as_ref(), before),
     };
     lowered.with_rejection_branch(branch)
+}
+
+fn lower_create(
+    branch: IntentBranch,
+    parsed: Option<&ParsedAdministrativeIntent>,
+    before: &LifecycleOracle,
+) -> IntentLowering {
+    let Some(ParsedAdministrativeIntent::Create {
+        parent,
+        expected_cursor,
+    }) = parsed
+    else {
+        return rejected_intent(IntentRejectionCode::MalformedArguments);
+    };
+    if *expected_cursor != before.virtual_allocation_cursor() {
+        return rejected_intent(IntentRejectionCode::StaleGeneration);
+    }
+    let Some((kind, path)) = before.next_create_target(*parent) else {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    };
+    let Some(resulting_cursor) = expected_cursor.checked_add(1) else {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    };
+    mutate_intent(
+        branch,
+        MutationEffect::Create(CreateEffect {
+            kind,
+            path,
+            expected_cursor: *expected_cursor,
+            resulting_cursor,
+        }),
+    )
+}
+
+fn lower_import(
+    branch: IntentBranch,
+    parsed: Option<&ParsedAdministrativeIntent>,
+    before: &LifecycleOracle,
+) -> IntentLowering {
+    let Some(ParsedAdministrativeIntent::Import {
+        project_folder,
+        project_path,
+        expected_cursor,
+    }) = parsed
+    else {
+        return rejected_intent(IntentRejectionCode::MalformedArguments);
+    };
+    if before.state != LifecycleState::NotStarted || before.project_origin.is_some() {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    }
+    if *expected_cursor != before.virtual_allocation_cursor() {
+        return rejected_intent(IntentRejectionCode::StaleGeneration);
+    }
+    let Some(resulting_cursor) = expected_cursor.checked_add(1) else {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    };
+    let Some((packet_digest, document_count, retired_allocation_count)) =
+        fixture_import_receipt(project_folder)
+    else {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    };
+    mutate_intent(
+        branch,
+        MutationEffect::Import(ImportEffect {
+            project_path: *project_path,
+            expected_cursor: *expected_cursor,
+            resulting_cursor,
+            packet_digest,
+            document_count,
+            retired_allocation_count,
+        }),
+    )
+}
+
+fn fixture_import_receipt(project_folder: &str) -> Option<(&'static str, u32, u32)> {
+    (project_folder == "plans/P01-fixture").then_some((
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        1,
+        0,
+    ))
+}
+
+fn lower_purge(
+    branch: IntentBranch,
+    parsed: Option<&ParsedAdministrativeIntent>,
+    before: &LifecycleOracle,
+) -> IntentLowering {
+    let Some(ParsedAdministrativeIntent::Purge {
+        project_path,
+        confirmation,
+    }) = parsed
+    else {
+        return rejected_intent(IntentRejectionCode::MalformedArguments);
+    };
+    let Some(cursor) = before.allocation_cursor else {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    };
+    if !before.allocated_paths.contains(project_path) {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    }
+    let effect = confirmation.as_ref().map_or(
+        PurgeEffect::Preview {
+            project_path: *project_path,
+            cursor,
+        },
+        |confirmation| PurgeEffect::Execute {
+            project_path: *project_path,
+            cursor,
+            confirmation: confirmation.clone(),
+        },
+    );
+    mutate_intent(branch, MutationEffect::Purge(effect))
 }
 
 fn lower_next(
@@ -1427,7 +1762,7 @@ fn lower_next(
             return rejected_intent(IntentRejectionCode::CoordinationRejected);
         }
     };
-    mutate_intent(branch, Some(lifecycle))
+    mutate_intent(branch, MutationEffect::Lifecycle(lifecycle))
 }
 
 fn lower_prompt(
@@ -1505,22 +1840,29 @@ fn lower_submit(
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     }
     match branch {
-        IntentBranch::CoordinatorSubmitBlocked => mutate_intent(branch, None),
-        IntentBranch::CoordinatorSubmitReturned => {
-            mutate_intent(branch, Some(LifecycleAction::return_assignment(current)))
-        }
+        IntentBranch::CoordinatorSubmitBlocked => mutate_intent(branch, MutationEffect::None),
+        IntentBranch::CoordinatorSubmitReturned => mutate_intent(
+            branch,
+            MutationEffect::Lifecycle(LifecycleAction::return_assignment(current)),
+        ),
         IntentBranch::CoordinatorSubmitCompleted => {
             let lifecycle = if matches!(current.kind, ActionKind::Implement | ActionKind::Correct) {
                 LifecycleAction::complete(current)
             } else {
                 LifecycleAction::record_completion(current)
             };
-            mutate_intent(branch, Some(lifecycle))
+            mutate_intent(branch, MutationEffect::Lifecycle(lifecycle))
         }
         IntentBranch::CoordinatorSubmitAccepted => match current.kind {
-            ActionKind::Author => mutate_intent(branch, Some(LifecycleAction::complete(current))),
+            ActionKind::Author => mutate_intent(
+                branch,
+                MutationEffect::Lifecycle(LifecycleAction::complete(current)),
+            ),
             ActionKind::PlanningReview | ActionKind::TaskReview | ActionKind::HolisticReview => {
-                mutate_intent(branch, Some(LifecycleAction::accept_review(current)))
+                mutate_intent(
+                    branch,
+                    MutationEffect::Lifecycle(LifecycleAction::accept_review(current)),
+                )
             }
             ActionKind::Implement | ActionKind::Correct => {
                 rejected_intent(IntentRejectionCode::CoordinationRejected)
@@ -1556,7 +1898,10 @@ fn lower_admin_return(
     if before.reservation != ReservationState::Reserved {
         return rejected_intent(IntentRejectionCode::AuthorizationDenied);
     }
-    mutate_intent(branch, Some(LifecycleAction::return_assignment(current)))
+    mutate_intent(
+        branch,
+        MutationEffect::Lifecycle(LifecycleAction::return_assignment(current)),
+    )
 }
 
 fn lower_admin_reopen(
@@ -1575,7 +1920,10 @@ fn lower_admin_reopen(
         }
         _ => return rejected_intent(IntentRejectionCode::CoordinationRejected),
     };
-    mutate_intent(branch, lifecycle)
+    mutate_intent(
+        branch,
+        lifecycle.map_or(MutationEffect::None, MutationEffect::Lifecycle),
+    )
 }
 
 fn lower_admin_finding(
@@ -1596,15 +1944,18 @@ fn lower_admin_finding(
     {
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     }
-    mutate_intent(branch, Some(LifecycleAction::request_correction(current)))
+    mutate_intent(
+        branch,
+        MutationEffect::Lifecycle(LifecycleAction::request_correction(current)),
+    )
 }
 
 fn inspect_intent(branch: IntentBranch) -> IntentLowering {
     IntentLowering::Action(McpSemanticAction::Inspect { branch })
 }
 
-fn mutate_intent(branch: IntentBranch, lifecycle: Option<LifecycleAction>) -> IntentLowering {
-    IntentLowering::Action(McpSemanticAction::Mutate { branch, lifecycle })
+fn mutate_intent(branch: IntentBranch, effect: MutationEffect) -> IntentLowering {
+    IntentLowering::Action(McpSemanticAction::Mutate { branch, effect })
 }
 
 const fn rejected_intent(code: IntentRejectionCode) -> IntentLowering {
@@ -1860,7 +2211,12 @@ impl PublicObservation {
                     Some(_) => None,
                 };
             }
-            FixtureMutation::CursorEffect => self.cursor_effect = CursorEffect::AdvancedOnce,
+            FixtureMutation::CursorEffect => {
+                self.cursor_effect = match self.cursor_effect {
+                    CursorEffect::Unchanged => CursorEffect::AdvancedOnce,
+                    CursorEffect::AdvancedOnce => CursorEffect::Unchanged,
+                };
+            }
             FixtureMutation::PublicationAttestation => {
                 self.publication_attested = !self.publication_attested;
             }
@@ -1990,6 +2346,9 @@ impl LifecycleMatrixCase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LifecycleOracle {
     workspace: FixtureWorkspace,
+    allocation_cursor: Option<u64>,
+    allocated_paths: BTreeSet<Path>,
+    project_origin: Option<ProjectOrigin>,
     state: LifecycleState,
     lifecycle_revision: u64,
     assignment_ledger: AssignmentLedger,
@@ -2009,6 +2368,9 @@ impl LifecycleOracle {
     pub(crate) fn initial_for_fixture(workspace: impl Into<String>) -> Self {
         Self {
             workspace: FixtureWorkspace::new(workspace),
+            allocation_cursor: None,
+            allocated_paths: BTreeSet::new(),
+            project_origin: None,
             state: LifecycleState::NotStarted,
             lifecycle_revision: 0,
             assignment_ledger: AssignmentLedger::default(),
@@ -2027,6 +2389,91 @@ impl LifecycleOracle {
 
     pub(crate) fn assignment_ledger_len(&self) -> usize {
         self.assignment_ledger.len()
+    }
+
+    pub(crate) const fn allocation_cursor(&self) -> Option<u64> {
+        self.allocation_cursor
+    }
+
+    pub(crate) fn is_imported_candidate(&self) -> bool {
+        self.state == LifecycleState::NotStarted
+            && matches!(self.project_origin, Some(ProjectOrigin::Imported))
+    }
+
+    pub(crate) fn apply_mutation_effect(self, effect: &MutationEffect) -> Option<Self> {
+        match effect {
+            MutationEffect::None => Some(self),
+            MutationEffect::Lifecycle(action) => match self.transition(action.clone()) {
+                Transition::Accepted(accepted) => Some(accepted.next),
+                Transition::Rejected(_) => None,
+            },
+            MutationEffect::Create(effect) => self.apply_create_effect(effect),
+            MutationEffect::Import(effect) => self.apply_import_effect(effect),
+            MutationEffect::Purge(PurgeEffect::Preview { .. }) => Some(self),
+            MutationEffect::Purge(PurgeEffect::Execute { .. }) => {
+                let workspace = self.workspace.0.clone();
+                Some(Self::initial_for_fixture(workspace))
+            }
+        }
+    }
+
+    fn apply_create_effect(mut self, effect: &CreateEffect) -> Option<Self> {
+        if self.virtual_allocation_cursor() != effect.expected_cursor
+            || effect.resulting_cursor != effect.expected_cursor.checked_add(1)?
+            || self.next_create_target(effect.path.parent()) != Some((effect.kind, effect.path))
+        {
+            return None;
+        }
+        self.allocation_cursor = Some(effect.resulting_cursor);
+        self.allocated_paths.insert(effect.path);
+        if effect.path == Path::Project {
+            self.project_origin = Some(ProjectOrigin::Created);
+        }
+        Some(self)
+    }
+
+    fn apply_import_effect(mut self, effect: &ImportEffect) -> Option<Self> {
+        if self.state != LifecycleState::NotStarted
+            || self.project_origin.is_some()
+            || self.virtual_allocation_cursor() != effect.expected_cursor
+            || effect.resulting_cursor != effect.expected_cursor.checked_add(1)?
+            || effect.project_path != Path::Project
+        {
+            return None;
+        }
+        self.allocation_cursor = Some(effect.resulting_cursor);
+        self.allocated_paths.insert(effect.project_path);
+        self.project_origin = Some(ProjectOrigin::Imported);
+        Some(self)
+    }
+
+    fn virtual_allocation_cursor(&self) -> u64 {
+        self.allocation_cursor.unwrap_or(0)
+    }
+
+    fn next_create_target(&self, parent: Option<Path>) -> Option<(CreateKind, Path)> {
+        let candidate = match parent {
+            None if self.project_origin.is_none() => (CreateKind::Project, Path::Project),
+            Some(Path::Project) if self.allocated_paths.contains(&Path::Project) => {
+                (CreateKind::Initiative, Path::Initiative)
+            }
+            Some(Path::Initiative) if self.allocated_paths.contains(&Path::Initiative) => {
+                (CreateKind::Sequence, Path::Sequence)
+            }
+            Some(Path::Sequence) if self.allocated_paths.contains(&Path::Sequence) => {
+                (CreateKind::Cycle, Path::Cycle)
+            }
+            Some(Path::Cycle) if self.allocated_paths.contains(&Path::Cycle) => {
+                let task = if self.allocated_paths.contains(&Path::TaskOne) {
+                    Path::TaskTwo
+                } else {
+                    Path::TaskOne
+                };
+                (CreateKind::Task, task)
+            }
+            _ => return None,
+        };
+        (!self.allocated_paths.contains(&candidate.1)).then_some(candidate)
     }
 
     pub(crate) fn pending_completion_observation(
@@ -2052,12 +2499,19 @@ impl LifecycleOracle {
             return self.reject(StableErrorCode::CoordinationRejected);
         }
         match action {
-            LifecycleAction::StartFresh if self.state == LifecycleState::NotStarted => self
-                .advance_to(
+            LifecycleAction::StartFresh
+                if self.state == LifecycleState::NotStarted
+                    && self.project_origin != Some(ProjectOrigin::Imported) =>
+            {
+                self.advance_to(
                     LifecycleState::Work(Work::Author),
                     PublicResult::LifecycleStarted,
-                ),
-            LifecycleAction::StartImportedCandidate if self.state == LifecycleState::NotStarted => {
+                )
+            }
+            LifecycleAction::StartImportedCandidate
+                if self.state == LifecycleState::NotStarted
+                    && self.project_origin == Some(ProjectOrigin::Imported) =>
+            {
                 self.advance_to(
                     LifecycleState::Work(Work::PlanningReview),
                     PublicResult::ImportedReviewSeeded,
@@ -2098,7 +2552,11 @@ impl LifecycleOracle {
     }
 
     pub(crate) fn fixtures_for_each_stage() -> Vec<Self> {
-        let mut fixtures = vec![Self::initial()];
+        let mut imported = Self::initial();
+        imported.allocation_cursor = Some(1);
+        imported.allocated_paths.insert(Path::Project);
+        imported.project_origin = Some(ProjectOrigin::Imported);
+        let mut fixtures = vec![Self::initial(), imported];
         for (state, task_one, task_two) in [
             (
                 LifecycleState::Work(Work::Author),
@@ -2282,12 +2740,19 @@ impl LifecycleOracle {
         }
 
         match action {
-            LifecycleAction::StartFresh if self.state == LifecycleState::NotStarted => self
-                .expected_matrix_advance(
+            LifecycleAction::StartFresh
+                if self.state == LifecycleState::NotStarted
+                    && self.project_origin != Some(ProjectOrigin::Imported) =>
+            {
+                self.expected_matrix_advance(
                     LifecycleState::Work(Work::Author),
                     PublicResult::LifecycleStarted,
-                ),
-            LifecycleAction::StartImportedCandidate if self.state == LifecycleState::NotStarted => {
+                )
+            }
+            LifecycleAction::StartImportedCandidate
+                if self.state == LifecycleState::NotStarted
+                    && self.project_origin == Some(ProjectOrigin::Imported) =>
+            {
                 self.expected_matrix_advance(
                     LifecycleState::Work(Work::PlanningReview),
                     PublicResult::ImportedReviewSeeded,
@@ -2585,6 +3050,9 @@ impl LifecycleOracle {
     ) -> Self {
         Self {
             workspace: FixtureWorkspace::new("fixture-workspace/matrix"),
+            allocation_cursor: Some(6),
+            allocated_paths: Path::ALL.into_iter().collect(),
+            project_origin: Some(ProjectOrigin::Created),
             state,
             lifecycle_revision: 7,
             assignment_ledger: Self::fixture_assignment_ledger(state),
@@ -3088,6 +3556,12 @@ enum LifecycleState {
     NotStarted,
     Work(Work),
     Published,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProjectOrigin {
+    Created,
+    Imported,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
