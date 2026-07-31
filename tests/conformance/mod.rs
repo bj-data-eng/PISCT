@@ -4,6 +4,9 @@ mod coverage_registry;
 mod error;
 mod fixture;
 mod lifecycle;
+mod lifecycle_oracle;
+#[cfg(test)]
+mod lifecycle_oracle_tests;
 mod metrics;
 mod operation_catalog;
 mod process;
