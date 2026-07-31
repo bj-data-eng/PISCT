@@ -224,6 +224,7 @@ struct ScenarioRuntime<'a> {
 }
 
 pub(super) fn run_checked_in_scenario_by_id(
+    _authority: &super::scenarios::ValidatedDispatch,
     scenario_id: &str,
 ) -> Result<ScenarioRunReport, String> {
     run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::Declared)
@@ -231,6 +232,7 @@ pub(super) fn run_checked_in_scenario_by_id(
 
 #[cfg(test)]
 pub(super) fn run_checked_in_scenario_reversing_parallel_for_test(
+    _authority: &super::scenarios::ValidatedDispatch,
     scenario_id: &str,
 ) -> Result<ScenarioRunReport, String> {
     run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::ReverseForTest)
@@ -267,6 +269,14 @@ fn run_validated_scenario(
 
 #[cfg(test)]
 pub(super) fn run_failing_validated_scenario_for_test(
+    _authority: &super::scenarios::ValidatedDispatch,
+    validated: &ValidatedScenario,
+) -> Result<(String, PathBuf), String> {
+    run_failing_validated_scenario_for_characterization(validated)
+}
+
+#[cfg(test)]
+fn run_failing_validated_scenario_for_characterization(
     validated: &ValidatedScenario,
 ) -> Result<(String, PathBuf), String> {
     let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
@@ -277,6 +287,20 @@ pub(super) fn run_failing_validated_scenario_for_test(
     runtime.fixture.retain_on_failure();
     runtime.stop_gracefully()?;
     Ok((error, fixture_root))
+}
+
+#[cfg(test)]
+fn run_checked_in_scenario_by_id_for_characterization(
+    scenario_id: &str,
+) -> Result<ScenarioRunReport, String> {
+    run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::Declared)
+}
+
+#[cfg(test)]
+fn run_checked_in_scenario_reversing_parallel_for_characterization(
+    scenario_id: &str,
+) -> Result<ScenarioRunReport, String> {
+    run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::ReverseForTest)
 }
 
 impl<'a> ScenarioRuntime<'a> {
@@ -1548,6 +1572,10 @@ fn public_cursor(value: &Value) -> Option<u64> {
         .or_else(|| value.pointer("/structuredContent/workspace_cursor"))
         .and_then(Value::as_u64)
 }
+
+#[cfg(test)]
+#[path = "scenario_runner_tests.rs"]
+mod tests;
 
 fn state_effect_label(effect: &StateEffect) -> &'static str {
     match effect {

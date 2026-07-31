@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::{
+use crate::conformance::{
     error::{FailureClass, HarnessError},
     scenario_assertion::{AssertionContext, StateObservation, apply_assertion},
     scenario_capture::{CaptureError, CaptureSource, CaptureStore},
@@ -10,12 +10,14 @@ use super::{
     scenario_model::{Assertion, ExpectedResult},
     scenario_normalization::{NORMALIZED, normalize_public_value},
     scenario_report::{FailureReport, rerun_command},
-    scenario_runner::{
-        ExpectedObservation, classify_expected_result, confined_target,
-        run_checked_in_scenario_by_id, run_checked_in_scenario_reversing_parallel_for_test,
-        run_failing_validated_scenario_for_test,
-    },
+    scenario_runner::{ExpectedObservation, classify_expected_result, confined_target},
     scenario_tiers::RunnerTier,
+};
+
+use super::{
+    run_checked_in_scenario_by_id_for_characterization as run_checked_in_scenario_by_id,
+    run_checked_in_scenario_reversing_parallel_for_characterization as run_checked_in_scenario_reversing_parallel_for_test,
+    run_failing_validated_scenario_for_characterization as run_failing_validated_scenario_for_test,
 };
 
 #[test]

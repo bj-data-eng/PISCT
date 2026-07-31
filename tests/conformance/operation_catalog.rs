@@ -25,6 +25,7 @@ use super::{
         run_failing_validated_scenario_for_test,
     },
     scenario_tiers::validate_mandatory_tier,
+    scenarios::ValidatedDispatch,
 };
 
 const CATALOG_JSON: &str = include_str!("catalog/public-operations.json");
@@ -2002,14 +2003,15 @@ fn validate_coverage_evidence(
 }
 
 fn execute_invariant_evidence(
+    authority: &ValidatedDispatch,
     catalog: &Catalog,
     scenarios: &Scenarios,
     client: &McpClient,
     tools: &Value,
     resources: &Value,
-    resource_read: &Value,
-    resource_rejected: bool,
+    resource_result: (&Value, bool),
 ) -> Result<ExecutedInvariantEvidence, String> {
+    let (resource_read, resource_rejected) = resource_result;
     let mut evidence = ExecutedInvariantEvidence::default();
     for predicate in InvariantPredicate::ALL {
         match predicate {
@@ -2028,7 +2030,7 @@ fn execute_invariant_evidence(
                 let mut reordered = catalog.clone();
                 reordered.operations.reverse();
                 prove_deterministic_report(catalog, &reordered, scenarios)?;
-                prove_order_independent_normalized_control_results()?;
+                prove_order_independent_normalized_control_results(authority)?;
             }
             InvariantPredicate::DeterministicRuntimeDiagnostics => {
                 let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
@@ -2036,8 +2038,10 @@ fn execute_invariant_evidence(
 deterministic-diagnostics.json",
                 );
                 let scenario = load_scenario_file(&path).map_err(|error| error.to_string())?;
-                let (first, first_root) = run_failing_validated_scenario_for_test(&scenario)?;
-                let (second, second_root) = run_failing_validated_scenario_for_test(&scenario)?;
+                let (first, first_root) =
+                    run_failing_validated_scenario_for_test(authority, &scenario)?;
+                let (second, second_root) =
+                    run_failing_validated_scenario_for_test(authority, &scenario)?;
                 if first_root == second_root || first != second {
                     return Err(
                         "runtime diagnostics differ across independent fixture executions"
@@ -2072,7 +2076,7 @@ deterministic-diagnostics.json",
                 require_no_failures("resource discovery/read/rejection", failures)?;
             }
             InvariantPredicate::RetainedControlResults => {
-                prove_order_independent_normalized_control_results()?;
+                prove_order_independent_normalized_control_results(authority)?;
             }
             InvariantPredicate::StableCatalogOrder => {
                 let mut failures = BTreeSet::new();
@@ -2080,7 +2084,7 @@ deterministic-diagnostics.json",
                 require_no_failures("stable catalog order", failures)?;
             }
             InvariantPredicate::StatusIsPublic => {
-                run_checked_in_scenario_by_id("minimal-status")?;
+                run_checked_in_scenario_by_id(authority, "minimal-status")?;
                 let status = scenarios
                     .0
                     .get("minimal-status")
@@ -2102,7 +2106,7 @@ deterministic-diagnostics.json",
                 }
             }
             InvariantPredicate::TypedRunnerControls => {
-                let report = run_checked_in_scenario_by_id("runner-controls")?;
+                let report = run_checked_in_scenario_by_id(authority, "runner-controls")?;
                 if report.executed_controls()
                     != [
                         "barrier",
@@ -2154,9 +2158,12 @@ fn prove_deterministic_report(
     Ok(())
 }
 
-fn prove_order_independent_normalized_control_results() -> Result<(), String> {
-    let declared = run_checked_in_scenario_by_id("control-results")?;
-    let reversed = run_checked_in_scenario_reversing_parallel_for_test("control-results")?;
+fn prove_order_independent_normalized_control_results(
+    authority: &ValidatedDispatch,
+) -> Result<(), String> {
+    let declared = run_checked_in_scenario_by_id(authority, "control-results")?;
+    let reversed =
+        run_checked_in_scenario_reversing_parallel_for_test(authority, "control-results")?;
     if declared.fixture_root() == reversed.fixture_root() {
         return Err("equivalent-order proof reused one fixture execution".to_owned());
     }
@@ -2425,7 +2432,7 @@ fn validate_live_help(catalog: &Catalog, client: &McpClient, tools: &Value) -> R
     }
 }
 
-pub(super) fn run_t04_catalog_coverage() {
+pub(super) fn run_t04_catalog_coverage(authority: &ValidatedDispatch) {
     let catalog = load_catalog().expect("load public operation catalog");
     let scenarios = Scenarios::checked_in().expect("load strict scenarios");
     let fixture = ScenarioFixture::new(
@@ -2457,7 +2464,13 @@ pub(super) fn run_t04_catalog_coverage() {
         )
         .is_err();
     let invariant_evidence = execute_invariant_evidence(
-        &catalog, &scenarios, &client, &tools, &resources, &read, rejected,
+        authority,
+        &catalog,
+        &scenarios,
+        &client,
+        &tools,
+        &resources,
+        (&read, rejected),
     )
     .unwrap_or_else(|error| panic!("independent invariant evidence failed: {error}"));
     let observed = validate_catalog(
@@ -2498,7 +2511,7 @@ pub(super) fn validate_t05_stateful_decision_catalog_impl() {
     );
 }
 
-pub(super) fn run_t05_mutation_boundary_characterization() {
+pub(super) fn run_t05_mutation_boundary_characterization(authority: &ValidatedDispatch) {
     let catalog = load_catalog().expect("load public operation catalog");
     let decisions = load_stateful_decisions().expect("load stateful decision catalog");
     let scenarios = Scenarios::checked_in().expect("load strict scenarios");
@@ -2510,7 +2523,7 @@ pub(super) fn run_t05_mutation_boundary_characterization() {
         .unwrap_or_else(|error| {
             panic!("stateful mutation characterization is incomplete:\n{error}")
         });
-    let report = run_checked_in_scenario_by_id(scenario.document().id())
+    let report = run_checked_in_scenario_by_id(authority, scenario.document().id())
         .expect("execute exact mutation characterization through production stdio");
     assert_eq!(report.process_live_after_cleanup(), 0);
     assert!(

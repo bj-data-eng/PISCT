@@ -17,8 +17,6 @@ mod scenario_normalization;
 mod scenario_parser_tests;
 mod scenario_report;
 mod scenario_runner;
-#[cfg(test)]
-mod scenario_runner_tests;
 mod scenario_tiers;
 mod scenarios;
 #[cfg(test)]

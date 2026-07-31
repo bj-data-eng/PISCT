@@ -262,10 +262,7 @@ pub(crate) fn validate_mandatory_tier(
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::{BTreeMap, BTreeSet},
-        path::Path,
-    };
+    use std::{collections::BTreeSet, path::Path};
 
     use serde_json::json;
 
@@ -282,79 +279,6 @@ mod tests {
 
     fn catalog_ids() -> BTreeSet<String> {
         ["alpha", "beta"].into_iter().map(str::to_owned).collect()
-    }
-
-    fn top_level_functions<'a>(sources: &[&'a str]) -> BTreeMap<&'a str, String> {
-        let mut functions = BTreeMap::new();
-        for source in sources {
-            let lines = source.lines().collect::<Vec<_>>();
-            let starts = lines
-                .iter()
-                .enumerate()
-                .filter_map(|(index, line)| {
-                    if line.starts_with(char::is_whitespace) {
-                        return None;
-                    }
-                    let signature = line
-                        .strip_prefix("fn ")
-                        .or_else(|| line.strip_prefix("pub(crate) fn "))
-                        .or_else(|| line.strip_prefix("pub(super) fn "))?;
-                    let name = signature.split_once('(')?.0;
-                    Some((index, name))
-                })
-                .collect::<Vec<_>>();
-            for (offset, (start, name)) in starts.iter().enumerate() {
-                let end = starts
-                    .get(offset + 1)
-                    .map_or(lines.len(), |(next, _)| *next);
-                let body = lines[*start..end].join("\n");
-                assert!(
-                    functions.insert(*name, body).is_none(),
-                    "duplicate top-level function name {name:?} in architecture sources"
-                );
-            }
-        }
-        functions
-    }
-
-    fn integration_calls(source: &str) -> BTreeSet<&str> {
-        source
-            .lines()
-            .filter_map(|line| {
-                line.trim()
-                    .strip_prefix("conformance::")
-                    .and_then(|tail| tail.split_once('('))
-                    .map(|(name, _)| name)
-            })
-            .collect()
-    }
-
-    fn reaches_raw_executor(
-        function: &str,
-        functions: &BTreeMap<&str, String>,
-        visited: &mut BTreeSet<String>,
-    ) -> bool {
-        if !visited.insert(function.to_owned()) {
-            return false;
-        }
-        let Some(body) = functions.get(function) else {
-            return false;
-        };
-        if [
-            "LifecycleScenario::new(",
-            "McpProcess::spawn(",
-            "run_checked_in_scenario_by_id(",
-            "run_checked_in_scenario_reversing_parallel_for_test(",
-            "run_failing_validated_scenario_for_test(",
-        ]
-        .into_iter()
-        .any(|sink| body.contains(sink))
-        {
-            return true;
-        }
-        functions.keys().copied().any(|callee| {
-            body.contains(&format!("{callee}(")) && reaches_raw_executor(callee, functions, visited)
-        })
     }
 
     #[test]
@@ -535,35 +459,31 @@ entries=alpha:fast:declarative,beta:fast:declarative,overlay:stress:imperative-o
     }
 
     #[test]
-    fn p04_c02_t08_transitive_integration_execution_requires_named_dispatcher() {
-        let functions = top_level_functions(&[
-            include_str!("mod.rs"),
-            include_str!("scenario_loader.rs"),
-            include_str!("scenario_runner.rs"),
-            include_str!("operation_catalog.rs"),
-            include_str!("scenarios.rs"),
-        ]);
-        let integration_source = include_str!("../mcp_conformance.rs");
-        let named_dispatchers = BTreeSet::from(["run_fast", "run_comprehensive", "run_stress"]);
-        let entrypoints = integration_calls(integration_source);
-        let unresolved = entrypoints
-            .iter()
-            .copied()
-            .filter(|entrypoint| !functions.contains_key(entrypoint))
-            .collect::<Vec<_>>();
-        assert!(
-            unresolved.is_empty(),
-            "integration entrypoints are absent from the transitive architecture closure: {unresolved:?}"
-        );
-        let bypasses = entrypoints
-            .into_iter()
-            .filter(|entrypoint| !named_dispatchers.contains(entrypoint))
-            .filter(|entrypoint| reaches_raw_executor(entrypoint, &functions, &mut BTreeSet::new()))
-            .collect::<Vec<_>>();
-        assert!(
-            bypasses.is_empty(),
-            "integration entrypoints transitively execute scenarios outside a named validated tier dispatcher: {bypasses:?}"
-        );
+    fn p04_c02_t08_rust_indirection_preserves_validated_dispatch_capability() {
+        use crate::conformance::{
+            scenario_runner::{ScenarioRunReport, run_checked_in_scenario_by_id as imported_alias},
+            scenarios::ValidatedDispatch,
+        };
+
+        mod reexport {
+            pub(super) use crate::conformance::scenario_runner::run_checked_in_scenario_by_id as execute;
+        }
+
+        type Executor = fn(&ValidatedDispatch, &str) -> Result<ScenarioRunReport, String>;
+
+        fn helper_module_indirection(
+            authority: &ValidatedDispatch,
+            id: &str,
+        ) -> Result<ScenarioRunReport, String> {
+            reexport::execute(authority, id)
+        }
+
+        let direct: Executor = crate::conformance::scenario_runner::run_checked_in_scenario_by_id;
+        let alias: Executor = imported_alias;
+        let reexported: Executor = reexport::execute;
+        let function_value: Executor = alias;
+        let helper: Executor = helper_module_indirection;
+        let _compiler_resolved_boundary = (direct, alias, reexported, function_value, helper);
     }
 
     #[test]

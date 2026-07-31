@@ -92,12 +92,27 @@ pub(crate) fn run_fast() {
     run_named_tier(RunnerTier::Fast);
 }
 
+/// Compiler-resolved authority for executing registered checked-in scenarios.
+///
+/// The field and constructor are private to this module, so sibling harness
+/// modules may accept and forward the capability but cannot mint it.
+pub(super) struct ValidatedDispatch {
+    _private: (),
+}
+
+impl ValidatedDispatch {
+    fn after_registry_validation() -> Self {
+        Self { _private: () }
+    }
+}
+
 fn run_named_tier(runner: RunnerTier) {
     documented_tiers_match_registered_commands();
     let registry = ScenarioRegistry::checked_in(&IMPERATIVE_OVERLAYS)
         .unwrap_or_else(|error| panic!("scenario registry validation failed: {error}"));
     eprintln!("{}", registry.report());
-    run_validated_foundation();
+    let authority = ValidatedDispatch::after_registry_validation();
+    run_validated_foundation(&authority);
     let selected = match std::env::var("SURGEIST_CONFORMANCE_SCENARIO") {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
@@ -118,20 +133,22 @@ fn run_named_tier(runner: RunnerTier) {
         );
         match entry.authority {
             ScenarioAuthority::Declarative => {
-                run_checked_in_scenario_by_id(&entry.id)
+                run_checked_in_scenario_by_id(&authority, &entry.id)
                     .unwrap_or_else(|error| panic!("{error}\nrerun: {filter}"));
             }
-            ScenarioAuthority::ImperativeOverlay => run_imperative_overlay(&entry.id),
+            ScenarioAuthority::ImperativeOverlay => {
+                run_imperative_overlay(&authority, &entry.id);
+            }
         }
     }
 }
 
-fn run_validated_foundation() {
-    run_t04_catalog_coverage();
-    run_t05_mutation_boundary_characterization();
+fn run_validated_foundation(authority: &ValidatedDispatch) {
+    run_t04_catalog_coverage(authority);
+    run_t05_mutation_boundary_characterization(authority);
 }
 
-fn run_imperative_overlay(id: &str) {
+fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
     match id {
         "legacy-fast-production-boundary" => {
             run_legacy_fast_production_boundary();
@@ -167,7 +184,7 @@ mod t04_fast_wiring_tests {
             "strict scenario registry is not wired exactly once: {body}"
         );
         assert_eq!(
-            body.matches("run_validated_foundation()").count(),
+            body.matches("run_validated_foundation(&authority)").count(),
             1,
             "validated catalog/meta foundation is not wired exactly once: {body}"
         );
@@ -175,7 +192,7 @@ mod t04_fast_wiring_tests {
             .find("ScenarioRegistry::checked_in")
             .expect("registry validation in named tier");
         let foundation = body
-            .find("run_validated_foundation()")
+            .find("run_validated_foundation(&authority)")
             .expect("validated foundation in named tier");
         let membership = body
             .find("registry\n        .select")
@@ -186,7 +203,7 @@ mod t04_fast_wiring_tests {
         );
 
         let foundation_start = source
-            .find("fn run_validated_foundation()")
+            .find("fn run_validated_foundation(authority: &ValidatedDispatch)")
             .expect("validated foundation source");
         let foundation_tail = &source[foundation_start..];
         let foundation_end = foundation_tail
@@ -195,19 +212,19 @@ mod t04_fast_wiring_tests {
         let foundation_body = &foundation_tail[..foundation_end];
         assert_eq!(
             foundation_body
-                .matches("run_t04_catalog_coverage()")
+                .matches("run_t04_catalog_coverage(authority)")
                 .count(),
             1
         );
         assert_eq!(
             foundation_body
-                .matches("run_t05_mutation_boundary_characterization()")
+                .matches("run_t05_mutation_boundary_characterization(authority)")
                 .count(),
             1
         );
         assert!(
-            foundation_body.find("run_t04_catalog_coverage()")
-                < foundation_body.find("run_t05_mutation_boundary_characterization()"),
+            foundation_body.find("run_t04_catalog_coverage(authority)")
+                < foundation_body.find("run_t05_mutation_boundary_characterization(authority)"),
             "T04 catalog coverage must precede T05 mutation characterization"
         );
     }
