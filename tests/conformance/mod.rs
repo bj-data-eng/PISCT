@@ -16,6 +16,7 @@ mod scenario_capture;
 mod scenario_loader;
 mod scenario_model;
 mod scenario_normalization;
+mod scenario_observation;
 #[cfg(test)]
 mod scenario_parser_tests;
 mod scenario_report;

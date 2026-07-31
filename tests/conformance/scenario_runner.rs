@@ -27,6 +27,7 @@ use super::{
         WorktreeSelector,
     },
     scenario_normalization::normalize_public_value,
+    scenario_observation::{LifecycleObservationAdapter, OracleMismatch},
     scenario_report::FailureReport,
     scenario_tiers::RunnerTier,
 };
@@ -225,6 +226,7 @@ struct ScenarioRuntime<'a> {
     state_effects: BTreeSet<&'static str>,
     metrics: ScenarioMetrics,
     parallel_finish_order: ParallelFinishOrder,
+    oracle_adapter: Option<LifecycleObservationAdapter>,
 }
 
 pub(super) fn run_checked_in_scenario_by_id(
@@ -389,6 +391,7 @@ impl<'a> ScenarioRuntime<'a> {
             state_effects: BTreeSet::new(),
             metrics,
             parallel_finish_order,
+            oracle_adapter: LifecycleObservationAdapter::for_scenario(document.id()),
         })
     }
 
@@ -767,6 +770,24 @@ impl<'a> ScenarioRuntime<'a> {
                 },
             )
         })?;
+        let oracle_public_state = self
+            .oracle_adapter
+            .as_ref()
+            .filter(|adapter| adapter.should_read_public_state(&call.tool))
+            .map(|_| self.public_project_status(&call.client, "P01"))
+            .transpose()?;
+        let oracle_result = self.oracle_adapter.as_mut().map(|adapter| {
+            adapter.observe(
+                &call.id,
+                &call.tool,
+                request.get("arguments").unwrap_or(&Value::Null),
+                &observed,
+                oracle_public_state.as_ref(),
+            )
+        });
+        if let Some(Err(mismatch)) = oracle_result {
+            return Err(self.oracle_failure(index, &call, request.clone(), mismatch));
+        }
         let context = AssertionContext {
             observed: &observed,
             error: result.as_ref().err(),
@@ -948,6 +969,20 @@ impl<'a> ScenarioRuntime<'a> {
             .map_err(|error| format!("public state readback failed: {error}"))
     }
 
+    fn public_project_status(&self, client_id: &str, path: &str) -> Result<Value, String> {
+        let declaration = self
+            .clients
+            .get(client_id)
+            .ok_or_else(|| format!("runtime client {client_id:?} is missing"))?;
+        self.active_client()
+            .call_tool(
+                "coordinator_status",
+                json!({"path":path,"format":"json"}),
+                Some(declaration.metadata.clone()),
+            )
+            .map_err(|error| format!("public oracle readback failed: {error}"))
+    }
+
     fn client_context(&self, id: &str) -> Result<(McpClient, Value, String), String> {
         let client = self
             .clients
@@ -1005,6 +1040,11 @@ impl<'a> ScenarioRuntime<'a> {
         let state_effects = self.state_effects.iter().copied().collect();
         let retained_readbacks = self.captures.retained_readbacks();
         let ordered_barrier_results = self.captures.ordered_barrier_results();
+        let oracle_receipts = self
+            .oracle_adapter
+            .as_ref()
+            .map(|adapter| adapter.receipts().clone())
+            .unwrap_or_default();
         let root = self.fixture.cleanup()?;
         let process_live_after_cleanup = self.metrics.snapshot().process_live;
         Ok(ScenarioRunReport {
@@ -1014,7 +1054,7 @@ impl<'a> ScenarioRuntime<'a> {
             process_live_after_cleanup,
             retained_readbacks,
             ordered_barrier_results,
-            oracle_receipts: BTreeSet::new(),
+            oracle_receipts,
         })
     }
 
@@ -1083,6 +1123,84 @@ impl<'a> ScenarioRuntime<'a> {
         .finish()
         .to_string()
     }
+
+    fn oracle_failure(
+        &self,
+        index: usize,
+        call: &RuntimeCall,
+        request: Value,
+        mismatch: OracleMismatch,
+    ) -> String {
+        let repository = self
+            .clients
+            .get(&call.client)
+            .map(|client| client.repository.as_str())
+            .unwrap_or("-");
+        render_oracle_failure(
+            OracleFailureContext {
+                scenario: self.validated.document().id(),
+                runner: runner_for(self.validated.document().tier()),
+                source: self.validated.source(),
+                step: &call.id,
+                index,
+                client: &call.client,
+                repository,
+            },
+            request,
+            mismatch,
+        )
+    }
+}
+
+struct OracleFailureContext<'a> {
+    scenario: &'a str,
+    runner: RunnerTier,
+    source: &'a Path,
+    step: &'a str,
+    index: usize,
+    client: &'a str,
+    repository: &'a str,
+}
+
+fn render_oracle_failure(
+    context: OracleFailureContext<'_>,
+    request: Value,
+    mismatch: OracleMismatch,
+) -> String {
+    FailureReport::builder(
+        context.scenario,
+        context.runner,
+        context.source,
+        context.step,
+        context.index,
+    )
+    .client(context.client)
+    .repository(context.repository)
+    .request(request)
+    .expected(mismatch.expected)
+    .observed(json!({"detail": mismatch.detail, "public_state": mismatch.observed}))
+    .oracle_state(mismatch.prior)
+    .finish()
+    .to_string()
+}
+
+#[cfg(test)]
+pub(crate) fn deliberate_oracle_failure_report_for_test(raw_status: &Value) -> String {
+    render_oracle_failure(
+        OracleFailureContext {
+            scenario: "canonical-lifecycle-oracle",
+            runner: RunnerTier::Fast,
+            source: Path::new(
+                "tests/conformance/scenario_cases/schema-v1/canonical-lifecycle-oracle.json",
+            ),
+            step: "injected-oracle-mismatch",
+            index: 17,
+            client: "primary",
+            repository: "main",
+        },
+        json!({"name":"coordinator_status","arguments":{"path":"P01","format":"json"}}),
+        super::scenario_observation::deliberate_mismatch(raw_status),
+    )
 }
 
 const fn runner_for(tier: Tier) -> RunnerTier {

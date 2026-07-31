@@ -24,6 +24,48 @@
   ],
   "coverage_evidence": [
     {
+      "key": "assignment:accepted",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "task-review-one-accept",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Accepted"
+        }
+      }
+    },
+    {
+      "key": "assignment:checked_out",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-task-review-one",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      }
+    },
+    {
+      "key": "assignment:completed",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "task-review-one-complete",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Completed"
+        }
+      }
+    },
+    {
       "key": "assignment:eligible",
       "scenario_id": "public-operation-contract",
       "step_id": "setup-next-worker",
@@ -33,6 +75,20 @@
         "assertion": {
           "kind": "pointer_present",
           "pointer": "/structuredContent"
+        }
+      }
+    },
+    {
+      "key": "assignment:returned",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "return-task-review-one-for-correction",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Returned"
         }
       }
     },
@@ -351,6 +407,104 @@
       }
     },
     {
+      "key": "lifecycle:authored_planning",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "success-coordinator-next",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "authored_planning"
+        }
+      }
+    },
+    {
+      "key": "lifecycle:authorized_publication",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-publication",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "authorized_publication"
+        }
+      }
+    },
+    {
+      "key": "lifecycle:complete",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "final-complete-readback",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/scope/lifecycle_stage",
+          "value": "complete"
+        }
+      }
+    },
+    {
+      "key": "lifecycle:generated_planning_snapshot",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-generation",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "generated_planning_snapshot"
+        }
+      }
+    },
+    {
+      "key": "lifecycle:holistic_cycle_review",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-holistic",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "holistic_cycle_review"
+        }
+      }
+    },
+    {
+      "key": "lifecycle:implementation",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-worker",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "implementation"
+        }
+      }
+    },
+    {
+      "key": "lifecycle:initiative_sprawl_review",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-sprawl",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "initiative_sprawl_review"
+        }
+      }
+    },
+    {
       "key": "lifecycle:planning",
       "scenario_id": "public-operation-contract",
       "step_id": "success-coordinator-next",
@@ -361,6 +515,48 @@
           "kind": "pointer_equals",
           "pointer": "/structuredContent/stage",
           "value": "authored_planning"
+        }
+      }
+    },
+    {
+      "key": "lifecycle:planning_review",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-planning-review",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "planning_review"
+        }
+      }
+    },
+    {
+      "key": "lifecycle:semver_classification",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-semver",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "semver_classification"
+        }
+      }
+    },
+    {
+      "key": "lifecycle:task_review",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-task-review-one",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "task_review"
         }
       }
     },
@@ -406,6 +602,34 @@
       }
     },
     {
+      "key": "submission:completed",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "task-review-one-complete",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Completed"
+        }
+      }
+    },
+    {
+      "key": "submission:returned",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "return-task-review-one-for-correction",
+      "predicate": {
+        "kind": "call",
+        "expected": "success",
+        "assertion": {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Returned"
+        }
+      }
+    },
+    {
       "key": "transition:negative:complete:planning",
       "scenario_id": "public-operation-contract",
       "step_id": "reject-publication-return-after-complete",
@@ -430,12 +654,120 @@
       }
     },
     {
+      "key": "transition:negative:task_review:authorized_publication",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "reject-premature-publication-before-holistic-review",
+      "predicate": {
+        "kind": "transition",
+        "source_step_id": "setup-next-task-review-four",
+        "operation_step_id": "reject-premature-publication-before-holistic-review",
+        "destination_step_id": "reject-premature-publication-before-holistic-review",
+        "edge": "negative"
+      }
+    },
+    {
+      "key": "transition:negative:task_review:implementation",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "reject-premature-dependency-release-before-review-acceptance",
+      "predicate": {
+        "kind": "transition",
+        "source_step_id": "setup-next-task-review-one",
+        "operation_step_id": "reject-premature-dependency-release-before-review-acceptance",
+        "destination_step_id": "reject-premature-dependency-release-before-review-acceptance",
+        "edge": "negative"
+      }
+    },
+    {
+      "key": "transition:positive:authored_planning:planning_review",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-planning-review",
+      "predicate": {
+        "kind": "transition",
+        "source_step_id": "success-coordinator-next",
+        "operation_step_id": "setup-next-planning-review",
+        "destination_step_id": "setup-next-planning-review",
+        "edge": "positive"
+      }
+    },
+    {
+      "key": "transition:positive:authorized_publication:complete",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-publication-accept",
+      "predicate": {
+        "kind": "transition",
+        "source_step_id": "setup-next-publication",
+        "operation_step_id": "setup-publication-accept",
+        "destination_step_id": "final-complete-readback",
+        "edge": "positive"
+      }
+    },
+    {
+      "key": "transition:positive:generated_planning_snapshot:authorized_publication",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-publication",
+      "predicate": {
+        "kind": "transition",
+        "source_step_id": "setup-next-generation",
+        "operation_step_id": "setup-next-publication",
+        "destination_step_id": "setup-next-publication",
+        "edge": "positive"
+      }
+    },
+    {
+      "key": "transition:positive:holistic_cycle_review:initiative_sprawl_review",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-sprawl",
+      "predicate": {
+        "kind": "transition",
+        "source_step_id": "setup-next-holistic",
+        "operation_step_id": "setup-next-sprawl",
+        "destination_step_id": "setup-next-sprawl",
+        "edge": "positive"
+      }
+    },
+    {
+      "key": "transition:positive:implementation:task_review",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-task-review-one",
+      "predicate": {
+        "kind": "transition",
+        "source_step_id": "setup-next-worker",
+        "operation_step_id": "setup-next-task-review-one",
+        "destination_step_id": "setup-next-task-review-one",
+        "edge": "positive"
+      }
+    },
+    {
+      "key": "transition:positive:initiative_sprawl_review:semver_classification",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-semver",
+      "predicate": {
+        "kind": "transition",
+        "source_step_id": "setup-next-sprawl",
+        "operation_step_id": "setup-next-semver",
+        "destination_step_id": "setup-next-semver",
+        "edge": "positive"
+      }
+    },
+    {
       "key": "transition:positive:planning:implementation",
       "scenario_id": "public-operation-contract",
       "step_id": "setup-next-worker",
       "predicate": {
         "kind": "transition",
         "source_step_id": "setup-accept-planning-review-four",
+        "operation_step_id": "setup-next-worker",
+        "destination_step_id": "setup-next-worker",
+        "edge": "positive"
+      }
+    },
+    {
+      "key": "transition:positive:planning_review:implementation",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-worker",
+      "predicate": {
+        "kind": "transition",
+        "source_step_id": "setup-next-planning-review",
         "operation_step_id": "setup-next-worker",
         "destination_step_id": "setup-next-worker",
         "edge": "positive"
@@ -450,6 +782,42 @@
         "source_step_id": "success-coordinator-status",
         "operation_step_id": "success-coordinator-create",
         "destination_step_id": "success-coordinator-create",
+        "edge": "positive"
+      }
+    },
+    {
+      "key": "transition:positive:semver_classification:generated_planning_snapshot",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-generation",
+      "predicate": {
+        "kind": "transition",
+        "source_step_id": "setup-next-semver",
+        "operation_step_id": "setup-next-generation",
+        "destination_step_id": "setup-next-generation",
+        "edge": "positive"
+      }
+    },
+    {
+      "key": "transition:positive:task_review:holistic_cycle_review",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-holistic",
+      "predicate": {
+        "kind": "transition",
+        "source_step_id": "setup-next-task-review-four",
+        "operation_step_id": "setup-next-holistic",
+        "destination_step_id": "setup-next-holistic",
+        "edge": "positive"
+      }
+    },
+    {
+      "key": "transition:positive:task_review:implementation",
+      "scenario_id": "canonical-lifecycle-oracle",
+      "step_id": "setup-next-worker-task-two",
+      "predicate": {
+        "kind": "transition",
+        "source_step_id": "setup-next-task-review-one",
+        "operation_step_id": "setup-next-worker-task-two",
+        "destination_step_id": "setup-next-worker-task-two",
         "edge": "positive"
       }
     }
@@ -2703,6 +3071,12 @@
         "step_id": "success-coordinator-create"
       },
       "success_scenarios": [
+        {
+          "scenario_id": "canonical-lifecycle-oracle",
+          "step_id": "success-coordinator-start",
+          "category": "success",
+          "discriminators": []
+        },
         {
           "scenario_id": "public-operation-contract",
           "step_id": "success-coordinator-start",

@@ -4180,7 +4180,7 @@ mod tests {
         let scenarios = Scenarios::checked_in().expect("scenarios");
         assert_eq!(
             report(&catalog, &scenarios),
-            "operations=41 tools=23 resources=1 scenarios=6"
+            "operations=41 tools=23 resources=1 scenarios=7"
         );
         let mut unsorted = catalog.clone();
         unsorted.operations.swap(0, 1);

@@ -23,7 +23,7 @@ use super::{
 fn p04_c03_t02_black_box_oracle_receipts() -> &'static Result<BTreeSet<String>, String> {
     static RECEIPTS: OnceLock<Result<BTreeSet<String>, String>> = OnceLock::new();
     RECEIPTS.get_or_init(|| {
-        run_checked_in_scenario_by_id("public-operation-contract")
+        run_checked_in_scenario_by_id("canonical-lifecycle-oracle")
             .map(|report| report.oracle_receipts().clone())
     })
 }
@@ -69,8 +69,56 @@ fn p04_c03_t02_premature_holistic_and_publication_are_rejected() {
 }
 
 #[test]
+fn p04_c03_t02_all_public_role_prompt_and_verify_paths_are_observed() {
+    for receipt in [
+        "coordinator-prompt",
+        "coordinator-verify",
+        "worker-prompt",
+        "worker-verify",
+        "reviewer-prompt",
+        "reviewer-verify",
+    ] {
+        require_p04_c03_t02_receipt(receipt);
+    }
+}
+
+#[test]
+fn p04_c03_t02_post_holistic_generation_and_publication_are_eligible() {
+    require_p04_c03_t02_receipt("generation-eligible");
+    require_p04_c03_t02_receipt("publication-eligible");
+}
+
+#[test]
 fn p04_c03_t02_test_only_oracle_expectation_mismatch_is_diagnostic() {
-    require_p04_c03_t02_receipt("oracle-mismatch-diagnostic");
+    let raw = json!({
+        "structuredContent": {
+            "scope": {
+                "lifecycle_stage": "authored_planning",
+                "actions": [{
+                    "path": "P01",
+                    "role": "coordinator",
+                    "action": "author",
+                    "stage": "authored_planning",
+                    "state": "checked_out"
+                }]
+            }
+        }
+    });
+    let diagnostic =
+        crate::conformance::scenario_runner::deliberate_oracle_failure_report_for_test(&raw);
+    for required in [
+        "oracle_state",
+        "expected",
+        "observed",
+        "expected and observed normalized public states differ",
+        "injected-oracle-mismatch",
+        "SURGEIST_CONFORMANCE_SCENARIO=canonical-lifecycle-oracle",
+    ] {
+        assert!(
+            diagnostic.contains(required),
+            "missing {required}: {diagnostic}"
+        );
+    }
 }
 
 #[test]

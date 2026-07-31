@@ -1,0 +1,4302 @@
+{
+  "schema": 1,
+  "id": "canonical-lifecycle-oracle",
+  "summary": "Drive the complete two-task lifecycle through public stdio with immediate task review, dependency release, holistic closure, generation, and publication eligibility.",
+  "tier": "fast",
+  "platform": "any",
+  "database_fixture": "exact_v5",
+  "coverage": [
+    {
+      "kind": "tool",
+      "tool": "coordinator_create"
+    },
+    {
+      "kind": "tool",
+      "tool": "coordinator_edit"
+    },
+    {
+      "kind": "tool",
+      "tool": "coordinator_generate"
+    },
+    {
+      "kind": "tool",
+      "tool": "coordinator_next"
+    },
+    {
+      "kind": "tool",
+      "tool": "coordinator_prompt"
+    },
+    {
+      "kind": "tool",
+      "tool": "coordinator_publish"
+    },
+    {
+      "kind": "tool",
+      "tool": "coordinator_start"
+    },
+    {
+      "kind": "tool",
+      "tool": "coordinator_status"
+    },
+    {
+      "kind": "tool",
+      "tool": "coordinator_submit"
+    },
+    {
+      "kind": "tool",
+      "tool": "coordinator_verify"
+    },
+    {
+      "kind": "tool",
+      "tool": "reviewer_prompt"
+    },
+    {
+      "kind": "tool",
+      "tool": "reviewer_verify"
+    },
+    {
+      "kind": "tool",
+      "tool": "worker_prompt"
+    },
+    {
+      "kind": "tool",
+      "tool": "worker_verify"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_create",
+      "variant": "coordinator_create"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_edit",
+      "variant": "coordinator_edit.document_insert"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_generate",
+      "variant": "coordinator_generate.apply"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_generate",
+      "variant": "coordinator_generate.preview"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_next",
+      "variant": "coordinator_next"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_prompt",
+      "variant": "coordinator_prompt"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_publish",
+      "variant": "coordinator_publish.document_revision"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_publish",
+      "variant": "coordinator_publish.planning_snapshot"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_publish",
+      "variant": "coordinator_publish.publication_attestation_fsck"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_publish",
+      "variant": "coordinator_publish.publication_prepare_fsck"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_start",
+      "variant": "coordinator_start"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_status",
+      "variant": "coordinator_status"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_submit",
+      "variant": "coordinator_submit.accepted"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_submit",
+      "variant": "coordinator_submit.completed"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_submit",
+      "variant": "coordinator_submit.returned"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "coordinator_verify",
+      "variant": "coordinator_verify"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "reviewer_prompt",
+      "variant": "reviewer_prompt"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "reviewer_verify",
+      "variant": "reviewer_verify"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "worker_prompt",
+      "variant": "worker_prompt"
+    },
+    {
+      "kind": "request_variant",
+      "tool": "worker_verify",
+      "variant": "worker_verify"
+    },
+    {
+      "kind": "assignment_state",
+      "state": "accepted"
+    },
+    {
+      "kind": "assignment_state",
+      "state": "checked_out"
+    },
+    {
+      "kind": "assignment_state",
+      "state": "completed"
+    },
+    {
+      "kind": "assignment_state",
+      "state": "eligible"
+    },
+    {
+      "kind": "assignment_state",
+      "state": "returned"
+    },
+    {
+      "kind": "lifecycle_stage",
+      "stage": "authored_planning"
+    },
+    {
+      "kind": "lifecycle_stage",
+      "stage": "authorized_publication"
+    },
+    {
+      "kind": "lifecycle_stage",
+      "stage": "complete"
+    },
+    {
+      "kind": "lifecycle_stage",
+      "stage": "generated_planning_snapshot"
+    },
+    {
+      "kind": "lifecycle_stage",
+      "stage": "holistic_cycle_review"
+    },
+    {
+      "kind": "lifecycle_stage",
+      "stage": "implementation"
+    },
+    {
+      "kind": "lifecycle_stage",
+      "stage": "initiative_sprawl_review"
+    },
+    {
+      "kind": "lifecycle_stage",
+      "stage": "planning"
+    },
+    {
+      "kind": "lifecycle_stage",
+      "stage": "planning_review"
+    },
+    {
+      "kind": "lifecycle_stage",
+      "stage": "semver_classification"
+    },
+    {
+      "kind": "lifecycle_stage",
+      "stage": "task_review"
+    },
+    {
+      "kind": "path_kind",
+      "path_kind": "project"
+    },
+    {
+      "kind": "submission_outcome",
+      "outcome": "accepted"
+    },
+    {
+      "kind": "submission_outcome",
+      "outcome": "completed"
+    },
+    {
+      "kind": "submission_outcome",
+      "outcome": "returned"
+    },
+    {
+      "kind": "transition",
+      "edge": "negative",
+      "from": "task_review",
+      "to": "authorized_publication"
+    },
+    {
+      "kind": "transition",
+      "edge": "negative",
+      "from": "task_review",
+      "to": "implementation"
+    },
+    {
+      "kind": "transition",
+      "edge": "positive",
+      "from": "authored_planning",
+      "to": "planning_review"
+    },
+    {
+      "kind": "transition",
+      "edge": "positive",
+      "from": "authorized_publication",
+      "to": "complete"
+    },
+    {
+      "kind": "transition",
+      "edge": "positive",
+      "from": "generated_planning_snapshot",
+      "to": "authorized_publication"
+    },
+    {
+      "kind": "transition",
+      "edge": "positive",
+      "from": "holistic_cycle_review",
+      "to": "initiative_sprawl_review"
+    },
+    {
+      "kind": "transition",
+      "edge": "positive",
+      "from": "implementation",
+      "to": "task_review"
+    },
+    {
+      "kind": "transition",
+      "edge": "positive",
+      "from": "initiative_sprawl_review",
+      "to": "semver_classification"
+    },
+    {
+      "kind": "transition",
+      "edge": "positive",
+      "from": "planning",
+      "to": "implementation"
+    },
+    {
+      "kind": "transition",
+      "edge": "positive",
+      "from": "planning_review",
+      "to": "implementation"
+    },
+    {
+      "kind": "transition",
+      "edge": "positive",
+      "from": "semver_classification",
+      "to": "generated_planning_snapshot"
+    },
+    {
+      "kind": "transition",
+      "edge": "positive",
+      "from": "task_review",
+      "to": "holistic_cycle_review"
+    },
+    {
+      "kind": "transition",
+      "edge": "positive",
+      "from": "task_review",
+      "to": "implementation"
+    }
+  ],
+  "repositories": [
+    {
+      "id": "main",
+      "fixture": "repositories/canonical",
+      "linked_worktrees": []
+    }
+  ],
+  "clients": [
+    {
+      "id": "primary",
+      "repository": "main",
+      "worktree": {
+        "kind": "primary"
+      },
+      "metadata": "canonical"
+    }
+  ],
+  "steps": [
+    {
+      "id": "success-coordinator-create",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {
+        "parent": null,
+        "title": "Catalog Evidence Project",
+        "expected_workspace_cursor": 0,
+        "authorization": null
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/kind",
+          "value": "project"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 1
+        }
+      ],
+      "captures": [
+        {
+          "id": "create-actor-workspace",
+          "pointer": "/structuredContent/actor_workspace"
+        },
+        {
+          "id": "create-target-workspace",
+          "pointer": "/structuredContent/target_workspace"
+        }
+      ],
+      "state_effect": {
+        "kind": "cursor_delta",
+        "delta": 1
+      }
+    },
+    {
+      "id": "success-coordinator-create-readback",
+      "kind": "readback",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace/registered",
+          "value": true
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace/cursor",
+          "value": 1
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace/workspace_key",
+          "capture": "create-actor-workspace"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "success-coordinator-start",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_start",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_start"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-coordinator-next",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "coordinator"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "authored_planning"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [
+        {
+          "id": "author-path",
+          "pointer": "/structuredContent/path"
+        },
+        {
+          "id": "author-generation",
+          "pointer": "/structuredContent/generation"
+        },
+        {
+          "id": "author-context",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-coordinator-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_prompt",
+      "arguments": {
+        "path": "P01",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [
+        {
+          "id": "create-auth-i",
+          "pointer": "/structuredContent/creation_context/authorization"
+        },
+        {
+          "id": "create-cursor-i",
+          "pointer": "/structuredContent/creation_context/expected_workspace_cursor"
+        }
+      ],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-create-i01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {
+        "parent": "P01",
+        "title": "Catalog Initiative",
+        "expected_workspace_cursor": {
+          "$ref": "create-cursor-i"
+        },
+        "authorization": {
+          "$ref": "create-auth-i"
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01/I01"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-prompt-s01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_prompt",
+      "arguments": {
+        "path": "P01",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [
+        {
+          "id": "create-auth-s01",
+          "pointer": "/structuredContent/creation_context/authorization"
+        },
+        {
+          "id": "create-cursor-s01",
+          "pointer": "/structuredContent/creation_context/expected_workspace_cursor"
+        }
+      ],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-create-s01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {
+        "parent": "P01/I01",
+        "title": "Catalog Sequence",
+        "expected_workspace_cursor": {
+          "$ref": "create-cursor-s01"
+        },
+        "authorization": {
+          "$ref": "create-auth-s01"
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01/I01/S01"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-prompt-c01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_prompt",
+      "arguments": {
+        "path": "P01",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [
+        {
+          "id": "create-auth-c01",
+          "pointer": "/structuredContent/creation_context/authorization"
+        },
+        {
+          "id": "create-cursor-c01",
+          "pointer": "/structuredContent/creation_context/expected_workspace_cursor"
+        }
+      ],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-create-c01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {
+        "parent": "P01/I01/S01",
+        "title": "Catalog Cycle",
+        "expected_workspace_cursor": {
+          "$ref": "create-cursor-c01"
+        },
+        "authorization": {
+          "$ref": "create-auth-c01"
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01/I01/S01/C01"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-prompt-t01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_prompt",
+      "arguments": {
+        "path": "P01",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [
+        {
+          "id": "create-auth-t01",
+          "pointer": "/structuredContent/creation_context/authorization"
+        },
+        {
+          "id": "create-cursor-t01",
+          "pointer": "/structuredContent/creation_context/expected_workspace_cursor"
+        }
+      ],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-create-t01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {
+        "parent": "P01/I01/S01/C01",
+        "title": "Catalog Task One",
+        "expected_workspace_cursor": {
+          "$ref": "create-cursor-t01"
+        },
+        "authorization": {
+          "$ref": "create-auth-t01"
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01/I01/S01/C01/T01"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-prompt-t02",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_prompt",
+      "arguments": {
+        "path": "P01",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [
+        {
+          "id": "create-auth-t02",
+          "pointer": "/structuredContent/creation_context/authorization"
+        },
+        {
+          "id": "create-cursor-t02",
+          "pointer": "/structuredContent/creation_context/expected_workspace_cursor"
+        }
+      ],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-create-t02",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_create",
+      "arguments": {
+        "parent": "P01/I01/S01/C01",
+        "title": "Catalog Task Two",
+        "expected_workspace_cursor": {
+          "$ref": "create-cursor-t02"
+        },
+        "authorization": {
+          "$ref": "create-auth-t02"
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01/I01/S01/C01/T02"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/kind",
+          "value": "task"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-coordinator-edit-document-insert",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_edit",
+      "arguments": {
+        "path": "P01",
+        "expected_generation": 0,
+        "document_operations": [
+          {
+            "operation": "insert",
+            "parent_section_id": null,
+            "ordinal": 1,
+            "heading": "Objective",
+            "body": "Prove executed catalog evidence.",
+            "section_kind": "objective"
+          }
+        ],
+        "dependency_operations": []
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_edit"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "document_read",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-read-project-section",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "document_read",
+      "arguments": {
+        "path": "P01",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        }
+      ],
+      "captures": [
+        {
+          "id": "project-section",
+          "pointer": "/structuredContent/sections/0/section_id"
+        }
+      ],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "success-coordinator-edit-document-replace",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_edit",
+      "arguments": {
+        "path": "P01",
+        "expected_generation": 1,
+        "document_operations": [
+          {
+            "operation": "replace",
+            "section_id": {
+              "$ref": "project-section"
+            },
+            "heading": "Objective",
+            "body": "Prove typed executed catalog evidence.",
+            "section_kind": "objective"
+          }
+        ],
+        "dependency_operations": []
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_edit"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "document_read",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-coordinator-edit-document-move",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_edit",
+      "arguments": {
+        "path": "P01",
+        "expected_generation": 2,
+        "document_operations": [
+          {
+            "operation": "move",
+            "section_id": {
+              "$ref": "project-section"
+            },
+            "parent_section_id": null,
+            "ordinal": 1
+          }
+        ],
+        "dependency_operations": []
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_edit"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "document_read",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-coordinator-edit-document-archive",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_edit",
+      "arguments": {
+        "path": "P01",
+        "expected_generation": 3,
+        "document_operations": [
+          {
+            "operation": "archive",
+            "section_id": {
+              "$ref": "project-section"
+            }
+          }
+        ],
+        "dependency_operations": []
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_edit"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "document_read",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-coordinator-edit-document-restore",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_edit",
+      "arguments": {
+        "path": "P01",
+        "expected_generation": 4,
+        "document_operations": [
+          {
+            "operation": "restore",
+            "section_id": {
+              "$ref": "project-section"
+            },
+            "parent_section_id": null,
+            "ordinal": 1
+          }
+        ],
+        "dependency_operations": []
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_edit"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "document_read",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-insert-i01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_edit",
+      "arguments": {
+        "path": "P01/I01",
+        "expected_generation": 0,
+        "document_operations": [
+          {
+            "operation": "insert",
+            "parent_section_id": null,
+            "ordinal": 1,
+            "heading": "Objective",
+            "body": "Initiative objective.",
+            "section_kind": "objective"
+          }
+        ],
+        "dependency_operations": []
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-insert-s01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_edit",
+      "arguments": {
+        "path": "P01/I01/S01",
+        "expected_generation": 0,
+        "document_operations": [
+          {
+            "operation": "insert",
+            "parent_section_id": null,
+            "ordinal": 1,
+            "heading": "Objective",
+            "body": "Sequence objective.",
+            "section_kind": "objective"
+          }
+        ],
+        "dependency_operations": []
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-insert-dependency",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_edit",
+      "arguments": {
+        "path": "P01/I01/S01",
+        "expected_generation": 1,
+        "document_operations": [
+          {
+            "operation": "insert",
+            "parent_section_id": null,
+            "ordinal": 2,
+            "heading": "Dependencies",
+            "body": "T01 -> T02",
+            "section_kind": "dependency"
+          }
+        ],
+        "dependency_operations": []
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-insert-c01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_edit",
+      "arguments": {
+        "path": "P01/I01/S01/C01",
+        "expected_generation": 0,
+        "document_operations": [
+          {
+            "operation": "insert",
+            "parent_section_id": null,
+            "ordinal": 1,
+            "heading": "Objective",
+            "body": "Cycle objective.",
+            "section_kind": "objective"
+          }
+        ],
+        "dependency_operations": []
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-insert-t01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_edit",
+      "arguments": {
+        "path": "P01/I01/S01/C01/T01",
+        "expected_generation": 0,
+        "document_operations": [
+          {
+            "operation": "insert",
+            "parent_section_id": null,
+            "ordinal": 1,
+            "heading": "Objective",
+            "body": "Task one objective.",
+            "section_kind": "objective"
+          }
+        ],
+        "dependency_operations": []
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-insert-t02",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_edit",
+      "arguments": {
+        "path": "P01/I01/S01/C01/T02",
+        "expected_generation": 0,
+        "document_operations": [
+          {
+            "operation": "insert",
+            "parent_section_id": null,
+            "ordinal": 1,
+            "heading": "Objective",
+            "body": "Task two objective.",
+            "section_kind": "objective"
+          }
+        ],
+        "dependency_operations": []
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-coordinator-publish-document-revision",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_publish",
+      "arguments": {
+        "command": {
+          "operation": "document_revision",
+          "path": "P01",
+          "expected_generation": 5
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "document_revision"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "document_read",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-publish-i",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_publish",
+      "arguments": {
+        "command": {
+          "operation": "document_revision",
+          "path": "P01/I01",
+          "expected_generation": 1
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-publish-s",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_publish",
+      "arguments": {
+        "command": {
+          "operation": "document_revision",
+          "path": "P01/I01/S01",
+          "expected_generation": 2
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-publish-c",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_publish",
+      "arguments": {
+        "command": {
+          "operation": "document_revision",
+          "path": "P01/I01/S01/C01",
+          "expected_generation": 1
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-publish-t01",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_publish",
+      "arguments": {
+        "command": {
+          "operation": "document_revision",
+          "path": "P01/I01/S01/C01/T01",
+          "expected_generation": 1
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-publish-t02",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_publish",
+      "arguments": {
+        "command": {
+          "operation": "document_revision",
+          "path": "P01/I01/S01/C01/T02",
+          "expected_generation": 1
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01/I01/S01/C01/T02"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "document_revision"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-coordinator-publish-planning-snapshot",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_publish",
+      "arguments": {
+        "command": {
+          "operation": "planning_snapshot",
+          "path": "P01",
+          "revisions": [
+            "P01/V01",
+            "P01/I01/V01",
+            "P01/I01/S01/V01",
+            "P01/I01/S01/C01/V01",
+            "P01/I01/S01/C01/T01/V01",
+            "P01/I01/S01/C01/T02/V01"
+          ]
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "planning_snapshot"
+        }
+      ],
+      "captures": [
+        {
+          "id": "snapshot-digest",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-dashboard-open",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "dashboard_open",
+      "arguments": {
+        "path": "P01",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent/dashboard/dashboard_url"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "success-document-read",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "document_read",
+      "arguments": {
+        "path": "P01/I01/S01/C01/T01",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01/I01/S01/C01/T01"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "success-document-search",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "document_search",
+      "arguments": {
+        "path": "P01",
+        "query": "objective",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent/matches"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "success-git-evidence",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "git_evidence",
+      "arguments": {
+        "path": "P01",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent/direct"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "success-coordinator-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_verify",
+      "arguments": {
+        "path": {
+          "$ref": "author-path"
+        },
+        "generation": {
+          "$ref": "author-generation"
+        },
+        "context_digest": {
+          "$ref": "author-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "author-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/generation",
+          "capture": "author-generation"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "author-context"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-coordinator-submit-completed",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "author-path"
+        },
+        "generation": {
+          "$ref": "author-generation"
+        },
+        "context_digest": {
+          "$ref": "author-context"
+        },
+        "outcome": "completed"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "author-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-coordinator-submit-accepted",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "author-path"
+        },
+        "generation": {
+          "$ref": "author-generation"
+        },
+        "context_digest": {
+          "$ref": "author-context"
+        },
+        "outcome": "accepted"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "author-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-next-planning-review",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "reviewer"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "planning_review"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [
+        {
+          "id": "planning-review-path",
+          "pointer": "/structuredContent/path"
+        },
+        {
+          "id": "planning-review-generation",
+          "pointer": "/structuredContent/generation"
+        },
+        {
+          "id": "planning-review-context",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "reject-illegal-worker-prompt-during-planning-review",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "worker_prompt",
+      "arguments": {
+        "path": {"$ref": "planning-review-path"},
+        "format": "json"
+      },
+      "expected": "tool_error",
+      "assertions": [],
+      "captures": [],
+      "state_effect": {"kind": "none"}
+    },
+    {
+      "id": "reject-stale-coordinator-prompt-after-author",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_prompt",
+      "arguments": {
+        "path": {"$ref": "author-path"},
+        "format": "json"
+      },
+      "expected": "tool_error",
+      "assertions": [],
+      "captures": [],
+      "state_effect": {"kind": "none"}
+    },
+    {
+      "id": "success-reviewer-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "reviewer_prompt",
+      "arguments": {
+        "path": {
+          "$ref": "planning-review-path"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "success-reviewer-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "reviewer_verify",
+      "arguments": {
+        "path": {
+          "$ref": "planning-review-path"
+        },
+        "generation": {
+          "$ref": "planning-review-generation"
+        },
+        "context_digest": {
+          "$ref": "planning-review-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "planning-review-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/generation",
+          "capture": "planning-review-generation"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "planning-review-context"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-verify-planning-review",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_verify",
+      "arguments": {
+        "path": {
+          "$ref": "planning-review-path"
+        },
+        "generation": {
+          "$ref": "planning-review-generation"
+        },
+        "context_digest": {
+          "$ref": "planning-review-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "reviewer"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "planning_review"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/required_gate",
+          "value": "not_applicable"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "complete-planning-review",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "planning-review-path"
+        },
+        "generation": {
+          "$ref": "planning-review-generation"
+        },
+        "context_digest": {
+          "$ref": "planning-review-context"
+        },
+        "outcome": "completed"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "accept-planning-review",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "planning-review-path"
+        },
+        "generation": {
+          "$ref": "planning-review-generation"
+        },
+        "context_digest": {
+          "$ref": "planning-review-context"
+        },
+        "outcome": "accepted"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-next-worker",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "worker"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "implementation"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [
+        {
+          "id": "worker-path",
+          "pointer": "/structuredContent/path"
+        },
+        {
+          "id": "worker-generation",
+          "pointer": "/structuredContent/generation"
+        },
+        {
+          "id": "worker-context",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-worker-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "worker_prompt",
+      "arguments": {
+        "path": {
+          "$ref": "worker-path"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-worker-commit",
+      "kind": "git_commit",
+      "repository": "main",
+      "changes": [
+        {
+          "kind": "write",
+          "path": "tests/catalog-worker.txt",
+          "content": "catalog worker evidence\n"
+        }
+      ],
+      "author_time": 1700000200,
+      "committer_time": 1700000200,
+      "message": "test: add catalog worker evidence",
+      "capture": "worker-commit"
+    },
+    {
+      "id": "success-worker-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "worker_verify",
+      "arguments": {
+        "path": {
+          "$ref": "worker-path"
+        },
+        "generation": {
+          "$ref": "worker-generation"
+        },
+        "context_digest": {
+          "$ref": "worker-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "worker-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/generation",
+          "capture": "worker-generation"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "worker-context"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-coordinator-verify-worker",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_verify",
+      "arguments": {
+        "path": {
+          "$ref": "worker-path"
+        },
+        "generation": {
+          "$ref": "worker-generation"
+        },
+        "context_digest": {
+          "$ref": "worker-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "complete-worker-task-one",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "worker-path"
+        },
+        "generation": {
+          "$ref": "worker-generation"
+        },
+        "context_digest": {
+          "$ref": "worker-context"
+        },
+        "outcome": "completed"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "worker-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-next-task-review-one",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "reviewer"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "task_review"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [
+        {
+          "id": "task-review-one-path",
+          "pointer": "/structuredContent/path"
+        },
+        {
+          "id": "task-review-one-generation",
+          "pointer": "/structuredContent/generation"
+        },
+        {
+          "id": "task-review-one-context",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "return-task-review-one-for-correction",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {"$ref": "task-review-one-path"},
+        "generation": {"$ref": "task-review-one-generation"},
+        "context_digest": {"$ref": "task-review-one-context"},
+        "outcome": "returned"
+      },
+      "expected": "success",
+      "assertions": [{"kind": "pointer_equals", "pointer": "/structuredContent/detail", "value": "Returned"}],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {"path": "P01", "format": "json"},
+        "assertions": []
+      }
+    },
+    {
+      "id": "reject-stale-reviewer-prompt-after-correction-return",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "reviewer_prompt",
+      "arguments": {"path": {"$ref": "task-review-one-path"}, "format": "json"},
+      "expected": "tool_error",
+      "assertions": [],
+      "captures": [],
+      "state_effect": {"kind": "none"}
+    },
+    {
+      "id": "reserve-returned-task-review-one",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {"path": "P01"},
+      "expected": "success",
+      "assertions": [
+        {"kind": "pointer_equals", "pointer": "/structuredContent/role", "value": "reviewer"},
+        {"kind": "pointer_equals", "pointer": "/structuredContent/stage", "value": "task_review"},
+        {"kind": "pointer_equals", "pointer": "/structuredContent/state", "value": "checked_out"}
+      ],
+      "captures": [
+        {"id": "returned-task-review-one-path", "pointer": "/structuredContent/path"},
+        {"id": "returned-task-review-one-generation", "pointer": "/structuredContent/generation"},
+        {"id": "returned-task-review-one-context", "pointer": "/structuredContent/context_digest"}
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {"path": "P01", "format": "json"},
+        "assertions": []
+      }
+    },
+    {
+      "id": "task-review-one-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "reviewer_prompt",
+      "arguments": {
+        "path": {
+          "$ref": "returned-task-review-one-path"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "task-review-one-role-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "reviewer_verify",
+      "arguments": {
+        "path": {
+          "$ref": "returned-task-review-one-path"
+        },
+        "generation": {
+          "$ref": "returned-task-review-one-generation"
+        },
+        "context_digest": {
+          "$ref": "returned-task-review-one-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "task-review-one-coordinator-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_verify",
+      "arguments": {
+        "path": {
+          "$ref": "returned-task-review-one-path"
+        },
+        "generation": {
+          "$ref": "returned-task-review-one-generation"
+        },
+        "context_digest": {
+          "$ref": "returned-task-review-one-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "task-review-one-complete",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "returned-task-review-one-path"
+        },
+        "generation": {
+          "$ref": "returned-task-review-one-generation"
+        },
+        "context_digest": {
+          "$ref": "returned-task-review-one-context"
+        },
+        "outcome": "completed"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Completed"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "reject-premature-dependency-release-before-review-acceptance",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {"path": "P01"},
+      "expected": "tool_error",
+      "assertions": [
+        {"kind": "tool_error", "code": "coordination_rejected", "retryable": false}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "unchanged"}
+    },
+    {
+      "id": "task-review-one-accept",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "returned-task-review-one-path"
+        },
+        "generation": {
+          "$ref": "returned-task-review-one-generation"
+        },
+        "context_digest": {
+          "$ref": "returned-task-review-one-context"
+        },
+        "outcome": "accepted"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Accepted"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-next-worker-task-two",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "worker"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "implementation"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [
+        {
+          "id": "worker-task-two-path",
+          "pointer": "/structuredContent/path"
+        },
+        {
+          "id": "worker-task-two-generation",
+          "pointer": "/structuredContent/generation"
+        },
+        {
+          "id": "worker-task-two-context",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-worker-task-two-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "worker_prompt",
+      "arguments": {
+        "path": {
+          "$ref": "worker-task-two-path"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-worker-task-two-commit",
+      "kind": "git_commit",
+      "repository": "main",
+      "changes": [
+        {
+          "kind": "write",
+          "path": "tests/catalog-worker-task-two.txt",
+          "content": "catalog task two evidence\n"
+        }
+      ],
+      "author_time": 1700000230,
+      "committer_time": 1700000230,
+      "message": "test: add task two catalog evidence",
+      "capture": "worker-task-two-commit"
+    },
+    {
+      "id": "setup-worker-task-two-role-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "worker_verify",
+      "arguments": {
+        "path": {
+          "$ref": "worker-task-two-path"
+        },
+        "generation": {
+          "$ref": "worker-task-two-generation"
+        },
+        "context_digest": {
+          "$ref": "worker-task-two-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-worker-task-two-coordinator-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_verify",
+      "arguments": {
+        "path": {
+          "$ref": "worker-task-two-path"
+        },
+        "generation": {
+          "$ref": "worker-task-two-generation"
+        },
+        "context_digest": {
+          "$ref": "worker-task-two-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-worker-task-two-complete",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "worker-task-two-path"
+        },
+        "generation": {
+          "$ref": "worker-task-two-generation"
+        },
+        "context_digest": {
+          "$ref": "worker-task-two-context"
+        },
+        "outcome": "completed"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-next-task-review-four",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "reviewer"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "task_review"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [
+        {
+          "id": "task-review-four-path",
+          "pointer": "/structuredContent/path"
+        },
+        {
+          "id": "task-review-four-generation",
+          "pointer": "/structuredContent/generation"
+        },
+        {
+          "id": "task-review-four-context",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-task-review-four-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "reviewer_prompt",
+      "arguments": {
+        "path": {
+          "$ref": "task-review-four-path"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-task-review-four-role-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "reviewer_verify",
+      "arguments": {
+        "path": {
+          "$ref": "task-review-four-path"
+        },
+        "generation": {
+          "$ref": "task-review-four-generation"
+        },
+        "context_digest": {
+          "$ref": "task-review-four-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-task-review-four-coordinator-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_verify",
+      "arguments": {
+        "path": {
+          "$ref": "task-review-four-path"
+        },
+        "generation": {
+          "$ref": "task-review-four-generation"
+        },
+        "context_digest": {
+          "$ref": "task-review-four-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-task-review-four-complete",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "task-review-four-path"
+        },
+        "generation": {
+          "$ref": "task-review-four-generation"
+        },
+        "context_digest": {
+          "$ref": "task-review-four-context"
+        },
+        "outcome": "completed"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "reject-premature-publication-before-holistic-review",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_publish",
+      "arguments": {
+        "command": {
+          "operation": "publication_prepare",
+          "path": "P01",
+          "target": {"target": "fsck"},
+          "snapshot_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      },
+      "expected": "tool_error",
+      "assertions": [
+        {"kind": "tool_error", "code": "coordination_rejected", "retryable": false}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "unchanged"}
+    },
+    {
+      "id": "setup-task-review-four-accept",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "task-review-four-path"
+        },
+        "generation": {
+          "$ref": "task-review-four-generation"
+        },
+        "context_digest": {
+          "$ref": "task-review-four-context"
+        },
+        "outcome": "accepted"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-next-holistic",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "reviewer"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "holistic_cycle_review"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [
+        {
+          "id": "holistic-path",
+          "pointer": "/structuredContent/path"
+        },
+        {
+          "id": "holistic-generation",
+          "pointer": "/structuredContent/generation"
+        },
+        {
+          "id": "holistic-context",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-holistic-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "reviewer_prompt",
+      "arguments": {
+        "path": {
+          "$ref": "holistic-path"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-holistic-role-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "reviewer_verify",
+      "arguments": {
+        "path": {
+          "$ref": "holistic-path"
+        },
+        "generation": {
+          "$ref": "holistic-generation"
+        },
+        "context_digest": {
+          "$ref": "holistic-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-holistic-coordinator-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_verify",
+      "arguments": {
+        "path": {
+          "$ref": "holistic-path"
+        },
+        "generation": {
+          "$ref": "holistic-generation"
+        },
+        "context_digest": {
+          "$ref": "holistic-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-holistic-complete",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "holistic-path"
+        },
+        "generation": {
+          "$ref": "holistic-generation"
+        },
+        "context_digest": {
+          "$ref": "holistic-context"
+        },
+        "outcome": "completed"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-holistic-accept",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "holistic-path"
+        },
+        "generation": {
+          "$ref": "holistic-generation"
+        },
+        "context_digest": {
+          "$ref": "holistic-context"
+        },
+        "outcome": "accepted"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-next-sprawl",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "reviewer"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "initiative_sprawl_review"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [
+        {
+          "id": "sprawl-path",
+          "pointer": "/structuredContent/path"
+        },
+        {
+          "id": "sprawl-generation",
+          "pointer": "/structuredContent/generation"
+        },
+        {
+          "id": "sprawl-context",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-sprawl-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "reviewer_prompt",
+      "arguments": {
+        "path": {
+          "$ref": "sprawl-path"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-sprawl-role-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "reviewer_verify",
+      "arguments": {
+        "path": {
+          "$ref": "sprawl-path"
+        },
+        "generation": {
+          "$ref": "sprawl-generation"
+        },
+        "context_digest": {
+          "$ref": "sprawl-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-sprawl-coordinator-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_verify",
+      "arguments": {
+        "path": {
+          "$ref": "sprawl-path"
+        },
+        "generation": {
+          "$ref": "sprawl-generation"
+        },
+        "context_digest": {
+          "$ref": "sprawl-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-sprawl-complete",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "sprawl-path"
+        },
+        "generation": {
+          "$ref": "sprawl-generation"
+        },
+        "context_digest": {
+          "$ref": "sprawl-context"
+        },
+        "outcome": "completed"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-sprawl-accept",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "sprawl-path"
+        },
+        "generation": {
+          "$ref": "sprawl-generation"
+        },
+        "context_digest": {
+          "$ref": "sprawl-context"
+        },
+        "outcome": "accepted"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-next-semver",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "coordinator"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "semver_classification"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [
+        {
+          "id": "semver-path",
+          "pointer": "/structuredContent/path"
+        },
+        {
+          "id": "semver-generation",
+          "pointer": "/structuredContent/generation"
+        },
+        {
+          "id": "semver-context",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-semver-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_prompt",
+      "arguments": {
+        "path": {
+          "$ref": "semver-path"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "setup-semver-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_verify",
+      "arguments": {
+        "path": {
+          "$ref": "semver-path"
+        },
+        "generation": {
+          "$ref": "semver-generation"
+        },
+        "context_digest": {
+          "$ref": "semver-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-semver-complete",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "semver-path"
+        },
+        "generation": {
+          "$ref": "semver-generation"
+        },
+        "context_digest": {
+          "$ref": "semver-context"
+        },
+        "outcome": "completed"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-semver-accept",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "semver-path"
+        },
+        "generation": {
+          "$ref": "semver-generation"
+        },
+        "context_digest": {
+          "$ref": "semver-context"
+        },
+        "outcome": "accepted"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-next-generation",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "coordinator"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "generated_planning_snapshot"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [
+        {
+          "id": "generation-path",
+          "pointer": "/structuredContent/path"
+        },
+        {
+          "id": "generation-generation",
+          "pointer": "/structuredContent/generation"
+        },
+        {
+          "id": "generation-context",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-generation-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_prompt",
+      "arguments": {
+        "path": {
+          "$ref": "generation-path"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/prompt/role",
+          "value": "coordinator"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/prompt/action",
+          "value": "generate"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/prompt/stage",
+          "value": "generated_planning_snapshot"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "success-coordinator-generate-preview",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_generate",
+      "arguments": {
+        "path": "P01",
+        "mode": "preview"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/mode",
+          "value": "preview"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/clean",
+          "value": false
+        }
+      ],
+      "captures": [
+        {
+          "id": "generation-snapshot-digest",
+          "pointer": "/structuredContent/snapshot_digest"
+        },
+        {
+          "id": "generation-candidate-digest",
+          "pointer": "/structuredContent/candidate_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-coordinator-generate-apply",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_generate",
+      "arguments": {
+        "path": "P01",
+        "mode": "apply"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/mode",
+          "value": "apply"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/clean",
+          "value": false
+        }
+      ],
+      "captures": [
+        {
+          "id": "generation-resulting-commit",
+          "pointer": "/structuredContent/resulting_commit"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-generation-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_verify",
+      "arguments": {
+        "path": {
+          "$ref": "generation-path"
+        },
+        "generation": {
+          "$ref": "generation-generation"
+        },
+        "context_digest": {
+          "$ref": "generation-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-generation-complete",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "generation-path"
+        },
+        "generation": {
+          "$ref": "generation-generation"
+        },
+        "context_digest": {
+          "$ref": "generation-context"
+        },
+        "outcome": "completed"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "generation-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-generation-accept",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "generation-path"
+        },
+        "generation": {
+          "$ref": "generation-generation"
+        },
+        "context_digest": {
+          "$ref": "generation-context"
+        },
+        "outcome": "accepted"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-next-publication",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "coordinator"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "authorized_publication"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [
+        {
+          "id": "publication-path",
+          "pointer": "/structuredContent/path"
+        },
+        {
+          "id": "publication-generation",
+          "pointer": "/structuredContent/generation"
+        },
+        {
+          "id": "publication-context",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-publication-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_prompt",
+      "arguments": {
+        "path": {
+          "$ref": "publication-path"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/prompt/role",
+          "value": "coordinator"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/prompt/action",
+          "value": "publish"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/prompt/stage",
+          "value": "authorized_publication"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    },
+    {
+      "id": "success-coordinator-publish-publication-prepare-fsck",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_publish",
+      "arguments": {
+        "command": {
+          "operation": "publication_prepare",
+          "path": "P01",
+          "target": {
+            "target": "fsck"
+          },
+          "snapshot_digest": {
+            "$ref": "generation-snapshot-digest"
+          }
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "publication_prepare"
+        }
+      ],
+      "captures": [
+        {
+          "id": "publication-expected-head",
+          "pointer": "/structuredContent/publication_preparation/expected_head"
+        },
+        {
+          "id": "publication-prepared-digest",
+          "pointer": "/structuredContent/publication_preparation/prepared_operation_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "success-coordinator-publish-publication-attestation-fsck",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_publish",
+      "arguments": {
+        "command": {
+          "operation": "publication_attestation",
+          "path": "P01",
+          "target": {
+            "target": "fsck"
+          },
+          "snapshot_digest": {
+            "$ref": "generation-snapshot-digest"
+          },
+          "expected_head": {
+            "$ref": "publication-expected-head"
+          },
+          "prepared_operation_digest": {
+            "$ref": "publication-prepared-digest"
+          },
+          "one_use_proof": "catalog-fsck-proof"
+        }
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "authorized_publication"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-publication-verify",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_verify",
+      "arguments": {
+        "path": {
+          "$ref": "publication-path"
+        },
+        "generation": {
+          "$ref": "publication-generation"
+        },
+        "context_digest": {
+          "$ref": "publication-context"
+        },
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-publication-complete",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "publication-path"
+        },
+        "generation": {
+          "$ref": "publication-generation"
+        },
+        "context_digest": {
+          "$ref": "publication-context"
+        },
+        "outcome": "completed"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "publication-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "setup-publication-accept",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "publication-path"
+        },
+        "generation": {
+          "$ref": "publication-generation"
+        },
+        "context_digest": {
+          "$ref": "publication-context"
+        },
+        "outcome": "accepted"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Accepted"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "final-complete-readback",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {
+        "path": "P01",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/scope/lifecycle_stage",
+          "value": "complete"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
+      }
+    }
+  ]
+}
