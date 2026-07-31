@@ -34,30 +34,6 @@ const EXHAUSTION_TEST_ID: &str =
 const EXHAUSTION_TEST_COMMAND: &str = "cargo test --offline --locked --all-targets \
 coordination::mcp::tests::p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect -- \
 --exact --nocapture";
-const T05_OPERATION_IDS: [&str; 22] = [
-    "admin_correct.release_reservation",
-    "admin_correct.reopen_accepted",
-    "admin_correct.resolve_finding",
-    "admin_correct.return_assignment",
-    "coordinator_edit.dependency_add",
-    "coordinator_edit.dependency_remove",
-    "coordinator_edit.document_archive",
-    "coordinator_edit.document_insert",
-    "coordinator_edit.document_move",
-    "coordinator_edit.document_replace",
-    "coordinator_edit.document_restore",
-    "coordinator_publish.document_revision",
-    "coordinator_publish.planning_snapshot",
-    "coordinator_publish.publication_attestation_fsck",
-    "coordinator_publish.publication_attestation_push",
-    "coordinator_publish.publication_prepare_fsck",
-    "coordinator_publish.publication_prepare_push",
-    "coordinator_start",
-    "coordinator_submit.accepted",
-    "coordinator_submit.blocked",
-    "coordinator_submit.completed",
-    "coordinator_submit.returned",
-];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2473,12 +2449,13 @@ pub(crate) fn run_t05_stateful_decision_coverage() {
 
 pub(crate) fn run_t05_mutation_boundary_characterization() {
     let catalog = load_catalog().expect("load public operation catalog");
+    let decisions = load_stateful_decisions().expect("load stateful decision catalog");
     let scenarios = Scenarios::checked_in().expect("load strict scenarios");
     let scenario = scenarios
         .0
         .get("public-operation-contract")
         .expect("mutation characterization scenario");
-    let characterized_steps = validate_t05_mutation_characterization(&catalog, scenario)
+    let characterized = validate_t05_mutation_characterization(&decisions, &catalog, scenario)
         .unwrap_or_else(|error| {
             panic!("stateful mutation characterization is incomplete:\n{error}")
         });
@@ -2495,26 +2472,60 @@ pub(crate) fn run_t05_mutation_boundary_characterization() {
     );
     eprintln!(
         "T05_MUTATION_BOUNDARIES_CHARACTERIZED operations={} steps={}",
-        T05_OPERATION_IDS.len(),
-        characterized_steps.len()
+        characterized.operation_ids.len(),
+        characterized.step_ids.len()
     );
 }
 
+#[derive(Debug)]
+struct T05Characterization {
+    operation_ids: BTreeSet<String>,
+    step_ids: BTreeSet<String>,
+}
+
 fn validate_t05_mutation_characterization(
+    decisions: &StatefulDecisionCatalog,
     catalog: &Catalog,
     scenario: &ValidatedScenario,
-) -> Result<BTreeSet<String>, String> {
+) -> Result<T05Characterization, String> {
+    let operation_ids = decisions
+        .decisions
+        .iter()
+        .map(|decision| decision.operation_id.clone())
+        .collect::<BTreeSet<_>>();
     let mut characterized_steps = BTreeSet::new();
     let mut failures = BTreeSet::new();
-    for operation_id in T05_OPERATION_IDS {
-        let row = catalog
+    if operation_ids.is_empty() {
+        failures.insert("stateful decision catalog names no public operations".to_owned());
+    }
+    for operation_id in &operation_ids {
+        let matching_rows = catalog
             .operations
             .iter()
-            .find(|row| row.id == operation_id)
-            .ok_or_else(|| format!("missing mutation operation row {operation_id}"))?;
+            .filter(|row| row.id == *operation_id)
+            .collect::<Vec<_>>();
+        let [row] = matching_rows.as_slice() else {
+            failures.insert(format!(
+                "{operation_id} must have exactly one public operation row, observed {}",
+                matching_rows.len()
+            ));
+            continue;
+        };
+        let success_references = row
+            .success_scenarios
+            .iter()
+            .filter(|reference| reference.scenario_id == scenario.document().id())
+            .collect::<Vec<_>>();
+        let rejection_references = row
+            .rejection_scenarios
+            .iter()
+            .filter(|reference| reference.scenario_id == scenario.document().id())
+            .collect::<Vec<_>>();
         if row.success_applicable {
-            if row.success_scenarios.is_empty() {
-                failures.insert(format!("{operation_id} has no success characterization"));
+            if success_references.is_empty() {
+                failures.insert(format!(
+                    "{operation_id} has no executed strict-scenario success characterization"
+                ));
             }
         } else if !row
             .success_inapplicable_reason
@@ -2525,19 +2536,22 @@ fn validate_t05_mutation_characterization(
                 "{operation_id} has no frozen success-inapplicability reason"
             ));
         }
-        if row.rejection_scenarios.is_empty() {
-            failures.insert(format!("{operation_id} has no rejection characterization"));
+        if rejection_references.is_empty() {
+            failures.insert(format!(
+                "{operation_id} has no executed strict-scenario rejection characterization"
+            ));
         }
         for (references, expected) in [
-            (&row.success_scenarios, ExpectedResult::Success),
-            (&row.rejection_scenarios, ExpectedResult::ToolError),
+            (success_references, ExpectedResult::Success),
+            (rejection_references, ExpectedResult::ToolError),
         ] {
             for reference in references {
-                if reference.scenario_id != scenario.document().id() {
-                    continue;
-                }
-                let step = find_call_step(scenario, &reference.step_id)
-                    .ok_or_else(|| format!("missing characterized step {}", reference.step_id))?;
+                let step = find_call_step(scenario, &reference.step_id).ok_or_else(|| {
+                    format!(
+                        "{operation_id} is linked to missing characterized step {}",
+                        reference.step_id
+                    )
+                })?;
                 if step.tool != row.tool {
                     failures.insert(format!(
                         "{operation_id} tool drift at {}",
@@ -2551,60 +2565,20 @@ fn validate_t05_mutation_characterization(
                     ));
                 }
                 match expected {
-                    ExpectedResult::Success
-                        if matches!(
-                            step.state_effect,
-                            StateEffect::None | StateEffect::Unchanged
-                        ) =>
-                    {
-                        failures.insert(format!(
-                            "{operation_id} success has no observable mutation at {}",
-                            reference.step_id
-                        ));
-                    }
-                    ExpectedResult::ToolError
-                        if !matches!(step.state_effect, StateEffect::Unchanged) =>
-                    {
-                        failures.insert(format!(
-                            "{operation_id} rejection does not prove unchanged state at {}",
-                            reference.step_id
-                        ));
-                    }
-                    ExpectedResult::Success | ExpectedResult::ToolError => {}
-                    ExpectedResult::ProtocolError
-                    | ExpectedResult::ProcessExit
-                    | ExpectedResult::Timeout => {
-                        unreachable!("mutation characterization uses success or tool error")
-                    }
-                }
-                match expected {
                     ExpectedResult::Success => validate_t05_success_step(
+                        operation_id,
                         &reference.step_id,
                         &step,
                         scenario,
                         &mut failures,
                     ),
                     ExpectedResult::ToolError => {
-                        let expected_code = if reference.step_id == "authorization-denied" {
-                            "authorization_denied"
-                        } else {
-                            "invalid_input"
-                        };
-                        if !step.assertions.iter().any(|assertion| {
-                            matches!(
-                                assertion,
-                                Assertion::ToolError {
-                                    code,
-                                    retryable: false,
-                                    ..
-                                } if code == expected_code
-                            )
-                        }) {
-                            failures.insert(format!(
-                                "{operation_id} rejection {} lacks exact {expected_code}/false error proof",
-                                reference.step_id
-                            ));
-                        }
+                        validate_t05_rejection_step(
+                            operation_id,
+                            &reference.step_id,
+                            &step,
+                            &mut failures,
+                        );
                     }
                     ExpectedResult::ProtocolError
                     | ExpectedResult::ProcessExit
@@ -2622,16 +2596,13 @@ fn validate_t05_mutation_characterization(
     ] {
         let step = find_call_step(scenario, step_id)
             .ok_or_else(|| format!("missing submission-effect characterization {step_id}"))?;
-        validate_t05_success_step(step_id, &step, scenario, &mut failures);
-    }
-    if characterized_steps.len() != 41 {
-        failures.insert(format!(
-            "expected 41 characterized steps, observed {}",
-            characterized_steps.len()
-        ));
+        validate_t05_operation_result(step_id, &step, scenario, &mut failures);
     }
     if failures.is_empty() {
-        Ok(characterized_steps)
+        Ok(T05Characterization {
+            operation_ids,
+            step_ids: characterized_steps,
+        })
     } else {
         Err(failures.into_iter().collect::<Vec<_>>().join("\n"))
     }
@@ -2647,6 +2618,64 @@ enum ExactEvidence<'a> {
 }
 
 fn validate_t05_success_step(
+    operation_id: &str,
+    step_id: &str,
+    step: &CallEvidence<'_>,
+    scenario: &ValidatedScenario,
+    failures: &mut BTreeSet<String>,
+) {
+    match operation_id {
+        "admin_purge" => validate_t05_purge_result(step_id, step, failures),
+        "coordinator_create" => validate_t05_create_result(step_id, step, scenario, failures),
+        "coordinator_generate.apply" | "coordinator_generate.preview" => {
+            validate_t05_generation_result(operation_id, step_id, step, failures);
+        }
+        "coordinator_next" => validate_t05_assignment_result(step_id, step, failures),
+        "coordinator_verify" | "reviewer_verify" | "worker_verify" => {
+            validate_t05_verification_result(operation_id, step_id, step, failures);
+        }
+        _ => validate_t05_operation_result(step_id, step, scenario, failures),
+    }
+}
+
+fn validate_t05_rejection_step(
+    operation_id: &str,
+    step_id: &str,
+    step: &CallEvidence<'_>,
+    failures: &mut BTreeSet<String>,
+) {
+    let expected_code = if step_id == "authorization-denied" {
+        "authorization_denied"
+    } else {
+        "invalid_input"
+    };
+    if !step.assertions.iter().any(|assertion| {
+        matches!(
+            assertion,
+            Assertion::ToolError {
+                code,
+                retryable: false,
+                ..
+            } if code == expected_code
+        )
+    }) {
+        failures.insert(format!(
+            "{operation_id} rejection {step_id} lacks exact {expected_code}/false error proof"
+        ));
+    }
+    let state_effect_is_exact = if matches!(operation_id, "reviewer_verify" | "worker_verify") {
+        matches!(step.state_effect, StateEffect::None)
+    } else {
+        matches!(step.state_effect, StateEffect::Unchanged)
+    };
+    if !state_effect_is_exact {
+        failures.insert(format!(
+            "{operation_id} rejection {step_id} lacks its exact unchanged/no-effect proof"
+        ));
+    }
+}
+
+fn validate_t05_operation_result(
     step_id: &str,
     step: &CallEvidence<'_>,
     scenario: &ValidatedScenario,
@@ -2802,6 +2831,732 @@ fn validate_t05_success_step(
         ));
     }
     validate_t05_state_predicates(step_id, state_assertions, failures);
+}
+
+fn validate_t05_create_result(
+    step_id: &str,
+    step: &CallEvidence<'_>,
+    scenario: &ValidatedScenario,
+    failures: &mut BTreeSet<String>,
+) {
+    require_t05_success_envelope(
+        step_id,
+        step,
+        &[
+            "actor_workspace",
+            "kind",
+            "path",
+            "target_workspace",
+            "workspace_cursor",
+        ],
+        failures,
+    );
+    for (pointer, expected) in [
+        ("/structuredContent/kind", ExactEvidence::Value("project")),
+        ("/structuredContent/path", ExactEvidence::Value("P01")),
+        (
+            "/structuredContent/workspace_cursor",
+            ExactEvidence::Number(1),
+        ),
+    ] {
+        require_pointer(step_id, step.assertions, pointer, expected, failures);
+    }
+    if !step
+        .assertions
+        .iter()
+        .any(|assertion| matches!(assertion, Assertion::CursorDelta { delta: 1 }))
+        || !matches!(step.state_effect, StateEffect::CursorDelta { delta: 1 })
+    {
+        failures.insert(format!(
+            "{step_id} lacks exact result and independently read public cursor delta 1"
+        ));
+    }
+    for (capture_id, pointer) in [
+        (
+            "create-actor-workspace",
+            "/structuredContent/actor_workspace",
+        ),
+        (
+            "create-target-workspace",
+            "/structuredContent/target_workspace",
+        ),
+    ] {
+        if !step
+            .captures
+            .iter()
+            .any(|capture| capture.id() == capture_id && capture.pointer() == pointer)
+        {
+            failures.insert(format!(
+                "{step_id} does not retain exact workspace provenance {capture_id}"
+            ));
+        }
+    }
+    let Some(readback) = find_call_step(scenario, "success-coordinator-create-readback") else {
+        failures.insert(format!(
+            "{step_id} lacks independent public creation-state readback"
+        ));
+        return;
+    };
+    if readback.tool != "coordinator_status"
+        || readback.expected != ExpectedResult::Success
+        || readback.arguments.get("format").and_then(Value::as_str) != Some("json")
+        || readback.arguments.len() != 1
+        || !matches!(readback.state_effect, StateEffect::None)
+    {
+        failures.insert(format!(
+            "{step_id} creation-state readback does not use exact unscoped public status"
+        ));
+    }
+    for (pointer, expected) in [
+        (
+            "/structuredContent/workspace/registered",
+            ExactEvidence::Bool(true),
+        ),
+        (
+            "/structuredContent/workspace/cursor",
+            ExactEvidence::Number(1),
+        ),
+        (
+            "/structuredContent/workspace/workspace_key",
+            ExactEvidence::Capture("create-actor-workspace"),
+        ),
+    ] {
+        require_pointer(
+            "success-coordinator-create-readback",
+            readback.assertions,
+            pointer,
+            expected,
+            failures,
+        );
+    }
+    if !has_array_members(
+        readback.assertions,
+        "/structuredContent/workspace/project_paths",
+        &[Value::String("P01".to_owned())],
+    ) {
+        failures.insert(format!(
+            "{step_id} creation-state readback lacks exact project set"
+        ));
+    }
+    if !readback.assertions.iter().any(|assertion| {
+        matches!(
+            assertion,
+            Assertion::CapturedEqual { left, right }
+                if left == "create-actor-workspace" && right == "create-target-workspace"
+        )
+    }) {
+        failures.insert(format!(
+            "{step_id} lacks exact same-workspace actor/target proof"
+        ));
+    }
+}
+
+fn validate_t05_assignment_result(
+    step_id: &str,
+    step: &CallEvidence<'_>,
+    failures: &mut BTreeSet<String>,
+) {
+    require_t05_success_envelope(
+        step_id,
+        step,
+        &[
+            "action",
+            "check_policy_blob",
+            "check_policy_digest",
+            "context_digest",
+            "generation",
+            "path",
+            "planning_snapshot_digest",
+            "repository",
+            "role",
+            "stage",
+            "state",
+        ],
+        failures,
+    );
+    require_object_keys(
+        step_id,
+        step.assertions,
+        "/structuredContent/repository",
+        &[
+            "authorized_write_paths",
+            "base_commit",
+            "base_tree",
+            "branch",
+            "repository_root",
+            "status_digest",
+            "worktree_root",
+        ],
+        failures,
+    );
+    for (pointer, expected) in [
+        ("/structuredContent/path", ExactEvidence::Value("P01")),
+        ("/structuredContent/generation", ExactEvidence::Number(1)),
+        (
+            "/structuredContent/role",
+            ExactEvidence::Value("coordinator"),
+        ),
+        ("/structuredContent/action", ExactEvidence::Value("author")),
+        (
+            "/structuredContent/stage",
+            ExactEvidence::Value("authored_planning"),
+        ),
+        (
+            "/structuredContent/state",
+            ExactEvidence::Value("checked_out"),
+        ),
+    ] {
+        require_pointer(step_id, step.assertions, pointer, expected, failures);
+    }
+    require_t05_status_readback(
+        step_id,
+        step,
+        Some("P01"),
+        &[
+            (
+                "/structuredContent/scope/actions/0/path",
+                ExactEvidence::Value("P01"),
+            ),
+            (
+                "/structuredContent/scope/actions/0/generation",
+                ExactEvidence::Number(1),
+            ),
+            (
+                "/structuredContent/scope/actions/0/role",
+                ExactEvidence::Value("coordinator"),
+            ),
+            (
+                "/structuredContent/scope/actions/0/action",
+                ExactEvidence::Value("author"),
+            ),
+            (
+                "/structuredContent/scope/actions/0/stage",
+                ExactEvidence::Value("authored_planning"),
+            ),
+            (
+                "/structuredContent/scope/actions/0/state",
+                ExactEvidence::Value("checked_out"),
+            ),
+        ],
+        true,
+        failures,
+    );
+}
+
+fn validate_t05_verification_result(
+    operation_id: &str,
+    step_id: &str,
+    step: &CallEvidence<'_>,
+    failures: &mut BTreeSet<String>,
+) {
+    require_t05_success_envelope(
+        step_id,
+        step,
+        &[
+            "bundle_digest",
+            "context_digest",
+            "generation",
+            "path",
+            "policy_blob",
+            "policy_digest",
+            "repository_basis",
+            "required_check_count",
+            "required_gate",
+            "results",
+            "role",
+            "selected_passed",
+            "stage",
+            "workspace_id",
+        ],
+        failures,
+    );
+    require_object_keys(
+        step_id,
+        step.assertions,
+        "/structuredContent/repository_basis",
+        &[
+            "authorized_write_paths",
+            "base_commit",
+            "base_tree",
+            "branch",
+            "repository_root",
+            "status_digest",
+            "worktree_root",
+        ],
+        failures,
+    );
+    let (path, generation, context, role, stage) = match operation_id {
+        "coordinator_verify" => (
+            "author-path",
+            "author-generation",
+            "author-context",
+            "coordinator",
+            "authored_planning",
+        ),
+        "reviewer_verify" => (
+            "planning-review-path",
+            "planning-review-generation",
+            "planning-review-context",
+            "reviewer",
+            "planning_review",
+        ),
+        "worker_verify" => (
+            "worker-path",
+            "worker-generation",
+            "worker-context",
+            "worker",
+            "implementation",
+        ),
+        _ => unreachable!("closed verification operation set"),
+    };
+    let (selected_passed, required_check_count, required_gate) = if operation_id == "worker_verify"
+    {
+        (true, 1, "passed")
+    } else {
+        (false, 0, "not_applicable")
+    };
+    for (pointer, expected) in [
+        ("/structuredContent/path", ExactEvidence::Capture(path)),
+        (
+            "/structuredContent/generation",
+            ExactEvidence::Capture(generation),
+        ),
+        (
+            "/structuredContent/context_digest",
+            ExactEvidence::Capture(context),
+        ),
+        ("/structuredContent/role", ExactEvidence::Value(role)),
+        ("/structuredContent/stage", ExactEvidence::Value(stage)),
+        (
+            "/structuredContent/selected_passed",
+            ExactEvidence::Bool(selected_passed),
+        ),
+        (
+            "/structuredContent/required_check_count",
+            ExactEvidence::Number(required_check_count),
+        ),
+        (
+            "/structuredContent/required_gate",
+            ExactEvidence::Value(required_gate),
+        ),
+    ] {
+        require_pointer(step_id, step.assertions, pointer, expected, failures);
+    }
+    if operation_id == "worker_verify" {
+        validate_t05_worker_check_result(step_id, step.assertions, failures);
+    } else if !has_array_members(step.assertions, "/structuredContent/results", &[]) {
+        failures.insert(format!("{step_id} lacks exact empty check-result set"));
+    }
+    if operation_id == "coordinator_verify" {
+        require_t05_status_readback(
+            step_id,
+            step,
+            Some("P01"),
+            &[(
+                "/structuredContent/scope/actions/0/persisted_gate",
+                ExactEvidence::Null,
+            )],
+            true,
+            failures,
+        );
+    } else if !matches!(step.state_effect, StateEffect::None) {
+        failures.insert(format!(
+            "{step_id} observational verification must declare exact no-state/no-cursor effect"
+        ));
+    }
+}
+
+fn validate_t05_worker_check_result(
+    step_id: &str,
+    assertions: &[Assertion],
+    failures: &mut BTreeSet<String>,
+) {
+    if !assertions.iter().any(|assertion| {
+        matches!(
+            assertion,
+            Assertion::ArrayLength { pointer, length: 1 }
+                if pointer == "/structuredContent/results"
+        )
+    }) {
+        failures.insert(format!("{step_id} lacks exact one-result check set"));
+    }
+    require_object_keys(
+        step_id,
+        assertions,
+        "/structuredContent/results/0",
+        &[
+            "class",
+            "command",
+            "disposition",
+            "exit_code",
+            "id",
+            "output_truncated",
+            "stderr",
+            "stderr_digest",
+            "stdout",
+            "stdout_digest",
+            "timed_out",
+        ],
+        failures,
+    );
+    require_object_keys(
+        step_id,
+        assertions,
+        "/structuredContent/results/0/command",
+        &[
+            "accepted_blob_id",
+            "arguments",
+            "executable",
+            "provider",
+            "working_directory",
+        ],
+        failures,
+    );
+    for (pointer, expected) in [
+        (
+            "/structuredContent/results/0/id",
+            ExactEvidence::Value("git-connectivity"),
+        ),
+        (
+            "/structuredContent/results/0/disposition",
+            ExactEvidence::Value("required"),
+        ),
+        (
+            "/structuredContent/results/0/class",
+            ExactEvidence::Value("passed"),
+        ),
+        (
+            "/structuredContent/results/0/exit_code",
+            ExactEvidence::Number(0),
+        ),
+        (
+            "/structuredContent/results/0/timed_out",
+            ExactEvidence::Bool(false),
+        ),
+        (
+            "/structuredContent/results/0/output_truncated",
+            ExactEvidence::Bool(false),
+        ),
+        (
+            "/structuredContent/results/0/stdout",
+            ExactEvidence::Value(""),
+        ),
+        (
+            "/structuredContent/results/0/stderr",
+            ExactEvidence::Value(""),
+        ),
+        (
+            "/structuredContent/results/0/stdout_digest",
+            ExactEvidence::Value(
+                "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+        ),
+        (
+            "/structuredContent/results/0/stderr_digest",
+            ExactEvidence::Value(
+                "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+        ),
+        (
+            "/structuredContent/results/0/command/provider",
+            ExactEvidence::Value("git_integrity"),
+        ),
+        (
+            "/structuredContent/results/0/command/executable",
+            ExactEvidence::Value("git"),
+        ),
+        (
+            "/structuredContent/results/0/command/accepted_blob_id",
+            ExactEvidence::Null,
+        ),
+    ] {
+        require_pointer(step_id, assertions, pointer, expected, failures);
+    }
+    if !has_array_members(
+        assertions,
+        "/structuredContent/results/0/command/arguments",
+        &[
+            Value::String("fsck".to_owned()),
+            Value::String("--no-dangling".to_owned()),
+        ],
+    ) {
+        failures.insert(format!("{step_id} lacks exact Git check arguments"));
+    }
+}
+
+fn validate_t05_generation_result(
+    operation_id: &str,
+    step_id: &str,
+    step: &CallEvidence<'_>,
+    failures: &mut BTreeSet<String>,
+) {
+    require_t05_success_envelope(
+        step_id,
+        step,
+        &[
+            "candidate_digest",
+            "changed_paths",
+            "clean",
+            "mode",
+            "path",
+            "resulting_commit",
+            "snapshot_digest",
+        ],
+        failures,
+    );
+    let changed_paths = [
+        "plans/P01-catalog-evidence-project/P01-catalog-evidence-project-directive.md",
+        "plans/P01-catalog-evidence-project/cycles/P01-I01-S01-C01-catalog-cycle.md",
+        "plans/P01-catalog-evidence-project/initiatives/P01-I01-catalog-initiative.md",
+        "plans/P01-catalog-evidence-project/manifest.json",
+        "plans/P01-catalog-evidence-project/sequences/P01-I01-S01-catalog-sequence.md",
+        "plans/P01-catalog-evidence-project/tasks/P01-I01-S01-C01-T01-catalog-task-one.md",
+        "plans/P01-catalog-evidence-project/tasks/P01-I01-S01-C01-T02-catalog-task-two.md",
+    ]
+    .map(Value::from);
+    let mode = if operation_id == "coordinator_generate.preview" {
+        "preview"
+    } else {
+        "apply"
+    };
+    for (pointer, expected) in [
+        ("/structuredContent/path", ExactEvidence::Value("P01")),
+        ("/structuredContent/mode", ExactEvidence::Value(mode)),
+        ("/structuredContent/clean", ExactEvidence::Bool(false)),
+    ] {
+        require_pointer(step_id, step.assertions, pointer, expected, failures);
+    }
+    if !has_array_members(
+        step.assertions,
+        "/structuredContent/changed_paths",
+        &changed_paths,
+    ) {
+        failures.insert(format!("{step_id} lacks exact generated changed-path set"));
+    }
+    if operation_id == "coordinator_generate.preview" {
+        require_pointer(
+            step_id,
+            step.assertions,
+            "/structuredContent/resulting_commit",
+            ExactEvidence::Null,
+            failures,
+        );
+        require_t05_status_readback(
+            step_id,
+            step,
+            Some("P01"),
+            &[(
+                "/structuredContent/scope/generated_operation",
+                ExactEvidence::Null,
+            )],
+            true,
+            failures,
+        );
+    } else {
+        require_pointer(
+            step_id,
+            step.assertions,
+            "/structuredContent/snapshot_digest",
+            ExactEvidence::Capture("generation-snapshot-digest"),
+            failures,
+        );
+        require_pointer(
+            step_id,
+            step.assertions,
+            "/structuredContent/candidate_digest",
+            ExactEvidence::Capture("generation-candidate-digest"),
+            failures,
+        );
+        if !step.captures.iter().any(|capture| {
+            capture.id() == "generation-resulting-commit"
+                && capture.pointer() == "/structuredContent/resulting_commit"
+        }) {
+            failures.insert(format!(
+                "{step_id} does not retain the exact resulting commit for public readback"
+            ));
+        }
+        require_t05_status_readback(
+            step_id,
+            step,
+            Some("P01"),
+            &[
+                (
+                    "/structuredContent/scope/generated_operation/kind",
+                    ExactEvidence::Value("generated_plans"),
+                ),
+                (
+                    "/structuredContent/scope/generated_operation/state",
+                    ExactEvidence::Value("recorded"),
+                ),
+                (
+                    "/structuredContent/scope/generated_operation/recovery",
+                    ExactEvidence::Value("complete"),
+                ),
+            ],
+            true,
+            failures,
+        );
+    }
+}
+
+fn validate_t05_purge_result(
+    step_id: &str,
+    step: &CallEvidence<'_>,
+    failures: &mut BTreeSet<String>,
+) {
+    require_t05_success_envelope(
+        step_id,
+        step,
+        &[
+            "confirmation",
+            "cursor",
+            "incarnation",
+            "project_paths",
+            "purged",
+            "workspace",
+        ],
+        failures,
+    );
+    for (pointer, expected) in [
+        (
+            "/structuredContent/workspace",
+            ExactEvidence::Capture("purge-workspace"),
+        ),
+        (
+            "/structuredContent/incarnation",
+            ExactEvidence::Capture("purge-incarnation"),
+        ),
+        ("/structuredContent/cursor", ExactEvidence::Number(6)),
+        (
+            "/structuredContent/confirmation",
+            ExactEvidence::Capture("purge-confirmation"),
+        ),
+        ("/structuredContent/purged", ExactEvidence::Bool(true)),
+    ] {
+        require_pointer(step_id, step.assertions, pointer, expected, failures);
+    }
+    if !has_array_members(
+        step.assertions,
+        "/structuredContent/project_paths",
+        &[Value::String("P01".to_owned())],
+    ) {
+        failures.insert(format!("{step_id} lacks exact purged project-path set"));
+    }
+    require_t05_status_readback(
+        step_id,
+        step,
+        None,
+        &[
+            (
+                "/structuredContent/workspace/registered",
+                ExactEvidence::Bool(false),
+            ),
+            ("/structuredContent/workspace/cursor", ExactEvidence::Null),
+            ("/structuredContent/scope", ExactEvidence::Null),
+        ],
+        false,
+        failures,
+    );
+    let StateEffect::Readback {
+        assertions: state_assertions,
+        ..
+    } = step.state_effect
+    else {
+        return;
+    };
+    if !has_array_members(
+        state_assertions,
+        "/structuredContent/workspace/project_paths",
+        &[],
+    ) {
+        failures.insert(format!(
+            "{step_id} lacks exact empty post-purge project-path readback"
+        ));
+    }
+}
+
+fn require_t05_success_envelope(
+    step_id: &str,
+    step: &CallEvidence<'_>,
+    structured_keys: &[&str],
+    failures: &mut BTreeSet<String>,
+) {
+    require_object_keys(
+        step_id,
+        step.assertions,
+        "",
+        &["content", "isError", "structuredContent"],
+        failures,
+    );
+    require_pointer(
+        step_id,
+        step.assertions,
+        "/isError",
+        ExactEvidence::Bool(false),
+        failures,
+    );
+    require_object_keys(
+        step_id,
+        step.assertions,
+        "/structuredContent",
+        structured_keys,
+        failures,
+    );
+    if step
+        .assertions
+        .iter()
+        .any(|assertion| matches!(assertion, Assertion::PointerPresent { .. }))
+    {
+        failures.insert(format!(
+            "{step_id} uses pointer presence instead of exact result evidence"
+        ));
+    }
+}
+
+fn require_t05_status_readback(
+    step_id: &str,
+    step: &CallEvidence<'_>,
+    path: Option<&str>,
+    predicates: &[(&str, ExactEvidence<'_>)],
+    cursor_unchanged: bool,
+    failures: &mut BTreeSet<String>,
+) {
+    let StateEffect::Readback {
+        tool,
+        arguments,
+        assertions,
+    } = step.state_effect
+    else {
+        failures.insert(format!(
+            "{step_id} lacks an independently executed public status readback"
+        ));
+        return;
+    };
+    let exact_arguments = tool == "coordinator_status"
+        && arguments.get("format").and_then(Value::as_str) == Some("json")
+        && match path {
+            Some(path) => {
+                arguments.get("path").and_then(Value::as_str) == Some(path) && arguments.len() == 2
+            }
+            None => !arguments.contains_key("path") && arguments.len() == 1,
+        };
+    if !exact_arguments {
+        failures.insert(format!(
+            "{step_id} public status readback scope is not exact"
+        ));
+    }
+    if cursor_unchanged
+        && !assertions
+            .iter()
+            .any(|assertion| matches!(assertion, Assertion::CursorDelta { delta: 0 }))
+    {
+        failures.insert(format!(
+            "{step_id} readback lacks exact unchanged allocation-cursor proof"
+        ));
+    }
+    for (pointer, expected) in predicates {
+        require_pointer(step_id, assertions, pointer, *expected, failures);
+    }
 }
 
 fn t05_result_contract(
@@ -3187,6 +3942,87 @@ mod tests {
             .unwrap_or_else(|| panic!("missing scenario step {id}"))
     }
 
+    fn validate_characterization(
+        catalog: &Catalog,
+        scenario: &ValidatedScenario,
+    ) -> Result<T05Characterization, String> {
+        let decisions = load_stateful_decisions().expect("stateful decisions");
+        validate_t05_mutation_characterization(&decisions, catalog, scenario)
+    }
+
+    #[test]
+    fn p04_c02_t05_stateful_operation_removed_from_public_catalog_fails_characterization() {
+        let decisions = load_stateful_decisions().expect("stateful decisions");
+        assert!(
+            decisions
+                .decisions
+                .iter()
+                .any(|decision| decision.operation_id == "admin_purge"),
+            "corruption probe must target an independently cataloged stateful operation"
+        );
+        let mut catalog = load_catalog().expect("catalog");
+        catalog
+            .operations
+            .retain(|operation| operation.id != "admin_purge");
+        let scenario = parsed_public_operation_scenario(&public_operation_document());
+        let error = validate_t05_mutation_characterization(&decisions, &catalog, &scenario)
+            .expect_err("omitting a decision-catalog operation row was admitted");
+        assert!(error.contains("admin_purge"), "{error}");
+    }
+
+    #[test]
+    fn p04_c02_t05_stateful_operation_removed_from_scenario_fails_characterization() {
+        let catalog = load_catalog().expect("catalog");
+        let mut document = public_operation_document();
+        document["steps"]
+            .as_array_mut()
+            .expect("scenario steps")
+            .retain(|step| step["id"] != "success-admin-purge");
+        let scenario = parsed_public_operation_scenario(&document);
+        let error = validate_characterization(&catalog, &scenario)
+            .expect_err("omitting a decision-catalog operation execution was admitted");
+        assert!(error.contains("admin_purge"), "{error}");
+    }
+
+    #[test]
+    fn p04_c02_t05_formerly_omitted_generate_result_weakening_fails_characterization() {
+        let catalog = load_catalog().expect("catalog");
+        let mut document = public_operation_document();
+        let assertion =
+            step_mut(&mut document, "success-coordinator-generate-preview")["assertions"]
+                .as_array_mut()
+                .expect("generate-preview assertions")
+                .iter_mut()
+                .find(|assertion| assertion["pointer"] == "/structuredContent/mode")
+                .expect("exact generation mode assertion");
+        assertion["value"] = json!("apply");
+        let scenario = parsed_public_operation_scenario(&document);
+        let error = validate_characterization(&catalog, &scenario)
+            .expect_err("weakened formerly omitted generation result was admitted");
+        assert!(error.contains("/structuredContent/mode"), "{error}");
+    }
+
+    #[test]
+    fn p04_c02_t05_formerly_omitted_purge_readback_corruption_fails_characterization() {
+        let catalog = load_catalog().expect("catalog");
+        let mut document = public_operation_document();
+        let assertion =
+            step_mut(&mut document, "success-admin-purge")["state_effect"]["assertions"]
+                .as_array_mut()
+                .expect("purge state assertions")
+                .iter_mut()
+                .find(|assertion| assertion["pointer"] == "/structuredContent/workspace/registered")
+                .expect("exact post-purge registration assertion");
+        assertion["value"] = json!(true);
+        let scenario = parsed_public_operation_scenario(&document);
+        let error = validate_characterization(&catalog, &scenario)
+            .expect_err("corrupt formerly omitted purge state readback was admitted");
+        assert!(
+            error.contains("/structuredContent/workspace/registered"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn p04_c02_t05_corrupt_success_detail_is_rejected_by_semantic_oracle() {
         let catalog = load_catalog().expect("catalog");
@@ -3197,7 +4033,7 @@ mod tests {
             "value":"wrong detail"
         }]);
         let scenario = parsed_public_operation_scenario(&document);
-        let error = validate_t05_mutation_characterization(&catalog, &scenario)
+        let error = validate_characterization(&catalog, &scenario)
             .expect_err("corrupt exact result detail was admitted");
         assert!(error.contains("detail"), "{error}");
     }
@@ -3209,7 +4045,7 @@ mod tests {
         step_mut(&mut document, "success-coordinator-submit-blocked")["state_effect"]["arguments"]
             ["path"] = json!("P01/I01");
         let scenario = parsed_public_operation_scenario(&document);
-        let error = validate_t05_mutation_characterization(&catalog, &scenario)
+        let error = validate_characterization(&catalog, &scenario)
             .expect_err("readback without exact expected lifecycle state was admitted");
         assert!(error.contains("readback"), "{error}");
     }
@@ -3223,7 +4059,7 @@ mod tests {
             "pointer":"/structuredContent"
         }]);
         let scenario = parsed_public_operation_scenario(&document);
-        let error = validate_t05_mutation_characterization(&catalog, &scenario)
+        let error = validate_characterization(&catalog, &scenario)
             .expect_err("pointer-presence proxy was admitted as exact result evidence");
         assert!(error.contains("pointer presence"), "{error}");
     }
@@ -3241,7 +4077,7 @@ mod tests {
             .expect("blocked-state predicate");
         assertion["value"] = json!("accepted");
         let scenario = parsed_public_operation_scenario(&document);
-        let error = validate_t05_mutation_characterization(&catalog, &scenario)
+        let error = validate_characterization(&catalog, &scenario)
             .expect_err("corrupt lifecycle state predicate was admitted");
         assert!(
             error.contains("/structuredContent/scope/actions/1/state"),
@@ -3739,7 +4575,8 @@ mod tests {
             .iter()
             .position(|step| step["id"] == "success-coordinator-start")
             .expect("start step");
-        steps.swap(create, start);
+        let start_step = steps.remove(start);
+        steps.insert(create, start_step);
         let bytes = serde_json::to_vec(&authored).expect("scenario JSON");
         let reordered = super::super::scenario_loader::parse_scenario_bytes(
             Path::new("public-operation-contract.json"),
