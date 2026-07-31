@@ -30,8 +30,45 @@ pub(crate) enum PublicationAssignment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Path {
     Project,
+    Initiative,
+    Sequence,
+    Cycle,
     TaskOne,
     TaskTwo,
+}
+
+impl Path {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Project,
+        Self::Initiative,
+        Self::Sequence,
+        Self::Cycle,
+        Self::TaskOne,
+        Self::TaskTwo,
+    ];
+
+    pub(crate) fn normalize(raw: &str) -> Option<Self> {
+        match raw {
+            "P01" => Some(Self::Project),
+            "P01/I01" => Some(Self::Initiative),
+            "P01/I01/S01" => Some(Self::Sequence),
+            "P01/I01/S01/C01" => Some(Self::Cycle),
+            "P01/I01/S01/C01/T01" => Some(Self::TaskOne),
+            "P01/I01/S01/C01/T02" => Some(Self::TaskTwo),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn normalized(self) -> &'static str {
+        match self {
+            Self::Project => "P01",
+            Self::Initiative => "P01/I01",
+            Self::Sequence => "P01/I01/S01",
+            Self::Cycle => "P01/I01/S01/C01",
+            Self::TaskOne => "P01/I01/S01/C01/T01",
+            Self::TaskTwo => "P01/I01/S01/C01/T02",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1245,22 +1282,7 @@ fn validate_format(object: &Map<String, Value>) -> Result<(), IntentRejectionCod
 }
 
 fn canonical_path(path: &str) -> Result<Path, IntentRejectionCode> {
-    if !path.starts_with('P') || path.contains("//") || path.ends_with('/') {
-        return Err(IntentRejectionCode::MalformedArguments);
-    }
-    if path.ends_with("/T01") {
-        Ok(Path::TaskOne)
-    } else if path.ends_with("/T02") {
-        Ok(Path::TaskTwo)
-    } else if path.split('/').all(|part| {
-        part.len() == 3
-            && matches!(part.as_bytes()[0], b'P' | b'I' | b'S' | b'C' | b'T')
-            && part.as_bytes()[1..].iter().all(u8::is_ascii_digit)
-    }) {
-        Ok(Path::Project)
-    } else {
-        Err(IntentRejectionCode::MalformedArguments)
-    }
+    Path::normalize(path).ok_or(IntentRejectionCode::MalformedArguments)
 }
 
 fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> IntentLowering {
@@ -2844,19 +2866,19 @@ impl LifecycleOracle {
             Work::HolisticReview => (
                 Role::Reviewer,
                 ActionKind::HolisticReview,
-                Path::Project,
+                Path::Cycle,
                 None,
             ),
             Work::InitiativeSprawlReview => (
                 Role::Reviewer,
                 ActionKind::HolisticReview,
-                Path::Project,
+                Path::Initiative,
                 Some(PublicationAssignment::InitiativeSprawlReview),
             ),
             Work::SemverClassification => (
                 Role::Coordinator,
                 ActionKind::Author,
-                Path::Project,
+                Path::Initiative,
                 Some(PublicationAssignment::SemverClassification),
             ),
             Work::GeneratedPlanningSnapshot => (
@@ -3042,11 +3064,10 @@ const fn work_path(work: Work) -> Path {
         Work::TaskTwoImplementation | Work::TaskTwoCorrection | Work::TaskTwoReview => {
             Path::TaskTwo
         }
+        Work::HolisticReview => Path::Cycle,
+        Work::InitiativeSprawlReview | Work::SemverClassification => Path::Initiative,
         Work::Author
         | Work::PlanningReview
-        | Work::HolisticReview
-        | Work::InitiativeSprawlReview
-        | Work::SemverClassification
         | Work::GeneratedPlanningSnapshot
         | Work::AuthorizedPublication => Path::Project,
     }
@@ -3142,5 +3163,53 @@ impl Invalidation {
             Self::TaskTwo => &[Path::TaskTwo],
             Self::TaskOneAndDependent => &[Path::TaskOne, Path::TaskTwo],
         }
+    }
+}
+
+#[cfg(test)]
+mod normalized_path_regression_tests {
+    use super::{
+        AssignmentLedger, AssignmentLedgerKey, FixtureWorkspace, NormalizedAssignmentKind,
+        canonical_path,
+    };
+
+    #[test]
+    fn p04_c03_t01_distinct_non_task_paths_have_distinct_normalized_identity() {
+        let project = canonical_path("P01").expect("fixture project path");
+        let initiative = canonical_path("P01/I01").expect("fixture initiative path");
+        let sequence = canonical_path("P01/I01/S01").expect("fixture sequence path");
+        let cycle = canonical_path("P01/I01/S01/C01").expect("fixture cycle path");
+
+        assert_ne!(project, initiative);
+        assert_ne!(project, sequence);
+        assert_ne!(project, cycle);
+        assert_ne!(initiative, sequence);
+        assert_ne!(initiative, cycle);
+        assert_ne!(sequence, cycle);
+    }
+
+    #[test]
+    fn p04_c03_t01_distinct_paths_do_not_alias_assignment_generations() {
+        let workspace = FixtureWorkspace::new("fixture-workspace/path-keys");
+        let mut ledger = AssignmentLedger::default();
+        let key = |path| AssignmentLedgerKey {
+            workspace: workspace.clone(),
+            path,
+            action: NormalizedAssignmentKind::Author,
+        };
+        let project = key(canonical_path("P01").expect("fixture project path"));
+        let initiative = key(canonical_path("P01/I01").expect("fixture initiative path"));
+        let sequence = key(canonical_path("P01/I01/S01").expect("fixture sequence path"));
+        let cycle = key(canonical_path("P01/I01/S01/C01").expect("fixture cycle path"));
+
+        assert_eq!(ledger.allocate_new(project.clone()), 1);
+        assert_eq!(ledger.allocate_new(initiative.clone()), 1);
+        assert_eq!(ledger.allocate_new(sequence.clone()), 1);
+        assert_eq!(ledger.allocate_new(cycle.clone()), 1);
+        assert_eq!(ledger.len(), 4);
+        assert_eq!(ledger.generation(&project), Some(1));
+        assert_eq!(ledger.generation(&initiative), Some(1));
+        assert_eq!(ledger.generation(&sequence), Some(1));
+        assert_eq!(ledger.generation(&cycle), Some(1));
     }
 }

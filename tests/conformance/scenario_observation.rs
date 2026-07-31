@@ -914,11 +914,7 @@ const fn publication_assignment_label(assignment: PublicationAssignment) -> &'st
 }
 
 const fn path_label(path: Path) -> &'static str {
-    match path {
-        Path::Project => "project",
-        Path::TaskOne => "task_one",
-        Path::TaskTwo => "task_two",
-    }
+    path.normalized()
 }
 
 const fn stage_label(stage: OracleStage) -> &'static str {
@@ -999,13 +995,7 @@ fn normalize_action_kind(role: &str, action: &str, stage: &str) -> &'static str 
 }
 
 fn normalize_path(path: &str) -> &'static str {
-    if path.ends_with("/T01") {
-        "task_one"
-    } else if path.ends_with("/T02") {
-        "task_two"
-    } else {
-        "project"
-    }
+    Path::normalize(path).map_or("unknown", Path::normalized)
 }
 
 fn normalize_work_state(state: &str) -> &'static str {
@@ -1279,7 +1269,7 @@ mod tests {
         });
         let parsed =
             composed_observation_for_mutation_test(&expected, &rejected, Some(&prior), &after);
-        assert_eq!(parsed["invalidated_paths"], json!(["task_two"]));
+        assert_eq!(parsed["invalidated_paths"], json!(["P01/I01/S01/C01/T02"]));
         assert_eq!(parsed["cursor_effect"], json!("advanced_once"));
         assert_eq!(parsed["last_error"], json!("CoordinationRejected"));
     }
@@ -1441,7 +1431,7 @@ mod tests {
                 "accepted"
             ),
             action(
-                "P01/I01/S01/C01",
+                "P01/I01",
                 8,
                 "reviewer",
                 "review",
@@ -1505,31 +1495,35 @@ mod tests {
         let cases = [
             (
                 PublicationAssignment::InitiativeSprawlReview,
+                "P01/I01",
                 "reviewer",
                 "review",
                 "initiative_sprawl_review",
             ),
             (
                 PublicationAssignment::SemverClassification,
+                "P01/I01",
                 "coordinator",
                 "verify",
                 "semver_classification",
             ),
             (
                 PublicationAssignment::GeneratedPlanningSnapshot,
+                "P01",
                 "coordinator",
                 "generate",
                 "generated_planning_snapshot",
             ),
             (
                 PublicationAssignment::AuthorizedPublication,
+                "P01",
                 "coordinator",
                 "publish",
                 "authorized_publication",
             ),
         ];
 
-        for (assignment, role, kind, stage) in cases {
+        for (assignment, path, role, kind, stage) in cases {
             let oracle = LifecycleOracle::fixtures_for_each_stage()
                 .into_iter()
                 .find(|candidate| {
@@ -1544,7 +1538,7 @@ mod tests {
             let raw = status(
                 stage,
                 5,
-                json!([action("P01", 1, role, kind, stage, "pending")]),
+                json!([action(path, 1, role, kind, stage, "pending")]),
             );
             let observed = composed_observation_for_mutation_test(
                 &expected,
@@ -1660,11 +1654,11 @@ mod tests {
             .expect_err("raw coordinator_next divergence must fail");
         assert_eq!(raw_divergence.oracle.observation(), before);
 
-        let mut readback_divergence = adapter_with_oracle(available);
+        let mut readback_divergence = adapter_with_oracle(available.clone());
         readback_divergence
             .prepare("readback-divergence", "coordinator_next", &request)
             .expect("pre-execution expectation");
-        let mut shifted_readback = correct_status;
+        let mut shifted_readback = correct_status.clone();
         shifted_readback["structuredContent"]["scope"]["actions"][0]["generation"] = json!(2);
         readback_divergence
             .observe(
@@ -1676,6 +1670,43 @@ mod tests {
             )
             .expect_err("public readback divergence must fail");
         assert_eq!(readback_divergence.oracle.observation(), before);
+
+        for substituted in Path::ALL.into_iter().filter(|path| *path != Path::Project) {
+            let mut wrong_selected = correct.clone();
+            wrong_selected["path"] = json!(substituted.normalized());
+            let mut raw_path_divergence = adapter_with_oracle(available.clone());
+            raw_path_divergence
+                .prepare("raw-path-divergence", "coordinator_next", &request)
+                .expect("pre-execution expectation");
+            raw_path_divergence
+                .observe(
+                    "raw-path-divergence",
+                    "coordinator_next",
+                    &request,
+                    &json!({"isError":false, "structuredContent":wrong_selected}),
+                    Some(&correct_status),
+                )
+                .expect_err("raw selected path substitution must fail");
+            assert_eq!(raw_path_divergence.oracle.observation(), before);
+
+            let mut wrong_readback = correct_status.clone();
+            wrong_readback["structuredContent"]["scope"]["actions"][0]["path"] =
+                json!(substituted.normalized());
+            let mut readback_path_divergence = adapter_with_oracle(available.clone());
+            readback_path_divergence
+                .prepare("readback-path-divergence", "coordinator_next", &request)
+                .expect("pre-execution expectation");
+            readback_path_divergence
+                .observe(
+                    "readback-path-divergence",
+                    "coordinator_next",
+                    &request,
+                    &json!({"isError":false, "structuredContent":correct.clone()}),
+                    Some(&wrong_readback),
+                )
+                .expect_err("public readback path substitution must fail");
+            assert_eq!(readback_path_divergence.oracle.observation(), before);
+        }
     }
 
     #[test]
@@ -1861,6 +1892,126 @@ mod tests {
             wrong_tool_receipts.receipts(),
             &BTreeSet::from(["illegal-role-stage".to_owned()])
         );
+    }
+
+    #[test]
+    fn p04_c03_t01_selected_assignment_normalization_distinguishes_every_target_path() {
+        let paths = [
+            "P01",
+            "P01/I01",
+            "P01/I01/S01",
+            "P01/I01/S01/C01",
+            "P01/I01/S01/C01/T01",
+            "P01/I01/S01/C01/T02",
+        ];
+        let normalized = paths.map(|path| {
+            normalized_action_value(&action(
+                path,
+                1,
+                "coordinator",
+                "author",
+                "authored_planning",
+                "checked_out",
+            ))
+        });
+
+        for left in 0..paths.len() {
+            for right in (left + 1)..paths.len() {
+                assert_ne!(
+                    normalized[left], normalized[right],
+                    "selected assignment paths {} and {} aliased",
+                    paths[left], paths[right]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn p04_c03_t01_selected_and_readback_paths_reject_every_target_substitution() {
+        let targets = [
+            Path::Project,
+            Path::Initiative,
+            Path::Cycle,
+            Path::TaskOne,
+            Path::TaskTwo,
+        ];
+
+        for target in targets {
+            let oracle = LifecycleOracle::fixtures_for_each_stage()
+                .into_iter()
+                .find(|candidate| {
+                    let observation = candidate.observation();
+                    observation.reservation() == ReservationState::Available
+                        && observation
+                            .eligible_action()
+                            .is_some_and(|action| action.path() == target)
+                })
+                .unwrap_or_else(|| panic!("available fixture assignment for {target:?}"));
+            let expected = oracle
+                .observation()
+                .eligible_action()
+                .cloned()
+                .expect("available assignment");
+            let (role, kind, stage) = match expected.publication_assignment() {
+                Some(PublicationAssignment::InitiativeSprawlReview) => {
+                    ("reviewer", "review", "initiative_sprawl_review")
+                }
+                Some(PublicationAssignment::SemverClassification) => {
+                    ("coordinator", "verify", "semver_classification")
+                }
+                Some(PublicationAssignment::GeneratedPlanningSnapshot) => {
+                    ("coordinator", "generate", "generated_planning_snapshot")
+                }
+                Some(PublicationAssignment::AuthorizedPublication) => {
+                    ("coordinator", "publish", "authorized_publication")
+                }
+                None => match expected.kind() {
+                    ActionKind::Author => ("coordinator", "author", "authored_planning"),
+                    ActionKind::PlanningReview => ("reviewer", "review", "planning_review"),
+                    ActionKind::Implement => ("worker", "implement", "implementation"),
+                    ActionKind::TaskReview => ("reviewer", "review", "task_review"),
+                    ActionKind::Correct => ("worker", "correct", "implementation"),
+                    ActionKind::HolisticReview => ("reviewer", "review", "holistic_cycle_review"),
+                },
+            };
+            let adapter = adapter_with_oracle(oracle);
+            let prior = adapter.oracle.observation();
+
+            for substituted in Path::ALL {
+                if substituted == target {
+                    continue;
+                }
+                let raw = action(
+                    substituted.normalized(),
+                    expected.generation(),
+                    role,
+                    kind,
+                    stage,
+                    "pending",
+                );
+                adapter
+                    .assert_assignment_result(
+                        "path-substitution",
+                        &expected,
+                        &json!({"isError": false, "structuredContent": raw.clone()}),
+                        &prior,
+                    )
+                    .expect_err("selected assignment path substitution must fail");
+
+                let readback = status(stage, 1, json!([raw]));
+                let observed = parse_public_observation(
+                    Some(&expected),
+                    &json!({"isError": false}),
+                    None,
+                    &readback,
+                );
+                assert_ne!(
+                    observed["eligible_action"],
+                    action_value(&expected),
+                    "readback substituted {substituted:?} for {target:?}"
+                );
+            }
+        }
     }
 
     #[test]

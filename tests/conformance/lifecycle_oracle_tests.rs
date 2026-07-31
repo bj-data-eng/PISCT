@@ -95,13 +95,8 @@ fn canonical_through_task_two_review() -> LifecycleOracle {
 }
 
 fn submit_arguments(action: &EligibleAction, outcome: &str) -> serde_json::Value {
-    let path = match action.path() {
-        Path::Project => "P01",
-        Path::TaskOne => "P01/I01/S01/C01/T01",
-        Path::TaskTwo => "P01/I01/S01/C01/T02",
-    };
     json!({
-        "path": path,
+        "path": action.path().normalized(),
         "generation": action.generation(),
         "context_digest": "sha256:fixture-context",
         "outcome": outcome
@@ -167,6 +162,14 @@ fn p04_c03_t01_lifecycle_revision_and_assignment_generation_are_independent() {
             .expect("holistic review")
             .generation(),
         1
+    );
+    assert_eq!(
+        holistic
+            .observation()
+            .eligible_action()
+            .expect("holistic review")
+            .path(),
+        Path::Cycle
     );
 }
 
@@ -455,22 +458,26 @@ fn p04_c03_t01_post_holistic_lifecycle_selects_four_ordered_assignments() {
         (
             Role::Reviewer,
             PublicationAssignment::InitiativeSprawlReview,
+            Path::Initiative,
         ),
         (
             Role::Coordinator,
             PublicationAssignment::SemverClassification,
+            Path::Initiative,
         ),
         (
             Role::Coordinator,
             PublicationAssignment::GeneratedPlanningSnapshot,
+            Path::Project,
         ),
         (
             Role::Coordinator,
             PublicationAssignment::AuthorizedPublication,
+            Path::Project,
         ),
     ];
 
-    for (expected_role, expected_assignment) in expected_assignments {
+    for (expected_role, expected_assignment, expected_path) in expected_assignments {
         assert_eq!(
             oracle.observation().stage(),
             OracleStage::PublicationEligible
@@ -484,6 +491,7 @@ fn p04_c03_t01_post_holistic_lifecycle_selects_four_ordered_assignments() {
         oracle = accept(oracle, reserve_action);
         let assignment = oracle.observation().eligible_action().unwrap().clone();
         assert_eq!(assignment.role(), expected_role);
+        assert_eq!(assignment.path(), expected_path);
         assert_eq!(
             assignment.publication_assignment(),
             Some(expected_assignment)
@@ -772,6 +780,62 @@ fn p04_c03_t01_tool_discriminator_arguments_and_pre_state_mutations_are_detected
             .code(),
         IntentRejectionCode::CoordinationRejected
     );
+}
+
+#[test]
+fn p04_c03_t01_submitted_assignment_path_is_exact_for_every_lifecycle_target() {
+    let targets = [
+        Path::Project,
+        Path::Initiative,
+        Path::Cycle,
+        Path::TaskOne,
+        Path::TaskTwo,
+    ];
+
+    for target in targets {
+        let available = LifecycleOracle::fixtures_for_each_stage()
+            .into_iter()
+            .find(|candidate| {
+                let observation = candidate.observation();
+                observation.reservation() == ReservationState::Available
+                    && observation
+                        .eligible_action()
+                        .is_some_and(|action| action.path() == target)
+            })
+            .unwrap_or_else(|| panic!("available fixture assignment for {target:?}"));
+        let action = available
+            .observation()
+            .eligible_action()
+            .cloned()
+            .expect("available assignment");
+        let reserved = accept(available, LifecycleAction::reserve(action.clone()));
+
+        let correct = json!({
+            "path": target.normalized(),
+            "generation": action.generation(),
+            "context_digest": "sha256:fixture-context",
+            "outcome": "returned"
+        });
+        assert!(
+            lower_mcp_intent("coordinator_submit", &correct, &reserved).is_action(),
+            "exact submitted target {target:?} must be admitted"
+        );
+
+        for substituted in Path::ALL {
+            if substituted == target {
+                continue;
+            }
+            let mut wrong = correct.clone();
+            wrong["path"] = json!(substituted.normalized());
+            assert_eq!(
+                lower_mcp_intent("coordinator_submit", &wrong, &reserved)
+                    .expect_rejected("wrong assignment target must reject before transition")
+                    .code(),
+                IntentRejectionCode::CoordinationRejected,
+                "submitted {substituted:?} substituted for {target:?}"
+            );
+        }
+    }
 }
 
 #[test]
