@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path, sync::OnceLock};
 
 use serde_json::json;
 
@@ -19,6 +19,59 @@ use super::{
     run_checked_in_scenario_reversing_parallel_for_characterization as run_checked_in_scenario_reversing_parallel_for_test,
     run_failing_validated_scenario_for_characterization as run_failing_validated_scenario_for_test,
 };
+
+fn p04_c03_t02_black_box_oracle_receipts() -> &'static Result<BTreeSet<String>, String> {
+    static RECEIPTS: OnceLock<Result<BTreeSet<String>, String>> = OnceLock::new();
+    RECEIPTS.get_or_init(|| {
+        run_checked_in_scenario_by_id("public-operation-contract")
+            .map(|report| report.oracle_receipts().clone())
+    })
+}
+
+fn require_p04_c03_t02_receipt(receipt: &str) {
+    let receipts = p04_c03_t02_black_box_oracle_receipts()
+        .as_ref()
+        .unwrap_or_else(|error| panic!("production-boundary lifecycle scenario failed: {error}"));
+    assert!(
+        receipts.contains(receipt),
+        "missing oracle-backed production receipt {receipt:?}; observed={receipts:?}"
+    );
+}
+
+#[test]
+fn p04_c03_t02_missing_immediate_review_is_rejected_by_public_readback() {
+    require_p04_c03_t02_receipt("immediate-task-review");
+}
+
+#[test]
+fn p04_c03_t02_premature_dependency_release_is_rejected_by_public_readback() {
+    require_p04_c03_t02_receipt("dependency-release-after-review");
+}
+
+#[test]
+fn p04_c03_t02_illegal_role_stage_action_is_rejected_by_public_readback() {
+    require_p04_c03_t02_receipt("illegal-role-stage");
+}
+
+#[test]
+fn p04_c03_t02_stale_prompt_is_rejected_by_public_readback() {
+    require_p04_c03_t02_receipt("stale-prompt");
+}
+
+#[test]
+fn p04_c03_t02_correction_return_preserves_the_oracle_target() {
+    require_p04_c03_t02_receipt("correction-return");
+}
+
+#[test]
+fn p04_c03_t02_premature_holistic_and_publication_are_rejected() {
+    require_p04_c03_t02_receipt("holistic-and-publication-gates");
+}
+
+#[test]
+fn p04_c03_t02_test_only_oracle_expectation_mismatch_is_diagnostic() {
+    require_p04_c03_t02_receipt("oracle-mismatch-diagnostic");
+}
 
 #[test]
 fn p04_c02_t03_whole_value_references_preserve_types_and_capture_sources() {

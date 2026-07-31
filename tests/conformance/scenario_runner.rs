@@ -94,6 +94,7 @@ pub(crate) struct ScenarioRunReport {
     process_live_after_cleanup: u64,
     retained_readbacks: BTreeMap<String, NormalizedReadbackResult>,
     ordered_barrier_results: BTreeMap<String, OrderedBarrierResult>,
+    oracle_receipts: BTreeSet<String>,
 }
 
 impl ScenarioRunReport {
@@ -121,6 +122,10 @@ impl ScenarioRunReport {
     pub(crate) fn ordered_barrier_result(&self, group: &str) -> Option<&OrderedBarrierResult> {
         self.ordered_barrier_results
             .get(BarrierResultId::for_group(group).capture_id())
+    }
+
+    pub(crate) fn oracle_receipts(&self) -> &BTreeSet<String> {
+        &self.oracle_receipts
     }
 }
 
@@ -1009,6 +1014,7 @@ impl<'a> ScenarioRuntime<'a> {
             process_live_after_cleanup,
             retained_readbacks,
             ordered_barrier_results,
+            oracle_receipts: BTreeSet::new(),
         })
     }
 
