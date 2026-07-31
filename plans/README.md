@@ -10,7 +10,7 @@ The standalone P04 packet is the only active planning authority.
 | `plans/sequences/p04-server-owned-hierarchy.md` | reviewed | `7b5318f4a14d010d6b8a693d2cbaa9bd6066e18a4dfd58788d9fca04520bd0e5` | `f0c7c3c8d6de74e7f3fe420dbd215c78828beb90` |
 | `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | complete | `1fc37bce7280e5cc27ba27b4763ddf35a2ad7763e409a5c7cd208ed51a42bf2a` | `624f4a8f8bd89914a84dea5c63b78d411b3ac0e1` |
 | `plans/cycles/p04-server-owned-hierarchy-c02-declarative-harness-foundation.md` | complete | `0f00faac02fba94f693edfffbf5388524b0c0ca2caa1289e734e39d6caf99e7e` | `5f70414b33c713830cfa83eb2d2e1152423b6671` |
-| `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | reviewed | `1de24b4c8d7de089c38c1207f5e4b1482495666553f68c2dd3172368a7c1bb33` | `6f51fda6e890d159508dc514c90d6db5184860fb` |
+| `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | in progress | `1de24b4c8d7de089c38c1207f5e4b1482495666553f68c2dd3172368a7c1bb33` | `6f51fda6e890d159508dc514c90d6db5184860fb` |
 
 The current cycle is `C03 Lifecycle And Authority Matrix`, its recorded cycle
 base is `5f70414b33c713830cfa83eb2d2e1152423b6671`, and its next action is cycle-plan
