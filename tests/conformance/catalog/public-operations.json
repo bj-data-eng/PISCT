@@ -400,8 +400,9 @@
         "kind": "call",
         "expected": "success",
         "assertion": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Accepted"
         }
       }
     },

@@ -188,6 +188,9 @@ fn p04_c02_t03_every_assertion_variant_uses_closed_observations() {
         Assertion::PointerAbsent {
             pointer: "/structuredContent/missing".to_owned(),
         },
+        Assertion::PointerNull {
+            pointer: "/structuredContent/present".to_owned(),
+        },
         Assertion::ArrayLength {
             pointer: "/structuredContent/items".to_owned(),
             length: 2,
@@ -195,6 +198,22 @@ fn p04_c02_t03_every_assertion_variant_uses_closed_observations() {
         Assertion::ArrayMembers {
             pointer: "/structuredContent/items".to_owned(),
             members: vec![json!(1), json!(2)],
+        },
+        Assertion::ObjectKeys {
+            pointer: "/structuredContent".to_owned(),
+            keys: vec![
+                "dashboard".to_owned(),
+                "generation".to_owned(),
+                "git".to_owned(),
+                "items".to_owned(),
+                "path".to_owned(),
+                "present".to_owned(),
+                "role".to_owned(),
+                "stage".to_owned(),
+                "state".to_owned(),
+                "text".to_owned(),
+                "value".to_owned(),
+            ],
         },
         Assertion::StringEquals {
             pointer: "/structuredContent/text".to_owned(),
@@ -595,6 +614,43 @@ fn p04_c02_t03_every_control_state_effect_and_cleanup_path_execute() {
         "successful runner retained fixture root"
     );
     assert_eq!(report.process_live_after_cleanup(), 0);
+}
+
+#[test]
+fn p04_c02_t03_state_readback_assertions_execute_against_public_post_state() {
+    let mut document: serde_json::Value = serde_json::from_str(include_str!(
+        "scenario_cases/schema-v1/public-operation-contract.json"
+    ))
+    .expect("public-operation scenario");
+    let blocked = document["steps"]
+        .as_array_mut()
+        .expect("scenario steps")
+        .iter_mut()
+        .find(|step| step["id"] == "success-coordinator-submit-blocked")
+        .expect("blocked submission step");
+    let state = blocked["state_effect"]["assertions"]
+        .as_array_mut()
+        .expect("state assertions")
+        .iter_mut()
+        .find(|assertion| assertion["pointer"] == "/structuredContent/scope/actions/1/state")
+        .expect("blocked lifecycle predicate");
+    state["value"] = json!("accepted");
+    let source =
+        Path::new("tests/conformance/scenario_cases/schema-v1/state-assertion-corruption.json");
+    let bytes = serde_json::to_vec(&document).expect("serialize corrupt state scenario");
+    let scenario =
+        parse_scenario_bytes(source, &bytes).expect("corrupt predicate remains valid schema-v1");
+    let (failure, fixture_root) =
+        run_failing_validated_scenario_for_test(&scenario).expect("runner reports assertion RED");
+    assert!(
+        failure.contains("state readback assertion failed"),
+        "{failure}"
+    );
+    assert!(
+        failure.contains("success-coordinator-submit-blocked"),
+        "{failure}"
+    );
+    assert!(!fixture_root.exists(), "failing state fixture leaked");
 }
 
 #[test]

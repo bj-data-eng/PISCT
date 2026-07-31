@@ -906,27 +906,33 @@ impl<'a> ScenarioRuntime<'a> {
         let Some(before) = before else {
             return Ok(None);
         };
-        let after = match &call.state_effect {
+        let (after, cursor_after) = match &call.state_effect {
             StateEffect::None => return Ok(None),
             StateEffect::Unchanged | StateEffect::CursorDelta { .. } => {
-                self.public_status(&call.client)?
+                let after = self.public_status(&call.client)?;
+                let cursor_after = public_cursor(&after);
+                (after, cursor_after)
             }
-            StateEffect::Readback { tool, arguments } => {
+            StateEffect::Readback {
+                tool, arguments, ..
+            } => {
                 let arguments = self
                     .captures
                     .substitute(&Value::Object(arguments.clone()))
                     .map_err(|error| error.to_string())?;
                 let (client, metadata, _) = self.client_context(&call.client)?;
-                client
+                let after = client
                     .call_tool(tool, arguments, Some(metadata))
-                    .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?;
+                let cursor_after = public_cursor(&self.public_status(&call.client)?);
+                (after, cursor_after)
             }
         };
         let observation = StateObservation::new(
             before.clone(),
             after.clone(),
             public_cursor(&before),
-            public_cursor(&after),
+            cursor_after,
         );
         match &call.state_effect {
             StateEffect::Unchanged => {
@@ -948,7 +954,19 @@ impl<'a> ScenarioRuntime<'a> {
                     ));
                 }
             }
-            StateEffect::None | StateEffect::Readback { .. } => {}
+            StateEffect::Readback { assertions, .. } => {
+                let context = AssertionContext {
+                    observed: &after,
+                    error: None,
+                    captures: &self.captures,
+                    state: Some(&observation),
+                };
+                for assertion in assertions {
+                    apply_assertion(assertion, &context)
+                        .map_err(|error| format!("state readback assertion failed: {error}"))?;
+                }
+            }
+            StateEffect::None => {}
         }
         Ok(Some(observation))
     }

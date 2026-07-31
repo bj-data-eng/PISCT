@@ -106,6 +106,11 @@ pub(crate) fn apply_assertion(
                 )))
             }
         }
+        Assertion::PointerNull { pointer } => require_equal(
+            pointer,
+            pointer_value(context.observed, pointer)?,
+            &Value::Null,
+        ),
         Assertion::ArrayLength { pointer, length } => {
             let observed = pointer_value(context.observed, pointer)?
                 .as_array()
@@ -137,6 +142,22 @@ pub(crate) fn apply_assertion(
                 &Value::Array(observed.clone()),
                 &Value::Array(expected),
             )
+        }
+        Assertion::ObjectKeys { pointer, keys } => {
+            let observed = pointer_value(context.observed, pointer)?
+                .as_object()
+                .ok_or_else(|| AssertionError::new(format!("{pointer:?} is not an object")))?
+                .keys()
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            let expected = keys.iter().cloned().collect::<BTreeSet<_>>();
+            if observed == expected {
+                Ok(())
+            } else {
+                Err(AssertionError::new(format!(
+                    "{pointer:?} object keys mismatch: expected {expected:?}, observed {observed:?}"
+                )))
+            }
         }
         Assertion::StringEquals { pointer, value } => require_string(
             pointer,

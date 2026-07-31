@@ -1693,6 +1693,49 @@
       "expected": "success",
       "assertions": [
         {
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
           "kind": "pointer_equals",
           "pointer": "/structuredContent/path",
           "value": "P01"
@@ -1701,6 +1744,24 @@
           "kind": "pointer_equals",
           "pointer": "/structuredContent/operation",
           "value": "coordinator_start"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 1
+        },
+        {
+          "kind": "pointer_null",
+          "pointer": "/structuredContent/context_digest"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "accepted"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -1710,7 +1771,53 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 1
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "authored_planning"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/path",
+            "value": "P01"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/generation",
+            "value": 1
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/role",
+            "value": "coordinator"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/action",
+            "value": "author"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/stage",
+            "value": "authored_planning"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/state",
+            "value": "pending"
+          }
+        ]
       }
     },
     {
@@ -2109,18 +2216,170 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_edit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_null",
+          "pointer": "/structuredContent/context_digest"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "typed edit applied"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
       "state_effect": {
         "kind": "readback",
-        "tool": "coordinator_status",
+        "tool": "document_read",
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "object_keys",
+            "pointer": "/structuredContent",
+            "keys": [
+              "generation",
+              "path",
+              "planning",
+              "revision_path",
+              "sections",
+              "title",
+              "total_sections"
+            ]
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/path",
+            "value": "P01"
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/revision_path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/generation",
+            "value": 1
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/total_sections",
+            "value": 1
+          },
+          {
+            "kind": "array_length",
+            "pointer": "/structuredContent/sections",
+            "length": 1
+          },
+          {
+            "kind": "object_keys",
+            "pointer": "/structuredContent/sections/0",
+            "keys": [
+              "archived",
+              "body",
+              "heading",
+              "kind",
+              "number",
+              "parent_section_id",
+              "section_id"
+            ]
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/sections/0/parent_section_id"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/number",
+            "value": "01"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/heading",
+            "value": "Objective"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/body",
+            "value": "Prove executed catalog evidence."
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/kind",
+            "value": "objective"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/archived",
+            "value": false
+          }
+        ]
       }
     },
     {
@@ -2174,6 +2433,49 @@
       "expected": "success",
       "assertions": [
         {
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
           "kind": "pointer_equals",
           "pointer": "/structuredContent/path",
           "value": "P01"
@@ -2182,16 +2484,124 @@
           "kind": "pointer_equals",
           "pointer": "/structuredContent/operation",
           "value": "coordinator_edit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_null",
+          "pointer": "/structuredContent/context_digest"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "typed edit applied"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
       "state_effect": {
         "kind": "readback",
-        "tool": "coordinator_status",
+        "tool": "document_read",
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "object_keys",
+            "pointer": "/structuredContent",
+            "keys": [
+              "generation",
+              "path",
+              "planning",
+              "revision_path",
+              "sections",
+              "title",
+              "total_sections"
+            ]
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/path",
+            "value": "P01"
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/revision_path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/generation",
+            "value": 2
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/total_sections",
+            "value": 1
+          },
+          {
+            "kind": "array_length",
+            "pointer": "/structuredContent/sections",
+            "length": 1
+          },
+          {
+            "kind": "object_keys",
+            "pointer": "/structuredContent/sections/0",
+            "keys": [
+              "archived",
+              "body",
+              "heading",
+              "kind",
+              "number",
+              "parent_section_id",
+              "section_id"
+            ]
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/section_id",
+            "capture": "project-section"
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/sections/0/parent_section_id"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/number",
+            "value": "01"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/heading",
+            "value": "Objective"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/body",
+            "value": "Prove typed executed catalog evidence."
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/kind",
+            "value": "objective"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/archived",
+            "value": false
+          }
+        ]
       }
     },
     {
@@ -2217,6 +2627,49 @@
       "expected": "success",
       "assertions": [
         {
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
           "kind": "pointer_equals",
           "pointer": "/structuredContent/path",
           "value": "P01"
@@ -2225,16 +2678,124 @@
           "kind": "pointer_equals",
           "pointer": "/structuredContent/operation",
           "value": "coordinator_edit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_null",
+          "pointer": "/structuredContent/context_digest"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "typed edit applied"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
       "state_effect": {
         "kind": "readback",
-        "tool": "coordinator_status",
+        "tool": "document_read",
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "object_keys",
+            "pointer": "/structuredContent",
+            "keys": [
+              "generation",
+              "path",
+              "planning",
+              "revision_path",
+              "sections",
+              "title",
+              "total_sections"
+            ]
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/path",
+            "value": "P01"
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/revision_path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/generation",
+            "value": 3
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/total_sections",
+            "value": 1
+          },
+          {
+            "kind": "array_length",
+            "pointer": "/structuredContent/sections",
+            "length": 1
+          },
+          {
+            "kind": "object_keys",
+            "pointer": "/structuredContent/sections/0",
+            "keys": [
+              "archived",
+              "body",
+              "heading",
+              "kind",
+              "number",
+              "parent_section_id",
+              "section_id"
+            ]
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/section_id",
+            "capture": "project-section"
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/sections/0/parent_section_id"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/number",
+            "value": "01"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/heading",
+            "value": "Objective"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/body",
+            "value": "Prove typed executed catalog evidence."
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/kind",
+            "value": "objective"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/archived",
+            "value": false
+          }
+        ]
       }
     },
     {
@@ -2258,6 +2819,49 @@
       "expected": "success",
       "assertions": [
         {
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
           "kind": "pointer_equals",
           "pointer": "/structuredContent/path",
           "value": "P01"
@@ -2266,16 +2870,123 @@
           "kind": "pointer_equals",
           "pointer": "/structuredContent/operation",
           "value": "coordinator_edit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_null",
+          "pointer": "/structuredContent/context_digest"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "typed edit applied"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
       "state_effect": {
         "kind": "readback",
-        "tool": "coordinator_status",
+        "tool": "document_read",
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "object_keys",
+            "pointer": "/structuredContent",
+            "keys": [
+              "generation",
+              "path",
+              "planning",
+              "revision_path",
+              "sections",
+              "title",
+              "total_sections"
+            ]
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/path",
+            "value": "P01"
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/revision_path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/generation",
+            "value": 4
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/total_sections",
+            "value": 1
+          },
+          {
+            "kind": "array_length",
+            "pointer": "/structuredContent/sections",
+            "length": 1
+          },
+          {
+            "kind": "object_keys",
+            "pointer": "/structuredContent/sections/0",
+            "keys": [
+              "archived",
+              "body",
+              "heading",
+              "kind",
+              "number",
+              "parent_section_id",
+              "section_id"
+            ]
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/section_id",
+            "capture": "project-section"
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/sections/0/parent_section_id"
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/sections/0/number"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/heading",
+            "value": "Objective"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/body",
+            "value": "Prove typed executed catalog evidence."
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/kind",
+            "value": "objective"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/archived",
+            "value": true
+          }
+        ]
       }
     },
     {
@@ -2301,6 +3012,49 @@
       "expected": "success",
       "assertions": [
         {
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
           "kind": "pointer_equals",
           "pointer": "/structuredContent/path",
           "value": "P01"
@@ -2309,16 +3063,124 @@
           "kind": "pointer_equals",
           "pointer": "/structuredContent/operation",
           "value": "coordinator_edit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_null",
+          "pointer": "/structuredContent/context_digest"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "typed edit applied"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
       "state_effect": {
         "kind": "readback",
-        "tool": "coordinator_status",
+        "tool": "document_read",
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "object_keys",
+            "pointer": "/structuredContent",
+            "keys": [
+              "generation",
+              "path",
+              "planning",
+              "revision_path",
+              "sections",
+              "title",
+              "total_sections"
+            ]
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/path",
+            "value": "P01"
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/revision_path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/generation",
+            "value": 5
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/total_sections",
+            "value": 1
+          },
+          {
+            "kind": "array_length",
+            "pointer": "/structuredContent/sections",
+            "length": 1
+          },
+          {
+            "kind": "object_keys",
+            "pointer": "/structuredContent/sections/0",
+            "keys": [
+              "archived",
+              "body",
+              "heading",
+              "kind",
+              "number",
+              "parent_section_id",
+              "section_id"
+            ]
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/section_id",
+            "capture": "project-section"
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/sections/0/parent_section_id"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/number",
+            "value": "01"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/heading",
+            "value": "Objective"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/body",
+            "value": "Prove typed executed catalog evidence."
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/kind",
+            "value": "objective"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/archived",
+            "value": false
+          }
+        ]
       }
     },
     {
@@ -2521,18 +3383,175 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "document_revision"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_null",
+          "pointer": "/structuredContent/context_digest"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "accepted"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
       "state_effect": {
         "kind": "readback",
-        "tool": "coordinator_status",
+        "tool": "document_read",
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "object_keys",
+            "pointer": "/structuredContent",
+            "keys": [
+              "generation",
+              "path",
+              "planning",
+              "revision_path",
+              "sections",
+              "title",
+              "total_sections"
+            ]
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/path",
+            "value": "P01"
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/revision_path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/generation",
+            "value": 5
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/total_sections",
+            "value": 1
+          },
+          {
+            "kind": "array_length",
+            "pointer": "/structuredContent/sections",
+            "length": 1
+          },
+          {
+            "kind": "object_keys",
+            "pointer": "/structuredContent/sections/0",
+            "keys": [
+              "archived",
+              "body",
+              "heading",
+              "kind",
+              "number",
+              "parent_section_id",
+              "section_id"
+            ]
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/section_id",
+            "capture": "project-section"
+          },
+          {
+            "kind": "pointer_null",
+            "pointer": "/structuredContent/sections/0/parent_section_id"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/number",
+            "value": "01"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/heading",
+            "value": "Objective"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/body",
+            "value": "Prove typed executed catalog evidence."
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/kind",
+            "value": "objective"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/sections/0/archived",
+            "value": false
+          }
+        ]
       }
     },
     {
@@ -2708,8 +3727,75 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "planning_snapshot"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_null",
+          "pointer": "/structuredContent/context_digest"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "accepted"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [
@@ -2724,7 +3810,33 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "authored_planning"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/planning/interrupted_stage",
+            "value": "authored_planning"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/state",
+            "value": "checked_out"
+          }
+        ]
       }
     },
     {
@@ -2882,8 +3994,76 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "author-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "author-context"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Completed"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -2893,7 +4073,58 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "authored_planning"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/path",
+            "capture": "author-path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/generation",
+            "capture": "author-generation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/role",
+            "value": "coordinator"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/action",
+            "value": "author"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/stage",
+            "value": "authored_planning"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/state",
+            "value": "completed"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/reservation/active",
+            "value": false
+          }
+        ]
       }
     },
     {
@@ -2916,8 +4147,76 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "author-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "author-context"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Accepted"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -2927,7 +4226,88 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "planning_review"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/path",
+            "capture": "author-path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/generation",
+            "capture": "author-generation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/role",
+            "value": "coordinator"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/action",
+            "value": "author"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/stage",
+            "value": "authored_planning"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/state",
+            "value": "accepted"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/0/reservation/active",
+            "value": false
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/path",
+            "value": "P01"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/generation",
+            "value": 1
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/role",
+            "value": "reviewer"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/action",
+            "value": "review"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/stage",
+            "value": "planning_review"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/state",
+            "value": "pending"
+          }
+        ]
       }
     },
     {
@@ -3104,8 +4484,76 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "planning-review-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "planning-review-context"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Blocked"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -3115,7 +4563,58 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "planning_review"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/path",
+            "capture": "planning-review-path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/generation",
+            "capture": "planning-review-generation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/role",
+            "value": "reviewer"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/action",
+            "value": "review"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/stage",
+            "value": "planning_review"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/state",
+            "value": "blocked"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/reservation/active",
+            "value": true
+          }
+        ]
       }
     },
     {
@@ -3141,8 +4640,76 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "planning-review-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "planning-review-context"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "return blocked review"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -3152,7 +4719,53 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "authored_planning"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/path",
+            "value": "P01"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/generation",
+            "value": 2
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/role",
+            "value": "coordinator"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/action",
+            "value": "author"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/stage",
+            "value": "authored_planning"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/state",
+            "value": "pending"
+          }
+        ]
       }
     },
     {
@@ -3228,8 +4841,76 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "planning-review-two-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "planning-review-two-context"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "release review reservation"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -3239,7 +4920,58 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "authored_planning"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/path",
+            "capture": "planning-review-two-path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/generation",
+            "capture": "planning-review-two-generation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/role",
+            "value": "coordinator"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/action",
+            "value": "author"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/stage",
+            "value": "authored_planning"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/state",
+            "value": "returned"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/1/reservation/active",
+            "value": false
+          }
+        ]
       }
     },
     {
@@ -3719,8 +5451,75 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01/I01/S01/C01/T02"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_edit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_null",
+          "pointer": "/structuredContent/context_digest"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "typed edit applied"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -3730,7 +5529,60 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "implementation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/path",
+            "value": "P01/I01/S01/C01/T02"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/generation",
+            "value": 2
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/role",
+            "value": "worker"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/action",
+            "value": "implement"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/stage",
+            "value": "implementation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/state",
+            "value": "pending"
+          },
+          {
+            "kind": "array_members",
+            "pointer": "/structuredContent/scope/actions/4/dependencies",
+            "members": [
+              "P01/I01/S01/C01/T01"
+            ]
+          }
+        ]
       }
     },
     {
@@ -3752,8 +5604,75 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01/I01/S01/C01/T02"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_edit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_null",
+          "pointer": "/structuredContent/context_digest"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "typed edit applied"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -3763,7 +5682,58 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "implementation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/path",
+            "value": "P01/I01/S01/C01/T02"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/generation",
+            "value": 2
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/role",
+            "value": "worker"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/action",
+            "value": "implement"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/stage",
+            "value": "implementation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/state",
+            "value": "pending"
+          },
+          {
+            "kind": "array_members",
+            "pointer": "/structuredContent/scope/actions/4/dependencies",
+            "members": []
+          }
+        ]
       }
     },
     {
@@ -3941,8 +5911,76 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "worker-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "worker-context"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Returned"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -3952,7 +5990,58 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "implementation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/path",
+            "capture": "worker-path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/generation",
+            "capture": "worker-generation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/role",
+            "value": "worker"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/action",
+            "value": "implement"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/stage",
+            "value": "implementation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/state",
+            "value": "returned"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/reservation/active",
+            "value": false
+          }
+        ]
       }
     },
     {
@@ -4092,8 +6181,76 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "worker-two-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "worker-two-context"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Completed"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -4103,7 +6260,64 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "implementation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/path",
+            "capture": "worker-two-path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/generation",
+            "capture": "worker-two-generation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/role",
+            "value": "worker"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/action",
+            "value": "implement"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/stage",
+            "value": "implementation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/state",
+            "value": "completed"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/reservation/active",
+            "value": false
+          },
+          {
+            "kind": "git_span",
+            "commits": [
+              "worker-two-commit"
+            ]
+          }
+        ]
       }
     },
     {
@@ -4179,8 +6393,76 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "task-review-one-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "task-review-one-context"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Returned"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -4190,7 +6472,58 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "implementation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/path",
+            "capture": "task-review-one-path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/generation",
+            "capture": "task-review-one-generation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/role",
+            "value": "reviewer"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/action",
+            "value": "review"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/stage",
+            "value": "task_review"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/state",
+            "value": "returned"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/3/reservation/active",
+            "value": false
+          }
+        ]
       }
     },
     {
@@ -5417,7 +7750,12 @@
           "pointer": "/structuredContent"
         }
       ],
-      "captures": [],
+      "captures": [
+        {
+          "id": "generation-resulting-commit",
+          "pointer": "/structuredContent/resulting_commit"
+        }
+      ],
       "state_effect": {
         "kind": "readback",
         "tool": "coordinator_status",
@@ -5481,8 +7819,76 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "generation-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "generation-context"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "Completed"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -5492,7 +7898,78 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "generated_planning_snapshot"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/10/path",
+            "capture": "generation-path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/10/generation",
+            "capture": "generation-generation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/10/role",
+            "value": "coordinator"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/10/action",
+            "value": "generate"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/10/stage",
+            "value": "generated_planning_snapshot"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/10/state",
+            "value": "completed"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/10/reservation/active",
+            "value": false
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/generated_operation/state",
+            "value": "recorded"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/generated_operation/recovery",
+            "value": "complete"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/generated_operation/snapshot_digest",
+            "capture": "generation-snapshot-digest"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/generated_operation/resulting_commit",
+            "capture": "generation-resulting-commit"
+          }
+        ]
       }
     },
     {
@@ -5621,6 +8098,50 @@
       "expected": "success",
       "assertions": [
         {
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "publication_preparation",
+            "workspace_cursor"
+          ]
+        },
+        {
           "kind": "pointer_equals",
           "pointer": "/structuredContent/path",
           "value": "P01"
@@ -5629,6 +8150,34 @@
           "kind": "pointer_equals",
           "pointer": "/structuredContent/operation",
           "value": "publication_prepare"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "publication-context"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "publication operation prepared"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent/publication_preparation",
+          "keys": [
+            "expected_head",
+            "prepared_operation_digest"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/publication_preparation/expected_head",
+          "capture": "generation-resulting-commit"
         }
       ],
       "captures": [
@@ -5647,7 +8196,83 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "authorized_publication"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/path",
+            "capture": "publication-path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/generation",
+            "capture": "publication-generation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/role",
+            "value": "coordinator"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/action",
+            "value": "publish"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/stage",
+            "value": "authorized_publication"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/state",
+            "value": "checked_out"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/reservation/active",
+            "value": true
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/state",
+            "value": "prepared"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/recovery",
+            "value": "await_attestation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/snapshot_digest",
+            "capture": "generation-snapshot-digest"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/expected_head",
+            "capture": "generation-resulting-commit"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/target/target",
+            "value": "fsck"
+          }
+        ]
       }
     },
     {
@@ -5677,8 +8302,76 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "authorized_publication"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "publication-context"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "publication recorded"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -5688,7 +8381,88 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "authorized_publication"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/path",
+            "capture": "publication-path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/generation",
+            "capture": "publication-generation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/role",
+            "value": "coordinator"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/action",
+            "value": "publish"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/stage",
+            "value": "authorized_publication"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/state",
+            "value": "checked_out"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/reservation/active",
+            "value": true
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/state",
+            "value": "recorded"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/recovery",
+            "value": "complete"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/attestation_state",
+            "value": "consumed"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/prepared_digest",
+            "capture": "publication-prepared-digest"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/expected_head",
+            "capture": "publication-expected-head"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/resulting_commit",
+            "capture": "publication-expected-head"
+          }
+        ]
       }
     },
     {
@@ -5745,9 +8519,76 @@
       "expected": "success",
       "assertions": [
         {
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "publication-path"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/context_digest",
+          "capture": "publication-context"
+        },
+        {
           "kind": "pointer_equals",
           "pointer": "/structuredContent/detail",
           "value": "Completed"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -5757,7 +8598,83 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "authorized_publication"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/path",
+            "capture": "publication-path"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/generation",
+            "capture": "publication-generation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/role",
+            "value": "coordinator"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/action",
+            "value": "publish"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/stage",
+            "value": "authorized_publication"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/state",
+            "value": "completed"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/11/reservation/active",
+            "value": false
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/state",
+            "value": "recorded"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/recovery",
+            "value": "complete"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/attestation_state",
+            "value": "consumed"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/prepared_digest",
+            "capture": "publication-prepared-digest"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/publication/resulting_commit",
+            "capture": "publication-expected-head"
+          }
+        ]
       }
     },
     {
@@ -5848,9 +8765,75 @@
       "expected": "success",
       "assertions": [
         {
+          "kind": "object_keys",
+          "pointer": "",
+          "keys": [
+            "content",
+            "isError",
+            "structuredContent"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/isError",
+          "value": false
+        },
+        {
+          "kind": "array_length",
+          "pointer": "/content",
+          "length": 1
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/content/0",
+          "keys": [
+            "text",
+            "type"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/content/0/type",
+          "value": "text"
+        },
+        {
+          "kind": "object_keys",
+          "pointer": "/structuredContent",
+          "keys": [
+            "context_digest",
+            "detail",
+            "operation",
+            "path",
+            "workspace_cursor"
+          ]
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "capture": "task-review-two-path"
+        },
+        {
           "kind": "pointer_equals",
           "pointer": "/structuredContent/operation",
           "value": "accepted_work_reopened"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace_cursor",
+          "value": 6
+        },
+        {
+          "kind": "pointer_null",
+          "pointer": "/structuredContent/context_digest"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/detail",
+          "value": "accepted"
+        },
+        {
+          "kind": "pointer_absent",
+          "pointer": "/structuredContent/publication_preparation"
         }
       ],
       "captures": [],
@@ -5860,7 +8843,53 @@
         "arguments": {
           "path": "P01",
           "format": "json"
-        }
+        },
+        "assertions": [
+          {
+            "kind": "cursor_delta",
+            "delta": 0
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/workspace/cursor",
+            "value": 6
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": "implementation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/path",
+            "value": "P01/I01/S01/C01/T01"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/generation",
+            "value": 4
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/role",
+            "value": "worker"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/action",
+            "value": "implement"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/stage",
+            "value": "implementation"
+          },
+          {
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/actions/4/state",
+            "value": "pending"
+          }
+        ]
       }
     },
     {

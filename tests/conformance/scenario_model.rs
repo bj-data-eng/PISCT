@@ -384,6 +384,8 @@ pub(crate) enum StateEffect {
     Readback {
         tool: String,
         arguments: Map<String, Value>,
+        #[serde(default)]
+        assertions: Vec<Assertion>,
     },
 }
 
@@ -423,6 +425,9 @@ pub(crate) enum Assertion {
     PointerAbsent {
         pointer: String,
     },
+    PointerNull {
+        pointer: String,
+    },
     ArrayLength {
         pointer: String,
         length: usize,
@@ -430,6 +435,10 @@ pub(crate) enum Assertion {
     ArrayMembers {
         pointer: String,
         members: Vec<Value>,
+    },
+    ObjectKeys {
+        pointer: String,
+        keys: Vec<String>,
     },
     StringEquals {
         pointer: String,
@@ -1091,7 +1100,15 @@ fn validate_call(
         reserve_capture(&format!("{capture_location}.id"), &capture.id, state)?;
         validate_pointer(&format!("{capture_location}.pointer"), &capture.pointer)?;
     }
-    state.account_captures_and_assertions(location, call.captures.len(), call.assertions.len())?;
+    let state_assertion_count = match call.state_effect {
+        StateEffect::Readback { assertions, .. } => assertions.len(),
+        StateEffect::None | StateEffect::Unchanged | StateEffect::CursorDelta { .. } => 0,
+    };
+    state.account_captures_and_assertions(
+        location,
+        call.captures.len(),
+        call.assertions.len() + state_assertion_count,
+    )?;
     if matches!(call.capture_publication, CapturePublication::Immediate) {
         for capture in call.captures {
             publish_capture(&format!("{location}.captures"), capture.id.clone(), state)?;
@@ -1117,7 +1134,11 @@ fn validate_state_effect(
             let _expected_delta = delta;
             Ok(())
         }
-        StateEffect::Readback { tool, arguments } if !read_only => {
+        StateEffect::Readback {
+            tool,
+            arguments,
+            assertions,
+        } if !read_only => {
             let readback_is_read_only =
                 require_tool(&format!("{location}.state_effect.tool"), tool)?;
             if !readback_is_read_only {
@@ -1130,7 +1151,15 @@ fn validate_state_effect(
                 &Value::Object(arguments.clone()),
                 &format!("{location}.state_effect.arguments"),
                 &state.available_captures,
-            )
+            )?;
+            for (index, assertion) in assertions.iter().enumerate() {
+                validate_assertion(
+                    assertion,
+                    &format!("{location}.state_effect.assertions[{index}]"),
+                    &state.available_captures,
+                )?;
+            }
+            Ok(())
         }
         _ => Err(ModelError::at(
             format!("{location}.state_effect"),
@@ -1166,7 +1195,9 @@ fn validate_assertion(
             }
             Ok(())
         }
-        Assertion::PointerPresent { pointer } | Assertion::PointerAbsent { pointer } => {
+        Assertion::PointerPresent { pointer }
+        | Assertion::PointerAbsent { pointer }
+        | Assertion::PointerNull { pointer } => {
             validate_pointer(&format!("{location}.pointer"), pointer)
         }
         Assertion::ArrayLength { pointer, length } => {
@@ -1178,6 +1209,24 @@ fn validate_assertion(
             validate_pointer(&format!("{location}.pointer"), pointer)?;
             for (index, member) in members.iter().enumerate() {
                 validate_references(member, &format!("{location}.members[{index}]"), captures)?;
+            }
+            Ok(())
+        }
+        Assertion::ObjectKeys { pointer, keys } => {
+            validate_pointer(&format!("{location}.pointer"), pointer)?;
+            let mut unique = BTreeSet::new();
+            for (index, key) in keys.iter().enumerate() {
+                validate_nonempty_bounded(
+                    &format!("{location}.keys[{index}]"),
+                    key,
+                    MAX_LITERAL_CONTENT_BYTES,
+                )?;
+                if !unique.insert(key) {
+                    return Err(ModelError::at(
+                        format!("{location}.keys[{index}]"),
+                        format!("duplicate object key {key:?}"),
+                    ));
+                }
             }
             Ok(())
         }

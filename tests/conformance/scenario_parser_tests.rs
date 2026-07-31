@@ -716,8 +716,10 @@ fn p04_c02_t02_closed_enums_admit_every_declared_schema_v1_variant() {
                 {"kind":"pointer_equals","pointer":"/value","capture":"initial"},
                 {"kind":"pointer_present","pointer":"/value"},
                 {"kind":"pointer_absent","pointer":"/missing"},
+                {"kind":"pointer_null","pointer":"/nullable"},
                 {"kind":"array_length","pointer":"/items","length":1},
                 {"kind":"array_members","pointer":"/items","members":[1]},
+                {"kind":"object_keys","pointer":"/object","keys":["key"]},
                 {"kind":"string_equals","pointer":"/text","value":"exact"},
                 {"kind":"string_contains","pointer":"/text","value":"part"},
                 {"kind":"string_starts_with","pointer":"/text","value":"pre"},
@@ -741,13 +743,50 @@ fn p04_c02_t02_closed_enums_admit_every_declared_schema_v1_variant() {
     for effect in [
         json!({"kind":"unchanged"}),
         json!({"kind":"cursor_delta","delta":1}),
-        json!({"kind":"readback","tool":"coordinator_status","arguments":{}}),
+        json!({
+            "kind":"readback",
+            "tool":"coordinator_status",
+            "arguments":{},
+            "assertions":[
+                {"kind":"pointer_equals","pointer":"/structuredContent/workspace/registered","value":false},
+                {"kind":"cursor_delta","delta":0}
+            ]
+        }),
     ] {
         let mut document = valid_document();
         document["steps"][0]["tool"] = json!("admin_purge");
         document["steps"][0]["state_effect"] = effect;
         parse(&document).expect("mutating state-effect variant");
     }
+}
+
+#[test]
+fn p04_c02_t03_state_readback_assertions_are_closed_and_reference_checked() {
+    let mut valid = valid_document();
+    valid["steps"][0]["tool"] = json!("admin_purge");
+    valid["steps"][0]["state_effect"] = json!({
+        "kind":"readback",
+        "tool":"coordinator_status",
+        "arguments":{"format":"json"},
+        "assertions":[{
+            "kind":"pointer_equals",
+            "pointer":"/structuredContent/workspace/registered",
+            "value":false
+        }]
+    });
+    parse(&valid).expect("closed state readback assertion");
+
+    let mut unknown = valid.clone();
+    unknown["steps"][0]["state_effect"]["assertions"][0]["predicate"] = json!("script");
+    rejected(&unknown, "unknown field");
+
+    let mut dangling = valid;
+    dangling["steps"][0]["state_effect"]["assertions"][0] = json!({
+        "kind":"pointer_equals",
+        "pointer":"/structuredContent/workspace/cursor",
+        "capture":"missing"
+    });
+    rejected(&dangling, "capture");
 }
 
 #[test]
