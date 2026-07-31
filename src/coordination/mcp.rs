@@ -4114,15 +4114,98 @@ mod tests {
             )
             .await
             .expect("seed code exhaustion");
+        let code_projection_before = service
+            .store
+            .snapshot()
+            .await
+            .expect("projection before code exhaustion")
+            .canonical_bytes()
+            .expect("projection bytes before code exhaustion");
+        let code_events_before = service.store.event_count().await.expect("event count");
+        let code_status_before = service
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: None,
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("public status before code exhaustion")
+            .structured_content
+            .expect("public status JSON before code exhaustion");
+        assert_eq!(code_status_before["workspace"]["cursor"], 2);
         let code_exhausted = p04_c01_t06_create(&service, &repository, None, "Exhausted", 2, None)
             .await
             .expect_err("project code exhaustion");
         let code_exhausted = p04_c01_t06_failure_json(code_exhausted);
+        assert_eq!(
+            code_exhausted
+                .as_object()
+                .expect("code exhaustion object")
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "actor_workspace",
+                "code",
+                "expected_generation",
+                "message",
+                "observed_generation",
+                "retryable",
+                "target_workspace",
+            ])
+        );
         assert_eq!(code_exhausted["code"], "code_exhausted");
         assert_eq!(code_exhausted["retryable"], false);
+        assert!(
+            code_exhausted["message"]
+                .as_str()
+                .is_some_and(|message| !message.is_empty())
+        );
         assert!(code_exhausted.get("path").is_none());
         assert_eq!(code_exhausted["expected_generation"], 2);
         assert_eq!(code_exhausted["observed_generation"], 2);
+        assert_eq!(
+            code_exhausted["actor_workspace"],
+            first.actor_workspace.as_str()
+        );
+        assert_eq!(
+            code_exhausted["target_workspace"],
+            first.target_workspace.as_str()
+        );
+        assert_eq!(
+            service.store.event_count().await.expect("event count"),
+            code_events_before,
+            "code exhaustion appended an event"
+        );
+        assert_eq!(
+            service
+                .store
+                .snapshot()
+                .await
+                .expect("projection after code exhaustion")
+                .canonical_bytes()
+                .expect("projection bytes after code exhaustion"),
+            code_projection_before,
+            "code exhaustion changed the projection"
+        );
+        let code_status_after = service
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: None,
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("public status after code exhaustion")
+            .structured_content
+            .expect("public status JSON after code exhaustion");
+        assert_eq!(
+            code_status_after, code_status_before,
+            "code exhaustion changed public state or cursor"
+        );
 
         service
             .store
@@ -4134,6 +4217,30 @@ mod tests {
             ))
             .await
             .expect("seed cursor exhaustion");
+        let cursor_projection_before = service
+            .store
+            .snapshot()
+            .await
+            .expect("projection before cursor exhaustion")
+            .canonical_bytes()
+            .expect("projection bytes before cursor exhaustion");
+        let cursor_events_before = service.store.event_count().await.expect("event count");
+        let cursor_status_before = service
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: None,
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("public status before cursor exhaustion")
+            .structured_content
+            .expect("public status JSON before cursor exhaustion");
+        assert_eq!(
+            cursor_status_before["workspace"]["cursor"],
+            WorkspaceAllocationCursor::MAX
+        );
         let cursor_exhausted = p04_c01_t06_create(
             &service,
             &repository,
@@ -4145,8 +4252,31 @@ mod tests {
         .await
         .expect_err("cursor exhaustion");
         let cursor_exhausted = p04_c01_t06_failure_json(cursor_exhausted);
+        assert_eq!(
+            cursor_exhausted
+                .as_object()
+                .expect("cursor exhaustion object")
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "actor_workspace",
+                "code",
+                "expected_generation",
+                "message",
+                "observed_generation",
+                "retryable",
+                "target_workspace",
+            ])
+        );
         assert_eq!(cursor_exhausted["code"], "cursor_exhausted");
         assert_eq!(cursor_exhausted["retryable"], false);
+        assert!(
+            cursor_exhausted["message"]
+                .as_str()
+                .is_some_and(|message| !message.is_empty())
+        );
+        assert!(cursor_exhausted.get("path").is_none());
         assert_eq!(
             cursor_exhausted["expected_generation"],
             WorkspaceAllocationCursor::MAX
@@ -4158,6 +4288,42 @@ mod tests {
         assert_eq!(
             cursor_exhausted["actor_workspace"],
             first.actor_workspace.as_str()
+        );
+        assert_eq!(
+            cursor_exhausted["target_workspace"],
+            first.target_workspace.as_str()
+        );
+        assert_eq!(
+            service.store.event_count().await.expect("event count"),
+            cursor_events_before,
+            "cursor exhaustion appended an event"
+        );
+        assert_eq!(
+            service
+                .store
+                .snapshot()
+                .await
+                .expect("projection after cursor exhaustion")
+                .canonical_bytes()
+                .expect("projection bytes after cursor exhaustion"),
+            cursor_projection_before,
+            "cursor exhaustion changed the projection"
+        );
+        let cursor_status_after = service
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: None,
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("public status after cursor exhaustion")
+            .structured_content
+            .expect("public status JSON after cursor exhaustion");
+        assert_eq!(
+            cursor_status_after, cursor_status_before,
+            "cursor exhaustion changed public state or cursor"
         );
     }
 

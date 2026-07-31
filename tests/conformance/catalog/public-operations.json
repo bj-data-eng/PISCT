@@ -2,12 +2,14 @@
   "schema": 1,
   "pre_states": [
     "any",
-    "assignment_reserved",
-    "assignment_verified",
+    "coordinator_assignment_reserved",
+    "coordinator_assignment_verified",
     "document_draft",
     "generation_authorized",
     "hierarchy_authored",
     "initial_workspace",
+    "planning_review_assignment_reserved",
+    "planning_review_assignment_verified",
     "planning_accepted",
     "planning_published",
     "project_authored",
@@ -16,7 +18,9 @@
     "publication_authorized",
     "publication_prepared",
     "purge_previewed",
-    "stateless"
+    "stateless",
+    "task_review_assignment_reserved",
+    "worker_assignment_reserved"
   ],
   "coverage_evidence": [
     {
@@ -62,17 +66,9 @@
     },
     {
       "key": "error:code_exhausted",
-      "scenario_id": "stable-error-contract",
-      "step_id": "create-p02",
       "predicate": {
-        "kind": "source_tool_error",
-        "test_id": "p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect",
-        "code": "code_exhausted",
-        "retryable": false,
-        "scenario_assertion": {
-          "kind": "cursor_delta",
-          "delta": 1
-        }
+        "kind": "focused_test_evidence",
+        "evidence_id": "code-exhaustion-exact-no-effect"
       }
     },
     {
@@ -100,17 +96,9 @@
     },
     {
       "key": "error:cursor_exhausted",
-      "scenario_id": "stable-error-contract",
-      "step_id": "create-p02",
       "predicate": {
-        "kind": "source_tool_error",
-        "test_id": "p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect",
-        "code": "cursor_exhausted",
-        "retryable": false,
-        "scenario_assertion": {
-          "kind": "cursor_delta",
-          "delta": 1
-        }
+        "kind": "focused_test_evidence",
+        "evidence_id": "cursor-exhaustion-exact-no-effect"
       }
     },
     {
@@ -217,11 +205,7 @@
       "step_id": "help-admin-correct-json",
       "predicate": {
         "kind": "invariant",
-        "id": "bidirectional-catalog-linkage",
-        "assertion": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
+        "predicate": "bidirectional-catalog-linkage"
       }
     },
     {
@@ -230,11 +214,7 @@
       "step_id": "help-admin-correct-json",
       "predicate": {
         "kind": "invariant",
-        "id": "closed-inlined-schemas",
-        "assertion": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/inputSchema"
-        }
+        "predicate": "closed-inlined-schemas"
       }
     },
     {
@@ -243,12 +223,7 @@
       "step_id": "reject-coordinator-create",
       "predicate": {
         "kind": "invariant",
-        "id": "closed-language",
-        "assertion": {
-          "kind": "tool_error",
-          "code": "invalid_input",
-          "retryable": false
-        }
+        "predicate": "closed-language"
       }
     },
     {
@@ -257,12 +232,7 @@
       "step_id": "success-coordinator-status",
       "predicate": {
         "kind": "invariant",
-        "id": "deterministic-coverage-reports",
-        "assertion": {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace/registered",
-          "value": false
-        }
+        "predicate": "deterministic-coverage-reports"
       }
     },
     {
@@ -271,10 +241,7 @@
       "step_id": "reject-coordinator-create",
       "predicate": {
         "kind": "invariant",
-        "id": "deterministic-runtime-diagnostics",
-        "assertion": {
-          "kind": "state_unchanged"
-        }
+        "predicate": "deterministic-runtime-diagnostics"
       }
     },
     {
@@ -283,12 +250,7 @@
       "step_id": "resource-discovery",
       "predicate": {
         "kind": "invariant",
-        "id": "exact-public-inventory",
-        "assertion": {
-          "kind": "pointer_equals",
-          "pointer": "/resources/0/uri",
-          "value": "ui://surgeist/dashboard-launcher.html"
-        }
+        "predicate": "exact-public-inventory"
       }
     },
     {
@@ -297,12 +259,7 @@
       "step_id": "resource-read",
       "predicate": {
         "kind": "invariant",
-        "id": "fixture-confinement",
-        "assertion": {
-          "kind": "pointer_equals",
-          "pointer": "/contents/0/uri",
-          "value": "ui://surgeist/dashboard-launcher.html"
-        }
+        "predicate": "fixture-confinement"
       }
     },
     {
@@ -311,11 +268,7 @@
       "step_id": "help-admin-correct-json",
       "predicate": {
         "kind": "invariant",
-        "id": "help-descriptor-parity",
-        "assertion": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/name"
-        }
+        "predicate": "help-descriptor-parity"
       }
     },
     {
@@ -324,10 +277,7 @@
       "step_id": "reject-coordinator-create",
       "predicate": {
         "kind": "invariant",
-        "id": "preflight-before-process",
-        "assertion": {
-          "kind": "state_unchanged"
-        }
+        "predicate": "preflight-before-process"
       }
     },
     {
@@ -336,11 +286,7 @@
       "step_id": "help-admin-correct-json",
       "predicate": {
         "kind": "invariant",
-        "id": "public-annotation-contract",
-        "assertion": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent/annotations"
-        }
+        "predicate": "public-annotation-contract"
       }
     },
     {
@@ -349,11 +295,7 @@
       "step_id": "help-admin-correct-compact",
       "predicate": {
         "kind": "invariant",
-        "id": "public-format-parity",
-        "assertion": {
-          "kind": "pointer_present",
-          "pointer": "/content/0/text"
-        }
+        "predicate": "public-format-parity"
       }
     },
     {
@@ -362,12 +304,7 @@
       "step_id": "reject-coordinator-create",
       "predicate": {
         "kind": "invariant",
-        "id": "reject-wrong-schema",
-        "assertion": {
-          "kind": "tool_error",
-          "code": "invalid_input",
-          "retryable": false
-        }
+        "predicate": "reject-wrong-schema"
       }
     },
     {
@@ -376,12 +313,7 @@
       "step_id": "resource-rejection",
       "predicate": {
         "kind": "invariant",
-        "id": "resource-discovery-read-rejection",
-        "assertion": {
-          "kind": "pointer_equals",
-          "pointer": "/error/code",
-          "value": -32002
-        }
+        "predicate": "resource-discovery-read-rejection"
       }
     },
     {
@@ -390,12 +322,7 @@
       "step_id": "assert-control-results",
       "predicate": {
         "kind": "invariant",
-        "id": "retained-control-results",
-        "assertion": {
-          "kind": "captured_equal",
-          "left": "barrier-result-status-reads",
-          "right": "barrier-result-status-reads"
-        }
+        "predicate": "retained-control-results"
       }
     },
     {
@@ -404,12 +331,7 @@
       "step_id": "success-coordinator-status",
       "predicate": {
         "kind": "invariant",
-        "id": "stable-catalog-order",
-        "assertion": {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace/registered",
-          "value": false
-        }
+        "predicate": "stable-catalog-order"
       }
     },
     {
@@ -418,11 +340,7 @@
       "step_id": "read-status",
       "predicate": {
         "kind": "invariant",
-        "id": "status-is-public",
-        "assertion": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "predicate": "status-is-public"
       }
     },
     {
@@ -431,12 +349,7 @@
       "step_id": "final-readback",
       "predicate": {
         "kind": "invariant",
-        "id": "typed-runner-controls",
-        "assertion": {
-          "kind": "restart_equal",
-          "before": "before-restart",
-          "after": "after-restart"
-        }
+        "predicate": "typed-runner-controls"
       }
     },
     {
@@ -545,14 +458,10 @@
     {
       "id": "admin_correct.release_reservation",
       "tool": "admin_correct",
-      "pre_state": "assignment_reserved",
+      "pre_state": "coordinator_assignment_reserved",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-next-planning-review-two",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-next-planning-review-two"
       },
       "discriminators": [
         {
@@ -643,11 +552,7 @@
       "pre_state": "publication_accepted",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-publication-accept",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-publication-accept"
       },
       "discriminators": [
         {
@@ -810,25 +715,16 @@
       "success_inapplicable_reason": "the closed stdio surface can resolve but cannot author a finding; exact variant rejection is mandatory and other admin_correct variants supply direct normal success",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-status",
-        "predicate": {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace/registered",
-          "value": false
-        }
+        "step_id": "success-coordinator-status"
       }
     },
     {
       "id": "admin_correct.return_assignment",
       "tool": "admin_correct",
-      "pre_state": "assignment_reserved",
+      "pre_state": "planning_review_assignment_reserved",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-next-planning-review",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-next-planning-review"
       },
       "discriminators": [
         {
@@ -919,12 +815,7 @@
       "pre_state": "initial_workspace",
       "pre_state_evidence": {
         "scenario_id": "admin-import-contract",
-        "step_id": "initial-workspace",
-        "predicate": {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace/registered",
-          "value": false
-        }
+        "step_id": "initial-workspace"
       },
       "success_scenarios": [
         {
@@ -999,11 +890,7 @@
       "pre_state": "purge_previewed",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-purge-preview",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-purge-preview"
       },
       "success_scenarios": [
         {
@@ -1149,12 +1036,7 @@
       "pre_state": "initial_workspace",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-status",
-        "predicate": {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace/registered",
-          "value": false
-        }
+        "step_id": "success-coordinator-status"
       },
       "success_scenarios": [
         {
@@ -1283,11 +1165,7 @@
       "pre_state": "planning_accepted",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-accept-planning-review-four",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-accept-planning-review-four"
       },
       "discriminators": [
         {
@@ -1378,11 +1256,7 @@
       "pre_state": "planning_accepted",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-edit-dependency-add",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-accept-planning-review-four"
       },
       "discriminators": [
         {
@@ -1473,11 +1347,7 @@
       "pre_state": "document_draft",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-edit-document-move",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "success-coordinator-edit-document-move"
       },
       "discriminators": [
         {
@@ -1568,12 +1438,7 @@
       "pre_state": "hierarchy_authored",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-create-t02",
-        "predicate": {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/path",
-          "value": "P01/I01/S01/C01/T02"
-        }
+        "step_id": "setup-create-t02"
       },
       "discriminators": [
         {
@@ -1664,11 +1529,7 @@
       "pre_state": "document_draft",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-edit-document-replace",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "success-coordinator-edit-document-replace"
       },
       "discriminators": [
         {
@@ -1759,11 +1620,7 @@
       "pre_state": "document_draft",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-read-project-section",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-read-project-section"
       },
       "discriminators": [
         {
@@ -1854,11 +1711,7 @@
       "pre_state": "document_draft",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-edit-document-archive",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "success-coordinator-edit-document-archive"
       },
       "discriminators": [
         {
@@ -1949,11 +1802,7 @@
       "pre_state": "generation_authorized",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-generate-preview",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-generation-prompt"
       },
       "discriminators": [
         {
@@ -2044,11 +1893,7 @@
       "pre_state": "generation_authorized",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-generation-prompt",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-generation-prompt"
       },
       "discriminators": [
         {
@@ -2139,11 +1984,7 @@
       "pre_state": "project_started",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-start",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "success-coordinator-start"
       },
       "success_scenarios": [
         {
@@ -2215,14 +2056,10 @@
     {
       "id": "coordinator_prompt",
       "tool": "coordinator_prompt",
-      "pre_state": "assignment_reserved",
+      "pre_state": "coordinator_assignment_reserved",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-next",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "success-coordinator-next"
       },
       "success_scenarios": [
         {
@@ -2297,11 +2134,7 @@
       "pre_state": "document_draft",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-edit-document-restore",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "success-coordinator-edit-document-restore"
       },
       "discriminators": [
         {
@@ -2392,11 +2225,7 @@
       "pre_state": "planning_published",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-publish-t02",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-publish-t02"
       },
       "discriminators": [
         {
@@ -2487,11 +2316,7 @@
       "pre_state": "publication_prepared",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-publish-publication-prepare-fsck",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "success-coordinator-publish-publication-prepare-fsck"
       },
       "discriminators": [
         {
@@ -2674,12 +2499,7 @@
       "success_inapplicable_reason": "the fixed fast fixture has no external push target or attestation; fsck supplies direct publication attestation success and the push discriminator has asserted direct rejection",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-status",
-        "predicate": {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace/registered",
-          "value": false
-        }
+        "step_id": "success-coordinator-status"
       }
     },
     {
@@ -2688,11 +2508,7 @@
       "pre_state": "publication_authorized",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-publication-prompt",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-publication-prompt"
       },
       "discriminators": [
         {
@@ -2875,12 +2691,7 @@
       "success_inapplicable_reason": "the fixed fast fixture has no external push target; fsck supplies direct publication preparation success and the push discriminator has asserted direct rejection",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-status",
-        "predicate": {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/workspace/registered",
-          "value": false
-        }
+        "step_id": "success-coordinator-status"
       }
     },
     {
@@ -2889,12 +2700,7 @@
       "pre_state": "project_authored",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-create",
-        "predicate": {
-          "kind": "pointer_equals",
-          "pointer": "/structuredContent/path",
-          "value": "P01"
-        }
+        "step_id": "success-coordinator-create"
       },
       "success_scenarios": [
         {
@@ -3061,14 +2867,10 @@
     {
       "id": "coordinator_submit.accepted",
       "tool": "coordinator_submit",
-      "pre_state": "assignment_verified",
+      "pre_state": "coordinator_assignment_verified",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-submit-completed",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "success-coordinator-verify"
       },
       "discriminators": [
         {
@@ -3156,14 +2958,10 @@
     {
       "id": "coordinator_submit.blocked",
       "tool": "coordinator_submit",
-      "pre_state": "assignment_verified",
+      "pre_state": "planning_review_assignment_verified",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-verify-planning-review",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-verify-planning-review"
       },
       "discriminators": [
         {
@@ -3251,14 +3049,10 @@
     {
       "id": "coordinator_submit.completed",
       "tool": "coordinator_submit",
-      "pre_state": "assignment_verified",
+      "pre_state": "coordinator_assignment_verified",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-verify",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "success-coordinator-verify"
       },
       "discriminators": [
         {
@@ -3346,14 +3140,10 @@
     {
       "id": "coordinator_submit.returned",
       "tool": "coordinator_submit",
-      "pre_state": "assignment_reserved",
+      "pre_state": "task_review_assignment_reserved",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-next-task-review-one",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-next-task-review-one"
       },
       "discriminators": [
         {
@@ -3441,14 +3231,10 @@
     {
       "id": "coordinator_verify",
       "tool": "coordinator_verify",
-      "pre_state": "assignment_reserved",
+      "pre_state": "coordinator_assignment_reserved",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-coordinator-next",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "success-coordinator-next"
       },
       "success_scenarios": [
         {
@@ -3804,14 +3590,10 @@
     {
       "id": "reviewer_prompt",
       "tool": "reviewer_prompt",
-      "pre_state": "assignment_reserved",
+      "pre_state": "planning_review_assignment_reserved",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-next-planning-review",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-next-planning-review"
       },
       "success_scenarios": [
         {
@@ -3883,14 +3665,10 @@
     {
       "id": "reviewer_verify",
       "tool": "reviewer_verify",
-      "pre_state": "assignment_reserved",
+      "pre_state": "planning_review_assignment_reserved",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-reviewer-prompt",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-next-planning-review"
       },
       "success_scenarios": [
         {
@@ -4033,14 +3811,10 @@
     {
       "id": "worker_prompt",
       "tool": "worker_prompt",
-      "pre_state": "assignment_reserved",
+      "pre_state": "worker_assignment_reserved",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-next-worker",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-next-worker"
       },
       "success_scenarios": [
         {
@@ -4112,14 +3886,10 @@
     {
       "id": "worker_verify",
       "tool": "worker_verify",
-      "pre_state": "assignment_reserved",
+      "pre_state": "worker_assignment_reserved",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "success-worker-prompt",
-        "predicate": {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
-        }
+        "step_id": "setup-next-worker"
       },
       "success_scenarios": [
         {

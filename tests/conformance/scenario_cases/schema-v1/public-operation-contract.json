@@ -1667,6 +1667,11 @@
           "value": "P01"
         },
         {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/kind",
+          "value": "project"
+        },
+        {
           "kind": "cursor_delta",
           "delta": 1
         }
@@ -1688,8 +1693,14 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_start"
         }
       ],
       "captures": [],
@@ -1715,6 +1726,21 @@
         {
           "kind": "pointer_present",
           "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "coordinator"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "authored_planning"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
         }
       ],
       "captures": [
@@ -2043,6 +2069,11 @@
           "kind": "pointer_equals",
           "pointer": "/structuredContent/path",
           "value": "P01/I01/S01/C01/T02"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/kind",
+          "value": "task"
         }
       ],
       "captures": [],
@@ -2104,8 +2135,9 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
         }
       ],
       "captures": [
@@ -2142,8 +2174,14 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_edit"
         }
       ],
       "captures": [],
@@ -2179,8 +2217,14 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_edit"
         }
       ],
       "captures": [],
@@ -2214,8 +2258,14 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_edit"
         }
       ],
       "captures": [],
@@ -2251,8 +2301,14 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_edit"
         }
       ],
       "captures": [],
@@ -2610,8 +2666,14 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01/I01/S01/C01/T02"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "document_revision"
         }
       ],
       "captures": [],
@@ -2773,6 +2835,21 @@
         {
           "kind": "pointer_present",
           "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "coordinator"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "authored_planning"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/required_gate",
+          "value": "not_applicable"
         }
       ],
       "captures": [],
@@ -2866,6 +2943,21 @@
         {
           "kind": "pointer_present",
           "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "reviewer"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "planning_review"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
         }
       ],
       "captures": [
@@ -2965,6 +3057,21 @@
         {
           "kind": "pointer_present",
           "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "reviewer"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "planning_review"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/required_gate",
+          "value": "not_applicable"
         }
       ],
       "captures": [],
@@ -3061,6 +3168,21 @@
         {
           "kind": "pointer_present",
           "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "coordinator"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "authored_planning"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
         }
       ],
       "captures": [
@@ -3563,8 +3685,9 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
         }
       ],
       "captures": [],
@@ -3656,6 +3779,21 @@
         {
           "kind": "pointer_present",
           "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "worker"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "implementation"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
         }
       ],
       "captures": [
@@ -3981,6 +4119,21 @@
         {
           "kind": "pointer_present",
           "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "reviewer"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "task_review"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
         }
       ],
       "captures": [
@@ -5197,8 +5350,19 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/prompt/role",
+          "value": "coordinator"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/prompt/action",
+          "value": "generate"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/prompt/stage",
+          "value": "generated_planning_snapshot"
         }
       ],
       "captures": [],
@@ -5417,8 +5581,19 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/prompt/role",
+          "value": "coordinator"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/prompt/action",
+          "value": "publish"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/prompt/stage",
+          "value": "authorized_publication"
         }
       ],
       "captures": [],
@@ -5446,8 +5621,14 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "publication_prepare"
         }
       ],
       "captures": [
@@ -5629,8 +5810,9 @@
       "expected": "success",
       "assertions": [
         {
-          "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/operation",
+          "value": "coordinator_submit"
         }
       ],
       "captures": [],
@@ -5693,7 +5875,12 @@
       "assertions": [
         {
           "kind": "pointer_present",
-          "pointer": "/structuredContent"
+          "pointer": "/structuredContent/confirmation"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/purged",
+          "value": false
         }
       ],
       "captures": [

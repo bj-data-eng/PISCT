@@ -51,6 +51,11 @@
         {
           "kind": "pointer_present",
           "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/workspace/registered",
+          "value": false
         }
       ],
       "captures": [

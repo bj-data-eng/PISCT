@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "evidence": [
+    {
+      "id": "code-exhaustion-exact-no-effect",
+      "coverage_key": "error:code_exhausted",
+      "test_id": "coordination::mcp::tests::p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect",
+      "command": "cargo test --offline --locked --all-targets coordination::mcp::tests::p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect -- --exact --nocapture",
+      "asserted_predicate": "code-exhausted-code-retryability-fields-projection-events-cursor-unchanged",
+      "classification": "bounded_unconstructible",
+      "classification_reason": "The immediate-owner u32 allocation boundary cannot be reached by a bounded stdio scenario, while scenario SQL and direct Turso access are forbidden."
+    },
+    {
+      "id": "cursor-exhaustion-exact-no-effect",
+      "coverage_key": "error:cursor_exhausted",
+      "test_id": "coordination::mcp::tests::p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect",
+      "command": "cargo test --offline --locked --all-targets coordination::mcp::tests::p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect -- --exact --nocapture",
+      "asserted_predicate": "cursor-exhausted-code-retryability-fields-projection-events-cursor-unchanged",
+      "classification": "bounded_unconstructible",
+      "classification_reason": "The i64::MAX allocation cursor boundary cannot be reached by a bounded stdio scenario, while scenario SQL and direct Turso access are forbidden."
+    }
+  ]
+}

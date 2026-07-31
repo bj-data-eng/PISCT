@@ -19,9 +19,20 @@ use super::{
         Assertion, Coverage, ExpectedResult, Platform, StateEffect, Step, Tier, TransitionEdge,
         ValidatedScenario,
     },
+    scenario_normalization::normalize_public_value,
+    scenario_runner::{
+        run_checked_in_scenario_by_id, run_checked_in_scenario_reversing_parallel_for_test,
+        run_failing_validated_scenario_for_test,
+    },
 };
 
 const CATALOG_JSON: &str = include_str!("catalog/public-operations.json");
+const FOCUSED_EVIDENCE_JSON: &str = include_str!("catalog/focused-test-evidence.json");
+const EXHAUSTION_TEST_ID: &str =
+    "coordination::mcp::tests::p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect";
+const EXHAUSTION_TEST_COMMAND: &str = "cargo test --offline --locked --all-targets \
+coordination::mcp::tests::p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect -- \
+--exact --nocapture";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,12 +74,14 @@ struct OperationRow {
 #[serde(rename_all = "snake_case")]
 enum PreState {
     Any,
-    AssignmentReserved,
-    AssignmentVerified,
+    CoordinatorAssignmentReserved,
+    CoordinatorAssignmentVerified,
     DocumentDraft,
     GenerationAuthorized,
     HierarchyAuthored,
     InitialWorkspace,
+    PlanningReviewAssignmentReserved,
+    PlanningReviewAssignmentVerified,
     PlanningAccepted,
     PlanningPublished,
     ProjectAuthored,
@@ -78,17 +91,21 @@ enum PreState {
     PublicationPrepared,
     PurgePreviewed,
     Stateless,
+    TaskReviewAssignmentReserved,
+    WorkerAssignmentReserved,
 }
 
 impl PreState {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 20] = [
         Self::Any,
-        Self::AssignmentReserved,
-        Self::AssignmentVerified,
+        Self::CoordinatorAssignmentReserved,
+        Self::CoordinatorAssignmentVerified,
         Self::DocumentDraft,
         Self::GenerationAuthorized,
         Self::HierarchyAuthored,
         Self::InitialWorkspace,
+        Self::PlanningReviewAssignmentReserved,
+        Self::PlanningReviewAssignmentVerified,
         Self::PlanningAccepted,
         Self::PlanningPublished,
         Self::ProjectAuthored,
@@ -98,6 +115,8 @@ impl PreState {
         Self::PublicationPrepared,
         Self::PurgePreviewed,
         Self::Stateless,
+        Self::TaskReviewAssignmentReserved,
+        Self::WorkerAssignmentReserved,
     ];
 
     const fn requires_evidence(self) -> bool {
@@ -110,15 +129,16 @@ impl PreState {
 struct PreStateEvidence {
     scenario_id: String,
     step_id: String,
-    predicate: AssertionPredicate,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CoverageEvidenceReference {
     key: String,
-    scenario_id: String,
-    step_id: String,
+    #[serde(default)]
+    scenario_id: Option<String>,
+    #[serde(default)]
+    step_id: Option<String>,
     predicate: CoveragePredicate,
 }
 
@@ -130,14 +150,10 @@ enum CoveragePredicate {
         assertion: AssertionPredicate,
     },
     Invariant {
-        id: String,
-        assertion: AssertionPredicate,
+        predicate: InvariantPredicate,
     },
-    SourceToolError {
-        test_id: String,
-        code: String,
-        retryable: bool,
-        scenario_assertion: AssertionPredicate,
+    FocusedTestEvidence {
+        evidence_id: String,
     },
     StartupFailure {
         code: String,
@@ -148,6 +164,111 @@ enum CoveragePredicate {
         destination_step_id: String,
         edge: TransitionEdge,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum InvariantPredicate {
+    BidirectionalCatalogLinkage,
+    ClosedInlinedSchemas,
+    ClosedLanguage,
+    DeterministicCoverageReports,
+    DeterministicRuntimeDiagnostics,
+    ExactPublicInventory,
+    FixtureConfinement,
+    HelpDescriptorParity,
+    PreflightBeforeProcess,
+    PublicAnnotationContract,
+    PublicFormatParity,
+    RejectWrongSchema,
+    ResourceDiscoveryReadRejection,
+    RetainedControlResults,
+    StableCatalogOrder,
+    StatusIsPublic,
+    TypedRunnerControls,
+}
+
+impl InvariantPredicate {
+    const ALL: [Self; 17] = [
+        Self::BidirectionalCatalogLinkage,
+        Self::ClosedInlinedSchemas,
+        Self::ClosedLanguage,
+        Self::DeterministicCoverageReports,
+        Self::DeterministicRuntimeDiagnostics,
+        Self::ExactPublicInventory,
+        Self::FixtureConfinement,
+        Self::HelpDescriptorParity,
+        Self::PreflightBeforeProcess,
+        Self::PublicAnnotationContract,
+        Self::PublicFormatParity,
+        Self::RejectWrongSchema,
+        Self::ResourceDiscoveryReadRejection,
+        Self::RetainedControlResults,
+        Self::StableCatalogOrder,
+        Self::StatusIsPublic,
+        Self::TypedRunnerControls,
+    ];
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::BidirectionalCatalogLinkage => "bidirectional-catalog-linkage",
+            Self::ClosedInlinedSchemas => "closed-inlined-schemas",
+            Self::ClosedLanguage => "closed-language",
+            Self::DeterministicCoverageReports => "deterministic-coverage-reports",
+            Self::DeterministicRuntimeDiagnostics => "deterministic-runtime-diagnostics",
+            Self::ExactPublicInventory => "exact-public-inventory",
+            Self::FixtureConfinement => "fixture-confinement",
+            Self::HelpDescriptorParity => "help-descriptor-parity",
+            Self::PreflightBeforeProcess => "preflight-before-process",
+            Self::PublicAnnotationContract => "public-annotation-contract",
+            Self::PublicFormatParity => "public-format-parity",
+            Self::RejectWrongSchema => "reject-wrong-schema",
+            Self::ResourceDiscoveryReadRejection => "resource-discovery-read-rejection",
+            Self::RetainedControlResults => "retained-control-results",
+            Self::StableCatalogOrder => "stable-catalog-order",
+            Self::StatusIsPublic => "status-is-public",
+            Self::TypedRunnerControls => "typed-runner-controls",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct ExecutedInvariantEvidence {
+    proven: BTreeSet<InvariantPredicate>,
+}
+
+impl ExecutedInvariantEvidence {
+    #[cfg(test)]
+    fn complete_for_meta_test() -> Self {
+        Self {
+            proven: InvariantPredicate::ALL.into_iter().collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FocusedEvidenceDocument {
+    schema: u64,
+    evidence: Vec<FocusedTestEvidence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FocusedTestEvidence {
+    id: String,
+    coverage_key: String,
+    test_id: String,
+    command: String,
+    asserted_predicate: String,
+    classification: FocusedEvidenceClassification,
+    classification_reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FocusedEvidenceClassification {
+    BoundedUnconstructible,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -241,21 +362,129 @@ fn load_catalog() -> Result<Catalog, String> {
     Ok(catalog)
 }
 
+fn load_focused_evidence() -> Result<BTreeMap<String, FocusedTestEvidence>, String> {
+    let document: FocusedEvidenceDocument = serde_json::from_str(FOCUSED_EVIDENCE_JSON)
+        .map_err(|error| format!("focused-test evidence JSON is invalid: {error}"))?;
+    validate_focused_evidence_document(document)
+}
+
+fn validate_focused_evidence_document(
+    document: FocusedEvidenceDocument,
+) -> Result<BTreeMap<String, FocusedTestEvidence>, String> {
+    if document.schema != 1 {
+        return Err(format!(
+            "focused-test evidence schema must equal 1, observed {}",
+            document.schema
+        ));
+    }
+    let mut evidence = BTreeMap::new();
+    let mut previous = None;
+    for receipt in document.evidence {
+        if previous
+            .as_deref()
+            .is_some_and(|value: &str| value >= receipt.id.as_str())
+        {
+            return Err(format!(
+                "focused-test evidence is not strictly sorted: previous={previous:?} current={:?}",
+                receipt.id
+            ));
+        }
+        if receipt.test_id != EXHAUSTION_TEST_ID {
+            return Err(format!(
+                "{} names unexpected focused test {:?}",
+                receipt.id, receipt.test_id
+            ));
+        }
+        if receipt.command != EXHAUSTION_TEST_COMMAND {
+            return Err(format!(
+                "{} names unexpected focused command {:?}",
+                receipt.id, receipt.command
+            ));
+        }
+        if receipt.asserted_predicate.is_empty() {
+            return Err(format!(
+                "{} omits its asserted predicate identity",
+                receipt.id
+            ));
+        }
+        if receipt.classification != FocusedEvidenceClassification::BoundedUnconstructible
+            || receipt.classification_reason.is_empty()
+        {
+            return Err(format!(
+                "{} omits its bounded-unconstructible classification",
+                receipt.id
+            ));
+        }
+        previous = Some(receipt.id.clone());
+        if evidence.insert(receipt.id.clone(), receipt).is_some() {
+            return Err("focused-test evidence IDs are not unique".to_owned());
+        }
+    }
+    let expected = BTreeMap::from([
+        (
+            "code-exhaustion-exact-no-effect",
+            (
+                "error:code_exhausted",
+                "code-exhausted-code-retryability-fields-projection-events-cursor-unchanged",
+            ),
+        ),
+        (
+            "cursor-exhaustion-exact-no-effect",
+            (
+                "error:cursor_exhausted",
+                "cursor-exhausted-code-retryability-fields-projection-events-cursor-unchanged",
+            ),
+        ),
+    ]);
+    for (id, (coverage_key, predicate)) in expected {
+        let receipt = evidence
+            .get(id)
+            .ok_or_else(|| format!("focused-test evidence omits {id:?}"))?;
+        if receipt.coverage_key != coverage_key || receipt.asserted_predicate != predicate {
+            return Err(format!(
+                "{id} focused-test evidence mapping mismatch: key={:?} predicate={:?}",
+                receipt.coverage_key, receipt.asserted_predicate
+            ));
+        }
+    }
+    if evidence.len() != 2 {
+        return Err(format!(
+            "focused-test evidence must contain exactly two receipts, observed {}",
+            evidence.len()
+        ));
+    }
+    Ok(evidence)
+}
+
 fn validate_catalog(
     catalog: &Catalog,
     scenarios: &Scenarios,
+    invariant_evidence: &ExecutedInvariantEvidence,
     tools: &Value,
     resources: &Value,
     resource_read: &Value,
     resource_rejected: bool,
 ) -> Result<String, String> {
     let mut failures = BTreeSet::new();
+    let focused_evidence = match load_focused_evidence() {
+        Ok(evidence) => evidence,
+        Err(error) => {
+            failures.insert(error);
+            BTreeMap::new()
+        }
+    };
     validate_order(catalog, &mut failures);
     validate_pre_states(catalog, scenarios, &mut failures);
     validate_inventory(catalog, tools, resources, &mut failures);
     validate_discriminators(catalog, tools, &mut failures);
     validate_links(catalog, scenarios, &mut failures);
-    validate_required_keys(catalog, scenarios, &mut failures);
+    validate_required_keys(
+        catalog,
+        scenarios,
+        &focused_evidence,
+        invariant_evidence,
+        &mut failures,
+    );
     validate_resource_result(catalog, resource_read, resource_rejected, &mut failures);
     if failures.is_empty() {
         Ok(report(catalog, scenarios))
@@ -325,14 +554,15 @@ fn validate_pre_states(catalog: &Catalog, scenarios: &Scenarios, failures: &mut 
             ));
             continue;
         };
-        if checkpoint.expected != ExpectedResult::Success
-            || !checkpoint
-                .assertions
-                .iter()
-                .any(|assertion| reference.predicate.matches(assertion))
-        {
+        if checkpoint.expected != ExpectedResult::Success {
             failures.insert(format!(
-                "{} pre-state {:?} checkpoint {:?} does not assert its exact predicate",
+                "{} pre-state {:?} checkpoint {:?} is not a successful public checkpoint",
+                row.id, row.pre_state, reference.step_id
+            ));
+        }
+        if !establishes_public_pre_state(row.pre_state, &checkpoint) {
+            failures.insert(format!(
+                "{} pre-state {:?} checkpoint {:?} lacks its exact public checkpoint fields",
                 row.id, row.pre_state, reference.step_id
             ));
         }
@@ -354,6 +584,140 @@ fn validate_pre_states(catalog: &Catalog, scenarios: &Scenarios, failures: &mut 
                 "{} pre-state {:?} checkpoint {:?} is not established before operation evidence",
                 row.id, row.pre_state, reference.step_id
             ));
+        }
+    }
+}
+
+fn establishes_public_pre_state(pre_state: PreState, checkpoint: &CallEvidence<'_>) -> bool {
+    let equals = |pointer: &str, expected: &str| {
+        checkpoint.assertions.iter().any(|assertion| {
+            matches!(
+                assertion,
+                Assertion::PointerEquals {
+                    pointer: observed,
+                    value: Some(Value::String(value)),
+                    capture: None,
+                } if observed == pointer && value == expected
+            )
+        })
+    };
+    let equals_bool = |pointer: &str, expected: bool| {
+        checkpoint.assertions.iter().any(|assertion| {
+            matches!(
+                assertion,
+                Assertion::PointerEquals {
+                    pointer: observed,
+                    value: Some(Value::Bool(value)),
+                    capture: None,
+                } if observed == pointer && *value == expected
+            )
+        })
+    };
+    match pre_state {
+        PreState::Any | PreState::Stateless => true,
+        PreState::InitialWorkspace => equals_bool("/structuredContent/workspace/registered", false),
+        PreState::ProjectAuthored => {
+            checkpoint.tool == "coordinator_create"
+                && equals("/structuredContent/kind", "project")
+                && equals("/structuredContent/path", "P01")
+        }
+        PreState::ProjectStarted => {
+            checkpoint.tool == "coordinator_start"
+                && equals("/structuredContent/path", "P01")
+                && equals("/structuredContent/operation", "coordinator_start")
+        }
+        PreState::HierarchyAuthored => {
+            checkpoint.tool == "coordinator_create"
+                && equals("/structuredContent/kind", "task")
+                && equals("/structuredContent/path", "P01/I01/S01/C01/T02")
+        }
+        PreState::CoordinatorAssignmentReserved => {
+            checkpoint.tool == "coordinator_next"
+                && equals("/structuredContent/state", "checked_out")
+                && equals("/structuredContent/role", "coordinator")
+                && equals("/structuredContent/stage", "authored_planning")
+        }
+        PreState::CoordinatorAssignmentVerified => {
+            checkpoint.tool == "coordinator_verify"
+                && equals("/structuredContent/required_gate", "not_applicable")
+                && equals("/structuredContent/role", "coordinator")
+                && equals("/structuredContent/stage", "authored_planning")
+        }
+        PreState::PlanningReviewAssignmentReserved => {
+            checkpoint.tool == "coordinator_next"
+                && equals("/structuredContent/state", "checked_out")
+                && equals("/structuredContent/role", "reviewer")
+                && equals("/structuredContent/stage", "planning_review")
+        }
+        PreState::PlanningReviewAssignmentVerified => {
+            checkpoint.tool == "coordinator_verify"
+                && equals("/structuredContent/required_gate", "not_applicable")
+                && equals("/structuredContent/role", "reviewer")
+                && equals("/structuredContent/stage", "planning_review")
+        }
+        PreState::TaskReviewAssignmentReserved => {
+            checkpoint.tool == "coordinator_next"
+                && equals("/structuredContent/state", "checked_out")
+                && equals("/structuredContent/role", "reviewer")
+                && equals("/structuredContent/stage", "task_review")
+        }
+        PreState::WorkerAssignmentReserved => {
+            checkpoint.tool == "coordinator_next"
+                && equals("/structuredContent/state", "checked_out")
+                && equals("/structuredContent/role", "worker")
+                && equals("/structuredContent/stage", "implementation")
+        }
+        PreState::DocumentDraft => {
+            equals("/structuredContent/path", "P01")
+                && (checkpoint.tool == "document_read"
+                    || checkpoint.tool == "coordinator_edit"
+                        && equals("/structuredContent/operation", "coordinator_edit"))
+        }
+        PreState::GenerationAuthorized => {
+            checkpoint.tool == "coordinator_prompt"
+                && equals("/structuredContent/prompt/role", "coordinator")
+                && equals("/structuredContent/prompt/action", "generate")
+                && equals(
+                    "/structuredContent/prompt/stage",
+                    "generated_planning_snapshot",
+                )
+        }
+        PreState::PlanningAccepted => {
+            checkpoint.tool == "coordinator_submit"
+                && checkpoint.arguments.get("outcome").and_then(Value::as_str) == Some("accepted")
+                && equals("/structuredContent/operation", "coordinator_submit")
+        }
+        PreState::PlanningPublished => {
+            checkpoint.tool == "coordinator_publish"
+                && equals("/structuredContent/operation", "document_revision")
+                && equals("/structuredContent/path", "P01/I01/S01/C01/T02")
+        }
+        PreState::PublicationAuthorized => {
+            checkpoint.tool == "coordinator_prompt"
+                && equals("/structuredContent/prompt/role", "coordinator")
+                && equals("/structuredContent/prompt/action", "publish")
+                && equals("/structuredContent/prompt/stage", "authorized_publication")
+        }
+        PreState::PublicationPrepared => {
+            checkpoint.tool == "coordinator_publish"
+                && equals("/structuredContent/path", "P01")
+                && equals("/structuredContent/operation", "publication_prepare")
+        }
+        PreState::PublicationAccepted => {
+            checkpoint.tool == "coordinator_submit"
+                && checkpoint.arguments.get("outcome").and_then(Value::as_str) == Some("accepted")
+                && equals("/structuredContent/operation", "coordinator_submit")
+        }
+        PreState::PurgePreviewed => {
+            checkpoint.tool == "admin_purge"
+                && equals_bool("/structuredContent/purged", false)
+                && checkpoint.assertions.iter().any(|assertion| {
+                    matches!(
+                        assertion,
+                        Assertion::PointerPresent { pointer }
+                            if pointer == "/structuredContent/confirmation"
+                    )
+                })
         }
     }
 }
@@ -1090,6 +1454,8 @@ fn scenario_keys(scenario: &ValidatedScenario) -> BTreeSet<CoverageKey> {
 fn validate_required_keys(
     catalog: &Catalog,
     scenarios: &Scenarios,
+    focused_evidence: &BTreeMap<String, FocusedTestEvidence>,
+    invariant_evidence: &ExecutedInvariantEvidence,
     failures: &mut BTreeSet<String>,
 ) {
     let declared = scenarios
@@ -1191,21 +1557,61 @@ fn validate_required_keys(
             ));
             continue;
         };
-        let Some(scenario) = scenarios.0.get(&reference.scenario_id) else {
+        if let CoveragePredicate::FocusedTestEvidence { evidence_id } = &reference.predicate {
+            let Some(receipt) = focused_evidence.get(evidence_id) else {
+                failures.insert(format!(
+                    "{} names missing focused-test evidence {:?}",
+                    reference.key, evidence_id
+                ));
+                continue;
+            };
+            if reference.scenario_id.is_some() || reference.step_id.is_some() {
+                failures.insert(format!(
+                    "{} focused-test evidence must not claim scenario execution",
+                    reference.key
+                ));
+                continue;
+            }
+            if receipt.coverage_key != reference.key {
+                failures.insert(format!(
+                    "{} focused-test evidence {:?} is mapped to {:?}",
+                    reference.key, evidence_id, receipt.coverage_key
+                ));
+                continue;
+            }
+            validated.insert(key);
+            continue;
+        }
+        let Some(scenario_id) = reference.scenario_id.as_deref() else {
+            failures.insert(format!("{} omits evidence scenario", reference.key));
+            continue;
+        };
+        let Some(step_id) = reference.step_id.as_deref() else {
+            failures.insert(format!("{} omits evidence step", reference.key));
+            continue;
+        };
+        let Some(scenario) = scenarios.0.get(scenario_id) else {
             failures.insert(format!(
                 "{} has dangling evidence scenario {:?}",
-                reference.key, reference.scenario_id
+                reference.key, scenario_id
             ));
             continue;
         };
         if !scenario_keys(scenario).contains(&key) {
             failures.insert(format!(
                 "{} evidence scenario {:?} omits matching root discovery metadata",
-                reference.key, reference.scenario_id
+                reference.key, scenario_id
             ));
             continue;
         }
-        if validate_coverage_evidence(reference, &key, scenario, catalog, scenarios, failures) {
+        if validate_coverage_evidence(
+            reference,
+            step_id,
+            &key,
+            scenario,
+            invariant_evidence,
+            failures,
+        ) {
             validated.insert(key);
         }
     }
@@ -1262,22 +1668,24 @@ fn validate_required_keys(
 
 fn validate_coverage_evidence(
     reference: &CoverageEvidenceReference,
+    step_id: &str,
     key: &CoverageKey,
     scenario: &ValidatedScenario,
-    catalog: &Catalog,
-    scenarios: &Scenarios,
+    invariant_evidence: &ExecutedInvariantEvidence,
     failures: &mut BTreeSet<String>,
 ) -> bool {
     let identity = format!(
         "{} evidence {:?}/{}",
-        reference.key, reference.scenario_id, reference.step_id
+        reference.key,
+        reference.scenario_id.as_deref().unwrap_or("<focused-test>"),
+        step_id
     );
     match &reference.predicate {
         CoveragePredicate::Call {
             expected,
             assertion,
         } => {
-            let Some(step) = find_call_step(scenario, &reference.step_id) else {
+            let Some(step) = find_call_step(scenario, step_id) else {
                 failures.insert(format!("{identity} lacks a matching call step"));
                 return false;
             };
@@ -1311,7 +1719,7 @@ fn validate_coverage_evidence(
             }
             true
         }
-        CoveragePredicate::Invariant { id, assertion } => {
+        CoveragePredicate::Invariant { predicate } => {
             let Some(CoverageKey::Invariant(expected)) =
                 (matches!(key, CoverageKey::Invariant(_))).then_some(key)
             else {
@@ -1320,64 +1728,21 @@ fn validate_coverage_evidence(
                 ));
                 return false;
             };
-            let matching_assertion =
-                find_call_step(scenario, &reference.step_id).is_some_and(|call| {
-                    call.assertions
-                        .iter()
-                        .any(|actual| assertion.matches(actual))
-                });
-            if id != expected.as_str() || !matching_assertion {
-                failures.insert(format!(
-                    "{identity} invariant identity or exact executed assertion mismatch"
-                ));
-                return false;
-            }
-            validate_invariant(
-                id,
-                &reference.scenario_id,
-                &reference.step_id,
-                catalog,
-                scenarios,
-                failures,
-            )
-        }
-        CoveragePredicate::SourceToolError {
-            test_id,
-            code,
-            retryable,
-            scenario_assertion,
-        } => {
-            let CoverageKey::ErrorCode(expected) = key else {
-                failures.insert(format!(
-                    "{identity} uses source tool-error evidence for a non-error"
-                ));
-                return false;
-            };
-            let source = include_str!("../../src/coordination/mcp.rs");
-            let source_test = source
-                .split_once(test_id)
-                .map(|(_, tail)| tail.split("#[tokio::test]").next().unwrap_or(tail));
-            let code_assertion = format!("assert_eq!({code}[\"code\"], \"{code}\");");
-            let retryable_assertion = format!("assert_eq!({code}[\"retryable\"], {retryable});");
-            let matching_scenario_assertion = find_call_step(scenario, &reference.step_id)
-                .is_some_and(|call| {
-                    call.assertions
-                        .iter()
-                        .any(|actual| scenario_assertion.matches(actual))
-                });
-            if expected.as_str() != code
-                || !matching_scenario_assertion
-                || source_test.is_none_or(|test| {
-                    !test.contains(&code_assertion) || !test.contains(&retryable_assertion)
-                })
+            if predicate.as_str() != expected.as_str()
+                || !invariant_evidence.proven.contains(predicate)
             {
                 failures.insert(format!(
-                    "{identity} does not resolve exact scenario and source tool-error assertions \
-                     for {test_id:?}"
+                    "{identity} invariant identity or independent executed semantic receipt mismatch"
                 ));
                 return false;
             }
             true
+        }
+        CoveragePredicate::FocusedTestEvidence { .. } => {
+            failures.insert(format!(
+                "{identity} focused-test evidence entered scenario validation"
+            ));
+            false
         }
         CoveragePredicate::StartupFailure { code } => {
             let CoverageKey::ErrorCode(expected) = key else {
@@ -1392,7 +1757,7 @@ fn validate_coverage_evidence(
                     Step::ServerRestartFailure {
                         id,
                         code: observed
-                    } if id == &reference.step_id && observed == code
+                    } if id == step_id && observed == code
                 )
             });
             if expected.as_str() != code || !matching {
@@ -1467,7 +1832,7 @@ fn validate_coverage_evidence(
                     | (TransitionEdge::Negative, TransitionEdgeKey::Negative)
             );
             if !matching_edge
-                || reference.step_id != *operation_step_id
+                || step_id != operation_step_id
                 || source > operation
                 || operation > destination
                 || call.assertions.is_empty()
@@ -1483,76 +1848,344 @@ fn validate_coverage_evidence(
     }
 }
 
-fn validate_invariant(
-    id: &str,
-    scenario_id: &str,
-    step_id: &str,
+fn execute_invariant_evidence(
     catalog: &Catalog,
     scenarios: &Scenarios,
-    failures: &mut BTreeSet<String>,
-) -> bool {
-    let mut local = BTreeSet::new();
-    let expected_anchor = match id {
-        "bidirectional-catalog-linkage"
-        | "closed-inlined-schemas"
-        | "help-descriptor-parity"
-        | "public-annotation-contract" => ("public-operation-contract", "help-admin-correct-json"),
-        "closed-language"
-        | "deterministic-runtime-diagnostics"
-        | "preflight-before-process"
-        | "reject-wrong-schema" => ("public-operation-contract", "reject-coordinator-create"),
-        "deterministic-coverage-reports" | "stable-catalog-order" => {
-            ("public-operation-contract", "success-coordinator-status")
-        }
-        "exact-public-inventory" => ("public-operation-contract", "resource-discovery"),
-        "fixture-confinement" => ("public-operation-contract", "resource-read"),
-        "public-format-parity" => ("public-operation-contract", "help-admin-correct-compact"),
-        "resource-discovery-read-rejection" => ("public-operation-contract", "resource-rejection"),
-        "retained-control-results" => ("control-results", "assert-control-results"),
-        "status-is-public" => ("minimal-status", "read-status"),
-        "typed-runner-controls" => ("runner-controls", "final-readback"),
-        other => {
-            local.insert(format!("unknown invariant evidence predicate {other:?}"));
-            ("", "")
-        }
-    };
-    if (scenario_id, step_id) != expected_anchor {
-        local.insert(format!(
-            "invariant evidence anchor mismatch: expected={expected_anchor:?} \
-             observed={:?}",
-            (scenario_id, step_id)
-        ));
-    }
-    match id {
-        "bidirectional-catalog-linkage" => validate_links(catalog, scenarios, &mut local),
-        "deterministic-coverage-reports" => {
-            if report(catalog, scenarios) != report(catalog, scenarios) {
-                local.insert("coverage report is nondeterministic".to_owned());
+    client: &McpClient,
+    tools: &Value,
+    resources: &Value,
+    resource_read: &Value,
+    resource_rejected: bool,
+) -> Result<ExecutedInvariantEvidence, String> {
+    let mut evidence = ExecutedInvariantEvidence::default();
+    for predicate in InvariantPredicate::ALL {
+        match predicate {
+            InvariantPredicate::BidirectionalCatalogLinkage => {
+                prove_catalog_to_executed_links(catalog, scenarios)?;
+                prove_executed_to_catalog_links(catalog, scenarios)?;
+            }
+            InvariantPredicate::ClosedInlinedSchemas => {
+                super::validate_discovery(tools, resources)
+                    .map_err(|error| format!("closed inlined schemas: {error}"))?;
+            }
+            InvariantPredicate::ClosedLanguage | InvariantPredicate::RejectWrongSchema => {
+                prove_static_rejection("rejections/wrong-schema.json")?;
+            }
+            InvariantPredicate::DeterministicCoverageReports => {
+                let mut reordered = catalog.clone();
+                reordered.operations.reverse();
+                prove_deterministic_report(catalog, &reordered, scenarios)?;
+                prove_order_independent_normalized_control_results()?;
+            }
+            InvariantPredicate::DeterministicRuntimeDiagnostics => {
+                let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+                    "tests/conformance/scenario_cases/runtime-failures/\
+deterministic-diagnostics.json",
+                );
+                let scenario = load_scenario_file(&path).map_err(|error| error.to_string())?;
+                let (first, first_root) = run_failing_validated_scenario_for_test(&scenario)?;
+                let (second, second_root) = run_failing_validated_scenario_for_test(&scenario)?;
+                if first_root == second_root || first != second {
+                    return Err(
+                        "runtime diagnostics differ across independent fixture executions"
+                            .to_owned(),
+                    );
+                }
+            }
+            InvariantPredicate::ExactPublicInventory => {
+                let mut failures = BTreeSet::new();
+                validate_inventory(catalog, tools, resources, &mut failures);
+                require_no_failures("exact public inventory", failures)?;
+            }
+            InvariantPredicate::FixtureConfinement => {
+                prove_static_rejection("rejections/invalid-fixture-path.json")?;
+            }
+            InvariantPredicate::HelpDescriptorParity => {
+                validate_live_help(catalog, client, tools)?;
+            }
+            InvariantPredicate::PreflightBeforeProcess => {
+                prove_preflight_before_process("rejections/unknown-field.json")?;
+            }
+            InvariantPredicate::PublicAnnotationContract => {
+                super::validate_discovery(tools, resources)
+                    .map_err(|error| format!("exact public annotations: {error}"))?;
+            }
+            InvariantPredicate::PublicFormatParity => {
+                validate_live_help(catalog, client, tools)?;
+            }
+            InvariantPredicate::ResourceDiscoveryReadRejection => {
+                let mut failures = BTreeSet::new();
+                validate_resource_result(catalog, resource_read, resource_rejected, &mut failures);
+                require_no_failures("resource discovery/read/rejection", failures)?;
+            }
+            InvariantPredicate::RetainedControlResults => {
+                prove_order_independent_normalized_control_results()?;
+            }
+            InvariantPredicate::StableCatalogOrder => {
+                let mut failures = BTreeSet::new();
+                validate_order(catalog, &mut failures);
+                require_no_failures("stable catalog order", failures)?;
+            }
+            InvariantPredicate::StatusIsPublic => {
+                run_checked_in_scenario_by_id("minimal-status")?;
+                let status = scenarios
+                    .0
+                    .get("minimal-status")
+                    .and_then(|scenario| find_call_step(scenario, "read-status"))
+                    .ok_or_else(|| "minimal-status omitted public status call".to_owned())?;
+                if status.tool != "coordinator_status"
+                    || !status.assertions.iter().any(|assertion| {
+                        matches!(
+                            assertion,
+                            Assertion::PointerEquals {
+                                pointer,
+                                value: Some(Value::Bool(false)),
+                                capture: None,
+                            } if pointer == "/structuredContent/workspace/registered"
+                        )
+                    })
+                {
+                    return Err("public status omitted workspace registration state".to_owned());
+                }
+            }
+            InvariantPredicate::TypedRunnerControls => {
+                let report = run_checked_in_scenario_by_id("runner-controls")?;
+                if report.executed_controls()
+                    != [
+                        "barrier",
+                        "git_clean",
+                        "git_commit",
+                        "git_dirty",
+                        "leader_kill",
+                        "mcp_call",
+                        "parallel",
+                        "readback",
+                        "server_restart",
+                    ]
+                {
+                    return Err("typed runner controls did not all execute".to_owned());
+                }
             }
         }
-        "stable-catalog-order" => validate_order(catalog, &mut local),
-        "exact-public-inventory"
-        | "closed-inlined-schemas"
-        | "help-descriptor-parity"
-        | "public-annotation-contract"
-        | "public-format-parity"
-        | "resource-discovery-read-rejection"
-        | "closed-language"
-        | "deterministic-runtime-diagnostics"
-        | "fixture-confinement"
-        | "preflight-before-process"
-        | "reject-wrong-schema"
-        | "retained-control-results"
-        | "status-is-public"
-        | "typed-runner-controls" => {}
-        _ => {}
+        evidence.proven.insert(predicate);
     }
-    if local.is_empty() {
-        true
+    Ok(evidence)
+}
+
+fn require_no_failures(label: &str, failures: BTreeSet<String>) -> Result<(), String> {
+    if failures.is_empty() {
+        Ok(())
     } else {
-        failures.extend(local.into_iter().map(|failure| format!("{id}: {failure}")));
-        false
+        Err(format!(
+            "{label}: {}",
+            failures.into_iter().collect::<Vec<_>>().join("; ")
+        ))
     }
+}
+
+fn prove_deterministic_report(
+    first: &Catalog,
+    reordered: &Catalog,
+    scenarios: &Scenarios,
+) -> Result<(), String> {
+    if reordered.operations.first().map(|row| row.id.as_str())
+        == first.operations.first().map(|row| row.id.as_str())
+    {
+        return Err("deterministic report proof compared the same input ordering".to_owned());
+    }
+    if report(first, scenarios) != report(reordered, scenarios) {
+        return Err(
+            "deterministic coverage report did not survive reordered equivalent input".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn prove_order_independent_normalized_control_results() -> Result<(), String> {
+    let declared = run_checked_in_scenario_by_id("control-results")?;
+    let reversed = run_checked_in_scenario_reversing_parallel_for_test("control-results")?;
+    if declared.fixture_root() == reversed.fixture_root() {
+        return Err("equivalent-order proof reused one fixture execution".to_owned());
+    }
+
+    let validate_semantic_output =
+        |label: &str, report: &super::scenario_runner::ScenarioRunReport| {
+            let json = report
+                .retained_readback("json-readback")
+                .ok_or_else(|| "control-results omitted normalized JSON readback".to_owned())?;
+            let compact = report
+                .retained_readback("compact-readback")
+                .ok_or_else(|| "control-results omitted normalized compact readback".to_owned())?;
+            let ordered = report
+                .ordered_barrier_result("status-reads")
+                .ok_or_else(|| "control-results omitted ordered status barrier".to_owned())?;
+            let empty = report
+                .ordered_barrier_result("empty-sync")
+                .ok_or_else(|| "control-results omitted typed empty barrier".to_owned())?;
+            let expected_order = [json.value().clone(), compact.value().clone()];
+            if ordered.values() != expected_order || !empty.values().is_empty() {
+                return Err(format!(
+                    "{label} completion did not retain declared normalized result ordering"
+                ));
+            }
+            let normalized_order = ordered
+                .values()
+                .iter()
+                .map(normalize_public_value)
+                .collect::<Vec<_>>();
+            if ordered.values() != normalized_order {
+                return Err(format!(
+                    "{label} completion retained non-normalized barrier values"
+                ));
+            }
+            Ok(())
+        };
+
+    validate_semantic_output("declared", &declared)?;
+    validate_semantic_output("reversed", &reversed)?;
+    Ok(())
+}
+
+fn prove_static_rejection(relative: &str) -> Result<(), String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/conformance/scenario_cases")
+        .join(relative);
+    match load_scenario_file(&path) {
+        Ok(_) => Err(format!(
+            "invalid scenario {:?} passed static preflight",
+            path.display()
+        )),
+        Err(_) => Ok(()),
+    }
+}
+
+fn prove_preflight_before_process(relative: &str) -> Result<(), String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/conformance/scenario_cases")
+        .join(relative);
+    let metrics = super::metrics::ScenarioMetrics::new();
+    let attempt = (|| -> Result<(), String> {
+        let _validated = load_scenario_file(&path).map_err(|error| error.to_string())?;
+        let fixture = ScenarioFixture::new("invalid-preflight-evidence", metrics.clone())?;
+        let process = McpProcess::spawn(&fixture).map_err(|error| error.to_string())?;
+        process.close().map_err(|error| error.to_string())?;
+        let root = fixture.cleanup()?;
+        if root.exists() {
+            return Err("accepted preflight fixture was not cleaned".to_owned());
+        }
+        Ok(())
+    })();
+    if attempt.is_ok() {
+        return Err(format!(
+            "invalid scenario {:?} reached process startup",
+            path.display()
+        ));
+    }
+    let observed = metrics.snapshot();
+    if observed.process_total != 0 || observed.process_live != 0 || observed.process_peak != 0 {
+        return Err(format!(
+            "preflight rejection started a process: total={} live={} peak={}",
+            observed.process_total, observed.process_live, observed.process_peak
+        ));
+    }
+    Ok(())
+}
+
+fn prove_catalog_to_executed_links(catalog: &Catalog, scenarios: &Scenarios) -> Result<(), String> {
+    let mut failures = BTreeSet::new();
+    for row in &catalog.operations {
+        for reference in row
+            .success_scenarios
+            .iter()
+            .chain(&row.rejection_scenarios)
+            .chain(&row.help_scenarios)
+            .chain(&row.input_schema_scenarios)
+            .chain(&row.output_schema_scenarios)
+            .chain(&row.annotation_scenarios)
+            .chain(&row.compact_scenarios)
+            .chain(&row.json_scenarios)
+        {
+            if scenarios
+                .0
+                .get(&reference.scenario_id)
+                .and_then(|scenario| find_call_step(scenario, &reference.step_id))
+                .is_none()
+            {
+                failures.insert(format!(
+                    "{} points to missing executed reference {}/{}",
+                    row.id, reference.scenario_id, reference.step_id
+                ));
+            }
+        }
+    }
+    for row in &catalog.resources {
+        for reference in row
+            .discovery_scenarios
+            .iter()
+            .chain(&row.read_scenarios)
+            .chain(&row.rejection_scenarios)
+        {
+            if scenarios
+                .0
+                .get(&reference.scenario_id)
+                .and_then(|scenario| find_call_step(scenario, &reference.step_id))
+                .is_none()
+            {
+                failures.insert(format!(
+                    "{} points to missing executed reference {}/{}",
+                    row.id, reference.scenario_id, reference.step_id
+                ));
+            }
+        }
+    }
+    require_no_failures("catalog-to-executed linkage", failures)
+}
+
+fn prove_executed_to_catalog_links(catalog: &Catalog, scenarios: &Scenarios) -> Result<(), String> {
+    let linked = catalog
+        .operations
+        .iter()
+        .flat_map(|row| {
+            row.success_scenarios
+                .iter()
+                .chain(&row.rejection_scenarios)
+                .chain(&row.help_scenarios)
+                .chain(&row.input_schema_scenarios)
+                .chain(&row.output_schema_scenarios)
+                .chain(&row.annotation_scenarios)
+                .chain(&row.compact_scenarios)
+                .chain(&row.json_scenarios)
+        })
+        .map(|reference| reference.scenario_id.as_str())
+        .chain(
+            catalog
+                .resources
+                .iter()
+                .flat_map(|row| {
+                    row.discovery_scenarios
+                        .iter()
+                        .chain(&row.read_scenarios)
+                        .chain(&row.rejection_scenarios)
+                })
+                .map(|reference| reference.scenario_id.as_str()),
+        )
+        .collect::<BTreeSet<_>>();
+    let mut failures = BTreeSet::new();
+    for scenario_id in scenarios.0.keys() {
+        if !linked.contains(scenario_id.as_str()) {
+            failures.insert(format!(
+                "executed scenario {scenario_id:?} has no catalog reference"
+            ));
+        }
+    }
+    for scenario_id in linked {
+        if !scenarios.0.contains_key(scenario_id) {
+            failures.insert(format!(
+                "catalog-linked scenario {scenario_id:?} was not executed"
+            ));
+        }
+    }
+    require_no_failures("executed-to-catalog linkage", failures)
 }
 
 fn validate_resource_result(
@@ -1670,8 +2303,20 @@ pub(crate) fn run_t04_catalog_coverage() {
             json!({"uri": "ui://surgeist/unknown-resource.html"}),
         )
         .is_err();
-    let observed = validate_catalog(&catalog, &scenarios, &tools, &resources, &read, rejected)
-        .unwrap_or_else(|error| panic!("{error}"));
+    let invariant_evidence = execute_invariant_evidence(
+        &catalog, &scenarios, &client, &tools, &resources, &read, rejected,
+    )
+    .unwrap_or_else(|error| panic!("independent invariant evidence failed: {error}"));
+    let observed = validate_catalog(
+        &catalog,
+        &scenarios,
+        &invariant_evidence,
+        &tools,
+        &resources,
+        &read,
+        rejected,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(observed, report(&catalog, &scenarios));
     eprintln!("T04_CATALOG_VALIDATED {observed}");
     process.close().expect("catalog process exits");
@@ -1724,6 +2369,100 @@ mod tests {
     }
 
     #[test]
+    fn p04_c02_t04_deterministic_report_rejects_self_comparison() {
+        let catalog = load_catalog().expect("catalog");
+        let scenarios = Scenarios::checked_in().expect("scenarios");
+        let error = prove_deterministic_report(&catalog, &catalog, &scenarios)
+            .expect_err("self-comparison was accepted as deterministic evidence");
+        assert!(error.contains("same input ordering"), "{error}");
+    }
+
+    #[test]
+    fn p04_c02_t04_bidirectional_linkage_proves_each_direction_independently() {
+        let scenarios = Scenarios::checked_in().expect("scenarios");
+        let mut dangling = load_catalog().expect("catalog");
+        dangling.operations[0].success_scenarios[0].step_id = "missing-step".to_owned();
+        let catalog_to_executed = prove_catalog_to_executed_links(&dangling, &scenarios)
+            .expect_err("dangling catalog pointer passed");
+        assert!(
+            catalog_to_executed.contains("catalog-to-executed"),
+            "{catalog_to_executed}"
+        );
+
+        let mut unlinked = load_catalog().expect("catalog");
+        for row in &mut unlinked.operations {
+            for references in [
+                &mut row.success_scenarios,
+                &mut row.rejection_scenarios,
+                &mut row.help_scenarios,
+                &mut row.input_schema_scenarios,
+                &mut row.output_schema_scenarios,
+                &mut row.annotation_scenarios,
+                &mut row.compact_scenarios,
+                &mut row.json_scenarios,
+            ] {
+                references.retain(|reference| reference.scenario_id != "minimal-status");
+            }
+        }
+        let executed_to_catalog = prove_executed_to_catalog_links(&unlinked, &scenarios)
+            .expect_err("unlinked executed scenario passed");
+        assert!(
+            executed_to_catalog.contains("executed-to-catalog"),
+            "{executed_to_catalog}"
+        );
+    }
+
+    #[test]
+    fn p04_c02_t04_focused_evidence_requires_exact_closed_receipts() {
+        let original: Value =
+            serde_json::from_str(FOCUSED_EVIDENCE_JSON).expect("focused evidence JSON");
+
+        let mut missing_test = original.clone();
+        missing_test["evidence"][0]
+            .as_object_mut()
+            .expect("evidence object")
+            .remove("test_id");
+        assert!(
+            serde_json::from_value::<FocusedEvidenceDocument>(missing_test).is_err(),
+            "missing focused test ID was accepted"
+        );
+
+        for (field, replacement, expected) in [
+            ("test_id", json!("wrong::test"), "unexpected focused test"),
+            (
+                "command",
+                json!("cargo test wrong"),
+                "unexpected focused command",
+            ),
+            (
+                "asserted_predicate",
+                json!(""),
+                "omits its asserted predicate",
+            ),
+            (
+                "classification_reason",
+                json!(""),
+                "bounded-unconstructible classification",
+            ),
+        ] {
+            let mut changed = original.clone();
+            changed["evidence"][0][field] = replacement;
+            let document: FocusedEvidenceDocument =
+                serde_json::from_value(changed).expect("typed changed evidence");
+            let error = validate_focused_evidence_document(document)
+                .expect_err("mismatched focused evidence passed");
+            assert!(error.contains(expected), "{field}: {error}");
+        }
+
+        let mut wrong_classification = original;
+        wrong_classification["evidence"][0]["classification"] = json!("scenario_constructible");
+        assert!(
+            serde_json::from_value::<FocusedEvidenceDocument>(wrong_classification).is_err(),
+            "unknown focused evidence classification was accepted"
+        );
+    }
+
+    #[test]
     fn p04_c02_t04_tool_and_resource_asymmetry_is_actionable() {
         let catalog = load_catalog().expect("catalog");
         let mut failures = BTreeSet::new();
@@ -1753,7 +2492,13 @@ mod tests {
         let catalog = load_catalog().expect("catalog");
         let scenarios = Scenarios(BTreeMap::new());
         let mut failures = BTreeSet::new();
-        validate_required_keys(&catalog, &scenarios, &mut failures);
+        validate_required_keys(
+            &catalog,
+            &scenarios,
+            &load_focused_evidence().expect("focused evidence"),
+            &ExecutedInvariantEvidence::complete_for_meta_test(),
+            &mut failures,
+        );
         let report = failures.into_iter().collect::<Vec<_>>().join("\n");
         assert!(report.contains("stable error"), "{report}");
         assert!(report.contains("critical invariant"), "{report}");
@@ -1856,7 +2601,13 @@ mod tests {
         let catalog = load_catalog().expect("catalog");
         let scenarios = Scenarios(BTreeMap::new());
         let mut failures = BTreeSet::new();
-        validate_required_keys(&catalog, &scenarios, &mut failures);
+        validate_required_keys(
+            &catalog,
+            &scenarios,
+            &load_focused_evidence().expect("focused evidence"),
+            &ExecutedInvariantEvidence::complete_for_meta_test(),
+            &mut failures,
+        );
         assert!(
             failures.iter().any(|failure| {
                 failure == "registry key assignment:eligible has no validated step evidence"
@@ -1870,7 +2621,6 @@ mod tests {
         let scenarios = Scenarios::checked_in().expect("scenarios");
         for required in [
             "error:authorization_denied",
-            "invariant:exact-public-inventory",
             "transition:positive:public_operation:success",
         ] {
             let mut catalog = load_catalog().expect("catalog");
@@ -1879,15 +2629,156 @@ mod tests {
                 .iter_mut()
                 .find(|evidence| evidence.key == required)
                 .expect("mandatory evidence binding");
-            evidence.step_id = "success-commit-validate".to_owned();
+            evidence.step_id = Some("success-commit-validate".to_owned());
             let mut failures = BTreeSet::new();
-            validate_required_keys(&catalog, &scenarios, &mut failures);
+            validate_required_keys(
+                &catalog,
+                &scenarios,
+                &load_focused_evidence().expect("focused evidence"),
+                &ExecutedInvariantEvidence::complete_for_meta_test(),
+                &mut failures,
+            );
             assert!(
                 failures.iter().any(|failure| failure.contains(required)),
                 "{required} mismatched binding passed while root coverage stayed unchanged: \
                  {failures:?}"
             );
         }
+    }
+
+    #[test]
+    fn p04_c02_t04_critical_invariants_require_independent_semantic_receipts() {
+        let catalog = load_catalog().expect("catalog");
+        let scenarios = Scenarios::checked_in().expect("scenarios");
+        for invariant in CRITICAL_INVARIANTS {
+            let evidence = catalog
+                .coverage_evidence
+                .iter()
+                .find(|evidence| evidence.key == format!("invariant:{invariant}"))
+                .expect("critical invariant evidence");
+            let CoveragePredicate::Invariant { predicate } = &evidence.predicate else {
+                panic!("{invariant} is not bound to an invariant predicate");
+            };
+            let mut receipts = ExecutedInvariantEvidence::complete_for_meta_test();
+            receipts.proven.remove(predicate);
+            let mut failures = BTreeSet::new();
+            validate_required_keys(
+                &catalog,
+                &scenarios,
+                &load_focused_evidence().expect("focused evidence"),
+                &receipts,
+                &mut failures,
+            );
+            assert!(
+                failures
+                    .iter()
+                    .any(|failure| failure.contains(&format!("invariant:{invariant}"))),
+                "{invariant} passed after its independent semantic receipt was removed while \
+                 scenario pointers and root coverage stayed intact: {failures:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn p04_c02_t04_exhaustion_uses_typed_focused_test_evidence() {
+        let catalog = load_catalog().expect("catalog");
+        for code in ["code_exhausted", "cursor_exhausted"] {
+            let evidence = catalog
+                .coverage_evidence
+                .iter()
+                .find(|evidence| evidence.key == format!("error:{code}"))
+                .expect("exhaustion evidence");
+            assert!(
+                matches!(
+                    evidence.predicate,
+                    CoveragePredicate::FocusedTestEvidence { .. }
+                ),
+                "{code} is not credited by typed focused-test evidence"
+            );
+        }
+    }
+
+    #[test]
+    fn p04_c02_t04_generic_pre_state_checkpoint_is_rejected() {
+        let mut authored: Value = serde_json::from_str(include_str!(
+            "scenario_cases/schema-v1/public-operation-contract.json"
+        ))
+        .expect("public operation scenario JSON");
+        let checkpoint = authored["steps"]
+            .as_array_mut()
+            .expect("steps")
+            .iter_mut()
+            .find(|step| step["id"] == "success-coordinator-start")
+            .expect("project-started checkpoint");
+        checkpoint["assertions"] = json!([{
+            "kind":"pointer_present",
+            "pointer":"/structuredContent"
+        }]);
+        let bytes = serde_json::to_vec(&authored).expect("scenario JSON");
+        let generic = super::super::scenario_loader::parse_scenario_bytes(
+            Path::new("public-operation-contract.json"),
+            &bytes,
+        )
+        .expect("generic checkpoint scenario is structurally valid");
+        let mut scenarios = Scenarios::checked_in().expect("scenarios");
+        scenarios
+            .0
+            .insert(generic.document().id().to_owned(), generic);
+        let catalog = load_catalog().expect("catalog");
+        let mut failures = BTreeSet::new();
+        validate_pre_states(&catalog, &scenarios, &mut failures);
+        assert!(
+            failures.iter().any(|failure| {
+                failure.contains("coordinator_next") && failure.contains("exact public checkpoint")
+            }),
+            "generic structuredContent checkpoint passed: {failures:?}"
+        );
+    }
+
+    #[test]
+    fn p04_c02_t04_pre_state_rejects_wrong_role_stage_pair() {
+        let mut authored: Value = serde_json::from_str(include_str!(
+            "scenario_cases/schema-v1/public-operation-contract.json"
+        ))
+        .expect("public operation scenario JSON");
+        let checkpoint = authored["steps"]
+            .as_array_mut()
+            .expect("steps")
+            .iter_mut()
+            .find(|step| step["id"] == "success-coordinator-next")
+            .expect("assignment checkpoint");
+        let role = checkpoint["assertions"]
+            .as_array_mut()
+            .expect("assertions")
+            .iter_mut()
+            .find(|assertion| assertion["pointer"] == "/structuredContent/role")
+            .expect("role assertion");
+        role["value"] = json!("worker");
+        let stage = checkpoint["assertions"]
+            .as_array_mut()
+            .expect("assertions")
+            .iter_mut()
+            .find(|assertion| assertion["pointer"] == "/structuredContent/stage")
+            .expect("stage assertion");
+        stage["value"] = json!("implementation");
+        let bytes = serde_json::to_vec(&authored).expect("scenario JSON");
+        let wrong = super::super::scenario_loader::parse_scenario_bytes(
+            Path::new("public-operation-contract.json"),
+            &bytes,
+        )
+        .expect("wrong semantic checkpoint remains structurally valid");
+        let mut scenarios = Scenarios::checked_in().expect("scenarios");
+        scenarios.0.insert(wrong.document().id().to_owned(), wrong);
+        let catalog = load_catalog().expect("catalog");
+        let mut failures = BTreeSet::new();
+        validate_pre_states(&catalog, &scenarios, &mut failures);
+        assert!(
+            failures.iter().any(|failure| {
+                failure.contains("coordinator_prompt")
+                    && failure.contains("exact public checkpoint")
+            }),
+            "wrong assignment role/stage pair passed: {failures:?}"
+        );
     }
 
     #[test]
