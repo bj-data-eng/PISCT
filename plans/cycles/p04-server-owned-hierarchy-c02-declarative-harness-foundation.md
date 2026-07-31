@@ -4,7 +4,7 @@
 
 - Cycle ID: `C02`
 - Owning repository: `surgeist-agent`
-- Status: `complete`
+- Status: `in_progress`
 - Cycle base: `624f4a8f8bd89914a84dea5c63b78d411b3ac0e1`
 - Reviewed specification:
   `plans/specs/p04-server-owned-hierarchy.md`
