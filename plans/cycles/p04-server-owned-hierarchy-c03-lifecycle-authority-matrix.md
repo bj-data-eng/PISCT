@@ -36,10 +36,11 @@ mutation procedures, and 84 interruption rows. Those are inputs to C03, not
 production semantic authority.
 
 The C03 oracle is owned by `tests/conformance/` in the fixture phase. It models
-normalized public stage, generation, eligible action, dependency readiness,
-implementation/review, reservation/invalidation, cursor effect, and expected
-result or stable error. It imports no production lifecycle enum, reducer,
-selector, decision ID, catalog result, expected error, or transition helper.
+normalized public stage, lifecycle revision, per-target/action assignment
+generation, eligible action, dependency readiness, implementation/review,
+reservation/invalidation, cursor effects, result, or stable error. It imports no
+production enum, reducer, selector, allocation helper, decision ID, catalog
+result, expected error, or transition helper.
 
 Closed private fixture enums and constructors prevent invalid oracle states. A
 test-owned intent layer lowers actual tool, normalized arguments, and pre-oracle
@@ -91,13 +92,12 @@ This cycle does not:
 
 ### T01 Build The Independent Lifecycle Oracle
 
-- Files/area: oracle model, unit tests, request-normalization and public-
-  observation adapter seam under `tests/conformance/`; no production module.
-- Outcome: encode the closed fixture-phase lifecycle state, normalized MCP
-  intents and semantic actions, public observations, legal transitions, stable
-  rejections, dependency readiness, invalidation, reservation, and cursor
-  effects, while the stdio adapter consumes that authority without importing
-  production semantics or creating a second oracle.
+- Files/area: oracle, unit tests, and request/observation adapter seam under `tests/conformance/`; no production module.
+- Outcome: encode the closed fixture lifecycle revision and per-target/action
+  assignment generations, normalized MCP intents/actions, public observations,
+  legal transitions, stable rejections, readiness, invalidation, reservation,
+  and cursor effects, while the stdio adapter consumes that authority without
+  importing production semantics or creating a second oracle.
 - RED evidence: add `p04_c03_t01_` mutation/meta-tests that intentionally alter
   one expected stage, intent/action lowering, dependency release, invalidation
   closure, error, or cursor effect and first fail against the absent oracle;
@@ -113,10 +113,12 @@ This cycle does not:
   start/next/prompt/verify; all four submit and two generate branches; all six
   publish branches; worker/reviewer prompt and verify; all four `admin_correct`
   branches; import; and purge. Every tool/discriminator/normalized-argument and
-  pre-state pair lowers without scenario/step/catalog/observation authority;
-  oracle unit tests use only test-owned values. The existing adapter consumes
-  every corrected post-holistic assignment and the full configured suite passes
-  without filtering an oracle action or weakening later T02 comparison.
+  pre-state pair lowers from submitted arguments and test-owned values without
+  scenario/step/catalog/observation authority; per-target/action keys allocate
+  assignment generations independently of lifecycle revision. Raw results are
+  compared only after lowering and never rewrite requests. The adapter consumes
+  every post-holistic assignment and the full suite passes without filtering an
+  oracle action or weakening later T02 comparison.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c03_t01_ -- --nocapture`;
   `cargo fmt --check`;
