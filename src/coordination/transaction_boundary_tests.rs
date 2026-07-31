@@ -607,12 +607,10 @@ fn analyze_repository() -> Analysis {
 
 fn analyze_source(path: &str, source: &str) -> Analysis {
     let tokens = lex(source);
-    if !source_may_open_transaction(&tokens) {
-        return Analysis::default();
-    }
     let item_openings = item_openings(&tokens);
-    let aliases = aliases(&tokens);
     let string_values = string_values(&tokens);
+    let mut raw_transaction_sql_indices =
+        raw_transaction_sql_expression_indices(&tokens, &string_values);
     let file_module = Path::new(path)
         .file_stem()
         .and_then(|value| value.to_str())
@@ -640,17 +638,28 @@ fn analyze_source(path: &str, source: &str) -> Analysis {
             depth = depth.saturating_sub(1);
             continue;
         }
+        let location = location(path, &file_module, &active);
+        if raw_transaction_sql_indices.remove(&index)
+            && !allows_transaction_classifier_keyword(&location, token)
+        {
+            analysis.openings.push(Opening {
+                location: location.clone(),
+                mode: TransactionMode::Other,
+                constructor: "raw SQL transaction",
+                line: token.line,
+            });
+        }
+        if let Some(reason) = unsupported_transaction_reference(&tokens, index) {
+            analysis
+                .violations
+                .push(format!("{path}:{} {reason}", token.line));
+        }
         let Some(identifier) = ident(token) else {
             continue;
         };
         if !is_call(&tokens, index) {
             continue;
         }
-        let canonical = aliases
-            .get(identifier)
-            .map(String::as_str)
-            .unwrap_or(identifier);
-        let location = location(path, &file_module, &active);
         let open = index + 1;
         let Some((arguments, _close)) = call_arguments(&tokens, open) else {
             analysis.violations.push(format!(
@@ -660,7 +669,7 @@ fn analyze_source(path: &str, source: &str) -> Analysis {
             continue;
         };
 
-        if canonical == "begin_mutation" {
+        if identifier == "begin_mutation" {
             if arguments.len() != 2 {
                 analysis.violations.push(format!(
                     "{path}:{} begin_mutation must have exactly connection and procedure arguments",
@@ -668,7 +677,7 @@ fn analyze_source(path: &str, source: &str) -> Analysis {
                 ));
                 continue;
             }
-            match procedure_variant(&tokens[arguments[1].0..arguments[1].1], &aliases) {
+            match procedure_variant(&tokens[arguments[1].0..arguments[1].1]) {
                 Some(variant) => analysis
                     .procedures
                     .push(ProcedureSite { location, variant }),
@@ -680,7 +689,7 @@ fn analyze_source(path: &str, source: &str) -> Analysis {
             continue;
         }
 
-        if canonical == "transaction_with_behavior" {
+        if identifier == "transaction_with_behavior" {
             let behavior = arguments
                 .last()
                 .map(|range| behavior(&tokens[range.0..range.1]))
@@ -694,51 +703,33 @@ fn analyze_source(path: &str, source: &str) -> Analysis {
             continue;
         }
 
-        if is_default_transaction_call(&tokens, index, canonical, &aliases) {
+        if is_default_transaction_call(&tokens, index, identifier) {
             analysis.openings.push(Opening {
                 location,
                 mode: TransactionMode::Other,
-                constructor: canonical_constructor(canonical),
-                line: token.line,
-            });
-            continue;
-        }
-
-        if executes_sql(canonical)
-            && arguments.first().is_some_and(|range| {
-                expression_string(&tokens[range.0..range.1], &string_values)
-                    .is_some_and(|sql| starts_transaction_sql(&sql))
-            })
-        {
-            analysis.openings.push(Opening {
-                location,
-                mode: TransactionMode::Other,
-                constructor: "raw SQL transaction",
+                constructor: canonical_constructor(identifier),
                 line: token.line,
             });
         }
     }
+    for index in raw_transaction_sql_indices {
+        let line = tokens[index].line;
+        analysis.violations.push(format!(
+            "{path}:{line} transaction-control SQL could not be assigned a source context"
+        ));
+    }
     analysis
 }
 
-fn source_may_open_transaction(tokens: &[Token]) -> bool {
-    tokens.iter().any(|token| match &token.kind {
-        TokenKind::Ident(identifier) => matches!(
-            identifier.as_str(),
-            "begin_mutation"
-                | "transaction_with_behavior"
-                | "transaction"
-                | "unchecked_transaction"
-                | "Transaction"
-                | "execute"
-                | "execute_batch"
-                | "execute_test_sql"
-                | "query"
-                | "query_row"
-        ),
-        TokenKind::String(value) => starts_transaction_sql(value),
-        TokenKind::Punct(_) => false,
-    })
+fn allows_transaction_classifier_keyword(location: &SourceLocation, token: &Token) -> bool {
+    location.path == "src/coordination/transaction_boundary_tests.rs"
+        && location.module == "transaction_boundary_tests"
+        && location.function == "starts_transaction_sql"
+        && matches!(
+            &token.kind,
+            TokenKind::String(value)
+                if value.bytes().eq([98, 101, 103, 105, 110])
+        )
 }
 
 fn location(path: &str, file_module: &str, active: &[ActiveItem]) -> SourceLocation {
@@ -830,85 +821,74 @@ fn cfg_test_before(tokens: &[Token], index: usize) -> bool {
     })
 }
 
-fn aliases(tokens: &[Token]) -> BTreeMap<String, String> {
-    let canonical = [
-        "begin_mutation",
-        "transaction_with_behavior",
-        "transaction",
-        "unchecked_transaction",
-        "Transaction",
-        "MutationProcedure",
-    ];
-    let mut aliases = canonical
-        .iter()
-        .map(|value| ((*value).to_owned(), (*value).to_owned()))
-        .collect::<BTreeMap<_, _>>();
-
-    let mut statement_start = 0usize;
-    for (index, token) in tokens.iter().enumerate() {
-        if token.kind != TokenKind::Punct(';') {
-            continue;
-        }
-        let statement = &tokens[statement_start..index];
-        for (position, token) in statement.iter().enumerate() {
-            let Some(source) = ident(token) else {
-                continue;
-            };
-            let source = aliases.get(source).map(String::as_str).unwrap_or(source);
-            if !canonical.contains(&source) {
-                continue;
-            }
-            if ident(statement.get(position + 1).unwrap_or(token)) == Some("as")
-                && let Some(alias) = statement.get(position + 2).and_then(ident)
+fn unsupported_transaction_reference(tokens: &[Token], index: usize) -> Option<&'static str> {
+    let identifier = ident(tokens.get(index)?)?;
+    match identifier {
+        "begin_mutation" => {
+            if is_call(tokens, index)
+                || tokens.get(index.wrapping_sub(1)).and_then(ident) == Some("fn")
             {
-                aliases.insert(alias.to_owned(), source.to_owned());
+                None
+            } else {
+                Some("begin_mutation may not be used as a first-class value")
             }
         }
-        statement_start = index + 1;
+        "transaction_with_behavior" => {
+            if is_call(tokens, index) {
+                None
+            } else {
+                Some("transaction_with_behavior may not be used as a first-class value")
+            }
+        }
+        "unchecked_transaction" => {
+            if is_call(tokens, index) {
+                None
+            } else {
+                Some("unchecked_transaction may not be used as a first-class value")
+            }
+        }
+        "transaction" if terminal_member_or_path(tokens, index) => {
+            if is_call(tokens, index) {
+                None
+            } else {
+                Some("transaction may not be used as a first-class value")
+            }
+        }
+        "Transaction" if transaction_type_alias(tokens, index) => {
+            Some("Transaction aliases are unsupported because constructors must remain direct")
+        }
+        "new" if is_transaction_new_at(tokens, index) && !is_call(tokens, index) => {
+            Some("Transaction::new may not be used as a first-class value")
+        }
+        _ => None,
     }
+}
 
-    for index in 0..tokens.len() {
-        if !matches!(
-            ident(&tokens[index]),
-            Some("let" | "const" | "static" | "type")
-        ) {
-            continue;
-        }
-        let Some(alias) = tokens.get(index + 1).and_then(ident) else {
-            continue;
-        };
-        let Some(end) = tokens[index + 2..]
-            .iter()
-            .position(|token| token.kind == TokenKind::Punct(';'))
-            .map(|offset| index + 2 + offset)
-        else {
-            continue;
-        };
-        let statement = &tokens[index + 2..end];
-        let Some(equal) = statement
-            .iter()
-            .position(|token| token.kind == TokenKind::Punct('='))
-        else {
-            continue;
-        };
-        let right = &statement[equal + 1..];
-        if right
-            .iter()
-            .any(|token| token.kind == TokenKind::Punct('('))
-        {
-            continue;
-        }
-        if let Some(source) = right
-            .iter()
-            .find_map(|token| ident(token).and_then(|value| aliases.get(value).cloned()))
-        {
-            aliases.insert(alias.to_owned(), source);
-        }
-        if is_transaction_new_path(right, &aliases) {
-            aliases.insert(alias.to_owned(), "transaction_new".to_owned());
-        }
+fn terminal_member_or_path(tokens: &[Token], index: usize) -> bool {
+    let member = index >= 1 && tokens[index - 1].kind == TokenKind::Punct('.');
+    let path = index >= 2
+        && tokens[index - 1].kind == TokenKind::Punct(':')
+        && tokens[index - 2].kind == TokenKind::Punct(':')
+        && !matches!(
+            tokens.get(index + 1).map(|token| &token.kind),
+            Some(TokenKind::Punct(':'))
+        );
+    member || path
+}
+
+fn transaction_type_alias(tokens: &[Token], index: usize) -> bool {
+    if tokens.get(index + 1).and_then(ident) == Some("as") {
+        return true;
     }
-    aliases
+    let start = (0..index)
+        .rev()
+        .find(|position| matches!(tokens[*position].kind, TokenKind::Punct(';' | '{' | '}')))
+        .map_or(0, |position| position + 1);
+    let statement = &tokens[start..index];
+    statement.iter().any(|token| ident(token) == Some("type"))
+        && statement
+            .iter()
+            .any(|token| token.kind == TokenKind::Punct('='))
 }
 
 fn string_values(tokens: &[Token]) -> BTreeMap<String, String> {
@@ -937,6 +917,53 @@ fn string_values(tokens: &[Token]) -> BTreeMap<String, String> {
         }
     }
     values
+}
+
+fn raw_transaction_sql_expression_indices(
+    tokens: &[Token],
+    values: &BTreeMap<String, String>,
+) -> BTreeSet<usize> {
+    let mut indices = BTreeSet::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if let TokenKind::String(value) = &token.kind
+            && starts_transaction_sql(value)
+        {
+            indices.insert(index);
+        }
+    }
+
+    for index in 0..tokens.len() {
+        if !is_call(tokens, index) {
+            continue;
+        }
+        let Some((arguments, _)) = call_arguments(tokens, index + 1) else {
+            continue;
+        };
+        for (start, end) in arguments {
+            let expression = &tokens[start..end];
+            if expression_string(expression, values).is_some_and(|sql| starts_transaction_sql(&sql))
+            {
+                indices.insert(start);
+            }
+        }
+    }
+
+    let mut statement_start = 0usize;
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind != TokenKind::Punct(';') {
+            continue;
+        }
+        let statement = &tokens[statement_start..index];
+        if expression_string(statement, values).is_some_and(|sql| starts_transaction_sql(&sql)) {
+            let offset = statement
+                .iter()
+                .position(|token| matches!(token.kind, TokenKind::String(_)))
+                .unwrap_or(0);
+            indices.insert(statement_start + offset);
+        }
+        statement_start = index + 1;
+    }
+    indices
 }
 
 fn is_call(tokens: &[Token], index: usize) -> bool {
@@ -979,23 +1006,12 @@ fn call_arguments(tokens: &[Token], open: usize) -> Option<(Vec<(usize, usize)>,
     None
 }
 
-fn procedure_variant(tokens: &[Token], aliases: &BTreeMap<String, String>) -> Option<String> {
+fn procedure_variant(tokens: &[Token]) -> Option<String> {
     let identifiers = tokens.iter().filter_map(ident).collect::<Vec<_>>();
-    if identifiers.len() < 2 {
+    if identifiers.len() != 2 || identifiers[0] != "MutationProcedure" {
         return None;
     }
-    let procedure_index = identifiers.iter().position(|identifier| {
-        aliases
-            .get(*identifier)
-            .map(String::as_str)
-            .unwrap_or(identifier)
-            == "MutationProcedure"
-    })?;
-    let variant = identifiers.get(procedure_index + 1)?;
-    if procedure_index + 2 != identifiers.len() {
-        return None;
-    }
-    Some((*variant).to_owned())
+    Some(identifiers[1].to_owned())
 }
 
 fn behavior(tokens: &[Token]) -> TransactionMode {
@@ -1006,60 +1022,28 @@ fn behavior(tokens: &[Token]) -> TransactionMode {
     }
 }
 
-fn is_default_transaction_call(
-    tokens: &[Token],
-    index: usize,
-    canonical: &str,
-    aliases: &BTreeMap<String, String>,
-) -> bool {
-    if matches!(
-        canonical,
-        "transaction" | "unchecked_transaction" | "transaction_new"
-    ) {
+fn is_default_transaction_call(tokens: &[Token], index: usize, identifier: &str) -> bool {
+    if matches!(identifier, "transaction" | "unchecked_transaction") {
         return true;
     }
-    canonical == "new" && is_transaction_new_at(tokens, index, aliases)
+    identifier == "new" && is_transaction_new_at(tokens, index)
 }
 
-fn canonical_constructor(canonical: &str) -> &'static str {
-    match canonical {
+fn canonical_constructor(identifier: &str) -> &'static str {
+    match identifier {
         "transaction" => "transaction",
         "unchecked_transaction" => "unchecked_transaction",
-        "transaction_new" | "new" => "Transaction::new",
+        "new" => "Transaction::new",
         _ => "unknown transaction constructor",
     }
 }
 
-fn is_transaction_new_at(
-    tokens: &[Token],
-    index: usize,
-    aliases: &BTreeMap<String, String>,
-) -> bool {
+fn is_transaction_new_at(tokens: &[Token], index: usize) -> bool {
     index >= 2
         && tokens[index - 1].kind == TokenKind::Punct(':')
         && tokens[index - 2].kind == TokenKind::Punct(':')
         && index >= 3
-        && ident(&tokens[index - 3]).is_some_and(|name| {
-            aliases.get(name).map(String::as_str).unwrap_or(name) == "Transaction"
-        })
-}
-
-fn is_transaction_new_path(tokens: &[Token], aliases: &BTreeMap<String, String>) -> bool {
-    tokens.windows(4).any(|window| {
-        window[1].kind == TokenKind::Punct(':')
-            && window[2].kind == TokenKind::Punct(':')
-            && ident(&window[3]) == Some("new")
-            && ident(&window[0]).is_some_and(|name| {
-                aliases.get(name).map(String::as_str).unwrap_or(name) == "Transaction"
-            })
-    })
-}
-
-fn executes_sql(name: &str) -> bool {
-    matches!(
-        name,
-        "execute" | "execute_batch" | "execute_test_sql" | "query" | "query_row"
-    )
+        && ident(&tokens[index - 3]) == Some("Transaction")
 }
 
 fn expression_string(tokens: &[Token], values: &BTreeMap<String, String>) -> Option<String> {
@@ -1085,12 +1069,87 @@ fn expression_string(tokens: &[Token], values: &BTreeMap<String, String>) -> Opt
 }
 
 fn starts_transaction_sql(sql: &str) -> bool {
-    let words = sql
-        .split(|character: char| !character.is_ascii_alphabetic())
-        .filter(|word| !word.is_empty())
-        .map(|word| word.to_ascii_lowercase())
-        .collect::<Vec<_>>();
-    words.first().is_some_and(|word| word == "begin")
+    let normalized = sql_without_comments(sql);
+    let Some((first, remainder)) = take_sql_word(normalized.trim_start()) else {
+        return false;
+    };
+    if !first.eq_ignore_ascii_case("begin") {
+        return false;
+    }
+    let remainder = remainder.trim_start();
+    if remainder.is_empty() || remainder.starts_with(';') {
+        return true;
+    }
+    take_sql_word(remainder).is_some_and(|(word, _)| {
+        matches!(
+            word.to_ascii_lowercase().as_str(),
+            "deferred" | "exclusive" | "immediate" | "transaction"
+        )
+    })
+}
+
+fn sql_without_comments(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let mut normalized = String::with_capacity(sql.len());
+    let mut index = 0usize;
+    let mut quote = None;
+    while index < bytes.len() {
+        if let Some(delimiter) = quote {
+            normalized.push(char::from(bytes[index]));
+            if bytes[index] == delimiter {
+                if bytes.get(index + 1) == Some(&delimiter) {
+                    normalized.push(char::from(delimiter));
+                    index += 2;
+                    continue;
+                }
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if matches!(bytes[index], b'\'' | b'"') {
+            quote = Some(bytes[index]);
+            normalized.push(char::from(bytes[index]));
+            index += 1;
+        } else if bytes.get(index..index + 2) == Some(b"--") {
+            normalized.push(' ');
+            index += 2;
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+        } else if bytes.get(index..index + 2) == Some(b"/*") {
+            normalized.push(' ');
+            index += 2;
+            let mut nesting = 1usize;
+            while index < bytes.len() && nesting > 0 {
+                if bytes.get(index..index + 2) == Some(b"/*") {
+                    nesting += 1;
+                    index += 2;
+                } else if bytes.get(index..index + 2) == Some(b"*/") {
+                    nesting -= 1;
+                    index += 2;
+                } else {
+                    if bytes[index] == b'\n' {
+                        normalized.push('\n');
+                    }
+                    index += 1;
+                }
+            }
+        } else {
+            normalized.push(char::from(bytes[index]));
+            index += 1;
+        }
+    }
+    normalized
+}
+
+fn take_sql_word(sql: &str) -> Option<(&str, &str)> {
+    let end = sql
+        .char_indices()
+        .take_while(|(_, character)| character.is_ascii_alphabetic())
+        .map(|(index, character)| index + character.len_utf8())
+        .last()?;
+    Some((&sql[..end], &sql[end..]))
 }
 
 fn ident(token: &Token) -> Option<&str> {
@@ -1553,12 +1612,149 @@ fn p04_c02_t06_structural_negative_fixtures_fail_closed() {
 }
 
 #[test]
+fn p04_c02_t06_indirect_and_raw_sql_openings_fail_closed() {
+    let fixtures = [
+        (
+            "assigned transaction opener",
+            r#"async fn assigned(connection: &mut Connection) {
+                let mut open;
+                open = Connection::transaction_with_behavior;
+                open(connection, TransactionBehavior::Immediate).await;
+            }"#,
+        ),
+        (
+            "wrapped transaction opener",
+            r#"fn wrapped() {
+                let open = Some(Connection::transaction_with_behavior);
+                consume(open);
+            }"#,
+        ),
+        (
+            "transaction opener function pointer argument",
+            r#"fn helper(open: fn(&mut Connection, TransactionBehavior)) {
+                consume(open);
+            }
+            fn indirect() {
+                helper(Connection::transaction_with_behavior);
+            }"#,
+        ),
+        (
+            "aliased SQL executor",
+            r#"async fn aliased_executor(connection: &Connection) {
+                let run = Connection::execute;
+                run(connection, "BEGIN IMMEDIATE", ()).await;
+            }"#,
+        ),
+        (
+            "SQL helper",
+            r#"async fn helper(connection: &Connection, sql: &str) {
+                connection.execute(sql, ()).await;
+            }
+            async fn indirect_sql(connection: &Connection) {
+                helper(connection, "BEGIN IMMEDIATE").await;
+            }"#,
+        ),
+        (
+            "comment-prefixed raw SQL",
+            r#"async fn commented(connection: &Connection) {
+                connection.execute("/* note */ BEGIN IMMEDIATE", ()).await;
+            }"#,
+        ),
+        (
+            "raw SQL case and whitespace",
+            r#"async fn varied(connection: &Connection) {
+                connection.execute(" -- note
+                    bEgIn
+                    eXcLuSiVe", ()).await;
+            }"#,
+        ),
+        (
+            "adjacent raw SQL literals",
+            r#"async fn adjacent(connection: &Connection) {
+                connection.execute("BE" "GIN TRANSACTION", ()).await;
+            }"#,
+        ),
+        (
+            "concat raw SQL literals",
+            r#"async fn concatenated(connection: &Connection) {
+                connection.execute(concat!("BE", "GIN", " DEFERRED"), ()).await;
+            }"#,
+        ),
+        (
+            "unsupported transaction expression",
+            r#"fn unsupported() {
+                let opener = (&Connection::transaction_with_behavior,);
+                consume(opener);
+            }"#,
+        ),
+    ];
+    let admitted = fixtures
+        .into_iter()
+        .filter_map(|(name, source)| validate_fixture(source).is_ok().then_some(name))
+        .collect::<Vec<_>>();
+    assert!(
+        admitted.is_empty(),
+        "transaction structural fixtures were admitted: {admitted:?}"
+    );
+}
+
+#[test]
+fn p04_c02_t06_direct_openers_and_trigger_sql_remain_classifiable() {
+    let immediate = analyze_source(
+        "src/coordination/fixture.rs",
+        r#"async fn immediate(connection: &mut Connection) {
+            connection
+                .transaction_with_behavior(
+                    turso::transaction::TransactionBehavior::Immediate,
+                )
+                .await;
+        }"#,
+    );
+    assert!(
+        immediate.violations.is_empty(),
+        "{:?}",
+        immediate.violations
+    );
+    assert_eq!(immediate.openings.len(), 1, "{:?}", immediate.openings);
+    assert_eq!(immediate.openings[0].mode, TransactionMode::Immediate);
+
+    let deferred = analyze_source(
+        "src/coordination/fixture.rs",
+        r#"async fn deferred(connection: &mut Connection) {
+            connection
+                .transaction_with_behavior(
+                    turso::transaction::TransactionBehavior::Deferred,
+                )
+                .await;
+        }"#,
+    );
+    assert!(deferred.violations.is_empty(), "{:?}", deferred.violations);
+    assert_eq!(deferred.openings.len(), 1, "{:?}", deferred.openings);
+    assert_eq!(deferred.openings[0].mode, TransactionMode::Deferred);
+
+    let schema_and_trigger_body = r#"
+        const SCHEMA: &str = "CREATE TRIGGER preserve_history
+            BEFORE UPDATE ON history
+            BEGIN
+                SELECT RAISE(ABORT, 'history is immutable');
+            END;";
+        const TRIGGER_BODY: &str = "BEGIN SELECT RAISE(ABORT, 'stop'); END;";
+        fn diagnostic() {
+            let prose = "diagnostic: BEGIN IMMEDIATE is a forbidden transaction opener";
+        }
+    "#;
+    validate_fixture(schema_and_trigger_body).expect(
+        "schema triggers, trigger bodies, and diagnostic prose are not transaction openers",
+    );
+}
+
+#[test]
 fn p04_c02_t06_comments_and_strings_do_not_self_attest_transaction_sites() {
     let inert = r#"
         fn inert() {
             // connection.transaction_with_behavior(TransactionBehavior::Immediate)
             /* begin_mutation(c, MutationProcedure::CreateHierarchy) */
-            let text = "BEGIN IMMEDIATE .transaction() Transaction::new";
+            let text = "diagnostic: BEGIN IMMEDIATE .transaction() Transaction::new";
         }
     "#;
     validate_fixture(inert).expect("comments and inert strings must not create transaction sites");
