@@ -294,10 +294,12 @@ This cycle does not:
   authoritative fast foundation, bind comprehensive and stress membership to
   the same validated model, retain imperative/Node cases without duplicate
   authority until parity, and document exact reproduction and cleanup behavior.
-- RED evidence: add `p04_c02_t08_` tests for an omitted or duplicate scenario,
-  invalid minimum tier, expensive-only mandatory row, unsorted discovery/report,
+- RED and characterization evidence: add `p04_c02_t08_` tests for an omitted or
+  duplicate scenario, expensive-only mandatory row, unsorted discovery/report,
   catalog bypass by a named runner, and stale command/documentation text before
-  replacing tier wiring.
+  replacing tier wiring. Retain invalid-minimum-tier rejection as strict-parser
+  characterization when that behavior is already present at the task base; do
+  not claim pre-existing rejection as new RED evidence.
 - Acceptance: default all-targets runs every fast scenario; comprehensive adds
   fast plus comprehensive; stress first runs catalog consistency and then only
   stress membership; each runner can select one scenario by stable ID and prints
