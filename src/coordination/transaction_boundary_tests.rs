@@ -12,6 +12,21 @@ use super::{MutationProcedure, StoreSql as _};
 const CATALOG_JSON: &str = include_str!("../../tests/conformance/catalog/mutation-procedures.json");
 const CLIPPY_CONFIG: &str = include_str!("../../clippy.toml");
 const CARGO_MANIFEST: &str = include_str!("../../Cargo.toml");
+const GUARDED_TURSO_SQL_ENTRYPOINTS_0_8_0_PRE_1: &[&str] = &[
+    "turso::Connection::execute",
+    "turso::Connection::execute_batch",
+    "turso::Connection::pragma_query",
+    "turso::Connection::pragma_update",
+    "turso::Connection::prepare",
+    "turso::Connection::prepare_cached",
+    "turso::Connection::query",
+    "turso::Connection::transaction",
+    "turso::Connection::transaction_with_behavior",
+    "turso::Connection::unchecked_transaction",
+    "turso::transaction::Transaction::new",
+    "turso::transaction::Transaction::new_unchecked",
+    "turso::transaction::Transaction::prepare",
+];
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ProcedureSource {
@@ -542,20 +557,20 @@ fn p04_c02_t06_deferred_reads_and_transaction_constructors_are_closed() {
 
 #[test]
 fn p04_c02_t06_compiler_lint_owns_every_turso_transaction_and_sql_entrypoint() {
-    let disallowed = [
-        "turso::Connection::execute",
-        "turso::Connection::execute_batch",
-        "turso::Connection::prepare",
-        "turso::Connection::prepare_cached",
-        "turso::Connection::query",
-        "turso::Connection::transaction",
-        "turso::Connection::transaction_with_behavior",
-        "turso::Connection::unchecked_transaction",
-        "turso::transaction::Transaction::new",
-        "turso::transaction::Transaction::new_unchecked",
-        "turso::transaction::Transaction::prepare",
-    ];
-    for method in disallowed {
+    assert!(
+        CARGO_MANIFEST.contains("turso = { version = \"0.8.0-pre.1\""),
+        "the compiler-policy inventory must be reviewed when the pinned Turso API changes"
+    );
+    let configured_turso_entries = CLIPPY_CONFIG
+        .lines()
+        .filter(|line| line.trim_start().starts_with("{ path = \"turso::"))
+        .count();
+    assert_eq!(
+        configured_turso_entries,
+        GUARDED_TURSO_SQL_ENTRYPOINTS_0_8_0_PRE_1.len(),
+        "the mandatory compiler policy and pinned Turso SQL-entrypoint inventory drifted"
+    );
+    for method in GUARDED_TURSO_SQL_ENTRYPOINTS_0_8_0_PRE_1 {
         let entry = format!("path = \"{method}\"");
         assert_eq!(
             occurrence_count(CLIPPY_CONFIG, &entry),
@@ -567,6 +582,48 @@ fn p04_c02_t06_compiler_lint_owns_every_turso_transaction_and_sql_entrypoint() {
         CARGO_MANIFEST.contains("disallowed_methods = \"deny\""),
         "the compiler-resolved boundary lint must be mandatory"
     );
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "compile probe proves direct pragma-query calls are denied"
+)]
+async fn direct_pragma_query_compile_probe(connection: &turso::Connection) {
+    let _ = connection.pragma_query("schema_version", |_| Ok(())).await;
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "compile probe proves direct pragma-update calls are denied"
+)]
+async fn direct_pragma_update_compile_probe(connection: &turso::Connection) {
+    let _ = connection.pragma_update("user_version", 1).await;
+}
+
+type TursoConnectionAlias = turso::Connection;
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "compile probe proves aliases cannot bypass the pragma-query policy"
+)]
+async fn aliased_pragma_query_compile_probe(connection: &TursoConnectionAlias) {
+    let _ = connection.pragma_query("schema_version", |_| Ok(())).await;
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "compile probe proves aliases cannot bypass the pragma-update policy"
+)]
+async fn aliased_pragma_update_compile_probe(connection: &TursoConnectionAlias) {
+    let _ = connection.pragma_update("user_version", 1).await;
+}
+
+#[test]
+fn p04_c02_t06_compiler_resolves_direct_and_aliased_pragma_calls() {
+    let _ = direct_pragma_query_compile_probe;
+    let _ = direct_pragma_update_compile_probe;
+    let _ = aliased_pragma_query_compile_probe;
+    let _ = aliased_pragma_update_compile_probe;
 }
 
 #[test]

@@ -6,6 +6,8 @@ allow-unwrap-in-tests = true
 disallowed-methods = [
     { path = "turso::Connection::execute", reason = "coordination SQL must pass through the transaction-control guard" },
     { path = "turso::Connection::execute_batch", reason = "coordination SQL must pass through the transaction-control guard" },
+    { path = "turso::Connection::pragma_query", reason = "dynamic pragma SQL must pass through the transaction-control guard" },
+    { path = "turso::Connection::pragma_update", reason = "dynamic pragma SQL must pass through the transaction-control guard" },
     { path = "turso::Connection::prepare", reason = "coordination SQL must pass through the transaction-control guard" },
     { path = "turso::Connection::prepare_cached", reason = "coordination SQL must pass through the transaction-control guard" },
     { path = "turso::Connection::query", reason = "coordination SQL must pass through the transaction-control guard" },
