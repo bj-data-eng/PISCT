@@ -25,6 +25,7 @@ use super::{
     path::HierarchyPath,
     renderer::GeneratedProjectCandidate,
     store::CoordinationStore,
+    transaction_boundary::MutationProcedure,
 };
 
 #[derive(Debug)]
@@ -434,9 +435,11 @@ impl CoordinationStore {
     ) -> Result<PreparedGeneratedOperation, GitOperationError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::PrepareGeneratedOperation,
+        )
+        .await?;
         let basis = operation_basis(&transaction, assignment_id).await?;
         if let Some(existing) =
             matching_generated_operation(&transaction, assignment_id, candidate).await?
@@ -543,9 +546,11 @@ impl CoordinationStore {
     ) -> Result<GitObjectId, GitOperationError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::AdvanceGeneratedOperation,
+        )
+        .await?;
         let operation = read_generated_operation(&transaction, operation_id).await?;
         let _repository = self
             .repository_mutation_guard(operation.git_directory.to_str().ok_or(
@@ -653,9 +658,11 @@ impl CoordinationStore {
                 }
                 let _writer = self.writer.lock().await;
                 let mut connection = self.database.connect()?;
-                let transaction = connection
-                    .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-                    .await?;
+                let transaction = super::transaction_boundary::begin_mutation(
+                    &mut connection,
+                    MutationProcedure::RecordReconciledGeneratedOperation,
+                )
+                .await?;
                 transaction
                     .execute(
                         "UPDATE coordination_git_operations SET state = 'recorded'
@@ -685,9 +692,11 @@ impl CoordinationStore {
     ) -> Result<(), GitOperationError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::CancelGeneratedOperation,
+        )
+        .await?;
         let operation = read_generated_operation(&transaction, operation_id).await?;
         transaction
             .execute(

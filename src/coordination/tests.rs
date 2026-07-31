@@ -207,7 +207,7 @@ async fn equivalent_repository_root_spellings_share_store_identity() {
 }
 
 #[tokio::test]
-async fn stale_canonical_create_rolls_back_event_and_receipt() {
+async fn p04_c02_t06_stale_canonical_create_rolls_back_event_and_receipt() {
     let store = CoordinationStore::open_memory().await.expect("store");
     canonical_project(&store, "/workspace/one", "First", 0).await;
     let stale = canonical_project_intent("/workspace/one", "Stale", 0);
@@ -222,7 +222,7 @@ async fn stale_canonical_create_rolls_back_event_and_receipt() {
 }
 
 #[tokio::test]
-async fn canonical_create_retry_is_semantic_and_payload_exact() {
+async fn p04_c02_t06_canonical_create_retry_is_semantic_and_payload_exact() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/idempotency", "Project", 0);
     let first = store.create(intent.clone()).await.expect("first command");
@@ -248,7 +248,7 @@ async fn canonical_create_retry_is_semantic_and_payload_exact() {
 }
 
 #[tokio::test]
-async fn concurrent_exact_retry_appends_one_event() {
+async fn p04_c02_t06_concurrent_exact_retry_appends_one_event() {
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/concurrent", "Project", 0);
     let (left, right) = tokio::join!(store.create(intent.clone()), store.create(intent));
@@ -276,7 +276,7 @@ async fn repeated_repository_creation_reuses_one_workspace() {
 }
 
 #[tokio::test]
-async fn projection_rebuild_is_byte_equivalent_without_external_state() {
+async fn p04_c02_t06_projection_rebuild_is_byte_equivalent_without_external_state() {
     let store = CoordinationStore::open_memory().await.expect("store");
     canonical_projects(
         &store,

@@ -18,6 +18,7 @@ use super::{
     git_journal::{GitJournalError, append_checkpoint},
     path::{EntityKind, HierarchyPath},
     store::CoordinationStore,
+    transaction_boundary::MutationProcedure,
 };
 
 #[derive(Debug)]
@@ -505,9 +506,11 @@ impl CoordinationStore {
         }
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::PreparePublicationOperation,
+        )
+        .await?;
         let basis = publication_basis(&transaction, assignment_id).await?;
         if let Some(existing) = matching_publication_operation(
             &transaction,
@@ -596,9 +599,11 @@ impl CoordinationStore {
     ) -> Result<(), PublicationError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::RegisterPublicationAttestation,
+        )
+        .await?;
         let operation = read_publication(&transaction, operation_id).await?;
         validate_attestation_scope(&operation, attestation)?;
         let digest = attestation.digest()?;
@@ -797,9 +802,11 @@ impl CoordinationStore {
     ) -> Result<(), PublicationError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::CancelPublicationAttestation,
+        )
+        .await?;
         let operation = read_publication(&transaction, operation_id).await?;
         transaction
             .execute(
@@ -827,9 +834,11 @@ impl CoordinationStore {
     ) -> Result<(), PublicationError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::SupersedePublicationAttestations,
+        )
+        .await?;
         let mut rows = transaction
             .query(
                 "SELECT operation.operation_id, operation.workspace_id
@@ -941,9 +950,11 @@ async fn persist_consuming_attempt(
     current_external: &ExternalObservation,
 ) -> Result<(), PublicationError> {
     let mut transaction_connection = connection.clone();
-    let transaction = transaction_connection
-        .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-        .await?;
+    let transaction = super::transaction_boundary::begin_mutation(
+        &mut transaction_connection,
+        MutationProcedure::BeginPublicationAttempt,
+    )
+    .await?;
     transaction
         .execute(
             "UPDATE coordination_publication_attestations SET state = 'consuming'
@@ -1297,9 +1308,11 @@ async fn mark_external_applied(
     digest: &ContentDigest,
 ) -> Result<(), PublicationError> {
     let mut transaction_connection = connection.clone();
-    let transaction = transaction_connection
-        .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-        .await?;
+    let transaction = super::transaction_boundary::begin_mutation(
+        &mut transaction_connection,
+        MutationProcedure::MarkPublicationExternalApplied,
+    )
+    .await?;
     transaction
         .execute(
             "UPDATE coordination_git_operations
@@ -1337,9 +1350,11 @@ async fn mark_known_no_mutation(
     failure: &str,
 ) -> Result<(), PublicationError> {
     let mut transaction_connection = connection.clone();
-    let transaction = transaction_connection
-        .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-        .await?;
+    let transaction = super::transaction_boundary::begin_mutation(
+        &mut transaction_connection,
+        MutationProcedure::MarkPublicationKnownNoMutation,
+    )
+    .await?;
     transaction
         .execute(
             "UPDATE coordination_git_operations SET state = 'failed_no_mutation', failure = ?
@@ -1375,9 +1390,11 @@ async fn record_publication(
     digest: &ContentDigest,
 ) -> Result<(), PublicationError> {
     let mut transaction_connection = connection.clone();
-    let transaction = transaction_connection
-        .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-        .await?;
+    let transaction = super::transaction_boundary::begin_mutation(
+        &mut transaction_connection,
+        MutationProcedure::RecordPublication,
+    )
+    .await?;
     transaction
         .execute(
             "UPDATE coordination_git_operations SET state = 'recorded'

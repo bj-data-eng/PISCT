@@ -39,6 +39,7 @@ use super::{
         CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction,
         published_snapshot_for_result,
     },
+    transaction_boundary::MutationProcedure,
 };
 
 const OBSERVABILITY_ACTION_LIMIT: usize = 256;
@@ -1056,9 +1057,11 @@ impl CoordinationStore {
         }
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::StartProjectLifecycle,
+        )
+        .await?;
         if !workspace_owns_project_in(&transaction, workspace_id, project_path).await? {
             return Err(LifecycleError::UnknownScope(project_path.clone()));
         }
@@ -1155,9 +1158,11 @@ impl CoordinationStore {
         let _planning_transition = self.planning_transition_guard().await;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::PublishPlanningSnapshot,
+        )
+        .await?;
         let attempt = async {
             let interrupted_stage =
                 project_stage(&transaction, &workspace_id, &project_path).await?;
@@ -1911,9 +1916,11 @@ impl CoordinationStore {
     ) -> Result<(ActionRecord, u64), LifecycleError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::TransitionPlanningSnapshotReview,
+        )
+        .await?;
         let attempt = async {
             let mut action =
                 action_for_request(&transaction, workspace_id, path, generation, context_digest)
@@ -2161,9 +2168,11 @@ impl CoordinationStore {
         let _planning_transition = self.planning_transition_guard().await;
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::ReopenAcceptedAction,
+        )
+        .await?;
         let attempt = async {
             let accepted = latest_action(&transaction, workspace_id, path).await?;
             if accepted.generation != generation {
@@ -2723,9 +2732,11 @@ impl CoordinationStore {
     ) -> Result<(), LifecycleError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::PurgeWorkspace,
+        )
+        .await?;
         let workspace = Value::Text(workspace_id.to_string());
         transaction
             .execute(
@@ -2834,9 +2845,11 @@ impl CoordinationStore {
     ) -> Result<u64, LifecycleError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::AppendRoleEvent,
+        )
+        .await?;
         let workspace_sequence = append_role_event_in_transaction(
             &transaction,
             workspace_id,

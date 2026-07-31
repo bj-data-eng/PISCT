@@ -29,6 +29,7 @@ use super::{
     role::{CoordinatorCreateKind, CoordinatorCreateResult, ImportResult},
     schema::{SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract, SchemaContractError},
     sha256,
+    transaction_boundary::MutationProcedure,
 };
 
 #[cfg(test)]
@@ -668,9 +669,11 @@ impl CoordinationStore {
     async fn initialize_fresh(database: Database) -> Result<Self, CoordinationStoreError> {
         let contract = SchemaContract::compiled().await?;
         let mut connection = database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::InitializeSchema,
+        )
+        .await?;
         transaction.execute_batch(SCHEMA_V5).await?;
         transaction
             .execute(
@@ -760,9 +763,11 @@ impl CoordinationStore {
     ) -> Result<CoordinatorCreateResult, CoordinationStoreError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::CreateHierarchy,
+        )
+        .await?;
         let result = execute_create_in_transaction(&transaction, authored).await;
         match result {
             Ok(result) => {
@@ -782,9 +787,11 @@ impl CoordinationStore {
     ) -> Result<CommandResult, CoordinationStoreError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::ExecuteCoordinationCommand,
+        )
+        .await?;
         let result = execute_in_transaction(&transaction, command).await;
         match result {
             Ok(result) => {
@@ -1771,9 +1778,11 @@ impl CoordinationStore {
                 reason: error.to_string(),
             })?;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::RebuildProjections,
+        )
+        .await?;
         transaction
             .execute(
                 "INSERT INTO coordination_purge_guard (workspace_id)

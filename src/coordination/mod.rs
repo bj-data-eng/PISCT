@@ -62,6 +62,7 @@ mod sha256;
 mod shared_runtime;
 mod store;
 mod tool_registry;
+mod transaction_boundary;
 mod verification;
 
 pub use commit_message::validate_commit_message;

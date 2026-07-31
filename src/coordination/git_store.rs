@@ -26,6 +26,7 @@ use super::{
         RepositoryBasisView,
     },
     store::CoordinationStore,
+    transaction_boundary::MutationProcedure,
 };
 
 #[cfg(test)]
@@ -360,9 +361,11 @@ impl CoordinationStore {
         let _writer = self.writer.lock().await;
         let observation = inspect_worktree(worktree_root).await?;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::RegisterGitWorktree,
+        )
+        .await?;
         let repository_id = project_repository_id(&transaction, workspace_id, project_path).await?;
         validate_or_record_repository(&transaction, &repository_id, &observation).await?;
 
@@ -427,9 +430,11 @@ impl CoordinationStore {
         // Required lock order: workspace writer + immediate transaction, reservation, Git inspection.
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::CheckoutGitAssignment,
+        )
+        .await?;
         let canonical_root = request
             .worktree_root
             .to_str()
@@ -482,9 +487,11 @@ impl CoordinationStore {
         let _writer = self.writer.lock().await;
         let initial_observation = inspect_worktree(&request.worktree_root).await?;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::RegisterAndCheckoutGitAssignment,
+        )
+        .await?;
         let repository_id =
             project_repository_id(&transaction, &request.workspace_id, &request.project_path)
                 .await?;
@@ -575,9 +582,11 @@ impl CoordinationStore {
     ) -> Result<(), GitStoreError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::ReleaseGitReservation,
+        )
+        .await?;
         release_git_reservation_in_transaction(&transaction, assignment_id, release).await?;
         transaction.commit().await?;
         Ok(())
@@ -673,9 +682,11 @@ impl CoordinationStore {
         }
         let span = stable.span;
         let mut connection = self.database.connect()?;
-        let transaction = connection
-            .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-            .await?;
+        let transaction = super::transaction_boundary::begin_mutation(
+            &mut connection,
+            MutationProcedure::RecordGitSubmission,
+        )
+        .await?;
         let revalidated = read_assignment_basis(&transaction, assignment_id).await?;
         if revalidated.active_assignment.as_ref() != Some(assignment_id)
             || revalidated.basis != stored.basis

@@ -233,7 +233,7 @@ async fn submission_rejects_out_of_scope_and_non_descendant_history() {
 }
 
 #[tokio::test]
-async fn reservation_is_atomic_per_worktree_and_distinct_worktrees_remain_concurrent() {
+async fn p04_c02_t06_reservation_is_atomic_per_worktree_and_distinct_worktrees_remain_concurrent() {
     let mut repository = TestRepository::with_base();
     let linked = repository.add_worktree();
     let linked = linked.canonicalize().expect("canonical linked");
@@ -534,7 +534,7 @@ async fn generated_plan_operation_reconciles_prepared_and_recorded_boundaries() 
 }
 
 #[tokio::test]
-async fn generated_plan_operation_recovers_commit_before_journal_without_duplication() {
+async fn p04_c02_t06_generated_plan_operation_recovers_commit_before_journal_without_duplication() {
     let repository = generated_repository();
     let (store, workspace_id) = registered_store(&repository).await;
     let request = checkout_request_with_paths(
@@ -794,7 +794,7 @@ async fn publication_pushes_attested_object_when_local_ref_moves_during_push() {
 }
 
 #[tokio::test]
-async fn publication_reconciles_every_durable_external_boundary_idempotently() {
+async fn p04_c02_t06_publication_reconciles_every_durable_external_boundary_idempotently() {
     for stop in [
         PublicationStop::AfterConsuming,
         PublicationStop::AfterExternalBeforeApplied,
@@ -926,7 +926,7 @@ async fn rejected_non_force_push_enters_explicit_retryable_state() {
 }
 
 #[tokio::test]
-async fn complete_git_journal_rebuilds_byte_identical_without_git_or_filesystem() {
+async fn p04_c02_t06_complete_git_journal_rebuilds_byte_identical_without_git_or_filesystem() {
     let mut repository = generated_repository();
     let _bare = repository.add_bare_remote("publish");
     let (store, workspace_id) = registered_store(&repository).await;
