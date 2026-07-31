@@ -1393,7 +1393,7 @@ async fn workspace_store() -> (CoordinationStore, WorkspaceId) {
     (store, workspace_id)
 }
 
-fn initial_import_command(
+pub(super) fn initial_import_command(
     packet: BootstrapPacket,
     repository: &str,
 ) -> (WorkspaceId, NormalizedCommand) {

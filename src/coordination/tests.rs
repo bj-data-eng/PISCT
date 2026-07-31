@@ -19,9 +19,8 @@ use super::{
     schema::{SCHEMA_V5, TABLES},
     store::{CoordinationStore, CoordinationStoreError},
     transaction_boundary::{
-        CleanupPredicate, InterruptionEffect, InterruptionPoint,
-        MutationProcedure as InterruptionProcedure, ReplayEquivalence, interruption_catalog,
-        with_interruption,
+        CleanupPredicate, InterruptionEffect, InterruptionPoint, MutationClassification,
+        ReplayEquivalence, interruption_catalog, with_interruption,
     },
 };
 
@@ -267,7 +266,10 @@ async fn p04_c02_t06_concurrent_exact_retry_appends_one_event() {
 async fn p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_cleanly() {
     let row = interruption_catalog()
         .into_iter()
-        .find(|row| row.point == InterruptionPoint::BeforeCommit)
+        .find(|row| {
+            row.classification_id == "coordination.create_hierarchy"
+                && row.point == InterruptionPoint::BeforeCommit
+        })
         .expect("pre-commit catalog row");
     assert_eq!(row.effect, InterruptionEffect::Rollback);
     assert_eq!(
@@ -277,7 +279,7 @@ async fn p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_clea
     assert_eq!(row.cleanup, CleanupPredicate::ConnectionReusable);
     assert_eq!(
         row.focused_test_id,
-        "p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_cleanly"
+        "p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation"
     );
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/interrupted-before-commit", "Project", 0);
@@ -286,7 +288,7 @@ async fn p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_clea
     let request_key = intent.request_key.clone();
 
     let error = with_interruption(
-        InterruptionProcedure::CreateHierarchy,
+        MutationClassification::CreateHierarchy,
         InterruptionPoint::BeforeCommit,
         store.create(intent.clone()),
     )
@@ -314,23 +316,26 @@ async fn p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_clea
 async fn p04_c02_t07_committed_but_unacknowledged_retry_returns_the_durable_receipt() {
     let row = interruption_catalog()
         .into_iter()
-        .find(|row| row.point == InterruptionPoint::AfterCommitBeforeAcknowledge)
+        .find(|row| {
+            row.classification_id == "coordination.create_hierarchy"
+                && row.point == InterruptionPoint::AfterCommitBeforeAcknowledge
+        })
         .expect("post-commit catalog row");
     assert_eq!(row.effect, InterruptionEffect::CompleteCommit);
     assert_eq!(
         row.replay_equivalence,
-        ReplayEquivalence::ExactRetryIsEquivalent
+        ReplayEquivalence::ExactRetryReturnsDurableResult
     );
     assert_eq!(row.cleanup, CleanupPredicate::ConnectionReusable);
     assert_eq!(
         row.focused_test_id,
-        "p04_c02_t07_committed_but_unacknowledged_retry_returns_the_durable_receipt"
+        "p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation"
     );
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/interrupted-after-commit", "Project", 0);
 
     let error = with_interruption(
-        InterruptionProcedure::CreateHierarchy,
+        MutationClassification::CreateHierarchy,
         InterruptionPoint::AfterCommitBeforeAcknowledge,
         store.create(intent.clone()),
     )

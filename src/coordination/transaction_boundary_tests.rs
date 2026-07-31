@@ -8,14 +8,15 @@ use serde::Deserialize;
 use turso::{Builder, Error as TursoError};
 
 use super::{
-    InterruptionEffect, InterruptionPoint, MutationProcedure, ReplayEquivalence, StoreSql as _,
-    interruption_catalog,
+    InterruptionApplicability, InterruptionEffect, InterruptionPoint, MutationClassification,
+    MutationProcedure, ReplayEquivalence, StoreSql as _, interruption_catalog,
 };
 
 const CATALOG_JSON: &str = include_str!("../../tests/conformance/catalog/mutation-procedures.json");
 const CLIPPY_CONFIG: &str = include_str!("../../clippy.toml");
 const CARGO_MANIFEST: &str = include_str!("../../Cargo.toml");
-const REAL_PATH_TESTS_SOURCE: &str = include_str!("tests.rs");
+const INTERRUPTION_HARNESS_SOURCE: &str = include_str!("interruption_tests.rs");
+const LIFECYCLE_SOURCE: &str = include_str!("lifecycle.rs");
 const GUARDED_TURSO_SQL_ENTRYPOINTS_0_8_0_PRE_1: &[&str] = &[
     "turso::Connection::execute",
     "turso::Connection::execute_batch",
@@ -791,9 +792,55 @@ fn p04_c02_t06_catalog_json_is_strict() {
 }
 
 #[test]
-fn p04_c02_t07_interruption_catalog_contains_only_reachable_proven_rows() {
+fn p04_c02_t07_interruption_catalog_exhausts_real_procedures_and_classifications() {
     let catalog = interruption_catalog();
-    assert_eq!(catalog.len(), 2, "only proven real-path rows are cataloged");
+    assert_eq!(MAPPED_PROCEDURES.len(), 27);
+    assert_eq!(MutationClassification::ALL.len(), 43);
+    assert_eq!(InterruptionPoint::ALL.len(), 2);
+    let reachable = MutationClassification::ALL
+        .iter()
+        .filter(|classification| {
+            classification.interruption_applicability()
+                == InterruptionApplicability::ReachableOwningOperation
+        })
+        .count();
+    assert_eq!(reachable, 42);
+    assert_eq!(
+        catalog.len(),
+        reachable * InterruptionPoint::ALL.len(),
+        "each reachable normalized classification and interruption point needs real-path evidence"
+    );
+
+    for classification in MutationClassification::ALL {
+        for point in InterruptionPoint::ALL {
+            let rows = catalog
+                .iter()
+                .filter(|row| {
+                    row.classification_id == classification.catalog_entry().classification_id
+                        && row.point == *point
+                })
+                .count();
+            assert_eq!(
+                rows,
+                usize::from(
+                    classification.interruption_applicability()
+                        == InterruptionApplicability::ReachableOwningOperation
+                ),
+                "{classification:?}/{point:?} applicability drifted"
+            );
+        }
+    }
+
+    for procedure in MAPPED_PROCEDURES {
+        for point in InterruptionPoint::ALL {
+            assert!(
+                catalog
+                    .iter()
+                    .any(|row| row.procedure == *procedure && row.point == *point),
+                "{procedure:?}/{point:?} is absent"
+            );
+        }
+    }
 
     let keys = catalog
         .iter()
@@ -803,29 +850,25 @@ fn p04_c02_t07_interruption_catalog_contains_only_reachable_proven_rows() {
     assert!(
         catalog.iter().all(|row| {
             !row.typed_variant.is_empty()
-                && matches!(
-                    row.focused_test_id,
-                    "p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_cleanly"
-                        | "p04_c02_t07_committed_but_unacknowledged_retry_returns_the_durable_receipt"
-                )
+                && row.focused_test_id
+                    == "p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation"
         }),
         "every row must bind a typed variant and durable focused test"
     );
-    assert!(catalog.iter().all(|row| {
-        row.procedure == MutationProcedure::CreateHierarchy
-            && row.classification_id == "coordination.create_hierarchy"
-    }));
     for row in &catalog {
         assert!(
-            REAL_PATH_TESTS_SOURCE.contains(&format!("async fn {}()", row.focused_test_id)),
+            INTERRUPTION_HARNESS_SOURCE.contains(&format!("async fn {}()", row.focused_test_id)),
             "{} must name a durable focused test",
             row.focused_test_id
         );
     }
     assert_eq!(
-        occurrence_count(REAL_PATH_TESTS_SOURCE, "with_interruption("),
-        catalog.len(),
-        "one real-path activation per catalog row"
+        occurrence_count(
+            INTERRUPTION_HARNESS_SOURCE,
+            "prove_store_interruption(classification"
+        ),
+        1,
+        "the table-driven harness must dispatch store rows"
     );
 }
 
@@ -837,10 +880,22 @@ fn p04_c02_t07_catalog_has_no_synthetic_transaction_or_hand_maintained_enum_inve
         1,
         "the real owning procedure paths, never catalog proof, open mutation transactions"
     );
+    assert!(boundary.contains("macro_rules! closed_mutation_classifications"));
+    assert!(boundary.contains("closed_mutation_classifications!"));
     assert!(
-        !boundary.contains("pub(super) const ALL") && !boundary.contains("const ALL:"),
-        "hand-maintained enum lists can silently omit a new variant"
+        !boundary.contains("impl MutationClassification {\n    pub(super) const ALL"),
+        "classification enumeration must be generated with the closed enum declaration"
     );
+    for source in [
+        INTERRUPTION_HARNESS_SOURCE,
+        include_str!("role_tests.rs"),
+        include_str!("git_tests.rs"),
+    ] {
+        assert!(
+            !source.contains("begin_mutation("),
+            "interruption evidence must invoke owning operations, not synthetic transactions"
+        );
+    }
 }
 
 #[test]
@@ -850,6 +905,24 @@ fn p04_c02_t07_rejected_planning_outcomes_are_not_mutation_rows() {
         !boundary.contains("LifecyclePlanningReviewBlocked")
             && !boundary.contains("LifecyclePlanningReviewCompleted"),
         "rejected planning outcomes are not mutation classifications"
+    );
+}
+
+#[test]
+fn p04_c02_t07_replay_only_lifecycle_variant_is_explicitly_excluded() {
+    assert_eq!(
+        MutationClassification::LifecycleTransitioned.interruption_applicability(),
+        InterruptionApplicability::ReplayOnly
+    );
+    assert_eq!(
+        occurrence_count(LIFECYCLE_SOURCE, "RoleEventPayload::LifecycleTransitioned"),
+        1,
+        "the replay-only legacy payload must have no owning-operation producer"
+    );
+    assert!(
+        interruption_catalog()
+            .iter()
+            .all(|row| { row.classification_id != "lifecycle.transitioned" })
     );
 }
 
@@ -866,9 +939,9 @@ fn p04_c02_t07_each_point_owns_atomic_and_replay_predicates() {
             }
             InterruptionPoint::AfterCommitBeforeAcknowledge => {
                 assert_eq!(row.effect, InterruptionEffect::CompleteCommit);
-                assert_eq!(
+                assert_ne!(
                     row.replay_equivalence,
-                    ReplayEquivalence::ExactRetryIsEquivalent
+                    ReplayEquivalence::NoEffectThenSingleCommit
                 );
             }
         }

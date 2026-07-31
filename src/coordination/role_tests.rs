@@ -9,19 +9,34 @@ use super::{
     bootstrap::{BootstrapPacket, NormalizedBootstrapImport},
     bootstrap_tests::canonical_projects,
     check_policy::{CheckPolicy, CheckProvider, load_accepted_policy},
-    domain::{
-        AssignmentId, CanonicalRepositoryRoot, CommandId, ContextDigest, CoordinationRole,
-        GitObjectId, LifecycleStage, NormalizedCommand, WorkspaceId, WorkspaceProvenanceKey,
+    document::{
+        DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument,
+        NormalizedPublishRevision, NormalizedPublishSnapshot, NormalizedRecordFinding,
+        SectionContent, SectionKind, SectionPlacement,
     },
+    domain::{
+        ActionKind, AssignmentId, Body, CanonicalRepositoryRoot, CommandId, ContextDigest,
+        CoordinationRole, FindingSeverity, FrozenCoordinatorAuthority, GitObjectId, LifecycleStage,
+        NormalizedCommand, RepositoryRelativePath, SectionId, Title, WorkspaceId,
+        WorkspaceProvenanceKey,
+    },
+    git_adapter::inspect_worktree,
+    git_span::AuthorizedWriteSet,
+    git_store::GitCheckoutRequest,
     lifecycle::{
         FrozenAssignmentContext, LifecycleError, StoredActionKind,
-        assignment_authority_context_digest, dependency_edges_from_body,
+        assignment_authority_context_digest, dependency_edges_from_body, read_role_events,
     },
     mcp::CoordinationService,
-    path::HierarchyPath,
-    role::{LifecycleStageInput, RepositoryBasisView, StatusView, SubmissionOutcome},
+    path::{HierarchyPath, RevisionPath},
+    role::{
+        CheckDispositionInput, CheckResult, CheckResultClass, LifecycleStageInput,
+        ProcessInvocation, RepositoryBasisView, RequiredGateOutcome, StatusView, SubmissionOutcome,
+        VerificationBundle,
+    },
     store::CoordinationStore,
     tool_registry::ToolName,
+    transaction_boundary::{InterruptionPoint, MutationClassification, with_interruption},
     verification::mapped_process,
 };
 
@@ -996,6 +1011,23 @@ async fn lifecycle_store_with_task_count(
     HierarchyPath,
     PolicyRepository,
 ) {
+    let (store, workspace_id, project, repository) =
+        lifecycle_unstarted_store_with_task_count(task_count).await;
+    store
+        .start_project_lifecycle(&workspace_id, &project)
+        .await
+        .expect("lifecycle start");
+    (store, workspace_id, project, repository)
+}
+
+async fn lifecycle_unstarted_store_with_task_count(
+    task_count: usize,
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+) {
     let repository = PolicyRepository::new();
     repository.write_policy(zero_applicable_lifecycle_policy());
     repository.commit("lifecycle policy");
@@ -1073,10 +1105,6 @@ async fn lifecycle_store_with_task_count(
         .await
         .expect("bootstrap import");
     let project = HierarchyPath::parse("P02").expect("project");
-    store
-        .start_project_lifecycle(&workspace_id, &project)
-        .await
-        .expect("lifecycle start");
     (store, workspace_id, project, repository)
 }
 
@@ -1122,6 +1150,25 @@ async fn checkout_lifecycle_action(
     action: super::lifecycle::ActionRecord,
     index: usize,
 ) -> ContextDigest {
+    let (context, frozen, authority) =
+        prepare_lifecycle_checkout(store, repository, &action, index).await;
+    store
+        .record_assignment_checkout(action, frozen, authority)
+        .await
+        .expect("assignment checkout");
+    context
+}
+
+async fn prepare_lifecycle_checkout(
+    store: &CoordinationStore,
+    repository: &PolicyRepository,
+    action: &super::lifecycle::ActionRecord,
+    index: usize,
+) -> (
+    ContextDigest,
+    FrozenAssignmentContext,
+    FrozenCoordinatorAuthority,
+) {
     let prompt_basis_digest = ContextDigest::parse(super::sha256::digest_hex(
         format!("lifecycle-step-{index}").as_bytes(),
     ))
@@ -1133,7 +1180,7 @@ async fn checkout_lifecycle_action(
     let repository_basis = repository_basis(repository);
     let authority = store
         .freeze_assignment_authority(
-            &action,
+            action,
             &assignment_id,
             &repository_basis,
             &prompt_basis_digest,
@@ -1141,25 +1188,825 @@ async fn checkout_lifecycle_action(
         .await
         .expect("frozen assignment authority");
     let context = assignment_authority_context_digest(&authority).expect("authority digest");
+    let frozen = FrozenAssignmentContext {
+        assignment_id,
+        context_digest: context.clone(),
+        policy_blob_id: accepted.blob_id().as_str().to_owned(),
+        policy_digest: accepted.digest().clone(),
+        snapshot_digest: action
+            .planning_snapshot_digest
+            .clone()
+            .expect("snapshot digest"),
+        planning_context_digest: prompt_basis_digest,
+        prompt_json: "{}".into(),
+        repository_basis,
+    };
+    (context, frozen, authority)
+}
+
+async fn reserve_lifecycle_git_assignment(
+    store: &CoordinationStore,
+    repository: &PolicyRepository,
+    action: &super::lifecycle::ActionRecord,
+    frozen: &FrozenAssignmentContext,
+) {
+    let action_kind = match action.action {
+        StoredActionKind::Author => ActionKind::Author,
+        StoredActionKind::Implement => ActionKind::Implement,
+        StoredActionKind::Review => ActionKind::Review,
+        StoredActionKind::Verify => ActionKind::Verify,
+        StoredActionKind::Generate => ActionKind::Generate,
+        StoredActionKind::Publish => ActionKind::Publish,
+        StoredActionKind::Complete => unreachable!("complete actions are not checked out"),
+    };
     store
-        .record_assignment_checkout(
-            action.clone(),
-            FrozenAssignmentContext {
-                assignment_id,
-                context_digest: context.clone(),
-                policy_blob_id: accepted.blob_id().as_str().to_owned(),
-                policy_digest: accepted.digest().clone(),
-                snapshot_digest: action
-                    .planning_snapshot_digest
-                    .clone()
-                    .expect("snapshot digest"),
-                planning_context_digest: prompt_basis_digest,
-                prompt_json: "{}".into(),
-                repository_basis,
-            },
-            authority,
+        .register_and_checkout_git_assignment(GitCheckoutRequest {
+            assignment_id: frozen.assignment_id.clone(),
+            workspace_id: action.workspace_id.clone(),
+            project_path: action.project_path.clone(),
+            target_path: action.target_path.clone(),
+            generation: action.generation,
+            role: action.role,
+            action: action_kind,
+            context_digest: frozen.context_digest.clone(),
+            planning_snapshot_id: action
+                .planning_snapshot_id
+                .clone()
+                .expect("planning snapshot ID"),
+            worktree_root: repository
+                .path()
+                .canonicalize()
+                .expect("canonical worktree"),
+            check_policy_digest: frozen.policy_digest.clone(),
+            authorized_write_set: AuthorizedWriteSet::new([RepositoryRelativePath::normalize(
+                "owned.txt",
+            )
+            .expect("authorized path")])
+            .expect("authorized write set"),
+        })
+        .await
+        .expect("Git assignment checkout");
+}
+
+fn assert_lifecycle_interrupted<T: std::fmt::Debug, E: std::fmt::Debug>(
+    result: Result<T, E>,
+    classification: MutationClassification,
+) {
+    let error = result.expect_err("lifecycle owning operation must be interrupted");
+    assert!(
+        format!("{error:?}").contains("test-only mutation interruption"),
+        "{classification:?} returned the wrong error: {error:?}"
+    );
+}
+
+async fn role_event_count(store: &CoordinationStore) -> usize {
+    read_role_events(&store.database)
+        .await
+        .expect("role events")
+        .len()
+}
+
+fn assert_role_interruption_count(
+    classification: MutationClassification,
+    point: InterruptionPoint,
+    before: usize,
+    interrupted: usize,
+) {
+    assert_eq!(
+        interrupted,
+        before + usize::from(point == InterruptionPoint::AfterCommitBeforeAcknowledge),
+        "{classification:?} atomic effect"
+    );
+}
+
+async fn prove_project_started(point: InterruptionPoint) {
+    let (store, workspace_id, project, _repository) =
+        lifecycle_unstarted_store_with_task_count(1).await;
+    let before = role_event_count(&store).await;
+    assert_lifecycle_interrupted(
+        with_interruption(
+            MutationClassification::LifecycleProjectStarted,
+            point,
+            store.start_project_lifecycle(&workspace_id, &project),
         )
+        .await,
+        MutationClassification::LifecycleProjectStarted,
+    );
+    assert_role_interruption_count(
+        MutationClassification::LifecycleProjectStarted,
+        point,
+        before,
+        role_event_count(&store).await,
+    );
+    store
+        .start_project_lifecycle(&workspace_id, &project)
+        .await
+        .expect("project-start retry");
+    assert_eq!(role_event_count(&store).await, before + 1);
+    let committed = store
+        .role_projection_bytes()
+        .await
+        .expect("role projection");
+    store.rebuild_projections().await.expect("role replay");
+    assert_eq!(
+        store
+            .role_projection_bytes()
+            .await
+            .expect("replayed role projection"),
+        committed
+    );
+}
+
+async fn prove_assignment_checked_out(point: InterruptionPoint) {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    let action = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("planning review action");
+    let (context, frozen, authority) =
+        prepare_lifecycle_checkout(&store, &repository, &action, 90).await;
+    let before = role_event_count(&store).await;
+    assert_lifecycle_interrupted(
+        with_interruption(
+            MutationClassification::LifecycleAssignmentCheckedOut,
+            point,
+            store.record_assignment_checkout(action.clone(), frozen.clone(), authority.clone()),
+        )
+        .await,
+        MutationClassification::LifecycleAssignmentCheckedOut,
+    );
+    assert_role_interruption_count(
+        MutationClassification::LifecycleAssignmentCheckedOut,
+        point,
+        before,
+        role_event_count(&store).await,
+    );
+    store
+        .record_assignment_checkout(action, frozen, authority)
+        .await
+        .expect("assignment-checkout retry");
+    assert_eq!(role_event_count(&store).await, before + 1);
+    assert!(!context.as_str().is_empty());
+}
+
+async fn checked_out_planning_action(
+    index: usize,
+    reserve_git: bool,
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+    super::lifecycle::ActionRecord,
+    ContextDigest,
+) {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    let action = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("planning review action");
+    let (context, frozen, authority) =
+        prepare_lifecycle_checkout(&store, &repository, &action, index).await;
+    if reserve_git {
+        reserve_lifecycle_git_assignment(&store, &repository, &action, &frozen).await;
+    }
+    store
+        .record_assignment_checkout(action.clone(), frozen, authority)
         .await
         .expect("assignment checkout");
-    context
+    (store, workspace_id, project, repository, action, context)
+}
+
+async fn prove_assignment_transitioned(point: InterruptionPoint) {
+    let (store, workspace_id, _project, _repository, action, context) =
+        checked_out_planning_action(91, false).await;
+    let before = role_event_count(&store).await;
+    let operation = || {
+        store.transition_assignment(
+            &workspace_id,
+            &action.target_path,
+            action.generation,
+            &context,
+            SubmissionOutcome::Blocked,
+        )
+    };
+    assert_lifecycle_interrupted(
+        with_interruption(
+            MutationClassification::LifecycleAssignmentTransitioned,
+            point,
+            operation(),
+        )
+        .await,
+        MutationClassification::LifecycleAssignmentTransitioned,
+    );
+    assert_role_interruption_count(
+        MutationClassification::LifecycleAssignmentTransitioned,
+        point,
+        before,
+        role_event_count(&store).await,
+    );
+    let retry = operation().await;
+    if point == InterruptionPoint::BeforeCommit {
+        retry.expect("assignment transition retry");
+    } else {
+        assert!(
+            retry.is_err(),
+            "a committed blocked transition is not repeated"
+        );
+    }
+    assert_eq!(role_event_count(&store).await, before + 1);
+}
+
+async fn prove_planning_review_transition(
+    classification: MutationClassification,
+    point: InterruptionPoint,
+) {
+    let (store, workspace_id, _project, _repository, action, context) =
+        checked_out_planning_action(92, true).await;
+    let outcome = match classification {
+        MutationClassification::LifecyclePlanningSnapshotReturned => SubmissionOutcome::Returned,
+        MutationClassification::LifecyclePlanningSnapshotAccepted => {
+            store
+                .transition_assignment(
+                    &workspace_id,
+                    &action.target_path,
+                    action.generation,
+                    &context,
+                    SubmissionOutcome::Completed,
+                )
+                .await
+                .expect("planning review completion");
+            SubmissionOutcome::Accepted
+        }
+        _ => unreachable!("not a planning-review transition"),
+    };
+    let before = role_event_count(&store).await;
+    let operation = || {
+        store.transition_assignment(
+            &workspace_id,
+            &action.target_path,
+            action.generation,
+            &context,
+            outcome,
+        )
+    };
+    assert_lifecycle_interrupted(
+        with_interruption(classification, point, operation()).await,
+        classification,
+    );
+    assert_role_interruption_count(
+        classification,
+        point,
+        before,
+        role_event_count(&store).await,
+    );
+    let retry = operation().await;
+    if point == InterruptionPoint::BeforeCommit {
+        retry.expect("planning-review transition retry");
+    } else {
+        assert!(
+            retry.is_err(),
+            "a terminal planning outcome is not repeated"
+        );
+    }
+    assert_eq!(role_event_count(&store).await, before + 1);
+    let committed = store
+        .role_projection_bytes()
+        .await
+        .expect("role projection");
+    store.rebuild_projections().await.expect("role replay");
+    assert_eq!(
+        store
+            .role_projection_bytes()
+            .await
+            .expect("replayed role projection"),
+        committed
+    );
+}
+
+async fn prove_returned_retried(point: InterruptionPoint) {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let action = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("implementation action");
+    let context = checkout_lifecycle_action(&store, &repository, action.clone(), 93).await;
+    let returned = store
+        .transition_assignment(
+            &workspace_id,
+            &action.target_path,
+            action.generation,
+            &context,
+            SubmissionOutcome::Returned,
+        )
+        .await
+        .expect("returned planning review")
+        .0;
+    let before = role_event_count(&store).await;
+    assert_lifecycle_interrupted(
+        with_interruption(
+            MutationClassification::LifecycleReturnedRetried,
+            point,
+            store.retry_returned(&returned),
+        )
+        .await,
+        MutationClassification::LifecycleReturnedRetried,
+    );
+    assert_role_interruption_count(
+        MutationClassification::LifecycleReturnedRetried,
+        point,
+        before,
+        role_event_count(&store).await,
+    );
+    let retry = store.retry_returned(&returned).await;
+    if point == InterruptionPoint::BeforeCommit {
+        retry.expect("returned retry");
+    } else {
+        assert!(
+            retry.is_err(),
+            "the committed replacement is not duplicated"
+        );
+    }
+    assert_eq!(role_event_count(&store).await, before + 1);
+}
+
+async fn prove_dependencies_edited(point: InterruptionPoint) {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let action = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("pending implementation");
+    let before = role_event_count(&store).await;
+    let operation = || {
+        store.edit_action_dependencies(
+            &workspace_id,
+            &action.target_path,
+            action.generation,
+            Vec::new(),
+            Vec::new(),
+        )
+    };
+    assert_lifecycle_interrupted(
+        with_interruption(
+            MutationClassification::LifecycleDependenciesEdited,
+            point,
+            operation(),
+        )
+        .await,
+        MutationClassification::LifecycleDependenciesEdited,
+    );
+    assert_role_interruption_count(
+        MutationClassification::LifecycleDependenciesEdited,
+        point,
+        before,
+        role_event_count(&store).await,
+    );
+    operation().await.expect("dependency-edit retry");
+    assert_eq!(role_event_count(&store).await, before + 1);
+}
+
+async fn replacement_snapshot_command(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+) -> NormalizedPublishSnapshot {
+    let section_id = SectionId::generate();
+    store
+        .execute(&NormalizedCommand::EditDocument(
+            NormalizedEditDocument::new(
+                CommandId::generate(),
+                workspace_id.clone(),
+                2,
+                HierarchyPath::parse("P02").expect("project path"),
+                DocumentEditBatch::new(
+                    0,
+                    vec![DocumentEditOperation::Insert {
+                        section_id,
+                        placement: SectionPlacement::root(2).expect("section placement"),
+                        content: SectionContent::new(
+                            Title::normalize("Replacement").expect("heading"),
+                            Body::normalize("Replacement planning body.").expect("body"),
+                            SectionKind::Objective,
+                        ),
+                    }],
+                )
+                .expect("document edit"),
+            ),
+        ))
+        .await
+        .expect("replacement edit");
+    store
+        .execute(&NormalizedCommand::PublishRevision(
+            NormalizedPublishRevision::new(
+                CommandId::generate(),
+                workspace_id.clone(),
+                3,
+                HierarchyPath::parse("P02").expect("project path"),
+                1,
+            ),
+        ))
+        .await
+        .expect("replacement revision");
+    NormalizedPublishSnapshot::new(
+        CommandId::generate(),
+        workspace_id.clone(),
+        4,
+        HierarchyPath::parse("P02").expect("project path"),
+        [
+            "P02/V02",
+            "P02/I01/V01",
+            "P02/I01/S01/V01",
+            "P02/I01/S01/C01/V01",
+            "P02/I01/S01/C01/T01/V01",
+        ]
+        .into_iter()
+        .map(|path| RevisionPath::parse(path).expect("revision path"))
+        .collect(),
+    )
+    .expect("replacement snapshot")
+}
+
+async fn prove_planning_snapshot_proposed(point: InterruptionPoint) {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let command = replacement_snapshot_command(&store, &workspace_id).await;
+    let before = role_event_count(&store).await;
+    assert_lifecycle_interrupted(
+        with_interruption(
+            MutationClassification::LifecyclePlanningSnapshotProposed,
+            point,
+            store.publish_planning_snapshot(command.clone()),
+        )
+        .await,
+        MutationClassification::LifecyclePlanningSnapshotProposed,
+    );
+    assert_role_interruption_count(
+        MutationClassification::LifecyclePlanningSnapshotProposed,
+        point,
+        before,
+        role_event_count(&store).await,
+    );
+    store
+        .publish_planning_snapshot(command)
+        .await
+        .expect("planning-snapshot retry");
+    assert_eq!(role_event_count(&store).await, before + 1);
+    let committed = store
+        .role_projection_bytes()
+        .await
+        .expect("role projection");
+    store.rebuild_projections().await.expect("role replay");
+    assert_eq!(
+        store
+            .role_projection_bytes()
+            .await
+            .expect("replayed role projection"),
+        committed
+    );
+}
+
+async fn accepted_task_review_fixture() -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+    HierarchyPath,
+) {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let implementation = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("implementation action");
+    let implementation_context =
+        checkout_lifecycle_action(&store, &repository, implementation.clone(), 94).await;
+    store
+        .transition_assignment(
+            &workspace_id,
+            &implementation.target_path,
+            implementation.generation,
+            &implementation_context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("implementation completion");
+    let review = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("task review");
+    let review_context = checkout_lifecycle_action(&store, &repository, review.clone(), 95).await;
+    store
+        .transition_assignment(
+            &workspace_id,
+            &review.target_path,
+            review.generation,
+            &review_context,
+            SubmissionOutcome::Completed,
+        )
+        .await
+        .expect("review completion");
+    store
+        .transition_assignment(
+            &workspace_id,
+            &review.target_path,
+            review.generation,
+            &review_context,
+            SubmissionOutcome::Accepted,
+        )
+        .await
+        .expect("review acceptance");
+    (store, workspace_id, project, repository, review.target_path)
+}
+
+async fn prove_accepted_reopened(point: InterruptionPoint) {
+    let (store, workspace_id, _project, _repository, task) = accepted_task_review_fixture().await;
+    let before = role_event_count(&store).await;
+    let operation = || {
+        store.reopen_accepted(
+            &workspace_id,
+            &task,
+            1,
+            "interruption correction".to_owned(),
+        )
+    };
+    assert_lifecycle_interrupted(
+        with_interruption(
+            MutationClassification::LifecycleAcceptedReopened,
+            point,
+            operation(),
+        )
+        .await,
+        MutationClassification::LifecycleAcceptedReopened,
+    );
+    assert_role_interruption_count(
+        MutationClassification::LifecycleAcceptedReopened,
+        point,
+        before,
+        role_event_count(&store).await,
+    );
+    let retry = operation().await;
+    if point == InterruptionPoint::BeforeCommit {
+        retry.expect("accepted-reopen retry");
+    } else {
+        assert!(retry.is_err(), "the committed reopen is not repeated");
+    }
+    assert_eq!(role_event_count(&store).await, before + 1);
+}
+
+async fn prove_finding_resolved(point: InterruptionPoint) {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let task = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("task path");
+    let document = store
+        .read_document(&workspace_id, &task, 0, 8, 1024)
+        .await
+        .expect("task document");
+    let section = document.sections()[0].section_id().clone();
+    let snapshot = store
+        .latest_snapshot(&workspace_id, &project)
+        .await
+        .expect("accepted snapshot");
+    let command_id = CommandId::generate();
+    store
+        .execute(&NormalizedCommand::RecordFinding(
+            NormalizedRecordFinding::new(
+                command_id,
+                workspace_id.clone(),
+                2,
+                snapshot.snapshot_id().clone(),
+                RevisionPath::parse("P02/I01/S01/C01/T01/V01").expect("task revision"),
+                section,
+                FindingSeverity::Medium,
+                Title::normalize("Interruption finding").expect("summary"),
+                Body::normalize("Resolve through lifecycle front door.").expect("detail"),
+            ),
+        ))
+        .await
+        .expect("record finding");
+    let finding = store
+        .latest_finding_for_section(&workspace_id, document.sections()[0].section_id())
+        .await
+        .expect("finding readback");
+    let before = role_event_count(&store).await;
+    let operation = || {
+        store.resolve_finding(
+            &workspace_id,
+            &task,
+            finding.finding_id().to_string(),
+            "resolved after interruption".to_owned(),
+        )
+    };
+    assert_lifecycle_interrupted(
+        with_interruption(
+            MutationClassification::LifecycleFindingResolved,
+            point,
+            operation(),
+        )
+        .await,
+        MutationClassification::LifecycleFindingResolved,
+    );
+    assert_role_interruption_count(
+        MutationClassification::LifecycleFindingResolved,
+        point,
+        before,
+        role_event_count(&store).await,
+    );
+    let retry = operation().await;
+    if point == InterruptionPoint::BeforeCommit {
+        retry.expect("finding-resolution retry");
+    } else {
+        assert!(retry.is_err(), "the resolved finding is not resolved twice");
+    }
+    assert_eq!(role_event_count(&store).await, before + 1);
+}
+
+async fn prove_verification_recorded(point: InterruptionPoint) {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    let action = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("planning review action");
+    let (context, frozen, authority) =
+        prepare_lifecycle_checkout(&store, &repository, &action, 96).await;
+    store
+        .record_assignment_checkout(action.clone(), frozen.clone(), authority)
+        .await
+        .expect("assignment checkout");
+    let action = store
+        .current_action_for_request(
+            &workspace_id,
+            &action.target_path,
+            action.generation,
+            &context,
+        )
+        .await
+        .expect("checked-out action")
+        .0;
+    let empty_digest = super::sha256::digest_hex(b"");
+    let result = CheckResult {
+        id: "interruption-required-check".to_owned(),
+        disposition: CheckDispositionInput::Required,
+        class: CheckResultClass::Passed,
+        exit_code: Some(0),
+        timed_out: false,
+        output_truncated: false,
+        stdout: String::new(),
+        stderr: String::new(),
+        stdout_digest: empty_digest.clone(),
+        stderr_digest: empty_digest,
+        command: ProcessInvocation {
+            provider: "git_integrity".to_owned(),
+            executable: "git".to_owned(),
+            arguments: vec!["merge-base".to_owned(), "--is-ancestor".to_owned()],
+            working_directory: frozen.repository_basis.worktree_root.clone(),
+            accepted_blob_id: None,
+        },
+    };
+    let mut bundle = VerificationBundle {
+        workspace_id: workspace_id.to_string(),
+        path: action.target_path.to_string(),
+        generation: action.generation,
+        context_digest: context.as_str().to_owned(),
+        policy_blob: frozen.policy_blob_id.clone(),
+        policy_digest: frozen.policy_digest.as_str().to_owned(),
+        repository_basis: frozen.repository_basis.clone(),
+        role: action.role.into(),
+        stage: action.stage.into(),
+        results: vec![result],
+        selected_passed: true,
+        required_check_count: 1,
+        required_gate: RequiredGateOutcome::Passed,
+        bundle_digest: String::new(),
+    };
+    bundle.bundle_digest = super::verification::verification_bundle_digest(&bundle)
+        .expect("verification bundle digest");
+    let observation = inspect_worktree(
+        repository
+            .path()
+            .canonicalize()
+            .expect("canonical worktree"),
+    )
+    .await
+    .expect("Git observation");
+    let before = role_event_count(&store).await;
+    let operation =
+        || store.record_verification_bundle(&workspace_id, &action, &frozen, &bundle, &observation);
+    assert_lifecycle_interrupted(
+        with_interruption(
+            MutationClassification::LifecycleVerificationRecorded,
+            point,
+            operation(),
+        )
+        .await,
+        MutationClassification::LifecycleVerificationRecorded,
+    );
+    assert_role_interruption_count(
+        MutationClassification::LifecycleVerificationRecorded,
+        point,
+        before,
+        role_event_count(&store).await,
+    );
+    operation().await.expect("verification-record retry");
+    assert_eq!(role_event_count(&store).await, before + 1);
+}
+
+async fn prove_purge_workspace(point: InterruptionPoint) {
+    let (store, workspace_id, _project, _repository) = lifecycle_store().await;
+    assert_lifecycle_interrupted(
+        with_interruption(
+            MutationClassification::LifecyclePurgeWorkspace,
+            point,
+            store.purge_workspace(&workspace_id),
+        )
+        .await,
+        MutationClassification::LifecyclePurgeWorkspace,
+    );
+    let exists_after_interruption = store
+        .snapshot()
+        .await
+        .expect("workspace snapshot")
+        .workspaces()
+        .iter()
+        .any(|workspace| workspace.workspace_id() == &workspace_id);
+    assert_eq!(
+        exists_after_interruption,
+        point == InterruptionPoint::BeforeCommit
+    );
+    store
+        .purge_workspace(&workspace_id)
+        .await
+        .expect("purge retry");
+    assert!(
+        store
+            .snapshot()
+            .await
+            .expect("purged snapshot")
+            .workspaces()
+            .is_empty()
+    );
+    assert_eq!(store.event_count().await.expect("connection reuse"), 0);
+}
+
+pub(super) async fn prove_lifecycle_interruption(
+    classification: MutationClassification,
+    point: InterruptionPoint,
+) {
+    match classification {
+        MutationClassification::LifecycleProjectStarted => prove_project_started(point).await,
+        MutationClassification::LifecycleAssignmentCheckedOut => {
+            prove_assignment_checked_out(point).await
+        }
+        MutationClassification::LifecycleAssignmentTransitioned => {
+            prove_assignment_transitioned(point).await
+        }
+        MutationClassification::LifecyclePlanningSnapshotProposed => {
+            prove_planning_snapshot_proposed(point).await
+        }
+        MutationClassification::LifecyclePlanningSnapshotReturned
+        | MutationClassification::LifecyclePlanningSnapshotAccepted => {
+            prove_planning_review_transition(classification, point).await
+        }
+        MutationClassification::LifecycleReturnedRetried => prove_returned_retried(point).await,
+        MutationClassification::LifecycleDependenciesEdited => {
+            prove_dependencies_edited(point).await
+        }
+        MutationClassification::LifecycleAcceptedReopened => prove_accepted_reopened(point).await,
+        MutationClassification::LifecycleFindingResolved => prove_finding_resolved(point).await,
+        MutationClassification::LifecycleVerificationRecorded => {
+            prove_verification_recorded(point).await
+        }
+        MutationClassification::LifecyclePurgeWorkspace => prove_purge_workspace(point).await,
+        MutationClassification::InitializeSchema
+        | MutationClassification::CreateHierarchy
+        | MutationClassification::CoordinationCreate
+        | MutationClassification::CoordinationEditDocument
+        | MutationClassification::CoordinationPublishRevision
+        | MutationClassification::CoordinationPublishSnapshot
+        | MutationClassification::CoordinationRecordFinding
+        | MutationClassification::CoordinationBootstrapImport
+        | MutationClassification::RebuildProjections
+        | MutationClassification::LifecycleTransitioned
+        | MutationClassification::GitRegisterWorktree
+        | MutationClassification::GitCheckoutAssignment
+        | MutationClassification::GitRegisterAndCheckoutAssignment
+        | MutationClassification::GitReleaseCompletion
+        | MutationClassification::GitReleaseCheckIn
+        | MutationClassification::GitReleasePlanningRevision
+        | MutationClassification::GitReleaseCoordinatorRecovery
+        | MutationClassification::GitRecordSubmission
+        | MutationClassification::GitPrepareGeneratedOperation
+        | MutationClassification::GitAdvanceGeneratedOperation
+        | MutationClassification::GitRecordReconciledGeneratedOperation
+        | MutationClassification::GitCancelGeneratedOperation
+        | MutationClassification::PublicationPreparePush
+        | MutationClassification::PublicationPrepareFsck
+        | MutationClassification::PublicationRegisterAttestation
+        | MutationClassification::PublicationCancelAttestation
+        | MutationClassification::PublicationSupersedeAttestations
+        | MutationClassification::PublicationBeginAttempt
+        | MutationClassification::PublicationMarkExternalApplied
+        | MutationClassification::PublicationMarkKnownNoMutation
+        | MutationClassification::PublicationRecord => unreachable!("not lifecycle-owned"),
+    }
 }

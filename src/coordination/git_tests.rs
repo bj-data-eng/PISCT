@@ -25,7 +25,42 @@ use super::{
     path::HierarchyPath,
     renderer::test_candidate,
     store::CoordinationStore,
+    transaction_boundary::{InterruptionPoint, MutationClassification, with_interruption},
 };
+
+fn assert_git_interrupted<T: std::fmt::Debug, E: std::fmt::Debug>(
+    result: Result<T, E>,
+    classification: MutationClassification,
+) {
+    let error = result.expect_err("Git owning operation must be interrupted");
+    assert!(
+        format!("{error:?}").contains("test-only mutation interruption"),
+        "{classification:?} returned the wrong error: {error:?}"
+    );
+}
+
+async fn git_projection_bytes(store: &CoordinationStore) -> Vec<u8> {
+    store
+        .git_projection_snapshot()
+        .await
+        .expect("Git projection")
+        .canonical_bytes()
+        .expect("Git projection bytes")
+}
+
+fn assert_git_atomic_effect(
+    classification: MutationClassification,
+    point: InterruptionPoint,
+    before: &[u8],
+    interrupted: &[u8],
+) {
+    match point {
+        InterruptionPoint::BeforeCommit => assert_eq!(interrupted, before, "{classification:?}"),
+        InterruptionPoint::AfterCommitBeforeAcknowledge => {
+            assert_ne!(interrupted, before, "{classification:?}")
+        }
+    }
+}
 
 #[tokio::test]
 async fn strict_inspection_captures_canonical_repository_basis() {
@@ -1280,6 +1315,828 @@ async fn assert_stale_and_superseded(
         Err(PublicationError::AttestationUnavailable(superseded_state))
             if superseded_state == "superseded"
     ));
+}
+
+async fn prove_register_git_worktree(point: InterruptionPoint) {
+    let repository = TestRepository::with_base();
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let workspace_id = canonical_projects(
+        &store,
+        repository
+            .canonical_path()
+            .to_str()
+            .expect("UTF-8 repository"),
+        &["Reserved project", "Git project"],
+    )
+    .await;
+    let before = git_projection_bytes(&store).await;
+    assert_git_interrupted(
+        with_interruption(
+            MutationClassification::GitRegisterWorktree,
+            point,
+            store.register_git_worktree(&workspace_id, &path("P02"), repository.canonical_path()),
+        )
+        .await,
+        MutationClassification::GitRegisterWorktree,
+    );
+    assert_git_atomic_effect(
+        MutationClassification::GitRegisterWorktree,
+        point,
+        &before,
+        &git_projection_bytes(&store).await,
+    );
+    store
+        .register_git_worktree(&workspace_id, &path("P02"), repository.canonical_path())
+        .await
+        .expect("worktree-registration retry");
+    let committed = git_projection_bytes(&store).await;
+    assert_ne!(committed, before);
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+async fn prove_checkout(classification: MutationClassification, point: InterruptionPoint) {
+    let repository = TestRepository::with_base();
+    let (store, workspace_id) =
+        if classification == MutationClassification::GitRegisterAndCheckoutAssignment {
+            let store = CoordinationStore::open_memory().await.expect("store");
+            let workspace_id = canonical_projects(
+                &store,
+                repository
+                    .canonical_path()
+                    .to_str()
+                    .expect("UTF-8 repository"),
+                &["Reserved project", "Git project"],
+            )
+            .await;
+            (store, workspace_id)
+        } else {
+            registered_store(&repository).await
+        };
+    let request = checkout_request(&workspace_id, repository.canonical_path(), "T01");
+    let before = git_projection_bytes(&store).await;
+    let interrupted = match classification {
+        MutationClassification::GitCheckoutAssignment => {
+            with_interruption(
+                classification,
+                point,
+                store.checkout_git_assignment(request.clone()),
+            )
+            .await
+        }
+        MutationClassification::GitRegisterAndCheckoutAssignment => {
+            with_interruption(
+                classification,
+                point,
+                store.register_and_checkout_git_assignment(request.clone()),
+            )
+            .await
+        }
+        _ => unreachable!("not a checkout classification"),
+    };
+    assert_git_interrupted(interrupted, classification);
+    assert_git_atomic_effect(
+        classification,
+        point,
+        &before,
+        &git_projection_bytes(&store).await,
+    );
+    let retry = match classification {
+        MutationClassification::GitCheckoutAssignment => {
+            store.checkout_git_assignment(request).await
+        }
+        MutationClassification::GitRegisterAndCheckoutAssignment => {
+            store.register_and_checkout_git_assignment(request).await
+        }
+        _ => unreachable!("not a checkout classification"),
+    };
+    if point == InterruptionPoint::BeforeCommit {
+        retry.expect("checkout retry");
+    } else {
+        assert!(
+            retry.is_err(),
+            "a durable reservation is not acquired twice"
+        );
+    }
+    let committed = git_projection_bytes(&store).await;
+    assert_ne!(committed, before);
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+async fn prove_release(classification: MutationClassification, point: InterruptionPoint) {
+    let repository = TestRepository::with_base();
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request(
+            &workspace_id,
+            repository.canonical_path(),
+            "T01",
+        ))
+        .await
+        .expect("checkout");
+    let release = match classification {
+        MutationClassification::GitReleaseCompletion => ReservationRelease::Completion,
+        MutationClassification::GitReleaseCheckIn => ReservationRelease::CheckIn,
+        MutationClassification::GitReleasePlanningRevision => ReservationRelease::PlanningRevision,
+        MutationClassification::GitReleaseCoordinatorRecovery => {
+            ReservationRelease::CoordinatorRecovery
+        }
+        _ => unreachable!("not a reservation release"),
+    };
+    let before = git_projection_bytes(&store).await;
+    assert_git_interrupted(
+        with_interruption(
+            classification,
+            point,
+            store.release_git_reservation(assignment.assignment_id(), release),
+        )
+        .await,
+        classification,
+    );
+    assert_git_atomic_effect(
+        classification,
+        point,
+        &before,
+        &git_projection_bytes(&store).await,
+    );
+    store
+        .release_git_reservation(assignment.assignment_id(), release)
+        .await
+        .expect("release retry");
+    assert_ne!(git_projection_bytes(&store).await, before);
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+async fn prove_record_submission(point: InterruptionPoint) {
+    let repository = TestRepository::with_base();
+    let (store, workspace_id) = registered_store(&repository).await;
+    let request = checkout_request(&workspace_id, repository.canonical_path(), "T01");
+    let assignment_id = request.assignment_id.clone();
+    store
+        .checkout_git_assignment(request)
+        .await
+        .expect("checkout");
+    repository.write("owned.txt", "interruption submission\n");
+    repository.commit_all("interruption submission");
+    let before = git_projection_bytes(&store).await;
+    assert_git_interrupted(
+        with_interruption(
+            MutationClassification::GitRecordSubmission,
+            point,
+            store.submit_git_assignment(&assignment_id, None),
+        )
+        .await,
+        MutationClassification::GitRecordSubmission,
+    );
+    assert_git_atomic_effect(
+        MutationClassification::GitRecordSubmission,
+        point,
+        &before,
+        &git_projection_bytes(&store).await,
+    );
+    store
+        .submit_git_assignment(&assignment_id, None)
+        .await
+        .expect("submission retry");
+    assert_ne!(git_projection_bytes(&store).await, before);
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+async fn generated_operation_fixture() -> (
+    TestRepository,
+    CoordinationStore,
+    WorkspaceId,
+    super::git_store::CheckedOutGitAssignment,
+) {
+    let repository = generated_repository();
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["plans/P02-generated"],
+            ActionKind::Generate,
+        ))
+        .await
+        .expect("generated checkout");
+    (repository, store, workspace_id, assignment)
+}
+
+async fn prove_prepare_generated(point: InterruptionPoint) {
+    let (_repository, store, _workspace_id, assignment) = generated_operation_fixture().await;
+    let before = git_projection_bytes(&store).await;
+    assert_git_interrupted(
+        with_interruption(
+            MutationClassification::GitPrepareGeneratedOperation,
+            point,
+            store.prepare_generated_operation(
+                assignment.assignment_id(),
+                &generated_candidate("interruption prepare\n"),
+            ),
+        )
+        .await,
+        MutationClassification::GitPrepareGeneratedOperation,
+    );
+    assert_git_atomic_effect(
+        MutationClassification::GitPrepareGeneratedOperation,
+        point,
+        &before,
+        &git_projection_bytes(&store).await,
+    );
+    store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("interruption prepare\n"),
+        )
+        .await
+        .expect("generated-prepare retry");
+    assert_ne!(git_projection_bytes(&store).await, before);
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+async fn prove_advance_generated(point: InterruptionPoint) {
+    let (repository, store, _workspace_id, assignment) = generated_operation_fixture().await;
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("interruption advance\n"),
+        )
+        .await
+        .expect("prepare generated");
+    let before = git_projection_bytes(&store).await;
+    let head_before = repository.head();
+    assert_git_interrupted(
+        with_interruption(
+            MutationClassification::GitAdvanceGeneratedOperation,
+            point,
+            store.advance_generated_operation(prepared.id(), GeneratedOperationStop::Continue),
+        )
+        .await,
+        MutationClassification::GitAdvanceGeneratedOperation,
+    );
+    assert_git_atomic_effect(
+        MutationClassification::GitAdvanceGeneratedOperation,
+        point,
+        &before,
+        &git_projection_bytes(&store).await,
+    );
+    let committed_head = repository.head();
+    assert_ne!(
+        committed_head, head_before,
+        "the owning operation reached its Git effect"
+    );
+    store
+        .reconcile_generated_operation(prepared.id())
+        .await
+        .expect("generated advance recovery");
+    assert_eq!(
+        repository.head(),
+        committed_head,
+        "recovery must not duplicate Git commit"
+    );
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+async fn prove_record_reconciled_generated(point: InterruptionPoint) {
+    let (repository, store, _workspace_id, assignment) = generated_operation_fixture().await;
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("interruption reconcile\n"),
+        )
+        .await
+        .expect("prepare generated");
+    assert!(matches!(
+        store
+            .advance_generated_operation(
+                prepared.id(),
+                GeneratedOperationStop::AfterGitCommitBeforeJournal,
+            )
+            .await,
+        Err(GitOperationError::InterruptedAfterGitCommit)
+    ));
+    let committed_head = repository.head();
+    let before = git_projection_bytes(&store).await;
+    assert_git_interrupted(
+        with_interruption(
+            MutationClassification::GitRecordReconciledGeneratedOperation,
+            point,
+            store.reconcile_generated_operation(prepared.id()),
+        )
+        .await,
+        MutationClassification::GitRecordReconciledGeneratedOperation,
+    );
+    let interrupted = git_projection_bytes(&store).await;
+    match point {
+        InterruptionPoint::BeforeCommit => {
+            assert_ne!(
+                interrupted, before,
+                "advance journal is durably reconciled first"
+            );
+        }
+        InterruptionPoint::AfterCommitBeforeAcknowledge => assert_ne!(interrupted, before),
+    }
+    store
+        .reconcile_generated_operation(prepared.id())
+        .await
+        .expect("record-reconciled retry");
+    assert_eq!(repository.head(), committed_head);
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+async fn prove_cancel_generated(point: InterruptionPoint) {
+    let (_repository, store, _workspace_id, assignment) = generated_operation_fixture().await;
+    let prepared = store
+        .prepare_generated_operation(
+            assignment.assignment_id(),
+            &generated_candidate("interruption cancel\n"),
+        )
+        .await
+        .expect("prepare generated");
+    let before = git_projection_bytes(&store).await;
+    assert_git_interrupted(
+        with_interruption(
+            MutationClassification::GitCancelGeneratedOperation,
+            point,
+            store.cancel_generated_operation(prepared.id()),
+        )
+        .await,
+        MutationClassification::GitCancelGeneratedOperation,
+    );
+    assert_git_atomic_effect(
+        MutationClassification::GitCancelGeneratedOperation,
+        point,
+        &before,
+        &git_projection_bytes(&store).await,
+    );
+    store
+        .cancel_generated_operation(prepared.id())
+        .await
+        .expect("generated-cancel retry");
+    assert_ne!(git_projection_bytes(&store).await, before);
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+fn publication_target(classification: MutationClassification) -> PublicationTarget {
+    match classification {
+        MutationClassification::PublicationPreparePush => PublicationTarget::push(
+            RemoteName::new("publish").expect("remote"),
+            "refs/heads/main",
+        )
+        .expect("push target"),
+        MutationClassification::PublicationPrepareFsck => PublicationTarget::Fsck,
+        _ => unreachable!("not a publication-prepare classification"),
+    }
+}
+
+async fn publication_fixture(
+    target: PublicationTarget,
+) -> (
+    TestRepository,
+    CoordinationStore,
+    super::git_store::CheckedOutGitAssignment,
+    super::git_publication::PreparedPublication,
+) {
+    let mut repository = TestRepository::with_base();
+    if matches!(target, PublicationTarget::Push { .. }) {
+        repository.add_bare_remote("publish");
+    }
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["owned.txt"],
+            ActionKind::Publish,
+        ))
+        .await
+        .expect("publication checkout");
+    let prepared = store
+        .prepare_publication_operation(
+            assignment.assignment_id(),
+            &path("P02"),
+            digest('a'),
+            target,
+        )
+        .await
+        .expect("prepare publication");
+    (repository, store, assignment, prepared)
+}
+
+async fn publication_state(
+    store: &CoordinationStore,
+    operation_id: &super::domain::GitOperationId,
+) -> String {
+    let connection = store
+        .database
+        .connect()
+        .expect("publication state connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT state FROM coordination_git_operations WHERE operation_id = ?",
+            vec![turso::Value::Text(operation_id.to_string())],
+        )
+        .await
+        .expect("publication state query");
+    rows.next()
+        .await
+        .expect("publication state row")
+        .expect("publication operation")
+        .get::<String>(0)
+        .expect("publication state")
+}
+
+async fn publication_states(
+    store: &CoordinationStore,
+    operation_id: &super::domain::GitOperationId,
+) -> (String, String) {
+    let connection = store
+        .database
+        .connect()
+        .expect("publication state connection");
+    let mut rows = connection
+        .sql_query(
+            "SELECT operation.state, attestation.state
+             FROM coordination_git_operations operation
+             JOIN coordination_publication_attestations attestation
+               ON attestation.operation_id = operation.operation_id
+             WHERE operation.operation_id = ?",
+            vec![turso::Value::Text(operation_id.to_string())],
+        )
+        .await
+        .expect("publication states query");
+    let row = rows
+        .next()
+        .await
+        .expect("publication states row")
+        .expect("publication operation and attestation");
+    (
+        row.get::<String>(0).expect("operation state"),
+        row.get::<String>(1).expect("attestation state"),
+    )
+}
+
+async fn prove_prepare_publication(
+    classification: MutationClassification,
+    point: InterruptionPoint,
+) {
+    let mut repository = TestRepository::with_base();
+    let target = publication_target(classification);
+    if matches!(target, PublicationTarget::Push { .. }) {
+        repository.add_bare_remote("publish");
+    }
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["owned.txt"],
+            ActionKind::Publish,
+        ))
+        .await
+        .expect("publication checkout");
+    let before = git_projection_bytes(&store).await;
+    assert_git_interrupted(
+        with_interruption(
+            classification,
+            point,
+            store.prepare_publication_operation(
+                assignment.assignment_id(),
+                &path("P02"),
+                digest('a'),
+                target.clone(),
+            ),
+        )
+        .await,
+        classification,
+    );
+    assert_git_atomic_effect(
+        classification,
+        point,
+        &before,
+        &git_projection_bytes(&store).await,
+    );
+    store
+        .prepare_publication_operation(
+            assignment.assignment_id(),
+            &path("P02"),
+            digest('a'),
+            target,
+        )
+        .await
+        .expect("publication-prepare retry");
+    assert_ne!(git_projection_bytes(&store).await, before);
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+async fn prove_register_attestation(point: InterruptionPoint) {
+    let (_repository, store, _assignment, prepared) =
+        publication_fixture(PublicationTarget::Fsck).await;
+    let attestation = prepared
+        .attest("interruption-register-proof")
+        .expect("attestation");
+    let before = git_projection_bytes(&store).await;
+    assert_git_interrupted(
+        with_interruption(
+            MutationClassification::PublicationRegisterAttestation,
+            point,
+            store.register_publication_attestation(prepared.operation_id(), &attestation),
+        )
+        .await,
+        MutationClassification::PublicationRegisterAttestation,
+    );
+    assert_git_atomic_effect(
+        MutationClassification::PublicationRegisterAttestation,
+        point,
+        &before,
+        &git_projection_bytes(&store).await,
+    );
+    store
+        .register_publication_attestation(prepared.operation_id(), &attestation)
+        .await
+        .expect("attestation-register retry");
+    assert_ne!(git_projection_bytes(&store).await, before);
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+async fn registered_attestation_fixture() -> (
+    TestRepository,
+    CoordinationStore,
+    super::git_publication::PreparedPublication,
+    super::git_publication::PublicationAttestation,
+) {
+    let (repository, store, _assignment, prepared) =
+        publication_fixture(PublicationTarget::Fsck).await;
+    let attestation = prepared
+        .attest("interruption-registered-proof")
+        .expect("attestation");
+    store
+        .register_publication_attestation(prepared.operation_id(), &attestation)
+        .await
+        .expect("register attestation");
+    (repository, store, prepared, attestation)
+}
+
+async fn prove_cancel_attestation(point: InterruptionPoint) {
+    let (_repository, store, prepared, _attestation) = registered_attestation_fixture().await;
+    let before = git_projection_bytes(&store).await;
+    assert_git_interrupted(
+        with_interruption(
+            MutationClassification::PublicationCancelAttestation,
+            point,
+            store.cancel_publication_attestation(prepared.operation_id()),
+        )
+        .await,
+        MutationClassification::PublicationCancelAttestation,
+    );
+    assert_git_atomic_effect(
+        MutationClassification::PublicationCancelAttestation,
+        point,
+        &before,
+        &git_projection_bytes(&store).await,
+    );
+    store
+        .cancel_publication_attestation(prepared.operation_id())
+        .await
+        .expect("attestation-cancel retry");
+    assert_ne!(git_projection_bytes(&store).await, before);
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+async fn prove_supersede_attestations(point: InterruptionPoint) {
+    let (_repository, store, _prepared, _attestation) = registered_attestation_fixture().await;
+    let before = git_projection_bytes(&store).await;
+    assert_git_interrupted(
+        with_interruption(
+            MutationClassification::PublicationSupersedeAttestations,
+            point,
+            store.supersede_publication_attestations(&path("P02")),
+        )
+        .await,
+        MutationClassification::PublicationSupersedeAttestations,
+    );
+    assert_git_atomic_effect(
+        MutationClassification::PublicationSupersedeAttestations,
+        point,
+        &before,
+        &git_projection_bytes(&store).await,
+    );
+    store
+        .supersede_publication_attestations(&path("P02"))
+        .await
+        .expect("attestation-supersede retry");
+    assert_ne!(git_projection_bytes(&store).await, before);
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+async fn prove_publication_execution(
+    classification: MutationClassification,
+    point: InterruptionPoint,
+) {
+    let (_repository, store, prepared, attestation) = registered_attestation_fixture().await;
+    assert_git_interrupted(
+        with_interruption(
+            classification,
+            point,
+            store.execute_publication(prepared.operation_id(), Some(&attestation)),
+        )
+        .await,
+        classification,
+    );
+    let interrupted_states = publication_states(&store, prepared.operation_id()).await;
+    let expected_states = match (classification, point) {
+        (MutationClassification::PublicationBeginAttempt, InterruptionPoint::BeforeCommit) => {
+            ("prepared", "available")
+        }
+        (
+            MutationClassification::PublicationBeginAttempt,
+            InterruptionPoint::AfterCommitBeforeAcknowledge,
+        ) => ("prepared", "consuming"),
+        (
+            MutationClassification::PublicationMarkExternalApplied,
+            InterruptionPoint::BeforeCommit,
+        ) => ("prepared", "consuming"),
+        (
+            MutationClassification::PublicationMarkExternalApplied,
+            InterruptionPoint::AfterCommitBeforeAcknowledge,
+        ) => ("external_applied", "consuming"),
+        (MutationClassification::PublicationRecord, InterruptionPoint::BeforeCommit) => {
+            ("external_applied", "consuming")
+        }
+        (
+            MutationClassification::PublicationRecord,
+            InterruptionPoint::AfterCommitBeforeAcknowledge,
+        ) => ("recorded", "consumed"),
+        _ => unreachable!("not a successful publication execution classification"),
+    };
+    assert_eq!(
+        interrupted_states,
+        (expected_states.0.to_owned(), expected_states.1.to_owned()),
+        "{classification:?}"
+    );
+    store
+        .reconcile_publication_operation(prepared.operation_id())
+        .await
+        .expect("publication recovery");
+    assert_eq!(
+        publication_state(&store, prepared.operation_id()).await,
+        "recorded"
+    );
+    store
+        .reconcile_publication_operation(prepared.operation_id())
+        .await
+        .expect("idempotent publication recovery");
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+async fn prove_known_no_mutation(point: InterruptionPoint) {
+    let mut repository = TestRepository::with_base();
+    let base = repository.head();
+    repository.add_bare_remote("publish");
+    repository.git(&["push", "publish", "main:refs/heads/main"]);
+    repository.write("owned.txt", "remote ahead\n");
+    repository.commit_all("remote ahead");
+    repository.git(&["push", "publish", "main:refs/heads/main"]);
+    repository.git(&["reset", "--hard", &base]);
+    let (store, workspace_id) = registered_store(&repository).await;
+    let assignment = store
+        .checkout_git_assignment(checkout_request_with_paths(
+            &workspace_id,
+            repository.canonical_path(),
+            "T05",
+            &["owned.txt"],
+            ActionKind::Publish,
+        ))
+        .await
+        .expect("publication checkout");
+    let prepared = store
+        .prepare_publication_operation(
+            assignment.assignment_id(),
+            &path("P02"),
+            digest('d'),
+            PublicationTarget::push(
+                RemoteName::new("publish").expect("remote"),
+                "refs/heads/main",
+            )
+            .expect("target"),
+        )
+        .await
+        .expect("prepare publication");
+    let attestation = prepared
+        .attest("interruption-no-mutation-proof")
+        .expect("attestation");
+    store
+        .register_publication_attestation(prepared.operation_id(), &attestation)
+        .await
+        .expect("register attestation");
+    assert_git_interrupted(
+        with_interruption(
+            MutationClassification::PublicationMarkKnownNoMutation,
+            point,
+            store.execute_publication(prepared.operation_id(), Some(&attestation)),
+        )
+        .await,
+        MutationClassification::PublicationMarkKnownNoMutation,
+    );
+    assert_eq!(
+        publication_state(&store, prepared.operation_id()).await,
+        if point == InterruptionPoint::BeforeCommit {
+            "prepared"
+        } else {
+            "failed_no_mutation"
+        }
+    );
+    assert!(matches!(
+        store
+            .execute_publication(prepared.operation_id(), Some(&attestation))
+            .await,
+        Err(PublicationError::GitFailed(_))
+    ));
+    assert_eq!(
+        publication_state(&store, prepared.operation_id()).await,
+        "failed_no_mutation"
+    );
+    assert_eq!(
+        repository.head(),
+        base,
+        "a rejected push does not mutate local Git"
+    );
+    store.validate_git_event_replay().await.expect("Git replay");
+}
+
+pub(super) async fn prove_git_interruption(
+    classification: MutationClassification,
+    point: InterruptionPoint,
+) {
+    match classification {
+        MutationClassification::GitRegisterWorktree => prove_register_git_worktree(point).await,
+        MutationClassification::GitCheckoutAssignment
+        | MutationClassification::GitRegisterAndCheckoutAssignment => {
+            prove_checkout(classification, point).await
+        }
+        MutationClassification::GitReleaseCompletion
+        | MutationClassification::GitReleaseCheckIn
+        | MutationClassification::GitReleasePlanningRevision
+        | MutationClassification::GitReleaseCoordinatorRecovery => {
+            prove_release(classification, point).await
+        }
+        MutationClassification::GitRecordSubmission => prove_record_submission(point).await,
+        MutationClassification::GitPrepareGeneratedOperation => {
+            prove_prepare_generated(point).await
+        }
+        MutationClassification::GitAdvanceGeneratedOperation => {
+            prove_advance_generated(point).await
+        }
+        MutationClassification::GitRecordReconciledGeneratedOperation => {
+            prove_record_reconciled_generated(point).await
+        }
+        MutationClassification::GitCancelGeneratedOperation => prove_cancel_generated(point).await,
+        MutationClassification::PublicationPreparePush
+        | MutationClassification::PublicationPrepareFsck => {
+            prove_prepare_publication(classification, point).await
+        }
+        MutationClassification::PublicationRegisterAttestation => {
+            prove_register_attestation(point).await
+        }
+        MutationClassification::PublicationCancelAttestation => {
+            prove_cancel_attestation(point).await
+        }
+        MutationClassification::PublicationSupersedeAttestations => {
+            prove_supersede_attestations(point).await
+        }
+        MutationClassification::PublicationBeginAttempt
+        | MutationClassification::PublicationMarkExternalApplied
+        | MutationClassification::PublicationRecord => {
+            prove_publication_execution(classification, point).await
+        }
+        MutationClassification::PublicationMarkKnownNoMutation => {
+            prove_known_no_mutation(point).await
+        }
+        MutationClassification::InitializeSchema
+        | MutationClassification::CreateHierarchy
+        | MutationClassification::CoordinationCreate
+        | MutationClassification::CoordinationEditDocument
+        | MutationClassification::CoordinationPublishRevision
+        | MutationClassification::CoordinationPublishSnapshot
+        | MutationClassification::CoordinationRecordFinding
+        | MutationClassification::CoordinationBootstrapImport
+        | MutationClassification::RebuildProjections
+        | MutationClassification::LifecycleProjectStarted
+        | MutationClassification::LifecycleAssignmentCheckedOut
+        | MutationClassification::LifecycleAssignmentTransitioned
+        | MutationClassification::LifecyclePlanningSnapshotProposed
+        | MutationClassification::LifecyclePlanningSnapshotReturned
+        | MutationClassification::LifecyclePlanningSnapshotAccepted
+        | MutationClassification::LifecycleReturnedRetried
+        | MutationClassification::LifecycleTransitioned
+        | MutationClassification::LifecycleDependenciesEdited
+        | MutationClassification::LifecycleAcceptedReopened
+        | MutationClassification::LifecycleFindingResolved
+        | MutationClassification::LifecycleVerificationRecorded
+        | MutationClassification::LifecyclePurgeWorkspace => unreachable!("not Git-owned"),
+    }
 }
 
 fn generated_repository() -> TestRepository {

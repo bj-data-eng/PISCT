@@ -41,64 +41,107 @@ pub(super) enum MutationProcedure {
 }
 
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum InterruptionPoint {
-    BeforeCommit,
-    AfterCommitBeforeAcknowledge,
+macro_rules! closed_test_enum {
+    (
+        $visibility:vis enum $name:ident {
+            $($variant:ident),+ $(,)?
+        }
+    ) => {
+        #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+        $visibility enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            $visibility const ALL: &'static [Self] = &[$(Self::$variant),+];
+        }
+    };
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum MutationClassification {
-    InitializeSchema,
-    CreateHierarchy,
-    CoordinationCreate,
-    CoordinationEditDocument,
-    CoordinationPublishRevision,
-    CoordinationPublishSnapshot,
-    CoordinationRecordFinding,
-    CoordinationBootstrapImport,
-    #[cfg(test)]
-    RebuildProjections,
-    LifecycleProjectStarted,
-    LifecycleAssignmentCheckedOut,
-    LifecycleAssignmentTransitioned,
-    LifecyclePlanningSnapshotProposed,
-    LifecyclePlanningSnapshotReturned,
-    LifecyclePlanningSnapshotAccepted,
-    LifecycleReturnedRetried,
-    LifecycleTransitioned,
-    LifecycleDependenciesEdited,
-    LifecycleAcceptedReopened,
-    LifecycleFindingResolved,
-    LifecycleVerificationRecorded,
-    LifecyclePurgeWorkspace,
-    #[cfg(test)]
-    GitRegisterWorktree,
-    #[cfg(test)]
-    GitCheckoutAssignment,
-    GitRegisterAndCheckoutAssignment,
-    GitReleaseCompletion,
-    GitReleaseCheckIn,
-    GitReleasePlanningRevision,
-    #[cfg(test)]
-    GitReleaseCoordinatorRecovery,
-    GitRecordSubmission,
-    GitPrepareGeneratedOperation,
-    GitAdvanceGeneratedOperation,
-    GitRecordReconciledGeneratedOperation,
-    #[cfg(test)]
-    GitCancelGeneratedOperation,
-    PublicationPreparePush,
-    PublicationPrepareFsck,
-    PublicationRegisterAttestation,
-    #[cfg(test)]
-    PublicationCancelAttestation,
-    #[cfg(test)]
-    PublicationSupersedeAttestations,
-    PublicationBeginAttempt,
-    PublicationMarkExternalApplied,
-    PublicationMarkKnownNoMutation,
-    PublicationRecord,
+#[cfg(test)]
+closed_test_enum! {
+    pub(super) enum InterruptionPoint {
+        BeforeCommit,
+        AfterCommitBeforeAcknowledge,
+    }
+}
+
+macro_rules! closed_mutation_classifications {
+    (
+        $visibility:vis enum $name:ident {
+            $(
+                $(#[$variant_attribute:meta])*
+                $variant:ident
+            ),+ $(,)?
+        }
+    ) => {
+        #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+        $visibility enum $name {
+            $($(#[$variant_attribute])* $variant),+
+        }
+
+        #[cfg(test)]
+        impl $name {
+            $visibility const ALL: &'static [Self] = &[
+                $($(#[$variant_attribute])* Self::$variant),+
+            ];
+        }
+    };
+}
+
+closed_mutation_classifications! {
+    pub(super) enum MutationClassification {
+        InitializeSchema,
+        CreateHierarchy,
+        CoordinationCreate,
+        CoordinationEditDocument,
+        CoordinationPublishRevision,
+        CoordinationPublishSnapshot,
+        CoordinationRecordFinding,
+        CoordinationBootstrapImport,
+        #[cfg(test)]
+        RebuildProjections,
+        LifecycleProjectStarted,
+        LifecycleAssignmentCheckedOut,
+        LifecycleAssignmentTransitioned,
+        LifecyclePlanningSnapshotProposed,
+        LifecyclePlanningSnapshotReturned,
+        LifecyclePlanningSnapshotAccepted,
+        LifecycleReturnedRetried,
+        LifecycleTransitioned,
+        LifecycleDependenciesEdited,
+        LifecycleAcceptedReopened,
+        LifecycleFindingResolved,
+        LifecycleVerificationRecorded,
+        LifecyclePurgeWorkspace,
+        #[cfg(test)]
+        GitRegisterWorktree,
+        #[cfg(test)]
+        GitCheckoutAssignment,
+        GitRegisterAndCheckoutAssignment,
+        GitReleaseCompletion,
+        GitReleaseCheckIn,
+        GitReleasePlanningRevision,
+        #[cfg(test)]
+        GitReleaseCoordinatorRecovery,
+        GitRecordSubmission,
+        GitPrepareGeneratedOperation,
+        GitAdvanceGeneratedOperation,
+        GitRecordReconciledGeneratedOperation,
+        #[cfg(test)]
+        GitCancelGeneratedOperation,
+        PublicationPreparePush,
+        PublicationPrepareFsck,
+        PublicationRegisterAttestation,
+        #[cfg(test)]
+        PublicationCancelAttestation,
+        #[cfg(test)]
+        PublicationSupersedeAttestations,
+        PublicationBeginAttempt,
+        PublicationMarkExternalApplied,
+        PublicationMarkKnownNoMutation,
+        PublicationRecord,
+    }
 }
 
 impl MutationClassification {
@@ -164,7 +207,7 @@ impl MutationClassification {
     }
 
     #[cfg(test)]
-    const fn catalog_entry(self) -> MutationCatalogEntry {
+    pub(super) const fn catalog_entry(self) -> MutationCatalogEntry {
         let (classification_id, typed_variant) = match self {
             Self::InitializeSchema => ("schema.initialize", "SchemaMutation::Initialize"),
             Self::CreateHierarchy => (
@@ -343,9 +386,67 @@ impl MutationClassification {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct MutationCatalogEntry {
-    classification: MutationClassification,
-    classification_id: &'static str,
-    typed_variant: &'static str,
+    pub(super) classification: MutationClassification,
+    pub(super) classification_id: &'static str,
+    pub(super) typed_variant: &'static str,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum InterruptionApplicability {
+    ReachableOwningOperation,
+    ReplayOnly,
+}
+
+#[cfg(test)]
+impl MutationClassification {
+    pub(super) const fn interruption_applicability(self) -> InterruptionApplicability {
+        match self {
+            Self::LifecycleTransitioned => InterruptionApplicability::ReplayOnly,
+            Self::InitializeSchema
+            | Self::CreateHierarchy
+            | Self::CoordinationCreate
+            | Self::CoordinationEditDocument
+            | Self::CoordinationPublishRevision
+            | Self::CoordinationPublishSnapshot
+            | Self::CoordinationRecordFinding
+            | Self::CoordinationBootstrapImport
+            | Self::RebuildProjections
+            | Self::LifecycleProjectStarted
+            | Self::LifecycleAssignmentCheckedOut
+            | Self::LifecycleAssignmentTransitioned
+            | Self::LifecyclePlanningSnapshotProposed
+            | Self::LifecyclePlanningSnapshotReturned
+            | Self::LifecyclePlanningSnapshotAccepted
+            | Self::LifecycleReturnedRetried
+            | Self::LifecycleDependenciesEdited
+            | Self::LifecycleAcceptedReopened
+            | Self::LifecycleFindingResolved
+            | Self::LifecycleVerificationRecorded
+            | Self::LifecyclePurgeWorkspace
+            | Self::GitRegisterWorktree
+            | Self::GitCheckoutAssignment
+            | Self::GitRegisterAndCheckoutAssignment
+            | Self::GitReleaseCompletion
+            | Self::GitReleaseCheckIn
+            | Self::GitReleasePlanningRevision
+            | Self::GitReleaseCoordinatorRecovery
+            | Self::GitRecordSubmission
+            | Self::GitPrepareGeneratedOperation
+            | Self::GitAdvanceGeneratedOperation
+            | Self::GitRecordReconciledGeneratedOperation
+            | Self::GitCancelGeneratedOperation
+            | Self::PublicationPreparePush
+            | Self::PublicationPrepareFsck
+            | Self::PublicationRegisterAttestation
+            | Self::PublicationCancelAttestation
+            | Self::PublicationSupersedeAttestations
+            | Self::PublicationBeginAttempt
+            | Self::PublicationMarkExternalApplied
+            | Self::PublicationMarkKnownNoMutation
+            | Self::PublicationRecord => InterruptionApplicability::ReachableOwningOperation,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -359,7 +460,10 @@ pub(super) enum InterruptionEffect {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ReplayEquivalence {
     NoEffectThenSingleCommit,
-    ExactRetryIsEquivalent,
+    ExactRetryReturnsDurableResult,
+    RetryPreservesCommittedState,
+    RecoveryCompletesExternalEffect,
+    RetryConfirmsKnownNoMutation,
 }
 
 #[cfg(test)]
@@ -383,29 +487,94 @@ pub(super) struct InterruptionCatalogRow {
 
 #[cfg(test)]
 pub(super) fn interruption_catalog() -> Vec<InterruptionCatalogRow> {
-    let entry = MutationClassification::CreateHierarchy.catalog_entry();
-    vec![
-        InterruptionCatalogRow {
-            classification_id: entry.classification_id,
-            typed_variant: entry.typed_variant,
-            procedure: entry.classification.procedure(),
-            point: InterruptionPoint::BeforeCommit,
-            effect: InterruptionEffect::Rollback,
-            focused_test_id: "p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_cleanly",
-            replay_equivalence: ReplayEquivalence::NoEffectThenSingleCommit,
-            cleanup: CleanupPredicate::ConnectionReusable,
-        },
-        InterruptionCatalogRow {
-            classification_id: entry.classification_id,
-            typed_variant: entry.typed_variant,
-            procedure: entry.classification.procedure(),
-            point: InterruptionPoint::AfterCommitBeforeAcknowledge,
-            effect: InterruptionEffect::CompleteCommit,
-            focused_test_id: "p04_c02_t07_committed_but_unacknowledged_retry_returns_the_durable_receipt",
-            replay_equivalence: ReplayEquivalence::ExactRetryIsEquivalent,
-            cleanup: CleanupPredicate::ConnectionReusable,
-        },
-    ]
+    MutationClassification::ALL
+        .iter()
+        .filter(|classification| {
+            classification.interruption_applicability()
+                == InterruptionApplicability::ReachableOwningOperation
+        })
+        .flat_map(|classification| {
+            InterruptionPoint::ALL.iter().map(move |point| {
+                let entry = classification.catalog_entry();
+                let (effect, replay_equivalence) = match point {
+                    InterruptionPoint::BeforeCommit => (
+                        InterruptionEffect::Rollback,
+                        ReplayEquivalence::NoEffectThenSingleCommit,
+                    ),
+                    InterruptionPoint::AfterCommitBeforeAcknowledge => (
+                        InterruptionEffect::CompleteCommit,
+                        classification.post_commit_replay_equivalence(),
+                    ),
+                };
+                InterruptionCatalogRow {
+                    classification_id: entry.classification_id,
+                    typed_variant: entry.typed_variant,
+                    procedure: entry.classification.procedure(),
+                    point: *point,
+                    effect,
+                    focused_test_id:
+                        "p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation",
+                    replay_equivalence,
+                    cleanup: CleanupPredicate::ConnectionReusable,
+                }
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+impl MutationClassification {
+    const fn post_commit_replay_equivalence(self) -> ReplayEquivalence {
+        match self {
+            Self::InitializeSchema
+            | Self::CreateHierarchy
+            | Self::CoordinationCreate
+            | Self::CoordinationEditDocument
+            | Self::CoordinationPublishRevision
+            | Self::CoordinationPublishSnapshot
+            | Self::CoordinationRecordFinding
+            | Self::CoordinationBootstrapImport
+            | Self::RebuildProjections
+            | Self::LifecycleProjectStarted
+            | Self::LifecycleAssignmentCheckedOut
+            | Self::LifecycleDependenciesEdited
+            | Self::LifecycleVerificationRecorded
+            | Self::LifecyclePurgeWorkspace
+            | Self::GitRegisterWorktree
+            | Self::GitReleaseCompletion
+            | Self::GitReleaseCheckIn
+            | Self::GitReleasePlanningRevision
+            | Self::GitReleaseCoordinatorRecovery
+            | Self::GitRecordSubmission
+            | Self::GitPrepareGeneratedOperation
+            | Self::GitCancelGeneratedOperation
+            | Self::PublicationPreparePush
+            | Self::PublicationPrepareFsck
+            | Self::PublicationRegisterAttestation
+            | Self::PublicationCancelAttestation
+            | Self::PublicationSupersedeAttestations => {
+                ReplayEquivalence::ExactRetryReturnsDurableResult
+            }
+            Self::LifecycleAssignmentTransitioned
+            | Self::LifecyclePlanningSnapshotProposed
+            | Self::LifecyclePlanningSnapshotReturned
+            | Self::LifecyclePlanningSnapshotAccepted
+            | Self::LifecycleReturnedRetried
+            | Self::LifecycleAcceptedReopened
+            | Self::LifecycleFindingResolved
+            | Self::GitCheckoutAssignment
+            | Self::GitRegisterAndCheckoutAssignment => {
+                ReplayEquivalence::RetryPreservesCommittedState
+            }
+            Self::GitAdvanceGeneratedOperation
+            | Self::GitRecordReconciledGeneratedOperation
+            | Self::PublicationBeginAttempt
+            | Self::PublicationMarkExternalApplied
+            | Self::PublicationRecord => ReplayEquivalence::RecoveryCompletesExternalEffect,
+            Self::PublicationMarkKnownNoMutation => ReplayEquivalence::RetryConfirmsKnownNoMutation,
+            Self::LifecycleTransitioned => panic!("replay-only classification has no row"),
+        }
+    }
 }
 
 pub(super) struct MutationTransaction<'connection> {
@@ -467,14 +636,14 @@ pub(super) async fn begin_mutation(
     Ok(MutationTransaction {
         transaction,
         #[cfg(test)]
-        interruption: active_interruption(procedure),
+        interruption: active_interruption(classification),
     })
 }
 
 #[cfg(test)]
 #[derive(Clone, Copy)]
 struct InterruptionActivation {
-    procedure: MutationProcedure,
+    classification: MutationClassification,
     point: InterruptionPoint,
 }
 
@@ -485,7 +654,7 @@ tokio::task_local! {
 
 #[cfg(test)]
 pub(super) async fn with_interruption<F>(
-    procedure: MutationProcedure,
+    classification: MutationClassification,
     point: InterruptionPoint,
     future: F,
 ) -> F::Output
@@ -493,14 +662,22 @@ where
     F: std::future::Future,
 {
     ACTIVE_INTERRUPTION
-        .scope(InterruptionActivation { procedure, point }, future)
+        .scope(
+            InterruptionActivation {
+                classification,
+                point,
+            },
+            future,
+        )
         .await
 }
 
 #[cfg(test)]
-fn active_interruption(procedure: MutationProcedure) -> Option<InterruptionPoint> {
+fn active_interruption(classification: MutationClassification) -> Option<InterruptionPoint> {
     ACTIVE_INTERRUPTION
-        .try_with(|activation| (activation.procedure == procedure).then_some(activation.point))
+        .try_with(|activation| {
+            (activation.classification == classification).then_some(activation.point)
+        })
         .ok()
         .flatten()
 }

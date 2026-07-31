@@ -12,6 +12,76 @@ use super::path::{HierarchyPath, RevisionPath};
 use super::planning_store::load_revision_by_path;
 use super::search::{DocumentSearchRequest, SectionDocumentSelector, SectionReadRequest};
 use super::store::{CoordinationStore, CoordinationStoreError};
+use super::transaction_boundary::MutationClassification;
+
+pub(super) async fn interruption_document_command(
+    classification: MutationClassification,
+) -> (CoordinationStore, NormalizedCommand) {
+    let (store, workspace_id) = store_with_project().await;
+    let section_id = SectionId::generate();
+    let edit = edit_command(
+        CommandId::generate(),
+        &workspace_id,
+        2,
+        "P02",
+        0,
+        vec![insert(section_id.clone(), None, 1, "Objective", "Body")],
+    );
+    if classification == MutationClassification::CoordinationEditDocument {
+        return (store, edit);
+    }
+    store
+        .execute(&edit)
+        .await
+        .expect("interruption fixture edit");
+
+    let revision = publish_revision(&workspace_id, 3, "P02", 1, CommandId::generate());
+    if classification == MutationClassification::CoordinationPublishRevision {
+        return (store, revision);
+    }
+    store
+        .execute(&revision)
+        .await
+        .expect("interruption fixture revision");
+
+    let snapshot = NormalizedCommand::PublishSnapshot(
+        NormalizedPublishSnapshot::new(
+            CommandId::generate(),
+            workspace_id.clone(),
+            4,
+            path("P02"),
+            vec![RevisionPath::parse("P02/V01").expect("revision path")],
+        )
+        .expect("interruption fixture snapshot"),
+    );
+    if classification == MutationClassification::CoordinationPublishSnapshot {
+        return (store, snapshot);
+    }
+    store
+        .execute(&snapshot)
+        .await
+        .expect("interruption fixture snapshot commit");
+    let published = store
+        .latest_snapshot(&workspace_id, &path("P02"))
+        .await
+        .expect("published snapshot");
+    let finding = NormalizedCommand::RecordFinding(NormalizedRecordFinding::new(
+        CommandId::generate(),
+        workspace_id,
+        5,
+        published.snapshot_id().clone(),
+        RevisionPath::parse("P02/V01").expect("revision path"),
+        section_id,
+        FindingSeverity::Medium,
+        Title::normalize("Interruption finding").expect("summary"),
+        Body::normalize("Interruption detail").expect("detail"),
+    ));
+    assert_eq!(
+        classification,
+        MutationClassification::CoordinationRecordFinding
+    );
+    (store, finding)
+}
 
 #[test]
 fn failed_multi_operation_edit_preserves_the_complete_draft() {
