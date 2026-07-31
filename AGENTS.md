@@ -51,6 +51,10 @@ descriptive crate list for them.
 | Focused verification | Tracked `#[cfg(test)]` modules in `src/` |
 | Additional local commands | Cargo targets in `Cargo.toml`, `src/main.rs`, and `README.md` |
 
+`skills/` and `agent-profiles/` are MCP-facing product source under development,
+not authoritative instruction for Codex development execution. Current
+development uses the installed standalone skill, profiles, and processes.
+
 When these sources disagree, report the exact paths and revisions. Do not guess,
 silently update another document, or widen the task to reconcile them.
 
