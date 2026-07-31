@@ -1,8 +1,10 @@
 use super::lifecycle_oracle::{
-    ActionKind, CursorEffect, EligibleAction, FixtureMutation, LifecycleAction, LifecycleOracle,
-    OracleStage, Path, PublicResult, ReservationState, Role, StableErrorCode, TaskReadiness,
-    WorkState,
+    ActionKind, CursorEffect, EligibleAction, FixtureMutation, IntentBranch, IntentRejectionCode,
+    LifecycleAction, LifecycleOracle, McpSemanticAction, OracleStage, Path, PublicResult,
+    ReservationState, Role, StableErrorCode, TaskReadiness, WorkState, intent_branch_inventory,
+    lower_mcp_intent,
 };
+use serde_json::json;
 
 fn assignment_envelope(action: &LifecycleAction) -> Option<&EligibleAction> {
     match action {
@@ -104,6 +106,222 @@ fn request_correction_with_exact_target(
     assert_eq!(action.generation(), generation + 1);
     assert_eq!(action.state(), WorkState::Eligible);
     next
+}
+
+#[test]
+fn p04_c03_t01_worker_prompt_during_planning_review_is_request_derived_rejection() {
+    let planning_review = reserve(reserve_and_complete(accept(
+        LifecycleOracle::initial(),
+        LifecycleAction::start_fresh(),
+    )));
+
+    let rejection = lower_mcp_intent(
+        "worker_prompt",
+        &json!({"path": "P01", "format": "json"}),
+        &planning_review,
+    )
+    .expect_rejected("a worker cannot consume a planning-review assignment");
+
+    assert_eq!(rejection.code(), IntentRejectionCode::CoordinationRejected);
+}
+
+#[test]
+fn p04_c03_t01_coordinator_next_before_review_acceptance_is_request_derived_rejection() {
+    let reserved_task_review = reserve(reserve_and_complete(canonical_through_planning()));
+
+    let rejection = lower_mcp_intent(
+        "coordinator_next",
+        &json!({"path": "P01"}),
+        &reserved_task_review,
+    )
+    .expect_rejected("checked-out review must be accepted or returned before another selection");
+
+    assert_eq!(rejection.code(), IntentRejectionCode::CoordinationRejected);
+}
+
+#[test]
+fn p04_c03_t01_request_discriminators_select_distinct_semantic_branches() {
+    let oracle = canonical_through_task_two_review();
+    let preview = lower_mcp_intent(
+        "coordinator_generate",
+        &json!({"path": "P01", "mode": "preview"}),
+        &oracle,
+    )
+    .expect_action("preview is a normalized generation intent");
+    let apply = lower_mcp_intent(
+        "coordinator_generate",
+        &json!({"path": "P01", "mode": "apply"}),
+        &oracle,
+    )
+    .expect_action("apply is a normalized generation intent");
+
+    assert_eq!(preview.branch(), IntentBranch::CoordinatorGeneratePreview);
+    assert_eq!(apply.branch(), IntentBranch::CoordinatorGenerateApply);
+    assert_ne!(preview, apply);
+    assert!(matches!(preview, McpSemanticAction::Inspect { .. }));
+    assert!(matches!(apply, McpSemanticAction::Mutate { .. }));
+}
+
+#[test]
+fn p04_c03_t01_closed_intent_inventory_has_all_34_request_branches_for_every_pre_state() {
+    let inventory = intent_branch_inventory();
+    assert_eq!(inventory.len(), 34);
+    assert_eq!(
+        inventory
+            .iter()
+            .map(|entry| entry.branch())
+            .collect::<Vec<_>>(),
+        IntentBranch::ALL
+    );
+
+    let states = LifecycleOracle::fixtures_for_each_stage();
+    assert_eq!(states.len(), 30);
+    let mut cells = 0;
+    for entry in inventory {
+        let mut admitted = false;
+        for state in &states {
+            let lowering = lower_mcp_intent(entry.tool(), entry.normalized_arguments(), state);
+            assert!(
+                lowering.is_action() || lowering.is_rejected(),
+                "every inventory/pre-state cell must lower: {entry:?} / {:?}",
+                state.observation()
+            );
+            match lowering {
+                super::lifecycle_oracle::IntentLowering::Action(action) => {
+                    assert_eq!(action.branch(), entry.branch());
+                    admitted = true;
+                }
+                super::lifecycle_oracle::IntentLowering::Rejected(rejection) => {
+                    assert!(!matches!(
+                        rejection.code(),
+                        IntentRejectionCode::UnknownTool
+                            | IntentRejectionCode::UnknownDiscriminator
+                            | IntentRejectionCode::MalformedArguments
+                    ));
+                }
+            }
+            cells += 1;
+        }
+        assert!(
+            admitted,
+            "inventory branch has no reachable admitted state: {entry:?}"
+        );
+    }
+    assert_eq!(cells, 34 * 30);
+}
+
+#[test]
+fn p04_c03_t01_tool_discriminator_arguments_and_pre_state_mutations_are_detected() {
+    let worker = reserve(canonical_through_planning());
+    let worker_path = json!({"path": "P01/I01/S01/C01/T01", "format": "json"});
+    assert_eq!(
+        lower_mcp_intent("worker_prompt", &worker_path, &worker)
+            .expect_action("worker prompt must match worker state")
+            .branch(),
+        IntentBranch::WorkerPrompt
+    );
+
+    assert_eq!(
+        lower_mcp_intent("reviewer_prompt", &worker_path, &worker)
+            .expect_rejected("tool mutation changes the role intent")
+            .code(),
+        IntentRejectionCode::CoordinationRejected
+    );
+    assert_eq!(
+        lower_mcp_intent("future_prompt", &worker_path, &worker)
+            .expect_rejected("unknown tools are closed")
+            .code(),
+        IntentRejectionCode::UnknownTool
+    );
+    assert_eq!(
+        lower_mcp_intent(
+            "coordinator_generate",
+            &json!({"path": "P01", "mode": "future"}),
+            &worker,
+        )
+        .expect_rejected("unknown discriminators are closed")
+        .code(),
+        IntentRejectionCode::UnknownDiscriminator
+    );
+    assert_eq!(
+        lower_mcp_intent(
+            "worker_prompt",
+            &json!({"path": "P01/I01/S01/C01/T01", "format": "json", "step": "x"}),
+            &worker,
+        )
+        .expect_rejected("extra arguments are not expectation inputs")
+        .code(),
+        IntentRejectionCode::MalformedArguments
+    );
+    assert_eq!(
+        lower_mcp_intent(
+            "worker_verify",
+            &json!({
+                "path": "P01/I01/S01/C01/T01",
+                "generation": "7",
+                "context_digest": "sha256:fixture-context"
+            }),
+            &worker,
+        )
+        .expect_rejected("malformed relevant arguments are closed")
+        .code(),
+        IntentRejectionCode::MalformedArguments
+    );
+    assert_eq!(
+        lower_mcp_intent(
+            "worker_prompt",
+            &json!({"path": "P01/I01/S01/C01/T02", "format": "json"}),
+            &worker,
+        )
+        .expect_rejected("path mutation changes the normalized intent")
+        .code(),
+        IntentRejectionCode::CoordinationRejected
+    );
+
+    let planning_review = reserve(reserve_and_complete(accept(
+        LifecycleOracle::initial(),
+        LifecycleAction::start_fresh(),
+    )));
+    assert_eq!(
+        lower_mcp_intent("worker_prompt", &worker_path, &planning_review)
+            .expect_rejected("pre-state mutation changes role validity")
+            .code(),
+        IntentRejectionCode::CoordinationRejected
+    );
+}
+
+#[test]
+fn p04_c03_t01_normalized_intent_is_independent_of_arbitrary_scenario_and_step_ids() {
+    let worker = reserve(canonical_through_planning());
+    let arguments = json!({
+        "path": "P01/I01/S01/C01/T01",
+        "generation": worker.observation().generation(),
+        "context_digest": "sha256:fixture-context",
+        "format": "json"
+    });
+    let expected = lower_mcp_intent("worker_verify", &arguments, &worker);
+    assert!(
+        expected
+            .clone()
+            .expect_action("matching worker verify intent")
+            .lifecycle_action()
+            .is_none()
+    );
+
+    for (_scenario_id, _step_id) in [
+        ("canonical-lifecycle-oracle", "worker-verify"),
+        ("renamed", "renamed"),
+        ("arbitrary-💥", "0000"),
+    ] {
+        assert_eq!(
+            lower_mcp_intent("worker_verify", &arguments, &worker),
+            expected
+        );
+    }
+
+    let source = include_str!("lifecycle_oracle.rs");
+    assert!(!source.contains("scenario_id"));
+    assert!(!source.contains("step_id"));
 }
 
 #[test]

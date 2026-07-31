@@ -107,6 +107,1405 @@ pub(crate) enum FixtureMutation {
     CursorEffect,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IntentBranch {
+    CoordinatorCreate,
+    CoordinatorEditDocumentInsert,
+    CoordinatorEditDocumentReplace,
+    CoordinatorEditDocumentMove,
+    CoordinatorEditDocumentArchive,
+    CoordinatorEditDocumentRestore,
+    CoordinatorEditDependencyAdd,
+    CoordinatorEditDependencyRemove,
+    CoordinatorStart,
+    CoordinatorNext,
+    CoordinatorPrompt,
+    CoordinatorVerify,
+    CoordinatorSubmitBlocked,
+    CoordinatorSubmitReturned,
+    CoordinatorSubmitCompleted,
+    CoordinatorSubmitAccepted,
+    CoordinatorGeneratePreview,
+    CoordinatorGenerateApply,
+    CoordinatorPublishDocumentRevision,
+    CoordinatorPublishPlanningSnapshot,
+    CoordinatorPublishPreparePush,
+    CoordinatorPublishPrepareFsck,
+    CoordinatorPublishAttestationPush,
+    CoordinatorPublishAttestationFsck,
+    WorkerPrompt,
+    WorkerVerify,
+    ReviewerPrompt,
+    ReviewerVerify,
+    AdminCorrectReturnAssignment,
+    AdminCorrectReopenAccepted,
+    AdminCorrectResolveFinding,
+    AdminCorrectReleaseReservation,
+    AdminImport,
+    AdminPurge,
+}
+
+impl IntentBranch {
+    pub(crate) const ALL: [Self; 34] = [
+        Self::CoordinatorCreate,
+        Self::CoordinatorEditDocumentInsert,
+        Self::CoordinatorEditDocumentReplace,
+        Self::CoordinatorEditDocumentMove,
+        Self::CoordinatorEditDocumentArchive,
+        Self::CoordinatorEditDocumentRestore,
+        Self::CoordinatorEditDependencyAdd,
+        Self::CoordinatorEditDependencyRemove,
+        Self::CoordinatorStart,
+        Self::CoordinatorNext,
+        Self::CoordinatorPrompt,
+        Self::CoordinatorVerify,
+        Self::CoordinatorSubmitBlocked,
+        Self::CoordinatorSubmitReturned,
+        Self::CoordinatorSubmitCompleted,
+        Self::CoordinatorSubmitAccepted,
+        Self::CoordinatorGeneratePreview,
+        Self::CoordinatorGenerateApply,
+        Self::CoordinatorPublishDocumentRevision,
+        Self::CoordinatorPublishPlanningSnapshot,
+        Self::CoordinatorPublishPreparePush,
+        Self::CoordinatorPublishPrepareFsck,
+        Self::CoordinatorPublishAttestationPush,
+        Self::CoordinatorPublishAttestationFsck,
+        Self::WorkerPrompt,
+        Self::WorkerVerify,
+        Self::ReviewerPrompt,
+        Self::ReviewerVerify,
+        Self::AdminCorrectReturnAssignment,
+        Self::AdminCorrectReopenAccepted,
+        Self::AdminCorrectResolveFinding,
+        Self::AdminCorrectReleaseReservation,
+        Self::AdminImport,
+        Self::AdminPurge,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IntentRejectionCode {
+    UnknownTool,
+    UnknownDiscriminator,
+    MalformedArguments,
+    CoordinationRejected,
+    StaleGeneration,
+    AuthorizationDenied,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IntentRejection {
+    code: IntentRejectionCode,
+}
+
+impl IntentRejection {
+    pub(crate) const fn code(self) -> IntentRejectionCode {
+        self.code
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum McpSemanticAction {
+    Inspect {
+        branch: IntentBranch,
+    },
+    Mutate {
+        branch: IntentBranch,
+        lifecycle: Option<LifecycleAction>,
+    },
+    Edit {
+        branches: Vec<IntentBranch>,
+    },
+}
+
+impl McpSemanticAction {
+    pub(crate) fn branch(&self) -> IntentBranch {
+        match self {
+            Self::Inspect { branch } | Self::Mutate { branch, .. } => *branch,
+            Self::Edit { branches } => branches[0],
+        }
+    }
+
+    pub(crate) fn lifecycle_action(&self) -> Option<&LifecycleAction> {
+        match self {
+            Self::Mutate { lifecycle, .. } => lifecycle.as_ref(),
+            Self::Inspect { .. } | Self::Edit { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum IntentLowering {
+    Action(McpSemanticAction),
+    Rejected(IntentRejection),
+}
+
+impl IntentLowering {
+    pub(crate) const fn is_action(&self) -> bool {
+        matches!(self, Self::Action(_))
+    }
+
+    pub(crate) const fn is_rejected(&self) -> bool {
+        matches!(self, Self::Rejected(_))
+    }
+
+    pub(crate) fn expect_action(self, message: &str) -> McpSemanticAction {
+        match self {
+            Self::Action(action) => action,
+            Self::Rejected(rejection) => panic!("{message}: rejected as {:?}", rejection.code),
+        }
+    }
+
+    pub(crate) fn expect_rejected(self, message: &str) -> IntentRejection {
+        match self {
+            Self::Rejected(rejection) => rejection,
+            Self::Action(action) => panic!("{message}: lowered as {action:?}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IntentInventoryEntry {
+    branch: IntentBranch,
+    tool: &'static str,
+    normalized_arguments: Value,
+}
+
+impl IntentInventoryEntry {
+    pub(crate) const fn branch(&self) -> IntentBranch {
+        self.branch
+    }
+
+    pub(crate) const fn tool(&self) -> &'static str {
+        self.tool
+    }
+
+    pub(crate) const fn normalized_arguments(&self) -> &Value {
+        &self.normalized_arguments
+    }
+}
+
+#[derive(Debug)]
+struct ParsedIntent {
+    branches: Vec<IntentBranch>,
+    path: Option<Path>,
+    generation: Option<u64>,
+}
+
+pub(crate) fn intent_branch_inventory() -> Vec<IntentInventoryEntry> {
+    let envelope = |outcome| {
+        json!({
+            "path": "P01/I01/S01/C01/T01",
+            "generation": 7,
+            "context_digest": "sha256:fixture-context",
+            "outcome": outcome
+        })
+    };
+    let verify = || {
+        json!({
+            "path": "P01/I01/S01/C01/T01",
+            "generation": 7,
+            "context_digest": "sha256:fixture-context",
+            "format": "json"
+        })
+    };
+    let correction = |operation| {
+        json!({
+            "correction": {
+                "operation": operation,
+                "path": "P01/I01/S01/C01/T01",
+                "generation": 7,
+                "context_digest": "sha256:fixture-context",
+                "reason": "fixture reason"
+            }
+        })
+    };
+    vec![
+        inventory_entry(
+            IntentBranch::CoordinatorCreate,
+            "coordinator_create",
+            json!({
+                "parent": null,
+                "title": "Fixture Project",
+                "expected_workspace_cursor": 0,
+                "authorization": null
+            }),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorEditDocumentInsert,
+            "coordinator_edit",
+            edit_document(json!({
+                "operation": "insert",
+                "parent_section_id": null,
+                "ordinal": 1,
+                "heading": "Objective",
+                "body": "Fixture body",
+                "section_kind": "objective"
+            })),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorEditDocumentReplace,
+            "coordinator_edit",
+            edit_document(json!({
+                "operation": "replace",
+                "section_id": "01",
+                "heading": "Objective",
+                "body": "Fixture body",
+                "section_kind": "objective"
+            })),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorEditDocumentMove,
+            "coordinator_edit",
+            edit_document(json!({
+                "operation": "move",
+                "section_id": "01",
+                "parent_section_id": null,
+                "ordinal": 1
+            })),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorEditDocumentArchive,
+            "coordinator_edit",
+            edit_document(json!({"operation": "archive", "section_id": "01"})),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorEditDocumentRestore,
+            "coordinator_edit",
+            edit_document(json!({
+                "operation": "restore",
+                "section_id": "01",
+                "parent_section_id": null,
+                "ordinal": 1
+            })),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorEditDependencyAdd,
+            "coordinator_edit",
+            edit_dependency(json!({
+                "operation": "add",
+                "depends_on": "P01/I01/S01/C01/T01"
+            })),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorEditDependencyRemove,
+            "coordinator_edit",
+            edit_dependency(json!({
+                "operation": "remove",
+                "depends_on": "P01/I01/S01/C01/T01"
+            })),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorStart,
+            "coordinator_start",
+            json!({"path": "P01"}),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorNext,
+            "coordinator_next",
+            json!({"path": "P01"}),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorPrompt,
+            "coordinator_prompt",
+            json!({"path": "P01", "format": "json"}),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorVerify,
+            "coordinator_verify",
+            verify(),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorSubmitBlocked,
+            "coordinator_submit",
+            envelope("blocked"),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorSubmitReturned,
+            "coordinator_submit",
+            envelope("returned"),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorSubmitCompleted,
+            "coordinator_submit",
+            envelope("completed"),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorSubmitAccepted,
+            "coordinator_submit",
+            envelope("accepted"),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorGeneratePreview,
+            "coordinator_generate",
+            json!({"path": "P01", "mode": "preview"}),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorGenerateApply,
+            "coordinator_generate",
+            json!({"path": "P01", "mode": "apply"}),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorPublishDocumentRevision,
+            "coordinator_publish",
+            json!({"command": {
+                "operation": "document_revision",
+                "path": "P01",
+                "expected_generation": 7
+            }}),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorPublishPlanningSnapshot,
+            "coordinator_publish",
+            json!({"command": {
+                "operation": "planning_snapshot",
+                "path": "P01",
+                "revisions": ["P01/V01"]
+            }}),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorPublishPreparePush,
+            "coordinator_publish",
+            publication_prepare(json!({
+                "target": "push",
+                "remote": "origin",
+                "destination": "refs/heads/main"
+            })),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorPublishPrepareFsck,
+            "coordinator_publish",
+            publication_prepare(json!({"target": "fsck"})),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorPublishAttestationPush,
+            "coordinator_publish",
+            publication_attestation(json!({
+                "target": "push",
+                "remote": "origin",
+                "destination": "refs/heads/main"
+            })),
+        ),
+        inventory_entry(
+            IntentBranch::CoordinatorPublishAttestationFsck,
+            "coordinator_publish",
+            publication_attestation(json!({"target": "fsck"})),
+        ),
+        inventory_entry(
+            IntentBranch::WorkerPrompt,
+            "worker_prompt",
+            json!({"path": "P01/I01/S01/C01/T01", "format": "json"}),
+        ),
+        inventory_entry(IntentBranch::WorkerVerify, "worker_verify", verify()),
+        inventory_entry(
+            IntentBranch::ReviewerPrompt,
+            "reviewer_prompt",
+            json!({"path": "P01/I01/S01/C01/T01", "format": "json"}),
+        ),
+        inventory_entry(IntentBranch::ReviewerVerify, "reviewer_verify", verify()),
+        inventory_entry(
+            IntentBranch::AdminCorrectReturnAssignment,
+            "admin_correct",
+            correction("return_assignment"),
+        ),
+        inventory_entry(
+            IntentBranch::AdminCorrectReopenAccepted,
+            "admin_correct",
+            correction("reopen_accepted"),
+        ),
+        inventory_entry(
+            IntentBranch::AdminCorrectResolveFinding,
+            "admin_correct",
+            json!({"correction": {
+                "operation": "resolve_finding",
+                "path": "P01/I01/S01/C01/T01",
+                "generation": 7,
+                "context_digest": "sha256:fixture-context",
+                "finding_id": "F01",
+                "reason": "fixture reason"
+            }}),
+        ),
+        inventory_entry(
+            IntentBranch::AdminCorrectReleaseReservation,
+            "admin_correct",
+            json!({"correction": {
+                "operation": "release_reservation",
+                "path": "P01/I01/S01/C01/T01",
+                "generation": 7,
+                "reason": "fixture reason"
+            }}),
+        ),
+        inventory_entry(
+            IntentBranch::AdminImport,
+            "admin_import",
+            json!({
+                "project_folder": "plans/P01-fixture",
+                "expected_workspace_cursor": 0
+            }),
+        ),
+        inventory_entry(
+            IntentBranch::AdminPurge,
+            "admin_purge",
+            json!({"path": "P01", "confirmation": null}),
+        ),
+    ]
+}
+
+fn inventory_entry(
+    branch: IntentBranch,
+    tool: &'static str,
+    normalized_arguments: Value,
+) -> IntentInventoryEntry {
+    IntentInventoryEntry {
+        branch,
+        tool,
+        normalized_arguments,
+    }
+}
+
+fn edit_document(operation: Value) -> Value {
+    json!({
+        "path": "P01",
+        "expected_generation": 7,
+        "document_operations": [operation],
+        "dependency_operations": []
+    })
+}
+
+fn edit_dependency(operation: Value) -> Value {
+    json!({
+        "path": "P01/I01/S01/C01/T02",
+        "expected_generation": 7,
+        "document_operations": [],
+        "dependency_operations": [operation]
+    })
+}
+
+fn publication_prepare(target: Value) -> Value {
+    json!({"command": {
+        "operation": "publication_prepare",
+        "path": "P01",
+        "target": target,
+        "snapshot_digest": "sha256:fixture-snapshot"
+    }})
+}
+
+fn publication_attestation(target: Value) -> Value {
+    json!({"command": {
+        "operation": "publication_attestation",
+        "path": "P01",
+        "target": target,
+        "snapshot_digest": "sha256:fixture-snapshot",
+        "expected_head": "0123456789abcdef",
+        "prepared_operation_digest": "sha256:fixture-operation",
+        "one_use_proof": "fixture-proof"
+    }})
+}
+
+pub(crate) fn lower_mcp_intent(
+    tool: &str,
+    normalized_arguments: &Value,
+    before: &LifecycleOracle,
+) -> IntentLowering {
+    match parse_intent(tool, normalized_arguments) {
+        Ok(intent) => lower_parsed_intent(intent, before),
+        Err(code) => rejected_intent(code),
+    }
+}
+
+fn parse_intent(tool: &str, arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
+    match tool {
+        "coordinator_create" => parse_create(arguments),
+        "coordinator_edit" => parse_edit(arguments),
+        "coordinator_start" => parse_path_only(
+            arguments,
+            &["path", "execution_workspace"],
+            IntentBranch::CoordinatorStart,
+        ),
+        "coordinator_next" => parse_path_only(arguments, &["path"], IntentBranch::CoordinatorNext),
+        "coordinator_prompt" => parse_prompt(arguments, IntentBranch::CoordinatorPrompt),
+        "coordinator_verify" => parse_verify(arguments, IntentBranch::CoordinatorVerify),
+        "coordinator_submit" => parse_submit(arguments),
+        "coordinator_generate" => parse_generate(arguments),
+        "coordinator_publish" => parse_publish(arguments),
+        "worker_prompt" => parse_prompt(arguments, IntentBranch::WorkerPrompt),
+        "worker_verify" => parse_verify(arguments, IntentBranch::WorkerVerify),
+        "reviewer_prompt" => parse_prompt(arguments, IntentBranch::ReviewerPrompt),
+        "reviewer_verify" => parse_verify(arguments, IntentBranch::ReviewerVerify),
+        "admin_correct" => parse_correction(arguments),
+        "admin_import" => parse_import(arguments),
+        "admin_purge" => parse_purge(arguments),
+        _ => Err(IntentRejectionCode::UnknownTool),
+    }
+}
+
+fn parse_create(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
+    let object = exact_object(
+        arguments,
+        &[
+            "parent",
+            "title",
+            "expected_workspace_cursor",
+            "authorization",
+        ],
+        &["title", "expected_workspace_cursor"],
+    )?;
+    optional_string_or_null(object, "parent")?;
+    nonempty_string(object, "title")?;
+    unsigned(object, "expected_workspace_cursor")?;
+    if let Some(authorization) = object.get("authorization")
+        && !authorization.is_null()
+    {
+        let authorization = exact_object(
+            authorization,
+            &["path", "generation", "context_digest"],
+            &["path", "generation", "context_digest"],
+        )?;
+        canonical_path(nonempty_string(authorization, "path")?)?;
+        unsigned(authorization, "generation")?;
+        nonempty_string(authorization, "context_digest")?;
+    }
+    Ok(parsed(IntentBranch::CoordinatorCreate, None, None))
+}
+
+fn parse_edit(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
+    let object = exact_object(
+        arguments,
+        &[
+            "path",
+            "expected_generation",
+            "document_operations",
+            "dependency_operations",
+        ],
+        &["path", "expected_generation"],
+    )?;
+    let path = canonical_path(nonempty_string(object, "path")?)?;
+    let generation = unsigned(object, "expected_generation")?;
+    let mut branches = Vec::new();
+    for operation in optional_array(object, "document_operations")? {
+        branches.push(parse_document_edit(operation)?);
+    }
+    for operation in optional_array(object, "dependency_operations")? {
+        branches.push(parse_dependency_edit(operation)?);
+    }
+    if branches.is_empty() {
+        return Err(IntentRejectionCode::MalformedArguments);
+    }
+    Ok(ParsedIntent {
+        branches,
+        path: Some(path),
+        generation: Some(generation),
+    })
+}
+
+fn parse_document_edit(operation: &Value) -> Result<IntentBranch, IntentRejectionCode> {
+    let object = operation
+        .as_object()
+        .ok_or(IntentRejectionCode::MalformedArguments)?;
+    let discriminator = object
+        .get("operation")
+        .and_then(Value::as_str)
+        .ok_or(IntentRejectionCode::MalformedArguments)?;
+    let (branch, allowed, required): (IntentBranch, &[&str], &[&str]) = match discriminator {
+        "insert" => (
+            IntentBranch::CoordinatorEditDocumentInsert,
+            &[
+                "operation",
+                "parent_section_id",
+                "ordinal",
+                "heading",
+                "body",
+                "section_kind",
+            ],
+            &["operation", "ordinal", "heading", "body", "section_kind"],
+        ),
+        "replace" => (
+            IntentBranch::CoordinatorEditDocumentReplace,
+            &["operation", "section_id", "heading", "body", "section_kind"],
+            &["operation", "section_id", "heading", "body", "section_kind"],
+        ),
+        "move" => (
+            IntentBranch::CoordinatorEditDocumentMove,
+            &["operation", "section_id", "parent_section_id", "ordinal"],
+            &["operation", "section_id", "ordinal"],
+        ),
+        "archive" => (
+            IntentBranch::CoordinatorEditDocumentArchive,
+            &["operation", "section_id"],
+            &["operation", "section_id"],
+        ),
+        "restore" => (
+            IntentBranch::CoordinatorEditDocumentRestore,
+            &["operation", "section_id", "parent_section_id", "ordinal"],
+            &["operation", "section_id", "ordinal"],
+        ),
+        _ => return Err(IntentRejectionCode::UnknownDiscriminator),
+    };
+    let object = exact_object(operation, allowed, required)?;
+    if let Some(section_id) = object.get("section_id") {
+        nonempty_value_string(section_id)?;
+    }
+    optional_string_or_null(object, "parent_section_id")?;
+    if object.contains_key("ordinal") {
+        unsigned(object, "ordinal")?;
+    }
+    for key in ["heading", "body"] {
+        if let Some(value) = object.get(key) {
+            nonempty_value_string(value)?;
+        }
+    }
+    if object.contains_key("section_kind") {
+        let kind = nonempty_string(object, "section_kind")?;
+        if !matches!(
+            kind,
+            "purpose"
+                | "objective"
+                | "scope"
+                | "constraint"
+                | "acceptance"
+                | "evidence"
+                | "dependency"
+                | "return_contract"
+                | "narrative"
+        ) {
+            return Err(IntentRejectionCode::UnknownDiscriminator);
+        }
+    }
+    Ok(branch)
+}
+
+fn parse_dependency_edit(operation: &Value) -> Result<IntentBranch, IntentRejectionCode> {
+    let object = exact_object(
+        operation,
+        &["operation", "depends_on"],
+        &["operation", "depends_on"],
+    )?;
+    canonical_path(nonempty_string(object, "depends_on")?)?;
+    match object.get("operation").and_then(Value::as_str) {
+        Some("add") => Ok(IntentBranch::CoordinatorEditDependencyAdd),
+        Some("remove") => Ok(IntentBranch::CoordinatorEditDependencyRemove),
+        Some(_) => Err(IntentRejectionCode::UnknownDiscriminator),
+        None => Err(IntentRejectionCode::MalformedArguments),
+    }
+}
+
+fn parse_path_only(
+    arguments: &Value,
+    allowed: &[&str],
+    branch: IntentBranch,
+) -> Result<ParsedIntent, IntentRejectionCode> {
+    let object = exact_object(arguments, allowed, &["path"])?;
+    let path = canonical_path(nonempty_string(object, "path")?)?;
+    optional_string_or_null(object, "execution_workspace")?;
+    Ok(parsed(branch, Some(path), None))
+}
+
+fn parse_prompt(
+    arguments: &Value,
+    branch: IntentBranch,
+) -> Result<ParsedIntent, IntentRejectionCode> {
+    let object = exact_object(arguments, &["path", "format"], &["path"])?;
+    let path = canonical_path(nonempty_string(object, "path")?)?;
+    validate_format(object)?;
+    Ok(parsed(branch, Some(path), None))
+}
+
+fn parse_verify(
+    arguments: &Value,
+    branch: IntentBranch,
+) -> Result<ParsedIntent, IntentRejectionCode> {
+    let object = exact_object(
+        arguments,
+        &[
+            "path",
+            "generation",
+            "context_digest",
+            "check_ids",
+            "format",
+        ],
+        &["path", "generation", "context_digest"],
+    )?;
+    let path = canonical_path(nonempty_string(object, "path")?)?;
+    let generation = unsigned(object, "generation")?;
+    nonempty_string(object, "context_digest")?;
+    if let Some(check_ids) = object.get("check_ids")
+        && !check_ids.is_null()
+    {
+        let check_ids = check_ids
+            .as_array()
+            .ok_or(IntentRejectionCode::MalformedArguments)?;
+        if check_ids.iter().any(|value| {
+            value
+                .as_str()
+                .is_none_or(|check_id| check_id.trim().is_empty())
+        }) {
+            return Err(IntentRejectionCode::MalformedArguments);
+        }
+    }
+    validate_format(object)?;
+    Ok(parsed(branch, Some(path), Some(generation)))
+}
+
+fn parse_submit(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
+    let object = exact_object(
+        arguments,
+        &["path", "generation", "context_digest", "outcome", "summary"],
+        &["path", "generation", "context_digest", "outcome"],
+    )?;
+    let path = canonical_path(nonempty_string(object, "path")?)?;
+    let generation = unsigned(object, "generation")?;
+    nonempty_string(object, "context_digest")?;
+    optional_string_or_null(object, "summary")?;
+    let branch = match object.get("outcome").and_then(Value::as_str) {
+        Some("blocked") => IntentBranch::CoordinatorSubmitBlocked,
+        Some("returned") => IntentBranch::CoordinatorSubmitReturned,
+        Some("completed") => IntentBranch::CoordinatorSubmitCompleted,
+        Some("accepted") => IntentBranch::CoordinatorSubmitAccepted,
+        Some(_) => return Err(IntentRejectionCode::UnknownDiscriminator),
+        None => return Err(IntentRejectionCode::MalformedArguments),
+    };
+    Ok(parsed(branch, Some(path), Some(generation)))
+}
+
+fn parse_generate(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
+    let object = exact_object(arguments, &["path", "mode"], &["path", "mode"])?;
+    let path = canonical_path(nonempty_string(object, "path")?)?;
+    let branch = match object.get("mode").and_then(Value::as_str) {
+        Some("preview") => IntentBranch::CoordinatorGeneratePreview,
+        Some("apply") => IntentBranch::CoordinatorGenerateApply,
+        Some(_) => return Err(IntentRejectionCode::UnknownDiscriminator),
+        None => return Err(IntentRejectionCode::MalformedArguments),
+    };
+    Ok(parsed(branch, Some(path), None))
+}
+
+fn parse_publish(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
+    let outer = exact_object(arguments, &["command"], &["command"])?;
+    let command = outer
+        .get("command")
+        .ok_or(IntentRejectionCode::MalformedArguments)?;
+    let discriminator = command
+        .get("operation")
+        .and_then(Value::as_str)
+        .ok_or(IntentRejectionCode::MalformedArguments)?;
+    match discriminator {
+        "document_revision" => {
+            let command = exact_object(
+                command,
+                &["operation", "path", "expected_generation"],
+                &["operation", "path", "expected_generation"],
+            )?;
+            let path = canonical_path(nonempty_string(command, "path")?)?;
+            let generation = unsigned(command, "expected_generation")?;
+            Ok(parsed(
+                IntentBranch::CoordinatorPublishDocumentRevision,
+                Some(path),
+                Some(generation),
+            ))
+        }
+        "planning_snapshot" => {
+            let command = exact_object(
+                command,
+                &["operation", "path", "revisions"],
+                &["operation", "path", "revisions"],
+            )?;
+            let path = canonical_path(nonempty_string(command, "path")?)?;
+            let revisions = command
+                .get("revisions")
+                .and_then(Value::as_array)
+                .ok_or(IntentRejectionCode::MalformedArguments)?;
+            if revisions.is_empty()
+                || revisions.iter().any(|value| {
+                    value
+                        .as_str()
+                        .is_none_or(|revision| revision.trim().is_empty())
+                })
+            {
+                return Err(IntentRejectionCode::MalformedArguments);
+            }
+            Ok(parsed(
+                IntentBranch::CoordinatorPublishPlanningSnapshot,
+                Some(path),
+                None,
+            ))
+        }
+        "publication_prepare" => parse_publication_operation(command, false),
+        "publication_attestation" => parse_publication_operation(command, true),
+        _ => Err(IntentRejectionCode::UnknownDiscriminator),
+    }
+}
+
+fn parse_publication_operation(
+    command: &Value,
+    attestation: bool,
+) -> Result<ParsedIntent, IntentRejectionCode> {
+    let mut allowed = vec!["operation", "path", "target", "snapshot_digest"];
+    let mut required = allowed.clone();
+    if attestation {
+        allowed.extend([
+            "expected_head",
+            "prepared_operation_digest",
+            "one_use_proof",
+        ]);
+        required.extend([
+            "expected_head",
+            "prepared_operation_digest",
+            "one_use_proof",
+        ]);
+    }
+    let command = exact_object(command, &allowed, &required)?;
+    let path = canonical_path(nonempty_string(command, "path")?)?;
+    nonempty_string(command, "snapshot_digest")?;
+    for key in [
+        "expected_head",
+        "prepared_operation_digest",
+        "one_use_proof",
+    ] {
+        if command.contains_key(key) {
+            nonempty_string(command, key)?;
+        }
+    }
+    let target = command
+        .get("target")
+        .ok_or(IntentRejectionCode::MalformedArguments)?;
+    let target_object = target
+        .as_object()
+        .ok_or(IntentRejectionCode::MalformedArguments)?;
+    let is_push = match target_object.get("target").and_then(Value::as_str) {
+        Some("push") => {
+            let target = exact_object(
+                target,
+                &["target", "remote", "destination"],
+                &["target", "remote", "destination"],
+            )?;
+            nonempty_string(target, "remote")?;
+            nonempty_string(target, "destination")?;
+            true
+        }
+        Some("fsck") => {
+            exact_object(target, &["target"], &["target"])?;
+            false
+        }
+        Some(_) => return Err(IntentRejectionCode::UnknownDiscriminator),
+        None => return Err(IntentRejectionCode::MalformedArguments),
+    };
+    let branch = match (attestation, is_push) {
+        (false, true) => IntentBranch::CoordinatorPublishPreparePush,
+        (false, false) => IntentBranch::CoordinatorPublishPrepareFsck,
+        (true, true) => IntentBranch::CoordinatorPublishAttestationPush,
+        (true, false) => IntentBranch::CoordinatorPublishAttestationFsck,
+    };
+    Ok(parsed(branch, Some(path), None))
+}
+
+fn parse_correction(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
+    let outer = exact_object(arguments, &["correction"], &["correction"])?;
+    let correction = outer
+        .get("correction")
+        .ok_or(IntentRejectionCode::MalformedArguments)?;
+    let discriminator = correction
+        .get("operation")
+        .and_then(Value::as_str)
+        .ok_or(IntentRejectionCode::MalformedArguments)?;
+    let (branch, allowed, required): (IntentBranch, &[&str], &[&str]) = match discriminator {
+        "return_assignment" => (
+            IntentBranch::AdminCorrectReturnAssignment,
+            &[
+                "operation",
+                "path",
+                "generation",
+                "context_digest",
+                "reason",
+            ],
+            &[
+                "operation",
+                "path",
+                "generation",
+                "context_digest",
+                "reason",
+            ],
+        ),
+        "reopen_accepted" => (
+            IntentBranch::AdminCorrectReopenAccepted,
+            &[
+                "operation",
+                "path",
+                "generation",
+                "context_digest",
+                "reason",
+            ],
+            &[
+                "operation",
+                "path",
+                "generation",
+                "context_digest",
+                "reason",
+            ],
+        ),
+        "resolve_finding" => (
+            IntentBranch::AdminCorrectResolveFinding,
+            &[
+                "operation",
+                "path",
+                "generation",
+                "context_digest",
+                "finding_id",
+                "reason",
+            ],
+            &[
+                "operation",
+                "path",
+                "generation",
+                "context_digest",
+                "finding_id",
+                "reason",
+            ],
+        ),
+        "release_reservation" => (
+            IntentBranch::AdminCorrectReleaseReservation,
+            &["operation", "path", "generation", "reason"],
+            &["operation", "path", "generation", "reason"],
+        ),
+        _ => return Err(IntentRejectionCode::UnknownDiscriminator),
+    };
+    let correction = exact_object(correction, allowed, required)?;
+    let path = canonical_path(nonempty_string(correction, "path")?)?;
+    let generation = unsigned(correction, "generation")?;
+    nonempty_string(correction, "reason")?;
+    if correction.contains_key("context_digest") {
+        nonempty_string(correction, "context_digest")?;
+    }
+    if correction.contains_key("finding_id") {
+        nonempty_string(correction, "finding_id")?;
+    }
+    Ok(parsed(branch, Some(path), Some(generation)))
+}
+
+fn parse_import(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
+    let object = exact_object(
+        arguments,
+        &["project_folder", "expected_workspace_cursor"],
+        &["project_folder", "expected_workspace_cursor"],
+    )?;
+    let folder = nonempty_string(object, "project_folder")?;
+    if !folder.starts_with("plans/P") || folder.contains("..") || folder.starts_with('/') {
+        return Err(IntentRejectionCode::MalformedArguments);
+    }
+    unsigned(object, "expected_workspace_cursor")?;
+    Ok(parsed(IntentBranch::AdminImport, None, None))
+}
+
+fn parse_purge(arguments: &Value) -> Result<ParsedIntent, IntentRejectionCode> {
+    let object = exact_object(arguments, &["path", "confirmation"], &["path"])?;
+    let path = canonical_path(nonempty_string(object, "path")?)?;
+    optional_string_or_null(object, "confirmation")?;
+    Ok(parsed(IntentBranch::AdminPurge, Some(path), None))
+}
+
+fn parsed(branch: IntentBranch, path: Option<Path>, generation: Option<u64>) -> ParsedIntent {
+    ParsedIntent {
+        branches: vec![branch],
+        path,
+        generation,
+    }
+}
+
+fn exact_object<'a>(
+    value: &'a Value,
+    allowed: &[&str],
+    required: &[&str],
+) -> Result<&'a Map<String, Value>, IntentRejectionCode> {
+    let object = value
+        .as_object()
+        .ok_or(IntentRejectionCode::MalformedArguments)?;
+    if object.keys().any(|key| !allowed.contains(&key.as_str()))
+        || required.iter().any(|key| !object.contains_key(*key))
+    {
+        return Err(IntentRejectionCode::MalformedArguments);
+    }
+    Ok(object)
+}
+
+fn nonempty_string<'a>(
+    object: &'a Map<String, Value>,
+    key: &str,
+) -> Result<&'a str, IntentRejectionCode> {
+    object
+        .get(key)
+        .ok_or(IntentRejectionCode::MalformedArguments)
+        .and_then(nonempty_value_string)
+}
+
+fn nonempty_value_string(value: &Value) -> Result<&str, IntentRejectionCode> {
+    value
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .ok_or(IntentRejectionCode::MalformedArguments)
+}
+
+fn optional_string_or_null(
+    object: &Map<String, Value>,
+    key: &str,
+) -> Result<(), IntentRejectionCode> {
+    if let Some(value) = object.get(key)
+        && !value.is_null()
+    {
+        nonempty_value_string(value)?;
+    }
+    Ok(())
+}
+
+fn unsigned(object: &Map<String, Value>, key: &str) -> Result<u64, IntentRejectionCode> {
+    object
+        .get(key)
+        .and_then(Value::as_u64)
+        .ok_or(IntentRejectionCode::MalformedArguments)
+}
+
+fn optional_array<'a>(
+    object: &'a Map<String, Value>,
+    key: &str,
+) -> Result<&'a [Value], IntentRejectionCode> {
+    object.get(key).map_or(Ok(&[][..]), |value| {
+        value
+            .as_array()
+            .map(Vec::as_slice)
+            .ok_or(IntentRejectionCode::MalformedArguments)
+    })
+}
+
+fn validate_format(object: &Map<String, Value>) -> Result<(), IntentRejectionCode> {
+    match object.get("format") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(format)) if matches!(format.as_str(), "summary" | "json") => Ok(()),
+        Some(Value::String(_)) => Err(IntentRejectionCode::UnknownDiscriminator),
+        Some(_) => Err(IntentRejectionCode::MalformedArguments),
+    }
+}
+
+fn canonical_path(path: &str) -> Result<Path, IntentRejectionCode> {
+    if !path.starts_with('P') || path.contains("//") || path.ends_with('/') {
+        return Err(IntentRejectionCode::MalformedArguments);
+    }
+    if path.ends_with("/T01") {
+        Ok(Path::TaskOne)
+    } else if path.ends_with("/T02") {
+        Ok(Path::TaskTwo)
+    } else if path.split('/').all(|part| {
+        part.len() == 3
+            && matches!(part.as_bytes()[0], b'P' | b'I' | b'S' | b'C' | b'T')
+            && part.as_bytes()[1..].iter().all(u8::is_ascii_digit)
+    }) {
+        Ok(Path::Project)
+    } else {
+        Err(IntentRejectionCode::MalformedArguments)
+    }
+}
+
+fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> IntentLowering {
+    let branch = intent.branches[0];
+    match branch {
+        IntentBranch::CoordinatorCreate => mutate_intent(branch, None),
+        IntentBranch::CoordinatorEditDocumentInsert
+        | IntentBranch::CoordinatorEditDocumentReplace
+        | IntentBranch::CoordinatorEditDocumentMove
+        | IntentBranch::CoordinatorEditDocumentArchive
+        | IntentBranch::CoordinatorEditDocumentRestore
+        | IntentBranch::CoordinatorEditDependencyAdd
+        | IntentBranch::CoordinatorEditDependencyRemove => {
+            if before.state == LifecycleState::Published {
+                rejected_intent(IntentRejectionCode::CoordinationRejected)
+            } else {
+                IntentLowering::Action(McpSemanticAction::Edit {
+                    branches: intent.branches,
+                })
+            }
+        }
+        IntentBranch::CoordinatorStart => {
+            if before.state == LifecycleState::NotStarted && intent.path == Some(Path::Project) {
+                mutate_intent(branch, Some(LifecycleAction::start_fresh()))
+            } else {
+                rejected_intent(IntentRejectionCode::CoordinationRejected)
+            }
+        }
+        IntentBranch::CoordinatorNext => lower_next(branch, intent.path, before),
+        IntentBranch::CoordinatorPrompt => {
+            lower_prompt(branch, intent.path, before, Role::Coordinator)
+        }
+        IntentBranch::CoordinatorVerify => {
+            lower_verify(branch, intent.path, intent.generation, before, None)
+        }
+        IntentBranch::CoordinatorSubmitBlocked
+        | IntentBranch::CoordinatorSubmitReturned
+        | IntentBranch::CoordinatorSubmitCompleted
+        | IntentBranch::CoordinatorSubmitAccepted => {
+            lower_submit(branch, intent.path, intent.generation, before)
+        }
+        IntentBranch::CoordinatorGeneratePreview => {
+            if generation_is_available(before, intent.path) {
+                inspect_intent(branch)
+            } else {
+                rejected_intent(IntentRejectionCode::CoordinationRejected)
+            }
+        }
+        IntentBranch::CoordinatorGenerateApply => {
+            if generation_is_available(before, intent.path) {
+                mutate_intent(branch, None)
+            } else {
+                rejected_intent(IntentRejectionCode::CoordinationRejected)
+            }
+        }
+        IntentBranch::CoordinatorPublishDocumentRevision
+        | IntentBranch::CoordinatorPublishPlanningSnapshot => {
+            if before.state != LifecycleState::Published {
+                mutate_intent(branch, None)
+            } else {
+                rejected_intent(IntentRejectionCode::CoordinationRejected)
+            }
+        }
+        IntentBranch::CoordinatorPublishPreparePush
+        | IntentBranch::CoordinatorPublishPrepareFsck => {
+            if before.state == LifecycleState::PublicationEligible {
+                mutate_intent(branch, None)
+            } else {
+                rejected_intent(IntentRejectionCode::CoordinationRejected)
+            }
+        }
+        IntentBranch::CoordinatorPublishAttestationPush
+        | IntentBranch::CoordinatorPublishAttestationFsck => {
+            if before.state == LifecycleState::PublicationEligible {
+                mutate_intent(branch, Some(LifecycleAction::publish()))
+            } else {
+                rejected_intent(IntentRejectionCode::CoordinationRejected)
+            }
+        }
+        IntentBranch::WorkerPrompt => lower_prompt(branch, intent.path, before, Role::Worker),
+        IntentBranch::WorkerVerify => lower_verify(
+            branch,
+            intent.path,
+            intent.generation,
+            before,
+            Some(Role::Worker),
+        ),
+        IntentBranch::ReviewerPrompt => lower_prompt(branch, intent.path, before, Role::Reviewer),
+        IntentBranch::ReviewerVerify => lower_verify(
+            branch,
+            intent.path,
+            intent.generation,
+            before,
+            Some(Role::Reviewer),
+        ),
+        IntentBranch::AdminCorrectReturnAssignment
+        | IntentBranch::AdminCorrectReleaseReservation => {
+            lower_admin_return(branch, intent.path, intent.generation, before)
+        }
+        IntentBranch::AdminCorrectReopenAccepted => lower_admin_reopen(branch, intent.path, before),
+        IntentBranch::AdminCorrectResolveFinding => {
+            lower_admin_finding(branch, intent.path, intent.generation, before)
+        }
+        IntentBranch::AdminImport => {
+            if before.state == LifecycleState::NotStarted {
+                mutate_intent(branch, None)
+            } else {
+                rejected_intent(IntentRejectionCode::CoordinationRejected)
+            }
+        }
+        IntentBranch::AdminPurge => {
+            if intent.path == Some(Path::Project) {
+                mutate_intent(branch, None)
+            } else {
+                rejected_intent(IntentRejectionCode::CoordinationRejected)
+            }
+        }
+    }
+}
+
+fn lower_next(
+    branch: IntentBranch,
+    path: Option<Path>,
+    before: &LifecycleOracle,
+) -> IntentLowering {
+    if path != Some(Path::Project) {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    }
+    let Some(current) = before.current_action() else {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    };
+    if !matches!(
+        before.reservation,
+        ReservationState::Available | ReservationState::Returned
+    ) {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    }
+    mutate_intent(branch, Some(LifecycleAction::reserve(current)))
+}
+
+fn lower_prompt(
+    branch: IntentBranch,
+    path: Option<Path>,
+    before: &LifecycleOracle,
+    role: Role,
+) -> IntentLowering {
+    let Some(current) = before.current_action() else {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    };
+    if current.role != role || Some(current.path) != path {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    }
+    if before.reservation != ReservationState::Reserved {
+        return rejected_intent(IntentRejectionCode::AuthorizationDenied);
+    }
+    inspect_intent(branch)
+}
+
+fn lower_verify(
+    branch: IntentBranch,
+    path: Option<Path>,
+    generation: Option<u64>,
+    before: &LifecycleOracle,
+    role: Option<Role>,
+) -> IntentLowering {
+    let Some(current) = before.current_action() else {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    };
+    if generation != Some(current.generation) {
+        return rejected_intent(IntentRejectionCode::StaleGeneration);
+    }
+    if Some(current.path) != path || role.is_some_and(|role| role != current.role) {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    }
+    if before.reservation != ReservationState::Reserved {
+        return rejected_intent(IntentRejectionCode::AuthorizationDenied);
+    }
+    inspect_intent(branch)
+}
+
+fn lower_submit(
+    branch: IntentBranch,
+    path: Option<Path>,
+    generation: Option<u64>,
+    before: &LifecycleOracle,
+) -> IntentLowering {
+    let Some(current) = before.current_action() else {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    };
+    if generation != Some(current.generation) {
+        return rejected_intent(IntentRejectionCode::StaleGeneration);
+    }
+    if Some(current.path) != path {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    }
+    if before.reservation != ReservationState::Reserved {
+        return rejected_intent(IntentRejectionCode::AuthorizationDenied);
+    }
+    match branch {
+        IntentBranch::CoordinatorSubmitBlocked => mutate_intent(branch, None),
+        IntentBranch::CoordinatorSubmitReturned => {
+            mutate_intent(branch, Some(LifecycleAction::return_assignment(current)))
+        }
+        IntentBranch::CoordinatorSubmitCompleted => {
+            let lifecycle = matches!(
+                current.kind,
+                ActionKind::Author | ActionKind::Implement | ActionKind::Correct
+            )
+            .then(|| LifecycleAction::complete(current));
+            mutate_intent(branch, lifecycle)
+        }
+        IntentBranch::CoordinatorSubmitAccepted => match current.kind {
+            ActionKind::Author => mutate_intent(branch, Some(LifecycleAction::complete(current))),
+            ActionKind::PlanningReview | ActionKind::TaskReview | ActionKind::HolisticReview => {
+                mutate_intent(branch, Some(LifecycleAction::accept_review(current)))
+            }
+            ActionKind::Implement | ActionKind::Correct => {
+                rejected_intent(IntentRejectionCode::CoordinationRejected)
+            }
+        },
+        _ => unreachable!("submit lowerer only receives submit branches"),
+    }
+}
+
+fn generation_is_available(before: &LifecycleOracle, path: Option<Path>) -> bool {
+    path == Some(Path::Project)
+        && !matches!(
+            before.state,
+            LifecycleState::NotStarted | LifecycleState::Published
+        )
+}
+
+fn lower_admin_return(
+    branch: IntentBranch,
+    path: Option<Path>,
+    generation: Option<u64>,
+    before: &LifecycleOracle,
+) -> IntentLowering {
+    let Some(current) = before.current_action() else {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    };
+    if generation != Some(current.generation) {
+        return rejected_intent(IntentRejectionCode::StaleGeneration);
+    }
+    if Some(current.path) != path {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    }
+    if before.reservation != ReservationState::Reserved {
+        return rejected_intent(IntentRejectionCode::AuthorizationDenied);
+    }
+    mutate_intent(branch, Some(LifecycleAction::return_assignment(current)))
+}
+
+fn lower_admin_reopen(
+    branch: IntentBranch,
+    path: Option<Path>,
+    before: &LifecycleOracle,
+) -> IntentLowering {
+    let lifecycle = match path {
+        Some(Path::TaskOne) if before.planning_is_accepted() => {
+            Some(LifecycleAction::invalidate_from(Path::TaskOne))
+        }
+        Some(Path::TaskTwo)
+            if before.planning_is_accepted() && before.task_one == TaskProgress::ReviewAccepted =>
+        {
+            Some(LifecycleAction::invalidate_from(Path::TaskTwo))
+        }
+        _ => return rejected_intent(IntentRejectionCode::CoordinationRejected),
+    };
+    mutate_intent(branch, lifecycle)
+}
+
+fn lower_admin_finding(
+    branch: IntentBranch,
+    path: Option<Path>,
+    generation: Option<u64>,
+    before: &LifecycleOracle,
+) -> IntentLowering {
+    let Some(current) = before.current_action() else {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    };
+    if generation != Some(current.generation) {
+        return rejected_intent(IntentRejectionCode::StaleGeneration);
+    }
+    if Some(current.path) != path
+        || current.role != Role::Reviewer
+        || before.reservation != ReservationState::Reserved
+    {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    }
+    mutate_intent(branch, Some(LifecycleAction::request_correction(current)))
+}
+
+fn inspect_intent(branch: IntentBranch) -> IntentLowering {
+    IntentLowering::Action(McpSemanticAction::Inspect { branch })
+}
+
+fn mutate_intent(branch: IntentBranch, lifecycle: Option<LifecycleAction>) -> IntentLowering {
+    IntentLowering::Action(McpSemanticAction::Mutate { branch, lifecycle })
+}
+
+const fn rejected_intent(code: IntentRejectionCode) -> IntentLowering {
+    IntentLowering::Rejected(IntentRejection { code })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EligibleAction {
     role: Role,
@@ -1300,3 +2699,4 @@ impl Invalidation {
         }
     }
 }
+use serde_json::{Map, Value, json};
