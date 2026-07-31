@@ -293,6 +293,165 @@ pub(super) enum PublicationStop {
     AfterExternalApplied,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublicationAdvanceDecision {
+    CompleteRecordedPush,
+    CompleteRecordedFsck,
+    RecordExternalAppliedPush,
+    RecordExternalAppliedFsck,
+    InspectExternalPush,
+    InspectExternalFsck,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredPublicationState {
+    Prepared,
+    GitCommitted,
+    ExternalApplied,
+    FailedNoMutation,
+    Recorded,
+    Cancelled,
+}
+
+impl StoredPublicationState {
+    fn parse(state: &str) -> Result<Self, PublicationError> {
+        match state {
+            "prepared" => Ok(Self::Prepared),
+            "git_committed" => Ok(Self::GitCommitted),
+            "external_applied" => Ok(Self::ExternalApplied),
+            "failed_no_mutation" => Ok(Self::FailedNoMutation),
+            "recorded" => Ok(Self::Recorded),
+            "cancelled" => Ok(Self::Cancelled),
+            other => Err(PublicationError::AttestationUnavailable(other.to_owned())),
+        }
+    }
+}
+
+impl PublicationAdvanceDecision {
+    fn select(state: &str, target: &PublicationTarget) -> Result<Self, PublicationError> {
+        match (StoredPublicationState::parse(state)?, target) {
+            (StoredPublicationState::Recorded, PublicationTarget::Push { .. }) => {
+                Ok(Self::CompleteRecordedPush)
+            }
+            (StoredPublicationState::Recorded, PublicationTarget::Fsck) => {
+                Ok(Self::CompleteRecordedFsck)
+            }
+            (StoredPublicationState::ExternalApplied, PublicationTarget::Push { .. }) => {
+                Ok(Self::RecordExternalAppliedPush)
+            }
+            (StoredPublicationState::ExternalApplied, PublicationTarget::Fsck) => {
+                Ok(Self::RecordExternalAppliedFsck)
+            }
+            (
+                StoredPublicationState::Prepared
+                | StoredPublicationState::GitCommitted
+                | StoredPublicationState::FailedNoMutation
+                | StoredPublicationState::Cancelled,
+                PublicationTarget::Push { .. },
+            ) => Ok(Self::InspectExternalPush),
+            (
+                StoredPublicationState::Prepared
+                | StoredPublicationState::GitCommitted
+                | StoredPublicationState::FailedNoMutation
+                | StoredPublicationState::Cancelled,
+                PublicationTarget::Fsck,
+            ) => Ok(Self::InspectExternalFsck),
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::CompleteRecordedPush => (
+                "git_publication.advance",
+                "complete_recorded_push",
+                "coordinator_publish.publication_attestation_push",
+            ),
+            Self::CompleteRecordedFsck => (
+                "git_publication.advance",
+                "complete_recorded_fsck",
+                "coordinator_publish.publication_attestation_fsck",
+            ),
+            Self::RecordExternalAppliedPush => (
+                "git_publication.advance",
+                "record_external_applied_push",
+                "coordinator_publish.publication_attestation_push",
+            ),
+            Self::RecordExternalAppliedFsck => (
+                "git_publication.advance",
+                "record_external_applied_fsck",
+                "coordinator_publish.publication_attestation_fsck",
+            ),
+            Self::InspectExternalPush => (
+                "git_publication.advance",
+                "inspect_external_push",
+                "coordinator_publish.publication_attestation_push",
+            ),
+            Self::InspectExternalFsck => (
+                "git_publication.advance",
+                "inspect_external_fsck",
+                "coordinator_publish.publication_attestation_fsck",
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublicationExternalDecision {
+    RecordObservedPush,
+    RejectChangedPush,
+    RejectChangedFsck,
+    ExecutePush,
+    ExecuteFsck,
+}
+
+impl PublicationExternalDecision {
+    const fn select(target: &PublicationTarget, contains_expected: bool, changed: bool) -> Self {
+        match target {
+            PublicationTarget::Push { .. } => match (contains_expected, changed) {
+                (true, true | false) => Self::RecordObservedPush,
+                (false, true) => Self::RejectChangedPush,
+                (false, false) => Self::ExecutePush,
+            },
+            PublicationTarget::Fsck => match changed {
+                true => Self::RejectChangedFsck,
+                false => Self::ExecuteFsck,
+            },
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::RecordObservedPush => (
+                "git_publication.external",
+                "record_observed_push",
+                "coordinator_publish.publication_attestation_push",
+            ),
+            Self::RejectChangedPush => (
+                "git_publication.external",
+                "reject_changed_push",
+                "coordinator_publish.publication_attestation_push",
+            ),
+            Self::RejectChangedFsck => (
+                "git_publication.external",
+                "reject_changed_fsck",
+                "coordinator_publish.publication_attestation_fsck",
+            ),
+            Self::ExecutePush => (
+                "git_publication.external",
+                "execute_push",
+                "coordinator_publish.publication_attestation_push",
+            ),
+            Self::ExecuteFsck => (
+                "git_publication.external",
+                "execute_fsck",
+                "coordinator_publish.publication_attestation_fsck",
+            ),
+        }
+    }
+}
+
 impl CoordinationStore {
     pub(super) async fn require_recorded_publication_operation(
         &self,
@@ -551,11 +710,33 @@ impl CoordinationStore {
                     .ok_or(PublicationError::InvalidTarget)?,
             )
             .await;
-        if operation.state == "recorded" {
-            if attestation.is_some() {
-                validate_stored_attestation(&connection, &operation, digest).await?;
+        match PublicationAdvanceDecision::select(&operation.state, &operation.target)? {
+            PublicationAdvanceDecision::CompleteRecordedPush
+            | PublicationAdvanceDecision::CompleteRecordedFsck => {
+                if attestation.is_some() {
+                    validate_stored_attestation(&connection, &operation, digest).await?;
+                }
+                return Ok(());
             }
-            return Ok(());
+            PublicationAdvanceDecision::RecordExternalAppliedPush
+            | PublicationAdvanceDecision::RecordExternalAppliedFsck => {
+                if let Some(attestation) = attestation {
+                    validate_attestation_scope(&operation, attestation)?;
+                }
+                validate_stored_attestation(&connection, &operation, digest).await?;
+                let observation = inspect_worktree(&operation.worktree_root).await?;
+                if observation.git_directory().as_str() != operation.git_directory.to_string_lossy()
+                    || observation.head_reference() != operation.head_reference
+                    || (attestation.is_some()
+                        && observation.head_commit() != &operation.expected_head)
+                    || !object_is_commit(&operation.worktree_root, &operation.expected_head)?
+                {
+                    return Err(PublicationError::Stale);
+                }
+                return record_publication(&connection, &operation, digest).await;
+            }
+            PublicationAdvanceDecision::InspectExternalPush
+            | PublicationAdvanceDecision::InspectExternalFsck => {}
         }
         if let Some(attestation) = attestation {
             validate_attestation_scope(&operation, attestation)?;
@@ -569,36 +750,42 @@ impl CoordinationStore {
         {
             return Err(PublicationError::Stale);
         }
-        if operation.state == "external_applied" {
-            return record_publication(&connection, &operation, digest).await;
-        }
-
         let current_external = observe_external(&operation.worktree_root, &operation.target)?;
-        if external_contains_expected(&current_external, &operation.expected_head) {
-            mark_external_applied(&connection, &operation, digest).await?;
-            if stop == PublicationStop::AfterExternalApplied {
-                return Err(PublicationError::Interrupted("external_applied"));
+        let changed = operation
+            .external_before
+            .as_ref()
+            .is_some_and(|before| before != &current_external);
+        match PublicationExternalDecision::select(
+            &operation.target,
+            external_contains_expected(&current_external, &operation.expected_head),
+            changed,
+        ) {
+            PublicationExternalDecision::RecordObservedPush => {
+                mark_external_applied(&connection, &operation, digest).await?;
+                if stop == PublicationStop::AfterExternalApplied {
+                    return Err(PublicationError::Interrupted("external_applied"));
+                }
+                record_publication(&connection, &operation, digest).await
             }
-            return record_publication(&connection, &operation, digest).await;
+            PublicationExternalDecision::RejectChangedPush
+            | PublicationExternalDecision::RejectChangedFsck => {
+                Err(PublicationError::ExternalOutcomeUnknown(
+                    "external destination differs from the durable pre-execution observation"
+                        .to_owned(),
+                ))
+            }
+            PublicationExternalDecision::ExecutePush | PublicationExternalDecision::ExecuteFsck => {
+                execute_external_attempt(
+                    &connection,
+                    operation_id,
+                    &mut operation,
+                    digest,
+                    current_external,
+                    stop,
+                )
+                .await
+            }
         }
-        if let Some(before) = &operation.external_before
-            && before != &current_external
-        {
-            return Err(PublicationError::ExternalOutcomeUnknown(
-                "external destination differs from the durable pre-execution observation"
-                    .to_owned(),
-            ));
-        }
-
-        execute_external_attempt(
-            &connection,
-            operation_id,
-            &mut operation,
-            digest,
-            current_external,
-            stop,
-        )
-        .await
     }
 
     #[cfg(test)]
@@ -679,6 +866,25 @@ impl CoordinationStore {
         transaction.commit().await?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+pub(super) fn p04_c02_t05_stateful_decision_mappings()
+-> Vec<(&'static str, &'static str, &'static str)> {
+    [
+        PublicationAdvanceDecision::CompleteRecordedFsck.catalog_mapping(),
+        PublicationAdvanceDecision::CompleteRecordedPush.catalog_mapping(),
+        PublicationAdvanceDecision::InspectExternalFsck.catalog_mapping(),
+        PublicationAdvanceDecision::InspectExternalPush.catalog_mapping(),
+        PublicationAdvanceDecision::RecordExternalAppliedFsck.catalog_mapping(),
+        PublicationAdvanceDecision::RecordExternalAppliedPush.catalog_mapping(),
+        PublicationExternalDecision::ExecuteFsck.catalog_mapping(),
+        PublicationExternalDecision::ExecutePush.catalog_mapping(),
+        PublicationExternalDecision::RecordObservedPush.catalog_mapping(),
+        PublicationExternalDecision::RejectChangedFsck.catalog_mapping(),
+        PublicationExternalDecision::RejectChangedPush.catalog_mapping(),
+    ]
+    .into()
 }
 
 async fn execute_external_attempt(

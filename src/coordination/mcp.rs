@@ -61,12 +61,14 @@ use super::{
         DocumentSectionView, DocumentView, GenerationMode, GenerationResult, GitEvidenceRequest,
         GitEvidenceView, ImportResult, OpenDashboardRequest, OperationResult, PathRequest,
         PromptEnvelope, PromptRequest, PublicationPreparationView, PublicationTargetInput,
-        PurgePreview, RequiredGateOutcome, SectionKindInput, StatusRequest, StatusView,
-        SubmissionOutcome, ValidateCommitMessageRequest, VerificationBundle, VerifyRequest,
+        PurgePreview, SectionKindInput, StatusRequest, StatusView, SubmissionOutcome,
+        ValidateCommitMessageRequest, VerificationBundle, VerifyRequest,
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
-    verification::{validate_frozen_assignment, verify_assignment},
+    verification::{
+        VerificationBoundary, VerificationDecision, validate_frozen_assignment, verify_assignment,
+    },
 };
 
 const SERVER_INSTRUCTIONS: &str = concat!(
@@ -248,6 +250,296 @@ impl ToolError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CreateBoundaryDecision {
+    Parentless,
+    Child,
+    RejectParentlessAuthorization,
+    RejectMissingChildAuthorization,
+}
+
+impl CreateBoundaryDecision {
+    const fn select(
+        parent: Option<&HierarchyPath>,
+        authorization: Option<&CoordinatorCreateReference>,
+    ) -> Self {
+        match (parent, authorization) {
+            (None, None) => Self::Parentless,
+            (Some(_), Some(_)) => Self::Child,
+            (None, Some(_)) => Self::RejectParentlessAuthorization,
+            (Some(_), None) => Self::RejectMissingChildAuthorization,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        let decision = match self {
+            Self::Parentless => "parentless",
+            Self::Child => "child",
+            Self::RejectParentlessAuthorization => "reject_parentless_authorization",
+            Self::RejectMissingChildAuthorization => "reject_missing_child_authorization",
+        };
+        ("mcp.create_boundary", decision, "coordinator_create")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartBoundaryDecision {
+    OwnerWorkspace,
+    ExplicitWorkspace,
+}
+
+impl StartBoundaryDecision {
+    const fn select(execution_workspace: &Option<String>) -> Self {
+        match execution_workspace {
+            None => Self::OwnerWorkspace,
+            Some(_) => Self::ExplicitWorkspace,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        let decision = match self {
+            Self::OwnerWorkspace => "owner_workspace",
+            Self::ExplicitWorkspace => "explicit_workspace",
+        };
+        ("mcp.start_boundary", decision, "coordinator_start")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextReservationDecision {
+    RetryReturned,
+    KeepCurrent,
+}
+
+impl NextReservationDecision {
+    const fn select(state: StoredAssignmentState) -> Self {
+        match state {
+            StoredAssignmentState::Returned => Self::RetryReturned,
+            StoredAssignmentState::Pending
+            | StoredAssignmentState::CheckedOut
+            | StoredAssignmentState::Blocked
+            | StoredAssignmentState::Completed
+            | StoredAssignmentState::Accepted => Self::KeepCurrent,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        let decision = match self {
+            Self::RetryReturned => "retry_returned",
+            Self::KeepCurrent => "keep_current",
+        };
+        ("mcp.next_reservation", decision, "coordinator_next")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextCheckoutDecision {
+    ResumeBlocked,
+    ReturnCurrent,
+    CheckoutNew,
+}
+
+impl NextCheckoutDecision {
+    const fn select(action: &ActionRecord) -> Self {
+        match (action.assignment_id.is_some(), action.state) {
+            (true, StoredAssignmentState::Blocked) => Self::ResumeBlocked,
+            (
+                true,
+                StoredAssignmentState::Pending
+                | StoredAssignmentState::CheckedOut
+                | StoredAssignmentState::Completed
+                | StoredAssignmentState::Accepted
+                | StoredAssignmentState::Returned,
+            ) => Self::ReturnCurrent,
+            (
+                false,
+                StoredAssignmentState::Pending
+                | StoredAssignmentState::CheckedOut
+                | StoredAssignmentState::Blocked
+                | StoredAssignmentState::Completed
+                | StoredAssignmentState::Accepted
+                | StoredAssignmentState::Returned,
+            ) => Self::CheckoutNew,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        let decision = match self {
+            Self::ResumeBlocked => "resume_blocked",
+            Self::ReturnCurrent => "return_current",
+            Self::CheckoutNew => "checkout_new",
+        };
+        ("mcp.next_checkout", decision, "coordinator_next")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GenerationDecision {
+    Preview,
+    Apply,
+}
+
+impl GenerationDecision {
+    const fn select(mode: GenerationMode) -> Self {
+        match mode {
+            GenerationMode::Preview => Self::Preview,
+            GenerationMode::Apply => Self::Apply,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Preview => ("mcp.generation", "preview", "coordinator_generate.preview"),
+            Self::Apply => ("mcp.generation", "apply", "coordinator_generate.apply"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublicationDecision {
+    DocumentRevision,
+    PlanningSnapshot,
+    PreparePush,
+    PrepareFsck,
+    AttestPush,
+    AttestFsck,
+}
+
+impl PublicationDecision {
+    const fn select(command: &CoordinatorPublishOperation) -> Self {
+        match command {
+            CoordinatorPublishOperation::DocumentRevision { .. } => Self::DocumentRevision,
+            CoordinatorPublishOperation::PlanningSnapshot { .. } => Self::PlanningSnapshot,
+            CoordinatorPublishOperation::PublicationPrepare {
+                target: PublicationTargetInput::Push { .. },
+                ..
+            } => Self::PreparePush,
+            CoordinatorPublishOperation::PublicationPrepare {
+                target: PublicationTargetInput::Fsck,
+                ..
+            } => Self::PrepareFsck,
+            CoordinatorPublishOperation::PublicationAttestation {
+                target: PublicationTargetInput::Push { .. },
+                ..
+            } => Self::AttestPush,
+            CoordinatorPublishOperation::PublicationAttestation {
+                target: PublicationTargetInput::Fsck,
+                ..
+            } => Self::AttestFsck,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::DocumentRevision => (
+                "mcp.publication",
+                "document_revision",
+                "coordinator_publish.document_revision",
+            ),
+            Self::PlanningSnapshot => (
+                "mcp.publication",
+                "planning_snapshot",
+                "coordinator_publish.planning_snapshot",
+            ),
+            Self::PreparePush => (
+                "mcp.publication",
+                "prepare_push",
+                "coordinator_publish.publication_prepare_push",
+            ),
+            Self::PrepareFsck => (
+                "mcp.publication",
+                "prepare_fsck",
+                "coordinator_publish.publication_prepare_fsck",
+            ),
+            Self::AttestPush => (
+                "mcp.publication",
+                "attest_push",
+                "coordinator_publish.publication_attestation_push",
+            ),
+            Self::AttestFsck => (
+                "mcp.publication",
+                "attest_fsck",
+                "coordinator_publish.publication_attestation_fsck",
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CorrectionDecision {
+    ReturnAssignment,
+    ReopenAccepted,
+    ResolveFinding,
+    ReleaseReservation,
+}
+
+impl CorrectionDecision {
+    const fn select(correction: &AdminCorrectionOperation) -> Self {
+        match correction {
+            AdminCorrectionOperation::ReturnAssignment { .. } => Self::ReturnAssignment,
+            AdminCorrectionOperation::ReopenAccepted { .. } => Self::ReopenAccepted,
+            AdminCorrectionOperation::ResolveFinding { .. } => Self::ResolveFinding,
+            AdminCorrectionOperation::ReleaseReservation { .. } => Self::ReleaseReservation,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::ReturnAssignment => (
+                "mcp.correction",
+                "return_assignment",
+                "admin_correct.return_assignment",
+            ),
+            Self::ReopenAccepted => (
+                "mcp.correction",
+                "reopen_accepted",
+                "admin_correct.reopen_accepted",
+            ),
+            Self::ResolveFinding => (
+                "mcp.correction",
+                "resolve_finding",
+                "admin_correct.resolve_finding",
+            ),
+            Self::ReleaseReservation => (
+                "mcp.correction",
+                "release_reservation",
+                "admin_correct.release_reservation",
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PurgeDecision {
+    Preview,
+    Execute,
+}
+
+impl PurgeDecision {
+    const fn select(confirmation: &Option<String>) -> Self {
+        match confirmation {
+            None => Self::Preview,
+            Some(_) => Self::Execute,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        let decision = match self {
+            Self::Preview => "preview",
+            Self::Execute => "execute",
+        };
+        ("mcp.purge", decision, "admin_purge")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CoordinationService {
     store: CoordinationStore,
@@ -333,6 +625,7 @@ impl CoordinationService {
         Parameters(request): Parameters<CoordinatorStartRequest>,
         metadata: CallerMetadata,
     ) -> Result<Json<OperationResult>, ToolError> {
+        let _decision = StartBoundaryDecision::select(&request.execution_workspace);
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
@@ -445,22 +738,22 @@ impl CoordinationService {
             .next_action(&workspace_id, &scope)
             .await
             .map_err(tool_error)?;
-        let action = if action.state == StoredAssignmentState::Returned {
-            self.store
+        let action = match NextReservationDecision::select(action.state) {
+            NextReservationDecision::RetryReturned => self
+                .store
                 .retry_returned(&action)
                 .await
-                .map_err(tool_error)?
-        } else {
-            action
+                .map_err(tool_error)?,
+            NextReservationDecision::KeepCurrent => action,
         };
-        if action.assignment_id.is_some() {
-            let current = self
-                .store
-                .assignment_view_for_action(&action)
-                .await
-                .map_err(tool_error)?;
-            require_repository_basis_worktree(&current.repository, &caller)?;
-            if action.state == StoredAssignmentState::Blocked {
+        match NextCheckoutDecision::select(&action) {
+            NextCheckoutDecision::ResumeBlocked => {
+                let current = self
+                    .store
+                    .assignment_view_for_action(&action)
+                    .await
+                    .map_err(tool_error)?;
+                require_repository_basis_worktree(&current.repository, &caller)?;
                 self.store
                     .resume_blocked_assignment(action.clone())
                     .await
@@ -476,11 +769,21 @@ impl CoordinationService {
                     .await
                     .map_err(tool_error)?;
                 require_repository_basis_worktree(&view.repository, &caller)?;
-                return Ok(Json(view));
+                Ok(Json(view))
             }
-            return Ok(Json(current));
+            NextCheckoutDecision::ReturnCurrent => {
+                let current = self
+                    .store
+                    .assignment_view_for_action(&action)
+                    .await
+                    .map_err(tool_error)?;
+                require_repository_basis_worktree(&current.repository, &caller)?;
+                Ok(Json(current))
+            }
+            NextCheckoutDecision::CheckoutNew => {
+                self.checkout_action(action, &caller).await.map(Json)
+            }
         }
-        self.checkout_action(action, &caller).await.map(Json)
     }
 
     #[tool(
@@ -600,8 +903,10 @@ impl CoordinationService {
             .map_err(|error| create_caller_workspace_error(error, parent.as_ref()))?;
         let actor_provenance = caller.provenance_key().clone();
 
-        match (&parent, &request.authorization) {
-            (None, Some(_)) => {
+        let create_decision =
+            CreateBoundaryDecision::select(parent.as_ref(), request.authorization.as_ref());
+        match create_decision {
+            CreateBoundaryDecision::RejectParentlessAuthorization => {
                 return Err(create_invalid(
                     "parentless project creation forbids authorization",
                     None,
@@ -609,7 +914,15 @@ impl CoordinationService {
                     None,
                 ));
             }
-            (Some(parent), None) => {
+            CreateBoundaryDecision::RejectMissingChildAuthorization => {
+                let Some(parent) = parent.as_ref() else {
+                    return Err(create_invalid(
+                        "create authorization shape changed after classification",
+                        None,
+                        Some(actor_provenance),
+                        None,
+                    ));
+                };
                 return Err(create_invalid(
                     "child creation requires a complete non-null authorization",
                     Some(parent),
@@ -617,7 +930,7 @@ impl CoordinationService {
                     None,
                 ));
             }
-            _ => {}
+            CreateBoundaryDecision::Parentless | CreateBoundaryDecision::Child => {}
         }
         if let Some(parent) = &parent
             && parent.child_with_code(1).is_err()
@@ -875,10 +1188,9 @@ impl CoordinationService {
         )
         .await
         .map_err(tool_error)?;
-        if matches!(
-            bundle.required_gate,
-            RequiredGateOutcome::Passed | RequiredGateOutcome::Failed
-        ) {
+        let decision =
+            VerificationDecision::select(VerificationBoundary::Coordinator, bundle.required_gate);
+        if decision.persists() {
             let git_observation = caller.observation();
             self.store
                 .record_verification_bundle(
@@ -1465,6 +1777,12 @@ impl CoordinationService {
         )
         .await
         .map_err(tool_error)?;
+        let boundary = match role {
+            CoordinationRole::Worker => VerificationBoundary::Worker,
+            CoordinationRole::Reviewer => VerificationBoundary::Reviewer,
+            CoordinationRole::Coordinator => VerificationBoundary::Coordinator,
+        };
+        let _decision = VerificationDecision::select(boundary, bundle.required_gate);
         read_response(request.format, &bundle).map_err(ToolError::Protocol)
     }
 
@@ -1814,6 +2132,7 @@ impl CoordinationService {
         request: CoordinatorGenerateRequest,
         caller: &CallerWorkspace,
     ) -> Result<GenerationResult, ToolError> {
+        let decision = GenerationDecision::select(request.mode);
         let project = parse_project(&request.path)?;
         let workspace_id = self.resolve_workspace(caller, &project).await?;
         let (action, frozen) = self
@@ -1841,25 +2160,28 @@ impl CoordinationService {
             .collect::<Vec<_>>();
         changed_paths.sort();
         let mut resulting_commit = None;
-        if request.mode == GenerationMode::Apply {
-            let assignment_id = action
-                .assignment_id
-                .as_ref()
-                .ok_or_else(|| invalid("generation assignment is not checked out"))?;
-            let operation = self
-                .store
-                .prepare_generated_operation(assignment_id, &candidate)
-                .await
-                .map_err(tool_error)?;
-            resulting_commit = Some(
-                self.store
-                    .reconcile_generated_operation(operation.id())
+        match decision {
+            GenerationDecision::Preview => {}
+            GenerationDecision::Apply => {
+                let assignment_id = action
+                    .assignment_id
+                    .as_ref()
+                    .ok_or_else(|| invalid("generation assignment is not checked out"))?;
+                let operation = self
+                    .store
+                    .prepare_generated_operation(assignment_id, &candidate)
                     .await
-                    .map_err(tool_error)?
-                    .commit()
-                    .as_str()
-                    .to_owned(),
-            );
+                    .map_err(tool_error)?;
+                resulting_commit = Some(
+                    self.store
+                        .reconcile_generated_operation(operation.id())
+                        .await
+                        .map_err(tool_error)?
+                        .commit()
+                        .as_str()
+                        .to_owned(),
+                );
+            }
         }
         Ok(GenerationResult {
             path: project.to_string(),
@@ -1881,6 +2203,7 @@ impl CoordinationService {
         request: CoordinatorPublishRequest,
         caller: &CallerWorkspace,
     ) -> Result<OperationResult, ToolError> {
+        let _decision = PublicationDecision::select(&request.command);
         match request.command {
             CoordinatorPublishOperation::DocumentRevision {
                 path,
@@ -2064,6 +2387,7 @@ impl CoordinationService {
         request: AdminCorrectionRequest,
         caller: &CallerWorkspace,
     ) -> Result<OperationResult, ToolError> {
+        let _decision = CorrectionDecision::select(&request.correction);
         match request.correction {
             AdminCorrectionOperation::ReturnAssignment {
                 path,
@@ -2176,6 +2500,7 @@ impl CoordinationService {
         request: AdminPurgeRequest,
         caller: &CallerWorkspace,
     ) -> Result<PurgePreview, ToolError> {
+        let decision = PurgeDecision::select(&request.confirmation);
         let path = parse_project(&request.path)?;
         let runtime = self
             .store
@@ -2214,31 +2539,36 @@ impl CoordinationService {
             incarnation,
             cursor
         );
-        if let Some(supplied) = request.confirmation {
-            if supplied != confirmation {
-                return Err(invalid("purge confirmation is stale or mismatched"));
+        match (decision, request.confirmation) {
+            (PurgeDecision::Execute, Some(supplied)) => {
+                if supplied != confirmation {
+                    return Err(invalid("purge confirmation is stale or mismatched"));
+                }
+                self.store
+                    .purge_workspace(workspace_id)
+                    .await
+                    .map_err(tool_error)?;
+                Ok(PurgePreview {
+                    workspace: runtime.workspace_key().to_owned(),
+                    incarnation,
+                    cursor,
+                    project_paths,
+                    confirmation,
+                    purged: true,
+                })
             }
-            self.store
-                .purge_workspace(workspace_id)
-                .await
-                .map_err(tool_error)?;
-            return Ok(PurgePreview {
+            (PurgeDecision::Preview, None) => Ok(PurgePreview {
                 workspace: runtime.workspace_key().to_owned(),
                 incarnation,
                 cursor,
                 project_paths,
                 confirmation,
-                purged: true,
-            });
+                purged: false,
+            }),
+            (PurgeDecision::Execute, None) | (PurgeDecision::Preview, Some(_)) => {
+                Err(invalid("purge decision changed after classification"))
+            }
         }
-        Ok(PurgePreview {
-            workspace: runtime.workspace_key().to_owned(),
-            incarnation,
-            cursor,
-            project_paths,
-            confirmation,
-            purged: false,
-        })
     }
 }
 
@@ -3112,6 +3442,44 @@ impl CompactRead for DashboardOpenResult {
 }
 
 #[cfg(test)]
+fn p04_c02_t05_stateful_decision_mappings() -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut mappings = vec![
+        CorrectionDecision::ReleaseReservation.catalog_mapping(),
+        CorrectionDecision::ReopenAccepted.catalog_mapping(),
+        CorrectionDecision::ResolveFinding.catalog_mapping(),
+        CorrectionDecision::ReturnAssignment.catalog_mapping(),
+        CreateBoundaryDecision::Child.catalog_mapping(),
+        CreateBoundaryDecision::Parentless.catalog_mapping(),
+        CreateBoundaryDecision::RejectMissingChildAuthorization.catalog_mapping(),
+        CreateBoundaryDecision::RejectParentlessAuthorization.catalog_mapping(),
+        GenerationDecision::Apply.catalog_mapping(),
+        GenerationDecision::Preview.catalog_mapping(),
+        NextCheckoutDecision::CheckoutNew.catalog_mapping(),
+        NextCheckoutDecision::ResumeBlocked.catalog_mapping(),
+        NextCheckoutDecision::ReturnCurrent.catalog_mapping(),
+        NextReservationDecision::KeepCurrent.catalog_mapping(),
+        NextReservationDecision::RetryReturned.catalog_mapping(),
+        PublicationDecision::AttestFsck.catalog_mapping(),
+        PublicationDecision::AttestPush.catalog_mapping(),
+        PublicationDecision::DocumentRevision.catalog_mapping(),
+        PublicationDecision::PlanningSnapshot.catalog_mapping(),
+        PublicationDecision::PrepareFsck.catalog_mapping(),
+        PublicationDecision::PreparePush.catalog_mapping(),
+        PurgeDecision::Execute.catalog_mapping(),
+        PurgeDecision::Preview.catalog_mapping(),
+        StartBoundaryDecision::ExplicitWorkspace.catalog_mapping(),
+        StartBoundaryDecision::OwnerWorkspace.catalog_mapping(),
+    ];
+    mappings.extend(super::command_boundary::p04_c02_t05_stateful_decision_mappings());
+    mappings.extend(super::git_operation::p04_c02_t05_stateful_decision_mappings());
+    mappings.extend(super::git_publication::p04_c02_t05_stateful_decision_mappings());
+    mappings.extend(super::lifecycle::p04_c02_t05_stateful_decision_mappings());
+    mappings.extend(super::verification::p04_c02_t05_stateful_decision_mappings());
+    mappings.sort_unstable();
+    mappings
+}
+
+#[cfg(test)]
 mod tests {
     use std::{
         collections::BTreeSet,
@@ -3122,6 +3490,32 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn p04_c02_t05_source_decisions_have_exhaustive_catalog_mappings() {
+        let mappings = p04_c02_t05_stateful_decision_mappings();
+        let catalog: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/conformance/catalog/stateful-decisions.json"
+        ))
+        .expect("stateful decision catalog JSON");
+        let mut catalog_mappings = catalog["decisions"]
+            .as_array()
+            .expect("stateful decision rows")
+            .iter()
+            .map(|row| {
+                (
+                    row["boundary"].as_str().expect("decision boundary"),
+                    row["decision"].as_str().expect("decision name"),
+                    row["operation_id"].as_str().expect("operation ID"),
+                )
+            })
+            .collect::<Vec<_>>();
+        catalog_mappings.sort_unstable();
+        assert_eq!(
+            mappings, catalog_mappings,
+            "private source variants and independent catalog rows must be exact"
+        );
+    }
     use crate::coordination::dashboard::DashboardServer;
     use crate::coordination::document::NormalizedRecordFinding;
     use crate::coordination::domain::{

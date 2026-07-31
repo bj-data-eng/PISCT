@@ -146,6 +146,164 @@ pub(super) enum GeneratedOperationStop {
     AfterGitCommitBeforeJournal,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GeneratedAdvanceDecision {
+    AdvancePrepared,
+    ReturnGitCommitted,
+    ReturnRecorded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredGeneratedState {
+    Prepared,
+    GitCommitted,
+    ExternalApplied,
+    FailedNoMutation,
+    Recorded,
+    Cancelled,
+}
+
+impl StoredGeneratedState {
+    fn parse(state: &str) -> Result<Self, GitOperationError> {
+        match state {
+            "prepared" => Ok(Self::Prepared),
+            "git_committed" => Ok(Self::GitCommitted),
+            "external_applied" => Ok(Self::ExternalApplied),
+            "failed_no_mutation" => Ok(Self::FailedNoMutation),
+            "recorded" => Ok(Self::Recorded),
+            "cancelled" => Ok(Self::Cancelled),
+            other => Err(GitOperationError::InvalidState(other.to_owned())),
+        }
+    }
+}
+
+impl GeneratedAdvanceDecision {
+    fn select(state: &str) -> Result<Self, GitOperationError> {
+        match StoredGeneratedState::parse(state)? {
+            StoredGeneratedState::Prepared => Ok(Self::AdvancePrepared),
+            StoredGeneratedState::GitCommitted => Ok(Self::ReturnGitCommitted),
+            StoredGeneratedState::Recorded => Ok(Self::ReturnRecorded),
+            StoredGeneratedState::ExternalApplied
+            | StoredGeneratedState::FailedNoMutation
+            | StoredGeneratedState::Cancelled => {
+                Err(GitOperationError::InvalidState(state.to_owned()))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        let decision = match self {
+            Self::AdvancePrepared => "advance_prepared",
+            Self::ReturnGitCommitted => "return_git_committed",
+            Self::ReturnRecorded => "return_recorded",
+        };
+        (
+            "git_operation.generated_advance",
+            decision,
+            "coordinator_generate.apply",
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GeneratedHeadDecision {
+    ApplyAtExpectedHead,
+    RecoverCandidateTree,
+}
+
+impl GeneratedHeadDecision {
+    const fn select(at_expected_head: bool) -> Self {
+        match at_expected_head {
+            true => Self::ApplyAtExpectedHead,
+            false => Self::RecoverCandidateTree,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        let decision = match self {
+            Self::ApplyAtExpectedHead => "apply_at_expected_head",
+            Self::RecoverCandidateTree => "recover_candidate_tree",
+        };
+        (
+            "git_operation.generated_head",
+            decision,
+            "coordinator_generate.apply",
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GeneratedReconcileDecision {
+    AdvancePrepared,
+    UseGitCommitted,
+    UseRecorded,
+}
+
+impl GeneratedReconcileDecision {
+    fn select(state: &str) -> Result<Self, GitOperationError> {
+        match StoredGeneratedState::parse(state)? {
+            StoredGeneratedState::Prepared => Ok(Self::AdvancePrepared),
+            StoredGeneratedState::GitCommitted => Ok(Self::UseGitCommitted),
+            StoredGeneratedState::Recorded => Ok(Self::UseRecorded),
+            StoredGeneratedState::ExternalApplied
+            | StoredGeneratedState::FailedNoMutation
+            | StoredGeneratedState::Cancelled => {
+                Err(GitOperationError::InvalidState(state.to_owned()))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        let decision = match self {
+            Self::AdvancePrepared => "advance_prepared",
+            Self::UseGitCommitted => "use_git_committed",
+            Self::UseRecorded => "use_recorded",
+        };
+        (
+            "git_operation.generated_reconcile",
+            decision,
+            "coordinator_generate.apply",
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GeneratedRecordDecision {
+    RecordGitCommitted,
+    AlreadyRecorded,
+}
+
+impl GeneratedRecordDecision {
+    fn select(state: &str) -> Result<Self, GitOperationError> {
+        match StoredGeneratedState::parse(state)? {
+            StoredGeneratedState::GitCommitted => Ok(Self::RecordGitCommitted),
+            StoredGeneratedState::Recorded => Ok(Self::AlreadyRecorded),
+            StoredGeneratedState::Prepared
+            | StoredGeneratedState::ExternalApplied
+            | StoredGeneratedState::FailedNoMutation
+            | StoredGeneratedState::Cancelled => {
+                Err(GitOperationError::InvalidState(state.to_owned()))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        let decision = match self {
+            Self::RecordGitCommitted => "record_git_committed",
+            Self::AlreadyRecorded => "already_recorded",
+        };
+        (
+            "git_operation.generated_record",
+            decision,
+            "coordinator_generate.apply",
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PreparedGeneratedOperation {
     id: GitOperationId,
@@ -370,14 +528,14 @@ impl CoordinationStore {
                 GitOperationError::InvalidCandidate("Git directory is not UTF-8"),
             )?)
             .await;
-        match operation.state.as_str() {
-            "git_committed" | "recorded" => {
+        match GeneratedAdvanceDecision::select(&operation.state)? {
+            GeneratedAdvanceDecision::ReturnGitCommitted
+            | GeneratedAdvanceDecision::ReturnRecorded => {
                 return operation.resulting_commit.ok_or_else(|| {
                     GitOperationError::InvalidState("commit state has no result".to_owned())
                 });
             }
-            "prepared" => {}
-            state => return Err(GitOperationError::InvalidState(state.to_owned())),
+            GeneratedAdvanceDecision::AdvancePrepared => {}
         }
         let basis = operation_basis(&transaction, &operation.assignment_id).await?;
         if basis.active_assignment.as_ref() != Some(&operation.assignment_id) {
@@ -386,23 +544,28 @@ impl CoordinationStore {
         let observation = inspect_worktree(&operation.worktree_root).await?;
         validate_operation_identity(&operation, &basis.basis, &observation)?;
 
-        let commit = if observation.head_commit() == &operation.expected_head {
-            validate_status(&basis.basis, observation.status())?;
-            let operation_clone = operation.clone();
-            tokio::task::spawn_blocking(move || apply_and_commit(&operation_clone))
-                .await
-                .map_err(GitOperationError::Join)??
-        } else {
-            let operation_clone = operation.clone();
-            tokio::task::spawn_blocking(move || validate_candidate_tree(&operation_clone))
-                .await
-                .map_err(GitOperationError::Join)??;
-            let stable =
-                super::git_span::derive_generated_submission_span(basis.basis.clone()).await?;
-            if stable.span.head() != observation.head_commit() {
-                return Err(GitOperationError::StaleHead);
+        let commit = match GeneratedHeadDecision::select(
+            observation.head_commit() == &operation.expected_head,
+        ) {
+            GeneratedHeadDecision::ApplyAtExpectedHead => {
+                validate_status(&basis.basis, observation.status())?;
+                let operation_clone = operation.clone();
+                tokio::task::spawn_blocking(move || apply_and_commit(&operation_clone))
+                    .await
+                    .map_err(GitOperationError::Join)??
             }
-            observation.head_commit().clone()
+            GeneratedHeadDecision::RecoverCandidateTree => {
+                let operation_clone = operation.clone();
+                tokio::task::spawn_blocking(move || validate_candidate_tree(&operation_clone))
+                    .await
+                    .map_err(GitOperationError::Join)??;
+                let stable =
+                    super::git_span::derive_generated_submission_span(basis.basis.clone()).await?;
+                if stable.span.head() != observation.head_commit() {
+                    return Err(GitOperationError::StaleHead);
+                }
+                observation.head_commit().clone()
+            }
         };
         if stop == GeneratedOperationStop::AfterGitCommitBeforeJournal {
             return Err(GitOperationError::InterruptedAfterGitCommit);
@@ -439,49 +602,54 @@ impl CoordinationStore {
             let connection = self.database.connect()?;
             read_generated_operation(&connection, operation_id).await?
         };
-        let commit = match state.state.as_str() {
-            "prepared" => {
+        let commit = match GeneratedReconcileDecision::select(&state.state)? {
+            GeneratedReconcileDecision::AdvancePrepared => {
                 self.advance_generated_operation(operation_id, GeneratedOperationStop::Continue)
                     .await?
             }
-            "git_committed" | "recorded" => state.resulting_commit.clone().ok_or_else(|| {
-                GitOperationError::InvalidState("commit state has no result".to_owned())
-            })?,
-            other => return Err(GitOperationError::InvalidState(other.to_owned())),
+            GeneratedReconcileDecision::UseGitCommitted
+            | GeneratedReconcileDecision::UseRecorded => {
+                state.resulting_commit.clone().ok_or_else(|| {
+                    GitOperationError::InvalidState("commit state has no result".to_owned())
+                })?
+            }
         };
         let state = {
             let connection = self.database.connect()?;
             read_generated_operation(&connection, operation_id).await?
         };
-        if state.state != "recorded" {
-            let span = self
-                .submit_generated_git_assignment(&state.assignment_id)
-                .await
-                .map_err(|error| GitOperationError::GitFailed(error.to_string()))?;
-            if span.head() != &commit {
-                return Err(GitOperationError::StaleHead);
-            }
-            let _writer = self.writer.lock().await;
-            let mut connection = self.database.connect()?;
-            let transaction = connection
-                .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
-                .await?;
-            transaction
-                .execute(
-                    "UPDATE coordination_git_operations SET state = 'recorded'
-                     WHERE operation_id = ? AND state = 'git_committed'",
-                    vec![Value::Text(operation_id.to_string())],
+        match GeneratedRecordDecision::select(&state.state)? {
+            GeneratedRecordDecision::RecordGitCommitted => {
+                let span = self
+                    .submit_generated_git_assignment(&state.assignment_id)
+                    .await
+                    .map_err(|error| GitOperationError::GitFailed(error.to_string()))?;
+                if span.head() != &commit {
+                    return Err(GitOperationError::StaleHead);
+                }
+                let _writer = self.writer.lock().await;
+                let mut connection = self.database.connect()?;
+                let transaction = connection
+                    .transaction_with_behavior(turso::transaction::TransactionBehavior::Immediate)
+                    .await?;
+                transaction
+                    .execute(
+                        "UPDATE coordination_git_operations SET state = 'recorded'
+                         WHERE operation_id = ? AND state = 'git_committed'",
+                        vec![Value::Text(operation_id.to_string())],
+                    )
+                    .await?;
+                append_checkpoint(
+                    &transaction,
+                    operation_id.as_str(),
+                    &state.workspace_id,
+                    &state.project_path,
+                    "generated_recorded",
                 )
                 .await?;
-            append_checkpoint(
-                &transaction,
-                operation_id.as_str(),
-                &state.workspace_id,
-                &state.project_path,
-                "generated_recorded",
-            )
-            .await?;
-            transaction.commit().await?;
+                transaction.commit().await?;
+            }
+            GeneratedRecordDecision::AlreadyRecorded => {}
         }
         Ok(ReconciledGeneratedOperation { commit })
     }
@@ -515,6 +683,24 @@ impl CoordinationStore {
         transaction.commit().await?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+pub(super) fn p04_c02_t05_stateful_decision_mappings()
+-> Vec<(&'static str, &'static str, &'static str)> {
+    [
+        GeneratedAdvanceDecision::AdvancePrepared.catalog_mapping(),
+        GeneratedAdvanceDecision::ReturnGitCommitted.catalog_mapping(),
+        GeneratedAdvanceDecision::ReturnRecorded.catalog_mapping(),
+        GeneratedHeadDecision::ApplyAtExpectedHead.catalog_mapping(),
+        GeneratedHeadDecision::RecoverCandidateTree.catalog_mapping(),
+        GeneratedReconcileDecision::AdvancePrepared.catalog_mapping(),
+        GeneratedReconcileDecision::UseGitCommitted.catalog_mapping(),
+        GeneratedReconcileDecision::UseRecorded.catalog_mapping(),
+        GeneratedRecordDecision::AlreadyRecorded.catalog_mapping(),
+        GeneratedRecordDecision::RecordGitCommitted.catalog_mapping(),
+    ]
+    .into()
 }
 
 async fn checkpoint_generated_prepared(

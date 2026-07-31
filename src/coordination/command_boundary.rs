@@ -113,6 +113,89 @@ pub(super) struct PublishDocumentRevision {
     expected_generation: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentMutationDecision {
+    Insert,
+    Replace,
+    Move,
+    Archive,
+    Restore,
+}
+
+impl DocumentMutationDecision {
+    const fn select(operation: &super::role::DocumentEditInput) -> Self {
+        match operation {
+            super::role::DocumentEditInput::Insert { .. } => Self::Insert,
+            super::role::DocumentEditInput::Replace { .. } => Self::Replace,
+            super::role::DocumentEditInput::Move { .. } => Self::Move,
+            super::role::DocumentEditInput::Archive { .. } => Self::Archive,
+            super::role::DocumentEditInput::Restore { .. } => Self::Restore,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Insert => (
+                "command_boundary.document_mutation",
+                "insert",
+                "coordinator_edit.document_insert",
+            ),
+            Self::Replace => (
+                "command_boundary.document_mutation",
+                "replace",
+                "coordinator_edit.document_replace",
+            ),
+            Self::Move => (
+                "command_boundary.document_mutation",
+                "move",
+                "coordinator_edit.document_move",
+            ),
+            Self::Archive => (
+                "command_boundary.document_mutation",
+                "archive",
+                "coordinator_edit.document_archive",
+            ),
+            Self::Restore => (
+                "command_boundary.document_mutation",
+                "restore",
+                "coordinator_edit.document_restore",
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DependencyMutationDecision {
+    Add,
+    Remove,
+}
+
+impl DependencyMutationDecision {
+    const fn select(operation: &DependencyEditInput) -> Self {
+        match operation {
+            DependencyEditInput::Add { .. } => Self::Add,
+            DependencyEditInput::Remove { .. } => Self::Remove,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Add => (
+                "command_boundary.dependency_mutation",
+                "add",
+                "coordinator_edit.dependency_add",
+            ),
+            Self::Remove => (
+                "command_boundary.dependency_mutation",
+                "remove",
+                "coordinator_edit.dependency_remove",
+            ),
+        }
+    }
+}
+
 impl PublishDocumentRevision {
     pub(super) fn new(path: String, expected_generation: u64) -> Self {
         Self {
@@ -156,6 +239,16 @@ impl CoordinationCommandBoundary {
         if request.document_operations.is_empty() && request.dependency_operations.is_empty() {
             return Err(invalid("edit batch is empty"));
         }
+        let _document_decisions = request
+            .document_operations
+            .iter()
+            .map(DocumentMutationDecision::select)
+            .collect::<Vec<_>>();
+        let _dependency_decisions = request
+            .dependency_operations
+            .iter()
+            .map(DependencyMutationDecision::select)
+            .collect::<Vec<_>>();
         if !request.document_operations.is_empty() {
             let operations = request
                 .document_operations
@@ -470,6 +563,21 @@ impl CoordinationCommandBoundary {
             .map_err(tool_error)?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+pub(super) fn p04_c02_t05_stateful_decision_mappings()
+-> Vec<(&'static str, &'static str, &'static str)> {
+    [
+        DocumentMutationDecision::Archive.catalog_mapping(),
+        DocumentMutationDecision::Insert.catalog_mapping(),
+        DocumentMutationDecision::Move.catalog_mapping(),
+        DocumentMutationDecision::Replace.catalog_mapping(),
+        DocumentMutationDecision::Restore.catalog_mapping(),
+        DependencyMutationDecision::Add.catalog_mapping(),
+        DependencyMutationDecision::Remove.catalog_mapping(),
+    ]
+    .into()
 }
 
 async fn dashboard_snapshot(

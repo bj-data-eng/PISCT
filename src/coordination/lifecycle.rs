@@ -2077,9 +2077,11 @@ impl CoordinationStore {
                     .await?;
                     Ok((action, cursor))
                 }
-                _ => Err(LifecycleError::Corrupt(
-                    "planning candidate review received a nonterminal outcome".into(),
-                )),
+                SubmissionOutcome::Blocked | SubmissionOutcome::Completed => {
+                    Err(LifecycleError::Corrupt(
+                        "planning candidate review received a nonterminal outcome".into(),
+                    ))
+                }
             }
         }
         .await;
@@ -6033,26 +6035,112 @@ async fn require_action_mutation_allowed(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssignmentTransitionDecision {
+    Block,
+    ReturnCheckedOut,
+    ReturnBlocked,
+    Complete,
+    Accept,
+}
+
+impl AssignmentTransitionDecision {
+    const fn select(from: StoredAssignmentState, outcome: SubmissionOutcome) -> Option<Self> {
+        match outcome {
+            SubmissionOutcome::Blocked => match from {
+                StoredAssignmentState::CheckedOut => Some(Self::Block),
+                StoredAssignmentState::Pending
+                | StoredAssignmentState::Blocked
+                | StoredAssignmentState::Completed
+                | StoredAssignmentState::Accepted
+                | StoredAssignmentState::Returned => None,
+            },
+            SubmissionOutcome::Returned => match from {
+                StoredAssignmentState::CheckedOut => Some(Self::ReturnCheckedOut),
+                StoredAssignmentState::Blocked => Some(Self::ReturnBlocked),
+                StoredAssignmentState::Pending
+                | StoredAssignmentState::Completed
+                | StoredAssignmentState::Accepted
+                | StoredAssignmentState::Returned => None,
+            },
+            SubmissionOutcome::Completed => match from {
+                StoredAssignmentState::CheckedOut => Some(Self::Complete),
+                StoredAssignmentState::Pending
+                | StoredAssignmentState::Blocked
+                | StoredAssignmentState::Completed
+                | StoredAssignmentState::Accepted
+                | StoredAssignmentState::Returned => None,
+            },
+            SubmissionOutcome::Accepted => match from {
+                StoredAssignmentState::Completed => Some(Self::Accept),
+                StoredAssignmentState::Pending
+                | StoredAssignmentState::CheckedOut
+                | StoredAssignmentState::Blocked
+                | StoredAssignmentState::Accepted
+                | StoredAssignmentState::Returned => None,
+            },
+        }
+    }
+
+    const fn target(self) -> StoredAssignmentState {
+        match self {
+            Self::Block => StoredAssignmentState::Blocked,
+            Self::ReturnCheckedOut | Self::ReturnBlocked => StoredAssignmentState::Returned,
+            Self::Complete => StoredAssignmentState::Completed,
+            Self::Accept => StoredAssignmentState::Accepted,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Block => (
+                "lifecycle.assignment_transition",
+                "block_checked_out",
+                "coordinator_submit.blocked",
+            ),
+            Self::ReturnCheckedOut => (
+                "lifecycle.assignment_transition",
+                "return_checked_out",
+                "coordinator_submit.returned",
+            ),
+            Self::ReturnBlocked => (
+                "lifecycle.assignment_transition",
+                "return_blocked",
+                "coordinator_submit.returned",
+            ),
+            Self::Complete => (
+                "lifecycle.assignment_transition",
+                "complete_checked_out",
+                "coordinator_submit.completed",
+            ),
+            Self::Accept => (
+                "lifecycle.assignment_transition",
+                "accept_completed",
+                "coordinator_submit.accepted",
+            ),
+        }
+    }
+}
+
 fn transition_state(
     from: StoredAssignmentState,
     outcome: SubmissionOutcome,
 ) -> Option<StoredAssignmentState> {
-    match (from, outcome) {
-        (StoredAssignmentState::CheckedOut, SubmissionOutcome::Blocked) => {
-            Some(StoredAssignmentState::Blocked)
-        }
-        (
-            StoredAssignmentState::CheckedOut | StoredAssignmentState::Blocked,
-            SubmissionOutcome::Returned,
-        ) => Some(StoredAssignmentState::Returned),
-        (StoredAssignmentState::CheckedOut, SubmissionOutcome::Completed) => {
-            Some(StoredAssignmentState::Completed)
-        }
-        (StoredAssignmentState::Completed, SubmissionOutcome::Accepted) => {
-            Some(StoredAssignmentState::Accepted)
-        }
-        _ => None,
-    }
+    AssignmentTransitionDecision::select(from, outcome).map(AssignmentTransitionDecision::target)
+}
+
+#[cfg(test)]
+pub(super) fn p04_c02_t05_stateful_decision_mappings()
+-> Vec<(&'static str, &'static str, &'static str)> {
+    [
+        AssignmentTransitionDecision::Accept.catalog_mapping(),
+        AssignmentTransitionDecision::Block.catalog_mapping(),
+        AssignmentTransitionDecision::Complete.catalog_mapping(),
+        AssignmentTransitionDecision::ReturnBlocked.catalog_mapping(),
+        AssignmentTransitionDecision::ReturnCheckedOut.catalog_mapping(),
+    ]
+    .into()
 }
 
 fn validate_returned_retry(

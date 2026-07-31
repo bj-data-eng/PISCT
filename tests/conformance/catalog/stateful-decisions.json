@@ -1,0 +1,315 @@
+{
+  "schema": 1,
+  "decisions": [
+    {
+      "boundary": "command_boundary.dependency_mutation",
+      "decision": "add",
+      "operation_id": "coordinator_edit.dependency_add"
+    },
+    {
+      "boundary": "command_boundary.dependency_mutation",
+      "decision": "remove",
+      "operation_id": "coordinator_edit.dependency_remove"
+    },
+    {
+      "boundary": "command_boundary.document_mutation",
+      "decision": "archive",
+      "operation_id": "coordinator_edit.document_archive"
+    },
+    {
+      "boundary": "command_boundary.document_mutation",
+      "decision": "insert",
+      "operation_id": "coordinator_edit.document_insert"
+    },
+    {
+      "boundary": "command_boundary.document_mutation",
+      "decision": "move",
+      "operation_id": "coordinator_edit.document_move"
+    },
+    {
+      "boundary": "command_boundary.document_mutation",
+      "decision": "replace",
+      "operation_id": "coordinator_edit.document_replace"
+    },
+    {
+      "boundary": "command_boundary.document_mutation",
+      "decision": "restore",
+      "operation_id": "coordinator_edit.document_restore"
+    },
+    {
+      "boundary": "git_operation.generated_advance",
+      "decision": "advance_prepared",
+      "operation_id": "coordinator_generate.apply"
+    },
+    {
+      "boundary": "git_operation.generated_advance",
+      "decision": "return_git_committed",
+      "operation_id": "coordinator_generate.apply"
+    },
+    {
+      "boundary": "git_operation.generated_advance",
+      "decision": "return_recorded",
+      "operation_id": "coordinator_generate.apply"
+    },
+    {
+      "boundary": "git_operation.generated_head",
+      "decision": "apply_at_expected_head",
+      "operation_id": "coordinator_generate.apply"
+    },
+    {
+      "boundary": "git_operation.generated_head",
+      "decision": "recover_candidate_tree",
+      "operation_id": "coordinator_generate.apply"
+    },
+    {
+      "boundary": "git_operation.generated_reconcile",
+      "decision": "advance_prepared",
+      "operation_id": "coordinator_generate.apply"
+    },
+    {
+      "boundary": "git_operation.generated_reconcile",
+      "decision": "use_git_committed",
+      "operation_id": "coordinator_generate.apply"
+    },
+    {
+      "boundary": "git_operation.generated_reconcile",
+      "decision": "use_recorded",
+      "operation_id": "coordinator_generate.apply"
+    },
+    {
+      "boundary": "git_operation.generated_record",
+      "decision": "already_recorded",
+      "operation_id": "coordinator_generate.apply"
+    },
+    {
+      "boundary": "git_operation.generated_record",
+      "decision": "record_git_committed",
+      "operation_id": "coordinator_generate.apply"
+    },
+    {
+      "boundary": "git_publication.advance",
+      "decision": "complete_recorded_fsck",
+      "operation_id": "coordinator_publish.publication_attestation_fsck"
+    },
+    {
+      "boundary": "git_publication.advance",
+      "decision": "complete_recorded_push",
+      "operation_id": "coordinator_publish.publication_attestation_push"
+    },
+    {
+      "boundary": "git_publication.advance",
+      "decision": "inspect_external_fsck",
+      "operation_id": "coordinator_publish.publication_attestation_fsck"
+    },
+    {
+      "boundary": "git_publication.advance",
+      "decision": "inspect_external_push",
+      "operation_id": "coordinator_publish.publication_attestation_push"
+    },
+    {
+      "boundary": "git_publication.advance",
+      "decision": "record_external_applied_fsck",
+      "operation_id": "coordinator_publish.publication_attestation_fsck"
+    },
+    {
+      "boundary": "git_publication.advance",
+      "decision": "record_external_applied_push",
+      "operation_id": "coordinator_publish.publication_attestation_push"
+    },
+    {
+      "boundary": "git_publication.external",
+      "decision": "execute_fsck",
+      "operation_id": "coordinator_publish.publication_attestation_fsck"
+    },
+    {
+      "boundary": "git_publication.external",
+      "decision": "execute_push",
+      "operation_id": "coordinator_publish.publication_attestation_push"
+    },
+    {
+      "boundary": "git_publication.external",
+      "decision": "record_observed_push",
+      "operation_id": "coordinator_publish.publication_attestation_push"
+    },
+    {
+      "boundary": "git_publication.external",
+      "decision": "reject_changed_fsck",
+      "operation_id": "coordinator_publish.publication_attestation_fsck"
+    },
+    {
+      "boundary": "git_publication.external",
+      "decision": "reject_changed_push",
+      "operation_id": "coordinator_publish.publication_attestation_push"
+    },
+    {
+      "boundary": "lifecycle.assignment_transition",
+      "decision": "accept_completed",
+      "operation_id": "coordinator_submit.accepted"
+    },
+    {
+      "boundary": "lifecycle.assignment_transition",
+      "decision": "block_checked_out",
+      "operation_id": "coordinator_submit.blocked"
+    },
+    {
+      "boundary": "lifecycle.assignment_transition",
+      "decision": "complete_checked_out",
+      "operation_id": "coordinator_submit.completed"
+    },
+    {
+      "boundary": "lifecycle.assignment_transition",
+      "decision": "return_blocked",
+      "operation_id": "coordinator_submit.returned"
+    },
+    {
+      "boundary": "lifecycle.assignment_transition",
+      "decision": "return_checked_out",
+      "operation_id": "coordinator_submit.returned"
+    },
+    {
+      "boundary": "mcp.correction",
+      "decision": "release_reservation",
+      "operation_id": "admin_correct.release_reservation"
+    },
+    {
+      "boundary": "mcp.correction",
+      "decision": "reopen_accepted",
+      "operation_id": "admin_correct.reopen_accepted"
+    },
+    {
+      "boundary": "mcp.correction",
+      "decision": "resolve_finding",
+      "operation_id": "admin_correct.resolve_finding"
+    },
+    {
+      "boundary": "mcp.correction",
+      "decision": "return_assignment",
+      "operation_id": "admin_correct.return_assignment"
+    },
+    {
+      "boundary": "mcp.create_boundary",
+      "decision": "child",
+      "operation_id": "coordinator_create"
+    },
+    {
+      "boundary": "mcp.create_boundary",
+      "decision": "parentless",
+      "operation_id": "coordinator_create"
+    },
+    {
+      "boundary": "mcp.create_boundary",
+      "decision": "reject_missing_child_authorization",
+      "operation_id": "coordinator_create"
+    },
+    {
+      "boundary": "mcp.create_boundary",
+      "decision": "reject_parentless_authorization",
+      "operation_id": "coordinator_create"
+    },
+    {
+      "boundary": "mcp.generation",
+      "decision": "apply",
+      "operation_id": "coordinator_generate.apply"
+    },
+    {
+      "boundary": "mcp.generation",
+      "decision": "preview",
+      "operation_id": "coordinator_generate.preview"
+    },
+    {
+      "boundary": "mcp.next_checkout",
+      "decision": "checkout_new",
+      "operation_id": "coordinator_next"
+    },
+    {
+      "boundary": "mcp.next_checkout",
+      "decision": "resume_blocked",
+      "operation_id": "coordinator_next"
+    },
+    {
+      "boundary": "mcp.next_checkout",
+      "decision": "return_current",
+      "operation_id": "coordinator_next"
+    },
+    {
+      "boundary": "mcp.next_reservation",
+      "decision": "keep_current",
+      "operation_id": "coordinator_next"
+    },
+    {
+      "boundary": "mcp.next_reservation",
+      "decision": "retry_returned",
+      "operation_id": "coordinator_next"
+    },
+    {
+      "boundary": "mcp.publication",
+      "decision": "attest_fsck",
+      "operation_id": "coordinator_publish.publication_attestation_fsck"
+    },
+    {
+      "boundary": "mcp.publication",
+      "decision": "attest_push",
+      "operation_id": "coordinator_publish.publication_attestation_push"
+    },
+    {
+      "boundary": "mcp.publication",
+      "decision": "document_revision",
+      "operation_id": "coordinator_publish.document_revision"
+    },
+    {
+      "boundary": "mcp.publication",
+      "decision": "planning_snapshot",
+      "operation_id": "coordinator_publish.planning_snapshot"
+    },
+    {
+      "boundary": "mcp.publication",
+      "decision": "prepare_fsck",
+      "operation_id": "coordinator_publish.publication_prepare_fsck"
+    },
+    {
+      "boundary": "mcp.publication",
+      "decision": "prepare_push",
+      "operation_id": "coordinator_publish.publication_prepare_push"
+    },
+    {
+      "boundary": "mcp.purge",
+      "decision": "execute",
+      "operation_id": "admin_purge"
+    },
+    {
+      "boundary": "mcp.purge",
+      "decision": "preview",
+      "operation_id": "admin_purge"
+    },
+    {
+      "boundary": "mcp.start_boundary",
+      "decision": "explicit_workspace",
+      "operation_id": "coordinator_start"
+    },
+    {
+      "boundary": "mcp.start_boundary",
+      "decision": "owner_workspace",
+      "operation_id": "coordinator_start"
+    },
+    {
+      "boundary": "verification.boundary",
+      "decision": "coordinator_observe",
+      "operation_id": "coordinator_verify"
+    },
+    {
+      "boundary": "verification.boundary",
+      "decision": "coordinator_persist",
+      "operation_id": "coordinator_verify"
+    },
+    {
+      "boundary": "verification.boundary",
+      "decision": "reviewer_observe",
+      "operation_id": "reviewer_verify"
+    },
+    {
+      "boundary": "verification.boundary",
+      "decision": "worker_observe",
+      "operation_id": "worker_verify"
+    }
+  ]
+}

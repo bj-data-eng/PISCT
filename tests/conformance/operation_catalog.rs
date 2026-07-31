@@ -28,6 +28,7 @@ use super::{
 
 const CATALOG_JSON: &str = include_str!("catalog/public-operations.json");
 const FOCUSED_EVIDENCE_JSON: &str = include_str!("catalog/focused-test-evidence.json");
+const STATEFUL_DECISIONS_JSON: &str = include_str!("catalog/stateful-decisions.json");
 const EXHAUSTION_TEST_ID: &str =
     "coordination::mcp::tests::p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect";
 const EXHAUSTION_TEST_COMMAND: &str = "cargo test --offline --locked --all-targets \
@@ -332,6 +333,21 @@ struct ResourceRow {
     highest_tier: Tier,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatefulDecisionCatalog {
+    schema: u64,
+    decisions: Vec<StatefulDecisionRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatefulDecisionRow {
+    boundary: String,
+    decision: String,
+    operation_id: String,
+}
+
 struct Scenarios(BTreeMap<String, ValidatedScenario>);
 
 impl Scenarios {
@@ -360,6 +376,87 @@ fn load_catalog() -> Result<Catalog, String> {
         ));
     }
     Ok(catalog)
+}
+
+fn load_stateful_decisions() -> Result<StatefulDecisionCatalog, String> {
+    let catalog: StatefulDecisionCatalog = serde_json::from_str(STATEFUL_DECISIONS_JSON)
+        .map_err(|error| format!("stateful decision catalog JSON is invalid: {error}"))?;
+    if catalog.schema != 1 {
+        return Err(format!(
+            "stateful decision catalog schema must equal 1, observed {}",
+            catalog.schema
+        ));
+    }
+    Ok(catalog)
+}
+
+fn validate_stateful_decisions(
+    decisions: &StatefulDecisionCatalog,
+    operations: &Catalog,
+) -> Result<String, String> {
+    let mut failures = BTreeSet::new();
+    if decisions.decisions.is_empty() {
+        failures.insert("stateful decision catalog contains no classified boundaries".to_owned());
+    }
+    if !decisions.decisions.windows(2).all(|pair| pair[0] < pair[1]) {
+        failures.insert(
+            "stateful decision rows are not strictly sorted by boundary, decision, and operation ID"
+                .to_owned(),
+        );
+    }
+    let mut identities = BTreeSet::new();
+    for decision in &decisions.decisions {
+        if decision.boundary.is_empty() || decision.decision.is_empty() {
+            failures.insert("stateful decision identity is empty".to_owned());
+        }
+        if !identities.insert((decision.boundary.as_str(), decision.decision.as_str())) {
+            failures.insert(format!(
+                "duplicate stateful decision {}.{}",
+                decision.boundary, decision.decision
+            ));
+        }
+        let Some(operation) = operations
+            .operations
+            .iter()
+            .find(|operation| operation.id == decision.operation_id)
+        else {
+            failures.insert(format!(
+                "{}.{} has no operation-catalog classification {:?}",
+                decision.boundary, decision.decision, decision.operation_id
+            ));
+            continue;
+        };
+        if operation.rejection_scenarios.is_empty() {
+            failures.insert(format!(
+                "{}.{} maps to {} without rejection evidence",
+                decision.boundary, decision.decision, decision.operation_id
+            ));
+        }
+        if operation.success_scenarios.is_empty()
+            && (operation.success_applicable
+                || operation
+                    .success_inapplicable_reason
+                    .as_deref()
+                    .is_none_or(str::is_empty))
+        {
+            failures.insert(format!(
+                "{}.{} maps to {} without success evidence or its frozen inapplicability",
+                decision.boundary, decision.decision, decision.operation_id
+            ));
+        }
+    }
+    if failures.is_empty() {
+        Ok(format!(
+            "T05_STATEFUL_DECISIONS_VALIDATED decisions={} operation_rows={}",
+            decisions.decisions.len(),
+            operations.operations.len()
+        ))
+    } else {
+        Err(format!(
+            "stateful decision catalog drift:\n{}",
+            failures.into_iter().collect::<Vec<_>>().join("\n")
+        ))
+    }
 }
 
 fn load_focused_evidence() -> Result<BTreeMap<String, FocusedTestEvidence>, String> {
@@ -2320,6 +2417,29 @@ pub(crate) fn run_t04_catalog_coverage() {
     assert_eq!(observed, report(&catalog, &scenarios));
     eprintln!("T04_CATALOG_VALIDATED {observed}");
     process.close().expect("catalog process exits");
+}
+
+pub(crate) fn run_t05_stateful_decision_coverage() {
+    let operations = load_catalog().expect("load public operation catalog");
+    let decisions = load_stateful_decisions().expect("load stateful decision catalog");
+    let report = validate_stateful_decisions(&decisions, &operations)
+        .expect("every stateful decision has one linked operation-catalog row");
+    eprintln!("{report}");
+
+    let mut unclassified = decisions.clone();
+    unclassified.decisions.push(StatefulDecisionRow {
+        boundary: "test_only".to_owned(),
+        decision: "unclassified_variant".to_owned(),
+        operation_id: "unclassified".to_owned(),
+    });
+    let failure = validate_stateful_decisions(&unclassified, &operations)
+        .expect_err("a test-only unclassified decision must fail closed");
+    assert!(
+        failure.contains(
+            "test_only.unclassified_variant has no operation-catalog classification \"unclassified\""
+        ),
+        "unexpected unclassified-decision diagnostic: {failure}"
+    );
 }
 
 #[cfg(test)]

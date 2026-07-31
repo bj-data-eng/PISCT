@@ -114,6 +114,77 @@ struct SelectedChecks<'a> {
     required_check_count: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VerificationBoundary {
+    Coordinator,
+    Worker,
+    Reviewer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VerificationDecision {
+    CoordinatorObserve,
+    CoordinatorPersist,
+    WorkerObserve,
+    ReviewerObserve,
+}
+
+impl VerificationDecision {
+    pub(super) const fn select(boundary: VerificationBoundary, gate: RequiredGateOutcome) -> Self {
+        match boundary {
+            VerificationBoundary::Coordinator => match gate {
+                RequiredGateOutcome::NotApplicable | RequiredGateOutcome::Incomplete => {
+                    Self::CoordinatorObserve
+                }
+                RequiredGateOutcome::Passed | RequiredGateOutcome::Failed => {
+                    Self::CoordinatorPersist
+                }
+            },
+            VerificationBoundary::Worker => match gate {
+                RequiredGateOutcome::NotApplicable
+                | RequiredGateOutcome::Incomplete
+                | RequiredGateOutcome::Passed
+                | RequiredGateOutcome::Failed => Self::WorkerObserve,
+            },
+            VerificationBoundary::Reviewer => match gate {
+                RequiredGateOutcome::NotApplicable
+                | RequiredGateOutcome::Incomplete
+                | RequiredGateOutcome::Passed
+                | RequiredGateOutcome::Failed => Self::ReviewerObserve,
+            },
+        }
+    }
+
+    pub(super) const fn persists(self) -> bool {
+        match self {
+            Self::CoordinatorPersist => true,
+            Self::CoordinatorObserve | Self::WorkerObserve | Self::ReviewerObserve => false,
+        }
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::CoordinatorObserve => (
+                "verification.boundary",
+                "coordinator_observe",
+                "coordinator_verify",
+            ),
+            Self::CoordinatorPersist => (
+                "verification.boundary",
+                "coordinator_persist",
+                "coordinator_verify",
+            ),
+            Self::WorkerObserve => ("verification.boundary", "worker_observe", "worker_verify"),
+            Self::ReviewerObserve => (
+                "verification.boundary",
+                "reviewer_observe",
+                "reviewer_verify",
+            ),
+        }
+    }
+}
+
 pub(super) struct ValidatedFrozenAssignment {
     pub(super) action: ActionRecord,
     pub(super) frozen: FrozenAssignmentContext,
@@ -284,6 +355,18 @@ pub(super) fn verification_outcome(
         RequiredGateOutcome::Passed
     };
     (selected_passed, required_gate)
+}
+
+#[cfg(test)]
+pub(super) fn p04_c02_t05_stateful_decision_mappings()
+-> Vec<(&'static str, &'static str, &'static str)> {
+    [
+        VerificationDecision::CoordinatorObserve.catalog_mapping(),
+        VerificationDecision::CoordinatorPersist.catalog_mapping(),
+        VerificationDecision::ReviewerObserve.catalog_mapping(),
+        VerificationDecision::WorkerObserve.catalog_mapping(),
+    ]
+    .into()
 }
 
 fn validate_frozen(

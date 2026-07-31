@@ -38,6 +38,16 @@ fn p04_c02_t04_public_operation_catalog_is_closed() {
 }
 
 #[test]
+fn p04_c02_t05_stateful_boundaries_retain_cataloged_results() {
+    conformance::run_t04_catalog_coverage();
+}
+
+#[test]
+fn p04_c02_t05_every_stateful_decision_is_cataloged() {
+    conformance::run_t05_stateful_decision_coverage();
+}
+
+#[test]
 #[ignore = "run the documented comprehensive conformance tier"]
 fn comprehensive() {
     conformance::run_comprehensive();
