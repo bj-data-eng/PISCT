@@ -35,12 +35,15 @@ grammar, 11-entry tier registry, test-owned lifecycle-state vocabulary, 27
 mutation procedures, and 84 interruption rows. Those are inputs to C03, not
 production semantic authority.
 
-The C03 oracle is owned by `tests/conformance/` in the fixture phase. It models
-normalized public stage, lifecycle revision, per-target/action assignment
-generation, eligible action, dependency readiness, implementation/review,
-reservation/invalidation, cursor effects, result, or stable error. It imports no
-production enum, reducer, selector, allocation helper, decision ID, catalog
-result, expected error, or transition helper.
+The fixture-owned C03 oracle models normalized public stage, lifecycle revision,
+eligible action, readiness, implementation/review, reservation/invalidation,
+cursor effects, result, and stable error. Its assignment-generation ledger key
+is fixture workspace, normalized target path, and normalized action kind. The
+first key allocation is `1`; only a new or reseeded assignment at that key
+advances it; return and reservation retain it; independent keys, including the
+same path in different workspaces, may concurrently hold `1`. Lifecycle revision
+advances separately. The oracle imports no production enum, reducer, selector,
+allocation helper, decision ID, catalog result, error, or transition helper.
 
 Closed private fixture enums and constructors prevent invalid oracle states. A
 test-owned intent layer lowers actual tool, normalized arguments, and pre-oracle
@@ -103,22 +106,21 @@ This cycle does not:
   closure, error, or cursor effect and first fail against the absent oracle;
   prove production lifecycle types and reducers cannot be named from the oracle
   module.
-- Acceptance: initial and terminal states, every admitted action, legal and
-  illegal adjacent transition, duplicate/out-of-order action, stale generation,
-  worker/reviewer return, immediate task-review insertion, dependency
-  readiness, correction, holistic closure, and publication eligibility have
-  one exhaustive oracle result; invalid oracle combinations are
-  unconstructable or deterministically rejected. The closed stateful inventory
-  covers `coordinator_create`; all seven `coordinator_edit` branches;
-  start/next/prompt/verify; all four submit and two generate branches; all six
-  publish branches; worker/reviewer prompt and verify; all four `admin_correct`
-  branches; import; and purge. Every tool/discriminator/normalized-argument and
-  pre-state pair lowers from submitted arguments and test-owned values without
-  scenario/step/catalog/observation authority; per-target/action keys allocate
-  assignment generations independently of lifecycle revision. Raw results are
-  compared only after lowering and never rewrite requests. The adapter consumes
-  every post-holistic assignment and the full suite passes without filtering an
-  oracle action or weakening later T02 comparison.
+- Acceptance: initial/terminal state, every action, legal/illegal adjacency,
+  duplicates, stale generations, role returns, immediate task review,
+  dependency readiness, correction, holistic closure, and publication
+  eligibility have one exhaustive result; invalid states reject. The inventory
+  covers create; seven edit branches; start/next/prompt/verify; four submit, two
+  generate, and six publish branches; worker/reviewer prompt/verify; four
+  corrections; import; and purge. Its assignment key is fixture workspace,
+  normalized target path, and normalized action kind: first allocation is `1`;
+  only new/reseed at the same key advances it; return/reservation retains it;
+  independent keys, including same paths across workspaces, may both be `1`.
+  Lifecycle revision advances separately. Every request/pre-state pair lowers
+  from submitted arguments and test-owned state without ID/catalog/observation
+  authority. Raw results compare only afterward and never rewrite requests. The
+  adapter consumes every post-holistic assignment; the full suite passes without
+  filtering oracle action or weakening later T02 comparison.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c03_t01_ -- --nocapture`;
   `cargo fmt --check`;
@@ -130,28 +132,26 @@ This cycle does not:
 
 ### T02 Drive Canonical Lifecycle Through The Oracle
 
-- Files/area: scenario runner, public-observation adapter, assertion/report
-  modules, canonical lifecycle scenario files, registry/catalog evidence, and
-  directly replaced imperative cases under `tests/conformance/`.
-- Outcome: derive one test-owned normalized intent from each ordinary lifecycle
-  call before execution, compare its raw result and required public readback to
-  the independent oracle, and only then advance the oracle while proving
-  author-review-implement-immediate-task-review-holistic ordering through
-  production stdio.
+- Files/area: scenario runner/adapter/assertions, canonical lifecycle cases, registry/catalog evidence, and replaced imperative cases under `tests/conformance/`.
+- Outcome: lower each ordinary call to one test-owned intent before execution,
+  compare raw result and public readback, then advance the oracle; prove author-
+  review-implement-immediate-task-review-holistic ordering through stdio.
 - RED evidence: add `p04_c03_t02_` black-box cases for missing immediate review,
   premature dependency release, illegal role/stage action, stale prompt,
-  correction return, premature holistic/publication eligibility, mismatched
-  completion readback, and premature final completion; rename and reorder step
-  IDs and inject test-only oracle expectation mismatches to prove intent
-  selection is request-derived and divergence diagnostics are deterministic
-  before wiring the adapter.
+  correction return, premature holistic/publication eligibility, raw selected
+  generation `2`/`1` and `7`/`1` divergence, same-key retry/reseed, same-path
+  cross-workspace allocation, mismatched readback, and premature completion;
+  rename/reorder step IDs and inject oracle mismatches to prove request-derived
+  selection and deterministic diagnostics before wiring the adapter.
 - Acceptance: readable checked-in cases cover initial authoring, planning
   review, task checkout/completion/review, findings and correction, dependency
   release, holistic closure, generation, publication eligibility, every public
   role prompt/verify path, and their ordinary invalid adjacent transitions;
-  each mutating step maps its actual request to one normalized intent before
-  execution, compares exact success or stable rejection and normalized
-  post-state to the oracle, and commits the successor only afterward; an
+  each mutation lowers its unmodified request and oracle pre-state before
+  execution; raw `coordinator_next` envelopes and public readback compare exact
+  assignment generation for both known divergence pairs, same-key retry/reseed,
+  and same-path cross-workspace keys; exact success/rejection and normalized
+  post-state compare before committing the successor. An
   explicit public readback must close any typed pending expectation before the
   next mutation; no expectation depends on scenario/step ID, catalog data, or
   observed state; comparison continues through generation, publication, and
