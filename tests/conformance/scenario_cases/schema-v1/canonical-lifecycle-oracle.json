@@ -1918,6 +1918,19 @@
       }
     },
     {
+      "id": "observe-before-illegal-worker-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {"path": "P01", "format": "json"},
+      "expected": "success",
+      "assertions": [],
+      "captures": [
+        {"id": "before-illegal-worker-prompt", "pointer": "/structuredContent"}
+      ],
+      "state_effect": {"kind": "none"}
+    },
+    {
       "id": "reject-illegal-worker-prompt-during-planning-review",
       "kind": "mcp_call",
       "client": "primary",
@@ -1927,8 +1940,36 @@
         "format": "json"
       },
       "expected": "tool_error",
-      "assertions": [],
+      "assertions": [
+        {"kind": "tool_error", "code": "coordination_rejected", "retryable": false}
+      ],
       "captures": [],
+      "state_effect": {"kind": "none"}
+    },
+    {
+      "id": "observe-after-illegal-worker-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {"path": "P01", "format": "json"},
+      "expected": "success",
+      "assertions": [
+        {"kind": "pointer_equals", "pointer": "/structuredContent", "capture": "before-illegal-worker-prompt"}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "none"}
+    },
+    {
+      "id": "observe-before-stale-coordinator-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {"path": "P01", "format": "json"},
+      "expected": "success",
+      "assertions": [],
+      "captures": [
+        {"id": "before-stale-coordinator-prompt", "pointer": "/structuredContent"}
+      ],
       "state_effect": {"kind": "none"}
     },
     {
@@ -1941,7 +1982,22 @@
         "format": "json"
       },
       "expected": "tool_error",
-      "assertions": [],
+      "assertions": [
+        {"kind": "tool_error", "code": "authorization_denied", "retryable": false, "path": "P01"}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "none"}
+    },
+    {
+      "id": "observe-after-stale-coordinator-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {"path": "P01", "format": "json"},
+      "expected": "success",
+      "assertions": [
+        {"kind": "pointer_equals", "pointer": "/structuredContent", "capture": "before-stale-coordinator-prompt"}
+      ],
       "captures": [],
       "state_effect": {"kind": "none"}
     },
@@ -2434,13 +2490,41 @@
       }
     },
     {
+      "id": "observe-before-stale-reviewer-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {"path": "P01", "format": "json"},
+      "expected": "success",
+      "assertions": [],
+      "captures": [
+        {"id": "before-stale-reviewer-prompt", "pointer": "/structuredContent"}
+      ],
+      "state_effect": {"kind": "none"}
+    },
+    {
       "id": "reject-stale-reviewer-prompt-after-correction-return",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "reviewer_prompt",
       "arguments": {"path": {"$ref": "task-review-one-path"}, "format": "json"},
       "expected": "tool_error",
-      "assertions": [],
+      "assertions": [
+        {"kind": "tool_error", "code": "coordination_rejected", "retryable": false}
+      ],
+      "captures": [],
+      "state_effect": {"kind": "none"}
+    },
+    {
+      "id": "observe-after-stale-reviewer-prompt",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {"path": "P01", "format": "json"},
+      "expected": "success",
+      "assertions": [
+        {"kind": "pointer_equals", "pointer": "/structuredContent", "capture": "before-stale-reviewer-prompt"}
+      ],
       "captures": [],
       "state_effect": {"kind": "none"}
     },

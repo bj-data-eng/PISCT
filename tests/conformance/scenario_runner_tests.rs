@@ -122,6 +122,97 @@ fn p04_c03_t02_test_only_oracle_expectation_mismatch_is_diagnostic() {
 }
 
 #[test]
+fn p04_c03_t02_invalid_prompts_have_exact_rejection_and_public_no_effect_proof() {
+    let document: serde_json::Value = serde_json::from_str(include_str!(
+        "scenario_cases/schema-v1/canonical-lifecycle-oracle.json"
+    ))
+    .expect("canonical lifecycle scenario JSON");
+    let steps = document["steps"].as_array().expect("scenario steps");
+    for (before_id, rejection_id, after_id, capture, code, path) in [
+        (
+            "observe-before-illegal-worker-prompt",
+            "reject-illegal-worker-prompt-during-planning-review",
+            "observe-after-illegal-worker-prompt",
+            "before-illegal-worker-prompt",
+            "coordination_rejected",
+            None,
+        ),
+        (
+            "observe-before-stale-coordinator-prompt",
+            "reject-stale-coordinator-prompt-after-author",
+            "observe-after-stale-coordinator-prompt",
+            "before-stale-coordinator-prompt",
+            "authorization_denied",
+            Some("P01"),
+        ),
+        (
+            "observe-before-stale-reviewer-prompt",
+            "reject-stale-reviewer-prompt-after-correction-return",
+            "observe-after-stale-reviewer-prompt",
+            "before-stale-reviewer-prompt",
+            "coordination_rejected",
+            None,
+        ),
+    ] {
+        let before = steps
+            .iter()
+            .position(|step| step["id"] == json!(before_id))
+            .expect("before read");
+        let rejection = steps
+            .iter()
+            .position(|step| step["id"] == json!(rejection_id))
+            .expect("rejection");
+        let after = steps
+            .iter()
+            .position(|step| step["id"] == json!(after_id))
+            .expect("after read");
+        assert_eq!((rejection, after), (before + 1, before + 2));
+        assert_eq!(steps[before]["tool"], json!("coordinator_status"));
+        assert_eq!(steps[before]["captures"][0]["id"], json!(capture));
+        assert_eq!(steps[rejection]["expected"], json!("tool_error"));
+        assert_eq!(
+            steps[rejection]["assertions"][0]["kind"],
+            json!("tool_error")
+        );
+        assert_eq!(steps[rejection]["assertions"][0]["code"], json!(code));
+        assert_eq!(steps[rejection]["assertions"][0]["retryable"], json!(false));
+        assert_eq!(
+            steps[rejection]["assertions"][0]
+                .get("path")
+                .and_then(serde_json::Value::as_str),
+            path
+        );
+        assert_eq!(steps[after]["tool"], json!("coordinator_status"));
+        assert_eq!(
+            steps[after]["assertions"][0]["kind"],
+            json!("pointer_equals")
+        );
+        assert_eq!(
+            steps[after]["assertions"][0]["pointer"],
+            json!("/structuredContent")
+        );
+        assert_eq!(steps[after]["assertions"][0]["capture"], json!(capture));
+    }
+
+    for id in [
+        "reject-premature-dependency-release-before-review-acceptance",
+        "reject-premature-publication-before-holistic-review",
+    ] {
+        let step = steps
+            .iter()
+            .find(|step| step["id"] == json!(id))
+            .expect("mutating rejection");
+        assert_eq!(step["state_effect"]["kind"], json!("unchanged"));
+        assert_eq!(step["assertions"][0]["kind"], json!("tool_error"));
+        assert_eq!(
+            step["assertions"][0]["code"],
+            json!("coordination_rejected")
+        );
+        assert_eq!(step["assertions"][0]["retryable"], json!(false));
+    }
+}
+
+#[test]
 fn p04_c02_t03_whole_value_references_preserve_types_and_capture_sources() {
     let mut captures = CaptureStore::new();
     captures
