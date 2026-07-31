@@ -128,7 +128,7 @@ fn run_named_tier(runner: RunnerTier) {
 fn run_imperative_overlay(id: &str) {
     match id {
         "legacy-fast-production-boundary" => {
-            run_p04_c01_t08_normal_production_boundary();
+            run_legacy_fast_production_boundary();
             protocol_parser_rejects_non_json_and_non_rpc_stdout();
         }
         "legacy-comprehensive-observability" => {
@@ -168,7 +168,7 @@ mod t04_fast_wiring_tests {
     }
 }
 
-pub(crate) fn run_p04_c01_t08_normal_production_boundary() {
+fn run_legacy_fast_production_boundary() {
     let outcomes = run_fast_contract_baseline()
         .into_iter()
         .chain(run_fast_normal_hierarchy_and_workspace_isolation())

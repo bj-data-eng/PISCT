@@ -8,16 +8,6 @@ fn fast() {
 }
 
 #[test]
-fn p04_c01_t08_normal_production_boundary() {
-    conformance::run_p04_c01_t08_normal_production_boundary();
-}
-
-#[test]
-fn p04_c02_t01_raw_production_contract() {
-    conformance::run_p04_c01_t08_normal_production_boundary();
-}
-
-#[test]
 fn p04_c02_t02_checked_in_scenarios_are_strict_and_sorted() {
     conformance::test_checked_in_scenarios();
 }

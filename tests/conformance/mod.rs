@@ -37,6 +37,4 @@ pub(crate) use operation_catalog::{
 };
 pub(crate) use process::McpProcess;
 pub(crate) use protocol::parse_protocol_line;
-pub(crate) use scenarios::{
-    run_comprehensive, run_fast, run_p04_c01_t08_normal_production_boundary, run_stress,
-};
+pub(crate) use scenarios::{run_comprehensive, run_fast, run_stress};

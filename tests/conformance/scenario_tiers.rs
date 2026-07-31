@@ -388,6 +388,75 @@ entries=alpha:fast:declarative,beta:fast:declarative,overlay:stress:imperative-o
     }
 
     #[test]
+    fn p04_c02_t08_integration_execution_exposes_only_named_tier_dispatchers() {
+        let scenarios_source = include_str!("scenarios.rs");
+        let exported_execution_runners = scenarios_source
+            .lines()
+            .filter_map(|line| {
+                line.trim_start()
+                    .strip_prefix("pub(crate) fn ")
+                    .and_then(|tail| tail.split_once('('))
+                    .map(|(name, _)| name)
+                    .filter(|name| name.starts_with("run_"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            exported_execution_runners,
+            ["run_fast", "run_comprehensive", "run_stress"],
+            "scenario execution outside the named validated tier dispatchers is exported"
+        );
+
+        let conformance_module_source = include_str!("mod.rs");
+        assert!(
+            !conformance_module_source.contains("pub(crate) use scenario_runner"),
+            "the raw declarative scenario executor is re-exported to integration tests"
+        );
+
+        let integration_source = include_str!("../mcp_conformance.rs");
+        let integration_calls = integration_source
+            .lines()
+            .filter_map(|line| {
+                line.trim()
+                    .strip_prefix("conformance::")
+                    .and_then(|tail| tail.split_once('('))
+                    .map(|(name, _)| name)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            integration_calls,
+            [
+                "run_fast",
+                "test_checked_in_scenarios",
+                "run_t04_catalog_coverage",
+                "run_t05_mutation_boundary_characterization",
+                "run_t05_stateful_decision_coverage",
+                "run_comprehensive",
+                "run_stress",
+            ],
+            "the frozen integration entrypoint inventory changed"
+        );
+        for runner in exported_execution_runners {
+            assert_eq!(
+                integration_source
+                    .matches(&format!("conformance::{runner}();"))
+                    .count(),
+                1,
+                "named tier dispatcher {runner} does not have exactly one integration entrypoint"
+            );
+        }
+        for forbidden in [
+            "run_legacy_",
+            "run_imperative_overlay",
+            "run_checked_in_scenario_by_id",
+        ] {
+            assert!(
+                !integration_source.contains(forbidden),
+                "integration tests directly expose scenario executor {forbidden}"
+            );
+        }
+    }
+
+    #[test]
     fn p04_c02_t08_default_gate_has_no_direct_checked_in_scenario_entrypoint() {
         let integration_source = include_str!("../mcp_conformance.rs");
         assert!(
