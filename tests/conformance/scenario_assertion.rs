@@ -52,6 +52,10 @@ impl StateObservation {
     pub(crate) fn diagnostic_value(&self) -> &Value {
         &self.after
     }
+
+    pub(crate) fn public_readback(&self) -> &Value {
+        &self.after
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

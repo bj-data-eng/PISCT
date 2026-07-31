@@ -133,6 +133,7 @@ impl ScenarioRunReport {
 #[derive(Debug)]
 struct RuntimeRepository {
     root: PathBuf,
+    assignment_workspace: String,
     worktrees: BTreeMap<String, PathBuf>,
 }
 
@@ -337,6 +338,12 @@ impl<'a> ScenarioRuntime<'a> {
                 worktrees.insert(worktree.clone(), path);
             }
             let head = git_output(&root, ["rev-parse", "HEAD"])?;
+            let assignment_workspace = git_output(
+                &root,
+                ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )?
+            .trim()
+            .to_owned();
             let automatic = fixture_capture_ids(
                 declaration.id(),
                 declaration.linked_worktrees().iter().map(String::as_str),
@@ -370,7 +377,11 @@ impl<'a> ScenarioRuntime<'a> {
             }
             repositories.insert(
                 declaration.id().to_owned(),
-                RuntimeRepository { root, worktrees },
+                RuntimeRepository {
+                    root,
+                    assignment_workspace,
+                    worktrees,
+                },
             );
         }
 
@@ -792,19 +803,34 @@ impl<'a> ScenarioRuntime<'a> {
                 },
             )
         })?;
-        let oracle_public_state = self
-            .oracle_adapter
-            .as_ref()
-            .filter(|adapter| adapter.should_read_public_state(&call.tool))
-            .map(|_| self.public_project_status(&call.client, "P01"))
-            .transpose()?;
+        let oracle_public_state = if observed
+            .pointer("/structuredContent/scope/lifecycle_stage")
+            .is_some()
+        {
+            Some(&observed)
+        } else {
+            state
+                .as_ref()
+                .map(StateObservation::public_readback)
+                .filter(|readback| {
+                    readback
+                        .pointer("/structuredContent/scope/lifecycle_stage")
+                        .is_some()
+                })
+        };
+        let assignment_workspace = self
+            .repositories
+            .get(&repository)
+            .map(|repository| repository.assignment_workspace.clone())
+            .ok_or_else(|| format!("runtime repository {repository:?} is missing"))?;
         let oracle_result = self.oracle_adapter.as_mut().map(|adapter| {
-            adapter.observe(
+            adapter.observe_in_workspace(
                 &call.id,
                 &call.tool,
                 request.get("arguments").unwrap_or(&Value::Null),
                 &observed,
-                oracle_public_state.as_ref(),
+                oracle_public_state,
+                Some(&assignment_workspace),
             )
         });
         if let Some(Err(mismatch)) = oracle_result {
@@ -991,20 +1017,6 @@ impl<'a> ScenarioRuntime<'a> {
             .map_err(|error| format!("public state readback failed: {error}"))
     }
 
-    fn public_project_status(&self, client_id: &str, path: &str) -> Result<Value, String> {
-        let declaration = self
-            .clients
-            .get(client_id)
-            .ok_or_else(|| format!("runtime client {client_id:?} is missing"))?;
-        self.active_client()
-            .call_tool(
-                "coordinator_status",
-                json!({"path":path,"format":"json"}),
-                Some(declaration.metadata.clone()),
-            )
-            .map_err(|error| format!("public oracle readback failed: {error}"))
-    }
-
     fn client_context(&self, id: &str) -> Result<(McpClient, Value, String), String> {
         let client = self
             .clients
@@ -1057,6 +1069,23 @@ impl<'a> ScenarioRuntime<'a> {
     }
 
     fn finish(mut self) -> Result<ScenarioRunReport, String> {
+        if let Some(adapter) = &self.oracle_adapter
+            && let Err(mismatch) = adapter.ensure_closed()
+        {
+            return Err(render_oracle_failure(
+                OracleFailureContext {
+                    scenario: self.validated.document().id(),
+                    runner: runner_for(self.validated.document().tier()),
+                    source: self.validated.source(),
+                    step: "scenario-completion",
+                    index: self.validated.document().steps().len(),
+                    client: "-",
+                    repository: "-",
+                },
+                Value::Null,
+                mismatch,
+            ));
+        }
         self.stop_gracefully()?;
         let controls = self.controls.iter().copied().collect();
         let state_effects = self.state_effects.iter().copied().collect();
