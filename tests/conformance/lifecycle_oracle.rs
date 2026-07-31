@@ -141,6 +141,11 @@ impl EligibleAction {
         self.generation = self.generation.saturating_sub(1);
         self
     }
+
+    fn with_state(mut self, state: WorkState) -> Self {
+        self.state = state;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,25 +531,24 @@ impl LifecycleOracle {
         fixtures
     }
 
+    pub(crate) fn reachable_reservation_histories() -> Vec<(ReservationState, Vec<WorkState>)> {
+        ReservationHistory::reachable()
+            .into_iter()
+            .map(|history| (history.current, history.retained))
+            .collect()
+    }
+
     fn constructible_normalized_actions(&self) -> Vec<LifecycleAction> {
         let mut actions = vec![
             LifecycleAction::start_fresh(),
             LifecycleAction::start_imported_candidate(),
         ];
         if let Some(current) = self.current_action() {
+            for retained in self.reachable_same_generation_envelopes(&current) {
+                actions.extend(Self::assignment_actions(retained));
+            }
             let stale = current.clone().stale();
-            actions.extend([
-                LifecycleAction::reserve(current.clone()),
-                LifecycleAction::complete(current.clone()),
-                LifecycleAction::accept_review(current.clone()),
-                LifecycleAction::request_correction(current.clone()),
-                LifecycleAction::return_assignment(current),
-                LifecycleAction::reserve(stale.clone()),
-                LifecycleAction::complete(stale.clone()),
-                LifecycleAction::accept_review(stale.clone()),
-                LifecycleAction::request_correction(stale.clone()),
-                LifecycleAction::return_assignment(stale),
-            ]);
+            actions.extend(Self::assignment_actions(stale));
         }
         actions.extend([
             LifecycleAction::invalidate_from(Path::Project),
@@ -553,6 +557,34 @@ impl LifecycleOracle {
             LifecycleAction::publish(),
         ]);
         actions
+    }
+
+    fn reachable_same_generation_envelopes(&self, current: &EligibleAction) -> Vec<EligibleAction> {
+        let mut states = Vec::new();
+        for history in ReservationHistory::reachable()
+            .into_iter()
+            .filter(|history| history.current == self.reservation)
+        {
+            for state in history.retained {
+                if !states.contains(&state) {
+                    states.push(state);
+                }
+            }
+        }
+        states
+            .into_iter()
+            .map(|state| current.clone().with_state(state))
+            .collect()
+    }
+
+    fn assignment_actions(action: EligibleAction) -> [LifecycleAction; 5] {
+        [
+            LifecycleAction::reserve(action.clone()),
+            LifecycleAction::complete(action.clone()),
+            LifecycleAction::accept_review(action.clone()),
+            LifecycleAction::request_correction(action.clone()),
+            LifecycleAction::return_assignment(action),
+        ]
     }
 
     fn matrix_case(&self, action: LifecycleAction) -> LifecycleMatrixCase {
@@ -1217,6 +1249,46 @@ enum Invalidation {
     None,
     TaskTwo,
     TaskOneAndDependent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReservationHistory {
+    current: ReservationState,
+    retained: Vec<WorkState>,
+}
+
+impl ReservationHistory {
+    fn reachable() -> Vec<Self> {
+        let available = Self {
+            current: ReservationState::Available,
+            retained: vec![WorkState::Eligible],
+        };
+        let reserved = available.after_reserve();
+        let returned = reserved.after_return();
+        let rereserved = returned.after_reserve();
+
+        assert_eq!(reserved.after_reserve(), reserved);
+        assert_eq!(rereserved.after_reserve(), rereserved);
+        assert_eq!(rereserved.after_return(), returned);
+
+        vec![available, reserved, returned, rereserved]
+    }
+
+    fn after_reserve(&self) -> Self {
+        self.with_observation(ReservationState::Reserved, WorkState::Reserved)
+    }
+
+    fn after_return(&self) -> Self {
+        self.with_observation(ReservationState::Returned, WorkState::Returned)
+    }
+
+    fn with_observation(&self, current: ReservationState, observed: WorkState) -> Self {
+        let mut retained = self.retained.clone();
+        if !retained.contains(&observed) {
+            retained.push(observed);
+        }
+        Self { current, retained }
+    }
 }
 
 impl Invalidation {

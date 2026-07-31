@@ -1,7 +1,36 @@
 use super::lifecycle_oracle::{
-    ActionKind, CursorEffect, FixtureMutation, LifecycleAction, LifecycleOracle, OracleStage, Path,
-    PublicResult, ReservationState, Role, StableErrorCode, TaskReadiness, WorkState,
+    ActionKind, CursorEffect, EligibleAction, FixtureMutation, LifecycleAction, LifecycleOracle,
+    OracleStage, Path, PublicResult, ReservationState, Role, StableErrorCode, TaskReadiness,
+    WorkState,
 };
+
+fn assignment_envelope(action: &LifecycleAction) -> Option<&EligibleAction> {
+    match action {
+        LifecycleAction::Reserve(action)
+        | LifecycleAction::Complete(action)
+        | LifecycleAction::AcceptReview(action)
+        | LifecycleAction::RequestCorrection(action)
+        | LifecycleAction::ReturnAssignment(action) => Some(action),
+        LifecycleAction::StartFresh
+        | LifecycleAction::StartImportedCandidate
+        | LifecycleAction::InvalidateFrom(_)
+        | LifecycleAction::Publish => None,
+    }
+}
+
+fn assignment_operation(action: &LifecycleAction) -> Option<&'static str> {
+    match action {
+        LifecycleAction::Reserve(_) => Some("reserve"),
+        LifecycleAction::Complete(_) => Some("complete"),
+        LifecycleAction::AcceptReview(_) => Some("accept_review"),
+        LifecycleAction::RequestCorrection(_) => Some("request_correction"),
+        LifecycleAction::ReturnAssignment(_) => Some("return_assignment"),
+        LifecycleAction::StartFresh
+        | LifecycleAction::StartImportedCandidate
+        | LifecycleAction::InvalidateFrom(_)
+        | LifecycleAction::Publish => None,
+    }
+}
 
 fn accept(oracle: LifecycleOracle, action: LifecycleAction) -> LifecycleOracle {
     oracle
@@ -364,9 +393,176 @@ fn p04_c03_t01_duplicate_out_of_order_and_stale_actions_have_stable_rejections()
 }
 
 #[test]
+fn p04_c03_t01_matrix_covers_same_generation_retained_envelopes() {
+    let matrix = LifecycleOracle::closed_action_matrix();
+
+    let reserved_with_retained_eligible = matrix
+        .iter()
+        .find(|case| {
+            let before = case.before().observation();
+            before.reservation() == ReservationState::Reserved
+                && matches!(
+                    case.action(),
+                    LifecycleAction::Reserve(action)
+                        if action.generation() == before.generation()
+                            && action.state() == WorkState::Eligible
+                )
+        })
+        .expect("reserved work must retain its same-generation eligible envelope");
+    assert_eq!(
+        reserved_with_retained_eligible.expected_result(),
+        Some(PublicResult::AssignmentReserved)
+    );
+    assert_eq!(
+        reserved_with_retained_eligible
+            .expected_next()
+            .observation()
+            .reservation(),
+        ReservationState::Reserved
+    );
+    assert_eq!(
+        reserved_with_retained_eligible
+            .expected_observation()
+            .eligible_action()
+            .unwrap()
+            .state(),
+        WorkState::Reserved
+    );
+
+    for retained_state in [WorkState::Eligible, WorkState::Reserved] {
+        let returned_with_retained_envelope = matrix
+            .iter()
+            .find(|case| {
+                let before = case.before().observation();
+                before.reservation() == ReservationState::Returned
+                    && matches!(
+                        case.action(),
+                        LifecycleAction::Complete(action)
+                            if action.generation() == before.generation()
+                                && action.state() == retained_state
+                    )
+            })
+            .expect("returned work must retain every prior same-generation envelope");
+        assert_eq!(returned_with_retained_envelope.expected_result(), None);
+        assert_eq!(
+            returned_with_retained_envelope
+                .expected_rejection()
+                .unwrap()
+                .code(),
+            StableErrorCode::AuthorizationDenied
+        );
+        assert_eq!(
+            returned_with_retained_envelope.expected_next(),
+            returned_with_retained_envelope.before()
+        );
+        assert_eq!(
+            returned_with_retained_envelope
+                .expected_observation()
+                .last_error(),
+            Some(StableErrorCode::AuthorizationDenied)
+        );
+    }
+}
+
+#[test]
+fn p04_c03_t01_reservation_histories_prove_retained_envelope_reachability() {
+    assert_eq!(
+        LifecycleOracle::reachable_reservation_histories(),
+        vec![
+            (ReservationState::Available, vec![WorkState::Eligible]),
+            (
+                ReservationState::Reserved,
+                vec![WorkState::Eligible, WorkState::Reserved],
+            ),
+            (
+                ReservationState::Returned,
+                vec![
+                    WorkState::Eligible,
+                    WorkState::Reserved,
+                    WorkState::Returned,
+                ],
+            ),
+            (
+                ReservationState::Reserved,
+                vec![
+                    WorkState::Eligible,
+                    WorkState::Reserved,
+                    WorkState::Returned,
+                ],
+            ),
+        ]
+    );
+}
+
+#[test]
 fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
     let matrix = LifecycleOracle::closed_action_matrix();
-    assert_eq!(matrix.len(), 450);
+    let same_generation_assignment_cells = matrix
+        .iter()
+        .filter(|case| {
+            assignment_envelope(case.action()).is_some_and(|action| {
+                action.generation() == case.before().observation().generation()
+            })
+        })
+        .count();
+    let stale_generation_assignment_cells = matrix
+        .iter()
+        .filter(|case| {
+            assignment_envelope(case.action()).is_some_and(|action| {
+                action.generation() != case.before().observation().generation()
+            })
+        })
+        .count();
+    let non_assignment_cells =
+        matrix.len() - same_generation_assignment_cells - stale_generation_assignment_cells;
+
+    assert_eq!(same_generation_assignment_cells, 315);
+    assert_eq!(stale_generation_assignment_cells, 135);
+    assert_eq!(non_assignment_cells, 180);
+    assert_eq!(matrix.len(), 630);
+
+    let reachable_pairs = [
+        (ReservationState::Available, WorkState::Eligible),
+        (ReservationState::Reserved, WorkState::Eligible),
+        (ReservationState::Reserved, WorkState::Reserved),
+        (ReservationState::Reserved, WorkState::Returned),
+        (ReservationState::Returned, WorkState::Eligible),
+        (ReservationState::Returned, WorkState::Reserved),
+        (ReservationState::Returned, WorkState::Returned),
+    ];
+    for (reservation, envelope_state) in reachable_pairs {
+        for operation in [
+            "reserve",
+            "complete",
+            "accept_review",
+            "request_correction",
+            "return_assignment",
+        ] {
+            let count = matrix
+                .iter()
+                .filter(|case| {
+                    let before = case.before().observation();
+                    before.reservation() == reservation
+                        && assignment_operation(case.action()) == Some(operation)
+                        && assignment_envelope(case.action()).is_some_and(|action| {
+                            action.generation() == before.generation()
+                                && action.state() == envelope_state
+                        })
+                })
+                .count();
+            assert_eq!(
+                count, 9,
+                "each work stage must cover {reservation:?} x {envelope_state:?} x {operation}"
+            );
+        }
+    }
+    assert!(matrix.iter().all(|case| {
+        let before = case.before().observation();
+        assignment_envelope(case.action()).is_none_or(|action| {
+            action.generation() != before.generation()
+                || reachable_pairs.contains(&(before.reservation(), action.state()))
+        })
+    }));
 
     let mut admitted_results = Vec::new();
     let mut authorization_denials = 0;
@@ -420,8 +616,8 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
             "closed matrix omitted public result {result:?}"
         );
     }
-    assert!(authorization_denials > 0);
-    assert!(stale_generations > 0);
+    assert_eq!(authorization_denials, 144);
+    assert_eq!(stale_generations, stale_generation_assignment_cells);
 }
 
 #[test]
