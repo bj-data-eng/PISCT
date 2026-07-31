@@ -2442,6 +2442,157 @@ pub(crate) fn run_t05_stateful_decision_coverage() {
     );
 }
 
+pub(crate) fn run_t05_mutation_boundary_characterization() {
+    const OPERATION_IDS: [&str; 22] = [
+        "admin_correct.release_reservation",
+        "admin_correct.reopen_accepted",
+        "admin_correct.resolve_finding",
+        "admin_correct.return_assignment",
+        "coordinator_edit.dependency_add",
+        "coordinator_edit.dependency_remove",
+        "coordinator_edit.document_archive",
+        "coordinator_edit.document_insert",
+        "coordinator_edit.document_move",
+        "coordinator_edit.document_replace",
+        "coordinator_edit.document_restore",
+        "coordinator_publish.document_revision",
+        "coordinator_publish.planning_snapshot",
+        "coordinator_publish.publication_attestation_fsck",
+        "coordinator_publish.publication_attestation_push",
+        "coordinator_publish.publication_prepare_fsck",
+        "coordinator_publish.publication_prepare_push",
+        "coordinator_start",
+        "coordinator_submit.accepted",
+        "coordinator_submit.blocked",
+        "coordinator_submit.completed",
+        "coordinator_submit.returned",
+    ];
+
+    let catalog = load_catalog().expect("load public operation catalog");
+    let scenarios = Scenarios::checked_in().expect("load strict scenarios");
+    let scenario = scenarios
+        .0
+        .get("public-operation-contract")
+        .expect("mutation characterization scenario");
+    let mut characterized_steps = BTreeSet::new();
+    for operation_id in OPERATION_IDS {
+        let row = catalog
+            .operations
+            .iter()
+            .find(|row| row.id == operation_id)
+            .unwrap_or_else(|| panic!("missing mutation operation row {operation_id}"));
+        if row.success_applicable {
+            assert!(
+                !row.success_scenarios.is_empty(),
+                "{operation_id} has no success characterization"
+            );
+        } else {
+            assert!(
+                row.success_inapplicable_reason
+                    .as_deref()
+                    .is_some_and(|reason| !reason.is_empty()),
+                "{operation_id} has no frozen success-inapplicability reason"
+            );
+        }
+        assert!(
+            !row.rejection_scenarios.is_empty(),
+            "{operation_id} has no rejection characterization"
+        );
+        for (references, expected) in [
+            (&row.success_scenarios, ExpectedResult::Success),
+            (&row.rejection_scenarios, ExpectedResult::ToolError),
+        ] {
+            for reference in references {
+                if reference.scenario_id != scenario.document().id() {
+                    continue;
+                }
+                let step = find_call_step(scenario, &reference.step_id)
+                    .unwrap_or_else(|| panic!("missing characterized step {}", reference.step_id));
+                assert_eq!(step.tool, row.tool, "{operation_id} tool drift");
+                assert_eq!(
+                    step.expected, expected,
+                    "{operation_id} result-class drift at {}",
+                    reference.step_id
+                );
+                assert!(
+                    !step.assertions.is_empty(),
+                    "{operation_id} has no exact wire/result assertion at {}",
+                    reference.step_id
+                );
+                match expected {
+                    ExpectedResult::Success => assert!(
+                        !matches!(
+                            step.state_effect,
+                            StateEffect::None | StateEffect::Unchanged
+                        ),
+                        "{operation_id} success has no observable mutation at {}",
+                        reference.step_id
+                    ),
+                    ExpectedResult::ToolError => assert!(
+                        matches!(step.state_effect, StateEffect::Unchanged),
+                        "{operation_id} rejection does not prove unchanged state at {}",
+                        reference.step_id
+                    ),
+                    ExpectedResult::ProtocolError
+                    | ExpectedResult::ProcessExit
+                    | ExpectedResult::Timeout => {
+                        unreachable!("mutation characterization uses success or tool error")
+                    }
+                }
+                characterized_steps.insert(reference.step_id.as_str());
+            }
+        }
+    }
+    assert_eq!(
+        characterized_steps.len(),
+        41,
+        "every applicable success and every rejection must remain characterized"
+    );
+    for step_id in [
+        "success-coordinator-submit-blocked",
+        "success-admin-correct-return-assignment",
+        "setup-return-worker",
+        "setup-worker-two-complete",
+        "setup-generation-complete",
+        "setup-publication-complete",
+        "success-coordinator-submit-completed",
+        "success-coordinator-submit-accepted",
+    ] {
+        let step = find_call_step(scenario, step_id)
+            .unwrap_or_else(|| panic!("missing submission-effect characterization {step_id}"));
+        assert_eq!(
+            step.expected,
+            ExpectedResult::Success,
+            "submission-effect result drift at {step_id}"
+        );
+        assert!(
+            !step.assertions.is_empty(),
+            "submission-effect wire/state assertions missing at {step_id}"
+        );
+        assert!(
+            matches!(step.state_effect, StateEffect::Readback { .. }),
+            "submission-effect readback missing at {step_id}"
+        );
+    }
+
+    let report = run_checked_in_scenario_by_id(scenario.document().id())
+        .expect("execute exact mutation characterization through production stdio");
+    assert_eq!(report.process_live_after_cleanup(), 0);
+    assert!(
+        !report.fixture_root().exists(),
+        "mutation characterization fixture leaked"
+    );
+    assert!(
+        report.observed_state_effects().contains(&"unchanged"),
+        "rejection state effects were not observed"
+    );
+    eprintln!(
+        "T05_MUTATION_BOUNDARIES_CHARACTERIZED operations={} steps={}",
+        OPERATION_IDS.len(),
+        characterized_steps.len()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,20 +5,25 @@ use serde_json::Value as JsonValue;
 use turso::Value;
 
 use super::{
-    document::{DocumentEditBatch, NormalizedEditDocument, NormalizedPublishRevision},
+    document::{
+        DocumentEditBatch, DocumentEditOperation, NormalizedEditDocument,
+        NormalizedPublishRevision, SectionContent, SectionPlacement,
+    },
     domain::{
-        CanonicalRepositoryRoot, CommandId, NormalizedCommand, WorkspaceId, WorkspaceProvenanceKey,
+        Body, CanonicalRepositoryRoot, CommandId, NormalizedCommand, SectionId, SectionKind, Title,
+        WorkspaceId, WorkspaceProvenanceKey,
     },
     lifecycle::project_of,
     mcp::{
-        ToolError, document_view, invalid, lifecycle_error, normalize_document_edit,
-        parse_document_address, parse_path, tool_error,
+        ToolError, document_view, invalid, lifecycle_error, parse_document_address, parse_path,
+        tool_error,
     },
     path::HierarchyPath,
     role::{
-        CoordinatorEditRequest, DependencyEditInput, DocumentReadRequest, DocumentSearchInput,
-        DocumentSearchMatchView, DocumentSearchView, DocumentView, GitEvidenceRequest,
-        GitEvidenceView, OperationResult, StatusRequest, StatusView,
+        CoordinatorEditRequest, DependencyEditInput, DocumentEditInput, DocumentReadRequest,
+        DocumentSearchInput, DocumentSearchMatchView, DocumentSearchView, DocumentView,
+        GitEvidenceRequest, GitEvidenceView, OperationResult, SectionKindInput, StatusRequest,
+        StatusView,
     },
     search::DocumentSearchRequest,
     store::{CoordinationStore, CoordinationStoreError},
@@ -113,50 +118,138 @@ pub(super) struct PublishDocumentRevision {
     expected_generation: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum DocumentMutationDecision {
-    Insert,
-    Replace,
-    Move,
-    Archive,
-    Restore,
+    Insert {
+        parent_section_id: Option<String>,
+        ordinal: u32,
+        heading: String,
+        body: String,
+        section_kind: SectionKindInput,
+    },
+    Replace {
+        section_id: String,
+        heading: String,
+        body: String,
+        section_kind: SectionKindInput,
+    },
+    Move {
+        section_id: String,
+        parent_section_id: Option<String>,
+        ordinal: u32,
+    },
+    Archive {
+        section_id: String,
+    },
+    Restore {
+        section_id: String,
+    },
 }
 
 impl DocumentMutationDecision {
-    const fn select(operation: &super::role::DocumentEditInput) -> Self {
+    fn select(operation: DocumentEditInput) -> Self {
         match operation {
-            super::role::DocumentEditInput::Insert { .. } => Self::Insert,
-            super::role::DocumentEditInput::Replace { .. } => Self::Replace,
-            super::role::DocumentEditInput::Move { .. } => Self::Move,
-            super::role::DocumentEditInput::Archive { .. } => Self::Archive,
-            super::role::DocumentEditInput::Restore { .. } => Self::Restore,
+            DocumentEditInput::Insert {
+                parent_section_id,
+                ordinal,
+                heading,
+                body,
+                section_kind,
+            } => Self::Insert {
+                parent_section_id,
+                ordinal,
+                heading,
+                body,
+                section_kind,
+            },
+            DocumentEditInput::Replace {
+                section_id,
+                heading,
+                body,
+                section_kind,
+            } => Self::Replace {
+                section_id,
+                heading,
+                body,
+                section_kind,
+            },
+            DocumentEditInput::Move {
+                section_id,
+                parent_section_id,
+                ordinal,
+            } => Self::Move {
+                section_id,
+                parent_section_id,
+                ordinal,
+            },
+            DocumentEditInput::Archive { section_id } => Self::Archive { section_id },
+            DocumentEditInput::Restore { section_id, .. } => Self::Restore { section_id },
+        }
+    }
+
+    fn into_operation(self) -> Result<DocumentEditOperation, ToolError> {
+        match self {
+            Self::Insert {
+                parent_section_id,
+                ordinal,
+                heading,
+                body,
+                section_kind,
+            } => Ok(DocumentEditOperation::Insert {
+                section_id: SectionId::generate(),
+                placement: section_placement(parent_section_id, ordinal)?,
+                content: section_content(heading, body, section_kind)?,
+            }),
+            Self::Replace {
+                section_id,
+                heading,
+                body,
+                section_kind,
+            } => Ok(DocumentEditOperation::Replace {
+                section_id: SectionId::parse(section_id).map_err(invalid)?,
+                content: section_content(heading, body, section_kind)?,
+            }),
+            Self::Move {
+                section_id,
+                parent_section_id,
+                ordinal,
+            } => Ok(DocumentEditOperation::Move {
+                section_id: SectionId::parse(section_id).map_err(invalid)?,
+                placement: section_placement(parent_section_id, ordinal)?,
+            }),
+            Self::Archive { section_id } => Ok(DocumentEditOperation::Archive {
+                section_id: SectionId::parse(section_id).map_err(invalid)?,
+            }),
+            Self::Restore { section_id } => Ok(DocumentEditOperation::Restore {
+                section_id: SectionId::parse(section_id).map_err(invalid)?,
+            }),
         }
     }
 
     #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+    const fn catalog_mapping(&self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Insert => (
+            Self::Insert { .. } => (
                 "command_boundary.document_mutation",
                 "insert",
                 "coordinator_edit.document_insert",
             ),
-            Self::Replace => (
+            Self::Replace { .. } => (
                 "command_boundary.document_mutation",
                 "replace",
                 "coordinator_edit.document_replace",
             ),
-            Self::Move => (
+            Self::Move { .. } => (
                 "command_boundary.document_mutation",
                 "move",
                 "coordinator_edit.document_move",
             ),
-            Self::Archive => (
+            Self::Archive { .. } => (
                 "command_boundary.document_mutation",
                 "archive",
                 "coordinator_edit.document_archive",
             ),
-            Self::Restore => (
+            Self::Restore { .. } => (
                 "command_boundary.document_mutation",
                 "restore",
                 "coordinator_edit.document_restore",
@@ -165,35 +258,65 @@ impl DocumentMutationDecision {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum DependencyMutationDecision {
-    Add,
-    Remove,
+    Add(String),
+    Remove(String),
 }
 
 impl DependencyMutationDecision {
-    const fn select(operation: &DependencyEditInput) -> Self {
+    fn select(operation: DependencyEditInput) -> Self {
         match operation {
-            DependencyEditInput::Add { .. } => Self::Add,
-            DependencyEditInput::Remove { .. } => Self::Remove,
+            DependencyEditInput::Add { depends_on } => Self::Add(depends_on),
+            DependencyEditInput::Remove { depends_on } => Self::Remove(depends_on),
         }
     }
 
     #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+    const fn catalog_mapping(&self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Add => (
+            Self::Add(_) => (
                 "command_boundary.dependency_mutation",
                 "add",
                 "coordinator_edit.dependency_add",
             ),
-            Self::Remove => (
+            Self::Remove(_) => (
                 "command_boundary.dependency_mutation",
                 "remove",
                 "coordinator_edit.dependency_remove",
             ),
         }
     }
+}
+
+fn section_placement(parent: Option<String>, ordinal: u32) -> Result<SectionPlacement, ToolError> {
+    SectionPlacement::new(
+        parent.map(SectionId::parse).transpose().map_err(invalid)?,
+        ordinal,
+    )
+    .map_err(tool_error)
+}
+
+fn section_content(
+    heading: String,
+    body: String,
+    kind: SectionKindInput,
+) -> Result<SectionContent, ToolError> {
+    Ok(SectionContent::new(
+        Title::normalize(heading).map_err(invalid)?,
+        Body::normalize(body).map_err(invalid)?,
+        match kind {
+            SectionKindInput::Purpose => SectionKind::Purpose,
+            SectionKindInput::Objective => SectionKind::Objective,
+            SectionKindInput::Scope => SectionKind::Scope,
+            SectionKindInput::Constraint => SectionKind::Constraint,
+            SectionKindInput::Acceptance => SectionKind::Acceptance,
+            SectionKindInput::Evidence => SectionKind::Evidence,
+            SectionKindInput::Dependency => SectionKind::Dependency,
+            SectionKindInput::ReturnContract => SectionKind::ReturnContract,
+            SectionKindInput::Narrative => SectionKind::Narrative,
+        },
+    ))
 }
 
 impl PublishDocumentRevision {
@@ -236,27 +359,30 @@ impl CoordinationCommandBoundary {
         path: HierarchyPath,
         request: CoordinatorEditRequest,
     ) -> Result<OperationResult, ToolError> {
-        if request.document_operations.is_empty() && request.dependency_operations.is_empty() {
+        let CoordinatorEditRequest {
+            path: _,
+            expected_generation,
+            document_operations,
+            dependency_operations,
+        } = request;
+        if document_operations.is_empty() && dependency_operations.is_empty() {
             return Err(invalid("edit batch is empty"));
         }
-        let _document_decisions = request
-            .document_operations
-            .iter()
+        let document_decisions = document_operations
+            .into_iter()
             .map(DocumentMutationDecision::select)
             .collect::<Vec<_>>();
-        let _dependency_decisions = request
-            .dependency_operations
-            .iter()
+        let dependency_decisions = dependency_operations
+            .into_iter()
             .map(DependencyMutationDecision::select)
             .collect::<Vec<_>>();
-        if !request.document_operations.is_empty() {
-            let operations = request
-                .document_operations
+        if !document_decisions.is_empty() {
+            let operations = document_decisions
                 .into_iter()
-                .map(normalize_document_edit)
+                .map(DocumentMutationDecision::into_operation)
                 .collect::<Result<Vec<_>, _>>()?;
-            let batch = DocumentEditBatch::new(request.expected_generation, operations)
-                .map_err(tool_error)?;
+            let batch =
+                DocumentEditBatch::new(expected_generation, operations).map_err(tool_error)?;
             let core_cursor = self
                 .store
                 .core_workspace_cursor(workspace_id)
@@ -274,12 +400,12 @@ impl CoordinationCommandBoundary {
                 .await
                 .map_err(super::mcp::command_error)?;
         }
-        if !request.dependency_operations.is_empty() {
+        if !dependency_decisions.is_empty() {
             self.edit_dependencies(
                 workspace_id,
                 &path,
-                request.expected_generation,
-                &request.dependency_operations,
+                expected_generation,
+                dependency_decisions,
             )
             .await?;
         }
@@ -545,15 +671,17 @@ impl CoordinationCommandBoundary {
         workspace_id: &WorkspaceId,
         path: &HierarchyPath,
         generation: u64,
-        operations: &[DependencyEditInput],
+        decisions: Vec<DependencyMutationDecision>,
     ) -> Result<(), ToolError> {
         let mut additions = Vec::new();
         let mut removals = Vec::new();
-        for operation in operations {
-            match operation {
-                DependencyEditInput::Add { depends_on } => additions.push(parse_path(depends_on)?),
-                DependencyEditInput::Remove { depends_on } => {
-                    removals.push(parse_path(depends_on)?);
+        for decision in decisions {
+            match decision {
+                DependencyMutationDecision::Add(depends_on) => {
+                    additions.push(parse_path(&depends_on)?);
+                }
+                DependencyMutationDecision::Remove(depends_on) => {
+                    removals.push(parse_path(&depends_on)?);
                 }
             }
         }
@@ -569,13 +697,45 @@ impl CoordinationCommandBoundary {
 pub(super) fn p04_c02_t05_stateful_decision_mappings()
 -> Vec<(&'static str, &'static str, &'static str)> {
     [
-        DocumentMutationDecision::Archive.catalog_mapping(),
-        DocumentMutationDecision::Insert.catalog_mapping(),
-        DocumentMutationDecision::Move.catalog_mapping(),
-        DocumentMutationDecision::Replace.catalog_mapping(),
-        DocumentMutationDecision::Restore.catalog_mapping(),
-        DependencyMutationDecision::Add.catalog_mapping(),
-        DependencyMutationDecision::Remove.catalog_mapping(),
+        DocumentMutationDecision::select(DocumentEditInput::Archive {
+            section_id: "section".into(),
+        })
+        .catalog_mapping(),
+        DocumentMutationDecision::select(DocumentEditInput::Insert {
+            parent_section_id: None,
+            ordinal: 0,
+            heading: String::new(),
+            body: String::new(),
+            section_kind: SectionKindInput::Narrative,
+        })
+        .catalog_mapping(),
+        DocumentMutationDecision::select(DocumentEditInput::Move {
+            section_id: "section".into(),
+            parent_section_id: None,
+            ordinal: 0,
+        })
+        .catalog_mapping(),
+        DocumentMutationDecision::select(DocumentEditInput::Replace {
+            section_id: "section".into(),
+            heading: String::new(),
+            body: String::new(),
+            section_kind: SectionKindInput::Narrative,
+        })
+        .catalog_mapping(),
+        DocumentMutationDecision::select(DocumentEditInput::Restore {
+            section_id: "section".into(),
+            parent_section_id: None,
+            ordinal: 0,
+        })
+        .catalog_mapping(),
+        DependencyMutationDecision::select(DependencyEditInput::Add {
+            depends_on: "P01".into(),
+        })
+        .catalog_mapping(),
+        DependencyMutationDecision::select(DependencyEditInput::Remove {
+            depends_on: "P01".into(),
+        })
+        .catalog_mapping(),
     ]
     .into()
 }

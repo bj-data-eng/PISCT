@@ -30,7 +30,10 @@ pub(crate) use contract::{
 pub(crate) use error::FailureClass;
 pub(crate) use fixture::ScenarioFixture;
 pub(crate) use lifecycle::{Action, LifecycleScenario, revision_paths};
-pub(crate) use operation_catalog::{run_t04_catalog_coverage, run_t05_stateful_decision_coverage};
+pub(crate) use operation_catalog::{
+    run_t04_catalog_coverage, run_t05_mutation_boundary_characterization,
+    run_t05_stateful_decision_coverage,
+};
 pub(crate) use process::McpProcess;
 pub(crate) use protocol::parse_protocol_line;
 pub(crate) use scenario_runner::{

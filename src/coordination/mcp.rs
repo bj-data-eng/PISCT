@@ -25,14 +25,12 @@ use super::{
     check_policy::load_accepted_policy,
     command_boundary::{CoordinationCommandBoundary, PublishDocumentRevision},
     commit_message::validate_commit_message,
-    document::{
-        DocumentEditOperation, NormalizedPublishSnapshot, SectionContent, SectionPlacement,
-    },
+    document::NormalizedPublishSnapshot,
     domain::{
-        AssignmentId, AuthoredCreateIntent, Body, CommandId, ContentDigest, ContextDigest,
+        AssignmentId, AuthoredCreateIntent, CommandId, ContentDigest, ContextDigest,
         CoordinationRole, CreateRequestKey, LifecycleStage, NormalizedCommand,
-        RepositoryRelativePath, SectionId, SectionKind, Title, WorkspaceAllocationCursor,
-        WorkspaceDisplayLabel, WorkspaceId, WorkspaceProvenanceKey,
+        RepositoryRelativePath, Title, WorkspaceAllocationCursor, WorkspaceDisplayLabel,
+        WorkspaceId, WorkspaceProvenanceKey,
     },
     git_publication::{PublicationTarget, RemoteName},
     git_span::AuthorizedWriteSet,
@@ -57,12 +55,12 @@ use super::{
         CoordinatorEditRequest, CoordinatorGenerateRequest, CoordinatorPromptRequest,
         CoordinatorPromptResult, CoordinatorPublishOperation, CoordinatorPublishRequest,
         CoordinatorStartRequest, CoordinatorSubmitRequest, DashboardInfo, DashboardOpenResult,
-        DocumentEditInput, DocumentReadRequest, DocumentSearchInput, DocumentSearchView,
-        DocumentSectionView, DocumentView, GenerationMode, GenerationResult, GitEvidenceRequest,
-        GitEvidenceView, ImportResult, OpenDashboardRequest, OperationResult, PathRequest,
-        PromptEnvelope, PromptRequest, PublicationPreparationView, PublicationTargetInput,
-        PurgePreview, SectionKindInput, StatusRequest, StatusView, SubmissionOutcome,
-        ValidateCommitMessageRequest, VerificationBundle, VerifyRequest,
+        DocumentReadRequest, DocumentSearchInput, DocumentSearchView, DocumentSectionView,
+        DocumentView, GenerationMode, GenerationResult, GitEvidenceRequest, GitEvidenceView,
+        ImportResult, OpenDashboardRequest, OperationResult, PathRequest, PromptEnvelope,
+        PromptRequest, PublicationPreparationView, PublicationTargetInput, PurgePreview,
+        StatusRequest, StatusView, SubmissionOutcome, ValidateCommitMessageRequest,
+        VerificationBundle, VerifyRequest,
     },
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
@@ -283,25 +281,25 @@ impl CreateBoundaryDecision {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum StartBoundaryDecision {
     OwnerWorkspace,
-    ExplicitWorkspace,
+    ExplicitWorkspace(String),
 }
 
 impl StartBoundaryDecision {
-    const fn select(execution_workspace: &Option<String>) -> Self {
+    fn select(execution_workspace: Option<String>) -> Self {
         match execution_workspace {
             None => Self::OwnerWorkspace,
-            Some(_) => Self::ExplicitWorkspace,
+            Some(workspace) => Self::ExplicitWorkspace(workspace),
         }
     }
 
     #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+    const fn catalog_mapping(&self) -> (&'static str, &'static str, &'static str) {
         let decision = match self {
             Self::OwnerWorkspace => "owner_workspace",
-            Self::ExplicitWorkspace => "explicit_workspace",
+            Self::ExplicitWorkspace(_) => "explicit_workspace",
         };
         ("mcp.start_boundary", decision, "coordinator_start")
     }
@@ -400,69 +398,137 @@ impl GenerationDecision {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PublicationDecision {
-    DocumentRevision,
-    PlanningSnapshot,
-    PreparePush,
-    PrepareFsck,
-    AttestPush,
-    AttestFsck,
+    DocumentRevision {
+        path: String,
+        expected_generation: u64,
+    },
+    PlanningSnapshot {
+        path: String,
+        revisions: Vec<String>,
+    },
+    PreparePush {
+        path: String,
+        target: PublicationTargetInput,
+        snapshot_digest: String,
+    },
+    PrepareFsck {
+        path: String,
+        target: PublicationTargetInput,
+        snapshot_digest: String,
+    },
+    AttestPush {
+        path: String,
+        target: PublicationTargetInput,
+        snapshot_digest: String,
+        expected_head: String,
+        prepared_operation_digest: String,
+        one_use_proof: String,
+    },
+    AttestFsck {
+        path: String,
+        target: PublicationTargetInput,
+        snapshot_digest: String,
+        expected_head: String,
+        prepared_operation_digest: String,
+        one_use_proof: String,
+    },
 }
 
 impl PublicationDecision {
-    const fn select(command: &CoordinatorPublishOperation) -> Self {
+    fn select(command: CoordinatorPublishOperation) -> Self {
         match command {
-            CoordinatorPublishOperation::DocumentRevision { .. } => Self::DocumentRevision,
-            CoordinatorPublishOperation::PlanningSnapshot { .. } => Self::PlanningSnapshot,
+            CoordinatorPublishOperation::DocumentRevision {
+                path,
+                expected_generation,
+            } => Self::DocumentRevision {
+                path,
+                expected_generation,
+            },
+            CoordinatorPublishOperation::PlanningSnapshot { path, revisions } => {
+                Self::PlanningSnapshot { path, revisions }
+            }
             CoordinatorPublishOperation::PublicationPrepare {
-                target: PublicationTargetInput::Push { .. },
-                ..
-            } => Self::PreparePush,
+                path,
+                target: target @ PublicationTargetInput::Push { .. },
+                snapshot_digest,
+            } => Self::PreparePush {
+                path,
+                target,
+                snapshot_digest,
+            },
             CoordinatorPublishOperation::PublicationPrepare {
-                target: PublicationTargetInput::Fsck,
-                ..
-            } => Self::PrepareFsck,
+                path,
+                target: target @ PublicationTargetInput::Fsck,
+                snapshot_digest,
+            } => Self::PrepareFsck {
+                path,
+                target,
+                snapshot_digest,
+            },
             CoordinatorPublishOperation::PublicationAttestation {
-                target: PublicationTargetInput::Push { .. },
-                ..
-            } => Self::AttestPush,
+                path,
+                target: target @ PublicationTargetInput::Push { .. },
+                snapshot_digest,
+                expected_head,
+                prepared_operation_digest,
+                one_use_proof,
+            } => Self::AttestPush {
+                path,
+                target,
+                snapshot_digest,
+                expected_head,
+                prepared_operation_digest,
+                one_use_proof,
+            },
             CoordinatorPublishOperation::PublicationAttestation {
-                target: PublicationTargetInput::Fsck,
-                ..
-            } => Self::AttestFsck,
+                path,
+                target: target @ PublicationTargetInput::Fsck,
+                snapshot_digest,
+                expected_head,
+                prepared_operation_digest,
+                one_use_proof,
+            } => Self::AttestFsck {
+                path,
+                target,
+                snapshot_digest,
+                expected_head,
+                prepared_operation_digest,
+                one_use_proof,
+            },
         }
     }
 
     #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+    const fn catalog_mapping(&self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::DocumentRevision => (
+            Self::DocumentRevision { .. } => (
                 "mcp.publication",
                 "document_revision",
                 "coordinator_publish.document_revision",
             ),
-            Self::PlanningSnapshot => (
+            Self::PlanningSnapshot { .. } => (
                 "mcp.publication",
                 "planning_snapshot",
                 "coordinator_publish.planning_snapshot",
             ),
-            Self::PreparePush => (
+            Self::PreparePush { .. } => (
                 "mcp.publication",
                 "prepare_push",
                 "coordinator_publish.publication_prepare_push",
             ),
-            Self::PrepareFsck => (
+            Self::PrepareFsck { .. } => (
                 "mcp.publication",
                 "prepare_fsck",
                 "coordinator_publish.publication_prepare_fsck",
             ),
-            Self::AttestPush => (
+            Self::AttestPush { .. } => (
                 "mcp.publication",
                 "attest_push",
                 "coordinator_publish.publication_attestation_push",
             ),
-            Self::AttestFsck => (
+            Self::AttestFsck { .. } => (
                 "mcp.publication",
                 "attest_fsck",
                 "coordinator_publish.publication_attestation_fsck",
@@ -471,48 +537,203 @@ impl PublicationDecision {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum CorrectionDecision {
-    ReturnAssignment,
-    ReopenAccepted,
-    ResolveFinding,
-    ReleaseReservation,
+    ReturnAssignment {
+        path: String,
+        generation: u64,
+        context_digest: String,
+        reason: String,
+    },
+    ReopenAccepted {
+        path: String,
+        generation: u64,
+        context_digest: String,
+        reason: String,
+    },
+    ResolveFinding {
+        path: String,
+        generation: u64,
+        context_digest: String,
+        finding_id: String,
+        reason: String,
+    },
+    ReleaseReservation {
+        path: String,
+        generation: u64,
+        reason: String,
+    },
 }
 
 impl CorrectionDecision {
-    const fn select(correction: &AdminCorrectionOperation) -> Self {
+    fn select(correction: AdminCorrectionOperation) -> Self {
         match correction {
-            AdminCorrectionOperation::ReturnAssignment { .. } => Self::ReturnAssignment,
-            AdminCorrectionOperation::ReopenAccepted { .. } => Self::ReopenAccepted,
-            AdminCorrectionOperation::ResolveFinding { .. } => Self::ResolveFinding,
-            AdminCorrectionOperation::ReleaseReservation { .. } => Self::ReleaseReservation,
+            AdminCorrectionOperation::ReturnAssignment {
+                path,
+                generation,
+                context_digest,
+                reason,
+            } => Self::ReturnAssignment {
+                path,
+                generation,
+                context_digest,
+                reason,
+            },
+            AdminCorrectionOperation::ReopenAccepted {
+                path,
+                generation,
+                context_digest,
+                reason,
+            } => Self::ReopenAccepted {
+                path,
+                generation,
+                context_digest,
+                reason,
+            },
+            AdminCorrectionOperation::ResolveFinding {
+                path,
+                generation,
+                context_digest,
+                finding_id,
+                reason,
+            } => Self::ResolveFinding {
+                path,
+                generation,
+                context_digest,
+                finding_id,
+                reason,
+            },
+            AdminCorrectionOperation::ReleaseReservation {
+                path,
+                generation,
+                reason,
+            } => Self::ReleaseReservation {
+                path,
+                generation,
+                reason,
+            },
         }
     }
 
     #[cfg(test)]
-    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+    const fn catalog_mapping(&self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::ReturnAssignment => (
+            Self::ReturnAssignment { .. } => (
                 "mcp.correction",
                 "return_assignment",
                 "admin_correct.return_assignment",
             ),
-            Self::ReopenAccepted => (
+            Self::ReopenAccepted { .. } => (
                 "mcp.correction",
                 "reopen_accepted",
                 "admin_correct.reopen_accepted",
             ),
-            Self::ResolveFinding => (
+            Self::ResolveFinding { .. } => (
                 "mcp.correction",
                 "resolve_finding",
                 "admin_correct.resolve_finding",
             ),
-            Self::ReleaseReservation => (
+            Self::ReleaseReservation { .. } => (
                 "mcp.correction",
                 "release_reservation",
                 "admin_correct.release_reservation",
             ),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubmissionMutationDecision {
+    Block,
+    ReturnPlanningReview,
+    ReturnAndRelease,
+    CompleteWorkerGit,
+    CompleteGeneratedPlanning,
+    CompletePublication,
+    CompleteAndRelease,
+    Accept,
+}
+
+impl SubmissionMutationDecision {
+    const fn select(
+        outcome: SubmissionOutcome,
+        role: CoordinationRole,
+        stage: LifecycleStage,
+    ) -> Self {
+        match outcome {
+            SubmissionOutcome::Blocked => Self::Block,
+            SubmissionOutcome::Accepted => Self::Accept,
+            SubmissionOutcome::Returned => match stage {
+                LifecycleStage::PlanningReview => Self::ReturnPlanningReview,
+                LifecycleStage::Directive
+                | LifecycleStage::AuthoredPlanning
+                | LifecycleStage::Implementation
+                | LifecycleStage::TaskReview
+                | LifecycleStage::HolisticCycleReview
+                | LifecycleStage::InitiativeSprawlReview
+                | LifecycleStage::SemverClassification
+                | LifecycleStage::GeneratedPlanningSnapshot
+                | LifecycleStage::AuthorizedPublication
+                | LifecycleStage::Complete => Self::ReturnAndRelease,
+            },
+            SubmissionOutcome::Completed => match role {
+                CoordinationRole::Worker => Self::CompleteWorkerGit,
+                CoordinationRole::Coordinator | CoordinationRole::Reviewer => match stage {
+                    LifecycleStage::GeneratedPlanningSnapshot => Self::CompleteGeneratedPlanning,
+                    LifecycleStage::AuthorizedPublication => Self::CompletePublication,
+                    LifecycleStage::Directive
+                    | LifecycleStage::AuthoredPlanning
+                    | LifecycleStage::PlanningReview
+                    | LifecycleStage::Implementation
+                    | LifecycleStage::TaskReview
+                    | LifecycleStage::HolisticCycleReview
+                    | LifecycleStage::InitiativeSprawlReview
+                    | LifecycleStage::SemverClassification
+                    | LifecycleStage::Complete => Self::CompleteAndRelease,
+                },
+            },
+        }
+    }
+
+    const fn outcome(self) -> SubmissionOutcome {
+        match self {
+            Self::Block => SubmissionOutcome::Blocked,
+            Self::ReturnPlanningReview | Self::ReturnAndRelease => SubmissionOutcome::Returned,
+            Self::CompleteWorkerGit
+            | Self::CompleteGeneratedPlanning
+            | Self::CompletePublication
+            | Self::CompleteAndRelease => SubmissionOutcome::Completed,
+            Self::Accept => SubmissionOutcome::Accepted,
+        }
+    }
+
+    const fn requires_verification(self) -> bool {
+        matches!(
+            self,
+            Self::CompleteWorkerGit
+                | Self::CompleteGeneratedPlanning
+                | Self::CompletePublication
+                | Self::CompleteAndRelease
+                | Self::Accept
+        )
+    }
+
+    #[cfg(test)]
+    const fn catalog_mapping(self) -> (&'static str, &'static str, &'static str) {
+        let (decision, operation) = match self {
+            Self::Block => ("block", "coordinator_submit.blocked"),
+            Self::ReturnPlanningReview => ("return_planning_review", "coordinator_submit.returned"),
+            Self::ReturnAndRelease => ("return_and_release", "coordinator_submit.returned"),
+            Self::CompleteWorkerGit => ("complete_worker_git", "coordinator_submit.completed"),
+            Self::CompleteGeneratedPlanning => (
+                "complete_generated_planning",
+                "coordinator_submit.completed",
+            ),
+            Self::CompletePublication => ("complete_publication", "coordinator_submit.completed"),
+            Self::CompleteAndRelease => ("complete_and_release", "coordinator_submit.completed"),
+            Self::Accept => ("accept", "coordinator_submit.accepted"),
+        };
+        ("mcp.submission_mutation", decision, operation)
     }
 }
 
@@ -625,11 +846,15 @@ impl CoordinationService {
         Parameters(request): Parameters<CoordinatorStartRequest>,
         metadata: CallerMetadata,
     ) -> Result<Json<OperationResult>, ToolError> {
-        let _decision = StartBoundaryDecision::select(&request.execution_workspace);
+        let CoordinatorStartRequest {
+            path,
+            execution_workspace,
+        } = request;
+        let decision = StartBoundaryDecision::select(execution_workspace);
         let caller = CallerWorkspace::resolve(&metadata)
             .await
             .map_err(caller_workspace_error)?;
-        let project = parse_project(&request.path)?;
+        let project = parse_project(&path)?;
         let actor_provenance = caller.provenance_key().clone();
         let owner = self
             .store
@@ -678,22 +903,22 @@ impl CoordinationService {
             ));
         }
         let target_provenance = owner.provenance_key().clone();
-        let execution_provenance = request
-            .execution_workspace
-            .map(WorkspaceProvenanceKey::parse)
-            .transpose()
-            .map_err(|error| {
-                create_failure(
-                    "invalid_input",
-                    error,
-                    false,
-                    Some(&project),
-                    None,
-                    None,
-                    (None, Some(target_provenance.clone())),
-                )
-            })?
-            .unwrap_or_else(|| target_provenance.clone());
+        let execution_provenance = match decision {
+            StartBoundaryDecision::OwnerWorkspace => target_provenance.clone(),
+            StartBoundaryDecision::ExplicitWorkspace(workspace) => {
+                WorkspaceProvenanceKey::parse(workspace).map_err(|error| {
+                    create_failure(
+                        "invalid_input",
+                        error,
+                        false,
+                        Some(&project),
+                        None,
+                        None,
+                        (None, Some(target_provenance.clone())),
+                    )
+                })?
+            }
+        };
         self.store
             .start_project_lifecycle_in(owner.workspace_id(), &project, &execution_provenance)
             .await
@@ -1782,7 +2007,11 @@ impl CoordinationService {
             CoordinationRole::Reviewer => VerificationBoundary::Reviewer,
             CoordinationRole::Coordinator => VerificationBoundary::Coordinator,
         };
-        let _decision = VerificationDecision::select(boundary, bundle.required_gate);
+        let decision = VerificationDecision::select(boundary, bundle.required_gate);
+        debug_assert!(
+            !decision.persists(),
+            "worker and reviewer verification never persists evidence"
+        );
         read_response(request.format, &bundle).map_err(ToolError::Protocol)
     }
 
@@ -2033,16 +2262,23 @@ impl CoordinationService {
         request: CoordinatorSubmitRequest,
         caller: &CallerWorkspace,
     ) -> Result<OperationResult, ToolError> {
-        let path = parse_path(&request.path)?;
+        let CoordinatorSubmitRequest {
+            path,
+            generation,
+            context_digest,
+            outcome,
+            summary,
+        } = request;
+        let path = parse_path(&path)?;
         let workspace_id = self.resolve_workspace(caller, &path).await?;
         let _planning_transition = self.store.planning_transition_guard().await;
-        let context = parse_context(&request.context_digest)?;
+        let context = parse_context(&context_digest)?;
         let validated = validate_frozen_assignment(
             &self.store,
             &workspace_id,
             &path,
             None,
-            request.generation,
+            generation,
             &context,
         )
         .await
@@ -2053,7 +2289,8 @@ impl CoordinationService {
             .require_action_mutation_allowed(&action)
             .await
             .map_err(tool_error)?;
-        let verification_observation = if request.outcome.terminally_advances() {
+        let decision = SubmissionMutationDecision::select(outcome, action.role, action.stage);
+        let verification_observation = if decision.requires_verification() {
             self.store
                 .require_terminal_verification_gate(&action, &validated.frozen)
                 .await
@@ -2061,52 +2298,72 @@ impl CoordinationService {
         } else {
             None
         };
-        if request.outcome == SubmissionOutcome::Completed {
-            let assignment_id = action
-                .assignment_id
-                .as_ref()
-                .ok_or_else(|| invalid("assignment has no reservation"))?;
-            if action.role == CoordinationRole::Worker {
+        match decision {
+            SubmissionMutationDecision::CompleteWorkerGit => {
+                let assignment_id = action
+                    .assignment_id
+                    .as_ref()
+                    .ok_or_else(|| invalid("assignment has no reservation"))?;
                 self.store
                     .submit_git_assignment(assignment_id, verification_observation.as_ref())
                     .await
                     .map_err(tool_error)?;
-            } else if action.stage == LifecycleStage::GeneratedPlanningSnapshot {
+            }
+            SubmissionMutationDecision::CompleteGeneratedPlanning => {
+                let assignment_id = action
+                    .assignment_id
+                    .as_ref()
+                    .ok_or_else(|| invalid("assignment has no reservation"))?;
                 self.store
                     .require_recorded_generated_operation(assignment_id)
                     .await
                     .map_err(tool_error)?;
-            } else {
-                if action.stage == LifecycleStage::AuthorizedPublication {
-                    self.store
-                        .require_recorded_publication_operation(assignment_id)
-                        .await
-                        .map_err(tool_error)?;
-                }
+            }
+            SubmissionMutationDecision::CompletePublication => {
+                let assignment_id = action
+                    .assignment_id
+                    .as_ref()
+                    .ok_or_else(|| invalid("assignment has no reservation"))?;
+                self.store
+                    .require_recorded_publication_operation(assignment_id)
+                    .await
+                    .map_err(tool_error)?;
                 self.store
                     .release_git_reservation(assignment_id, ReservationRelease::Completion)
                     .await
                     .map_err(tool_error)?;
             }
-        } else if request.outcome == SubmissionOutcome::Returned
-            && action.stage != LifecycleStage::PlanningReview
-        {
-            let assignment_id = action
-                .assignment_id
-                .as_ref()
-                .ok_or_else(|| invalid("assignment has no reservation"))?;
-            self.store
-                .release_git_reservation(assignment_id, ReservationRelease::CheckIn)
-                .await
-                .map_err(tool_error)?;
+            SubmissionMutationDecision::CompleteAndRelease => {
+                let assignment_id = action
+                    .assignment_id
+                    .as_ref()
+                    .ok_or_else(|| invalid("assignment has no reservation"))?;
+                self.store
+                    .release_git_reservation(assignment_id, ReservationRelease::Completion)
+                    .await
+                    .map_err(tool_error)?;
+            }
+            SubmissionMutationDecision::ReturnAndRelease => {
+                let assignment_id = action
+                    .assignment_id
+                    .as_ref()
+                    .ok_or_else(|| invalid("assignment has no reservation"))?;
+                self.store
+                    .release_git_reservation(assignment_id, ReservationRelease::CheckIn)
+                    .await
+                    .map_err(tool_error)?;
+            }
+            SubmissionMutationDecision::Block
+            | SubmissionMutationDecision::ReturnPlanningReview
+            | SubmissionMutationDecision::Accept => {}
         }
         self.store
             .transition_assignment(
                 &workspace_id,
                 &path,
-                request.generation,
+                generation,
                 &context,
-                request.outcome,
+                decision.outcome(),
             )
             .await
             .map_err(tool_error)?;
@@ -2120,9 +2377,7 @@ impl CoordinationService {
             operation: "coordinator_submit".into(),
             workspace_cursor: cursor,
             context_digest: Some(context.as_str().to_owned()),
-            detail: request
-                .summary
-                .unwrap_or_else(|| format!("{:?}", request.outcome)),
+            detail: summary.unwrap_or_else(|| format!("{:?}", decision.outcome())),
             publication_preparation: None,
         })
     }
@@ -2203,9 +2458,9 @@ impl CoordinationService {
         request: CoordinatorPublishRequest,
         caller: &CallerWorkspace,
     ) -> Result<OperationResult, ToolError> {
-        let _decision = PublicationDecision::select(&request.command);
-        match request.command {
-            CoordinatorPublishOperation::DocumentRevision {
+        let decision = PublicationDecision::select(request.command);
+        match decision {
+            PublicationDecision::DocumentRevision {
                 path,
                 expected_generation,
             } => {
@@ -2218,7 +2473,7 @@ impl CoordinationService {
                     )
                     .await
             }
-            CoordinatorPublishOperation::PlanningSnapshot { path, revisions } => {
+            PublicationDecision::PlanningSnapshot { path, revisions } => {
                 let path = parse_path(&path)?;
                 let workspace_id = self.resolve_workspace(caller, &path).await?;
                 let revisions = revisions
@@ -2254,7 +2509,12 @@ impl CoordinationService {
                     .map_err(tool_error)?;
                 Ok(operation_result(&path, "planning_snapshot", cursor))
             }
-            CoordinatorPublishOperation::PublicationPrepare {
+            PublicationDecision::PreparePush {
+                path,
+                target,
+                snapshot_digest,
+            }
+            | PublicationDecision::PrepareFsck {
                 path,
                 target,
                 snapshot_digest,
@@ -2310,7 +2570,15 @@ impl CoordinationService {
                     }),
                 })
             }
-            CoordinatorPublishOperation::PublicationAttestation {
+            PublicationDecision::AttestPush {
+                path,
+                target,
+                snapshot_digest,
+                expected_head,
+                prepared_operation_digest,
+                one_use_proof,
+            }
+            | PublicationDecision::AttestFsck {
                 path,
                 target,
                 snapshot_digest,
@@ -2387,9 +2655,9 @@ impl CoordinationService {
         request: AdminCorrectionRequest,
         caller: &CallerWorkspace,
     ) -> Result<OperationResult, ToolError> {
-        let _decision = CorrectionDecision::select(&request.correction);
-        match request.correction {
-            AdminCorrectionOperation::ReturnAssignment {
+        let decision = CorrectionDecision::select(request.correction);
+        match decision {
+            CorrectionDecision::ReturnAssignment {
                 path,
                 generation,
                 context_digest,
@@ -2409,7 +2677,7 @@ impl CoordinationService {
                 )
                 .await
             }
-            AdminCorrectionOperation::ReleaseReservation {
+            CorrectionDecision::ReleaseReservation {
                 path,
                 generation,
                 reason,
@@ -2431,7 +2699,7 @@ impl CoordinationService {
                 };
                 self.submit(submit, caller).await
             }
-            AdminCorrectionOperation::ReopenAccepted {
+            CorrectionDecision::ReopenAccepted {
                 path,
                 generation,
                 context_digest,
@@ -2453,7 +2721,7 @@ impl CoordinationService {
                     .map_err(tool_error)?;
                 Ok(operation_result(&path, "accepted_work_reopened", cursor))
             }
-            AdminCorrectionOperation::ResolveFinding {
+            CorrectionDecision::ResolveFinding {
                 path,
                 generation,
                 context_digest,
@@ -2741,77 +3009,6 @@ pub(super) fn parse_document_address(
     } else {
         Ok((parse_path(value)?, None))
     }
-}
-
-pub(super) fn normalize_document_edit(
-    operation: DocumentEditInput,
-) -> Result<DocumentEditOperation, ToolError> {
-    match operation {
-        DocumentEditInput::Insert {
-            parent_section_id,
-            ordinal,
-            heading,
-            body,
-            section_kind,
-        } => Ok(DocumentEditOperation::Insert {
-            section_id: SectionId::generate(),
-            placement: placement(parent_section_id, ordinal)?,
-            content: section_content(heading, body, section_kind)?,
-        }),
-        DocumentEditInput::Replace {
-            section_id,
-            heading,
-            body,
-            section_kind,
-        } => Ok(DocumentEditOperation::Replace {
-            section_id: SectionId::parse(section_id).map_err(invalid)?,
-            content: section_content(heading, body, section_kind)?,
-        }),
-        DocumentEditInput::Move {
-            section_id,
-            parent_section_id,
-            ordinal,
-        } => Ok(DocumentEditOperation::Move {
-            section_id: SectionId::parse(section_id).map_err(invalid)?,
-            placement: placement(parent_section_id, ordinal)?,
-        }),
-        DocumentEditInput::Archive { section_id } => Ok(DocumentEditOperation::Archive {
-            section_id: SectionId::parse(section_id).map_err(invalid)?,
-        }),
-        DocumentEditInput::Restore { section_id, .. } => Ok(DocumentEditOperation::Restore {
-            section_id: SectionId::parse(section_id).map_err(invalid)?,
-        }),
-    }
-}
-
-fn placement(parent: Option<String>, ordinal: u32) -> Result<SectionPlacement, ToolError> {
-    SectionPlacement::new(
-        parent.map(SectionId::parse).transpose().map_err(invalid)?,
-        ordinal,
-    )
-    .map_err(tool_error)
-}
-
-fn section_content(
-    heading: String,
-    body: String,
-    kind: SectionKindInput,
-) -> Result<SectionContent, ToolError> {
-    Ok(SectionContent::new(
-        Title::normalize(heading).map_err(invalid)?,
-        Body::normalize(body).map_err(invalid)?,
-        match kind {
-            SectionKindInput::Purpose => SectionKind::Purpose,
-            SectionKindInput::Objective => SectionKind::Objective,
-            SectionKindInput::Scope => SectionKind::Scope,
-            SectionKindInput::Constraint => SectionKind::Constraint,
-            SectionKindInput::Acceptance => SectionKind::Acceptance,
-            SectionKindInput::Evidence => SectionKind::Evidence,
-            SectionKindInput::Dependency => SectionKind::Dependency,
-            SectionKindInput::ReturnContract => SectionKind::ReturnContract,
-            SectionKindInput::Narrative => SectionKind::Narrative,
-        },
-    ))
 }
 
 pub(super) fn document_view(
@@ -3444,10 +3641,34 @@ impl CompactRead for DashboardOpenResult {
 #[cfg(test)]
 fn p04_c02_t05_stateful_decision_mappings() -> Vec<(&'static str, &'static str, &'static str)> {
     let mut mappings = vec![
-        CorrectionDecision::ReleaseReservation.catalog_mapping(),
-        CorrectionDecision::ReopenAccepted.catalog_mapping(),
-        CorrectionDecision::ResolveFinding.catalog_mapping(),
-        CorrectionDecision::ReturnAssignment.catalog_mapping(),
+        CorrectionDecision::select(AdminCorrectionOperation::ReleaseReservation {
+            path: String::new(),
+            generation: 0,
+            reason: String::new(),
+        })
+        .catalog_mapping(),
+        CorrectionDecision::select(AdminCorrectionOperation::ReopenAccepted {
+            path: String::new(),
+            generation: 0,
+            context_digest: String::new(),
+            reason: String::new(),
+        })
+        .catalog_mapping(),
+        CorrectionDecision::select(AdminCorrectionOperation::ResolveFinding {
+            path: String::new(),
+            generation: 0,
+            context_digest: String::new(),
+            finding_id: String::new(),
+            reason: String::new(),
+        })
+        .catalog_mapping(),
+        CorrectionDecision::select(AdminCorrectionOperation::ReturnAssignment {
+            path: String::new(),
+            generation: 0,
+            context_digest: String::new(),
+            reason: String::new(),
+        })
+        .catalog_mapping(),
         CreateBoundaryDecision::Child.catalog_mapping(),
         CreateBoundaryDecision::Parentless.catalog_mapping(),
         CreateBoundaryDecision::RejectMissingChildAuthorization.catalog_mapping(),
@@ -3459,16 +3680,64 @@ fn p04_c02_t05_stateful_decision_mappings() -> Vec<(&'static str, &'static str, 
         NextCheckoutDecision::ReturnCurrent.catalog_mapping(),
         NextReservationDecision::KeepCurrent.catalog_mapping(),
         NextReservationDecision::RetryReturned.catalog_mapping(),
-        PublicationDecision::AttestFsck.catalog_mapping(),
-        PublicationDecision::AttestPush.catalog_mapping(),
-        PublicationDecision::DocumentRevision.catalog_mapping(),
-        PublicationDecision::PlanningSnapshot.catalog_mapping(),
-        PublicationDecision::PrepareFsck.catalog_mapping(),
-        PublicationDecision::PreparePush.catalog_mapping(),
+        PublicationDecision::select(CoordinatorPublishOperation::PublicationAttestation {
+            path: String::new(),
+            target: PublicationTargetInput::Fsck,
+            snapshot_digest: String::new(),
+            expected_head: String::new(),
+            prepared_operation_digest: String::new(),
+            one_use_proof: String::new(),
+        })
+        .catalog_mapping(),
+        PublicationDecision::select(CoordinatorPublishOperation::PublicationAttestation {
+            path: String::new(),
+            target: PublicationTargetInput::Push {
+                remote: String::new(),
+                destination: String::new(),
+            },
+            snapshot_digest: String::new(),
+            expected_head: String::new(),
+            prepared_operation_digest: String::new(),
+            one_use_proof: String::new(),
+        })
+        .catalog_mapping(),
+        PublicationDecision::select(CoordinatorPublishOperation::DocumentRevision {
+            path: String::new(),
+            expected_generation: 0,
+        })
+        .catalog_mapping(),
+        PublicationDecision::select(CoordinatorPublishOperation::PlanningSnapshot {
+            path: String::new(),
+            revisions: Vec::new(),
+        })
+        .catalog_mapping(),
+        PublicationDecision::select(CoordinatorPublishOperation::PublicationPrepare {
+            path: String::new(),
+            target: PublicationTargetInput::Fsck,
+            snapshot_digest: String::new(),
+        })
+        .catalog_mapping(),
+        PublicationDecision::select(CoordinatorPublishOperation::PublicationPrepare {
+            path: String::new(),
+            target: PublicationTargetInput::Push {
+                remote: String::new(),
+                destination: String::new(),
+            },
+            snapshot_digest: String::new(),
+        })
+        .catalog_mapping(),
         PurgeDecision::Execute.catalog_mapping(),
         PurgeDecision::Preview.catalog_mapping(),
-        StartBoundaryDecision::ExplicitWorkspace.catalog_mapping(),
-        StartBoundaryDecision::OwnerWorkspace.catalog_mapping(),
+        StartBoundaryDecision::select(Some(String::new())).catalog_mapping(),
+        StartBoundaryDecision::select(None).catalog_mapping(),
+        SubmissionMutationDecision::Accept.catalog_mapping(),
+        SubmissionMutationDecision::Block.catalog_mapping(),
+        SubmissionMutationDecision::CompleteAndRelease.catalog_mapping(),
+        SubmissionMutationDecision::CompleteGeneratedPlanning.catalog_mapping(),
+        SubmissionMutationDecision::CompletePublication.catalog_mapping(),
+        SubmissionMutationDecision::CompleteWorkerGit.catalog_mapping(),
+        SubmissionMutationDecision::ReturnAndRelease.catalog_mapping(),
+        SubmissionMutationDecision::ReturnPlanningReview.catalog_mapping(),
     ];
     mappings.extend(super::command_boundary::p04_c02_t05_stateful_decision_mappings());
     mappings.extend(super::git_operation::p04_c02_t05_stateful_decision_mappings());
@@ -3516,15 +3785,163 @@ mod tests {
             "private source variants and independent catalog rows must be exact"
         );
     }
+
+    #[test]
+    fn p04_c02_t05_selected_decisions_own_every_mutation_dispatch() {
+        let mcp_source = include_str!("mcp.rs");
+        let command_boundary_source = include_str!("command_boundary.rs");
+        let mut failures = Vec::new();
+        for (source, discarded) in [
+            (mcp_source, ["let _", "decision ="].concat()),
+            (
+                command_boundary_source,
+                ["let _document_", "decisions ="].concat(),
+            ),
+            (
+                command_boundary_source,
+                ["let _dependency_", "decisions ="].concat(),
+            ),
+        ] {
+            if source.contains(&discarded) {
+                failures.push(format!("discarded decision remains: {discarded}"));
+            }
+        }
+        for (source, raw_dispatch) in [
+            (mcp_source, ["match request.", "command"].concat()),
+            (mcp_source, ["match request.", "correction"].concat()),
+            (mcp_source, ["if request.", "outcome"].concat()),
+            (
+                command_boundary_source,
+                [
+                    "match operation {\n                ",
+                    "DependencyEditInput::",
+                ]
+                .concat(),
+            ),
+        ] {
+            if source.contains(&raw_dispatch) {
+                failures.push(format!("raw request still drives mutation: {raw_dispatch}"));
+            }
+        }
+        if !mcp_source.contains(&["enum Submission", "MutationDecision"].concat()) {
+            failures.push("submission mutation has no closed decision".to_owned());
+        }
+        assert!(
+            failures.is_empty(),
+            "stateful dispatch ownership violations:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn p04_c02_t05_start_decisions_preserve_wire_result_and_execution_binding() {
+        for explicit in [false, true] {
+            let owner_repository = SubmitRepository::new();
+            owner_repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+            owner_repository.commit_all("owner workspace");
+            let service = p04_c01_t03_service().await;
+            let owner = caller_workspace(&owner_repository.canonical_path()).await;
+            let owner_workspace = service
+                .create_test_project(&owner)
+                .await
+                .expect("owner project");
+
+            let execution_repository = explicit.then(|| {
+                let repository = SubmitRepository::new();
+                repository.write_policy(include_bytes!("../../.surgeist/checks.json"));
+                repository.commit_all("execution workspace");
+                repository
+            });
+            let execution = match execution_repository.as_ref() {
+                Some(repository) => {
+                    let caller = caller_workspace(&repository.canonical_path()).await;
+                    service
+                        .create_test_project(&caller)
+                        .await
+                        .expect("explicit execution workspace");
+                    caller
+                }
+                None => owner.clone(),
+            };
+
+            if explicit {
+                let events_before = service.store.event_count().await.expect("events before");
+                let rejected = match service
+                    .coordinator_start(
+                        Parameters(CoordinatorStartRequest {
+                            path: "P01".into(),
+                            execution_workspace: Some("not-a-provenance-key".into()),
+                        }),
+                        caller_metadata(&owner_repository.canonical_path()),
+                    )
+                    .await
+                {
+                    Ok(_) => panic!("malformed explicit execution workspace was accepted"),
+                    Err(error) => error,
+                };
+                let failure = p04_c01_t06_failure_json(rejected);
+                assert_eq!(failure["code"], "invalid_input");
+                assert_eq!(failure["retryable"], false);
+                assert_eq!(
+                    service.store.event_count().await.expect("events after"),
+                    events_before,
+                    "rejected explicit selection mutated lifecycle state"
+                );
+            }
+
+            let result = service
+                .coordinator_start(
+                    Parameters(CoordinatorStartRequest {
+                        path: "P01".into(),
+                        execution_workspace: explicit
+                            .then(|| execution.provenance_key().as_str().to_owned()),
+                    }),
+                    caller_metadata(&owner_repository.canonical_path()),
+                )
+                .await
+                .expect("selected execution workspace starts project")
+                .0;
+            assert_eq!(result.path, "P01");
+            assert_eq!(result.operation, "coordinator_start");
+            assert_eq!(result.workspace_cursor, 1);
+            assert_eq!(result.detail, "accepted");
+
+            let connection = service.store.database.connect().expect("connection");
+            let mut rows = connection
+                .query(
+                    "SELECT project_repository.execution_provenance_key
+                     FROM coordination_entity_projection entity
+                     JOIN coordination_project_repository_projection project_repository
+                       ON project_repository.project_entity_id = entity.entity_id
+                     WHERE entity.workspace_id = ? AND entity.canonical_path = 'P01'",
+                    vec![Value::Text(owner_workspace.to_string())],
+                )
+                .await
+                .expect("execution binding query");
+            assert_eq!(
+                rows.next()
+                    .await
+                    .expect("execution binding row")
+                    .expect("execution binding")
+                    .get::<String>(0)
+                    .expect("execution provenance"),
+                execution.provenance_key().as_str()
+            );
+            assert!(rows.next().await.expect("one execution binding").is_none());
+        }
+    }
+
     use crate::coordination::dashboard::DashboardServer;
     use crate::coordination::document::NormalizedRecordFinding;
     use crate::coordination::domain::{
-        CanonicalRepositoryRoot, FindingSeverity, ModelError, WorkspaceAllocationCursor,
+        Body, CanonicalRepositoryRoot, FindingSeverity, ModelError, SectionId,
+        WorkspaceAllocationCursor,
     };
     use crate::coordination::git_store::GitStoreError;
     use crate::coordination::lifecycle::StoredActionKind;
     use crate::coordination::role::{
-        CoordinatorCreateKind, LifecycleStageInput, ReadFormat, RoleInput,
+        CoordinatorCreateKind, DocumentEditInput, LifecycleStageInput, ReadFormat, RoleInput,
+        SectionKindInput,
     };
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},

@@ -39,7 +39,7 @@ fn p04_c02_t04_public_operation_catalog_is_closed() {
 
 #[test]
 fn p04_c02_t05_stateful_boundaries_retain_cataloged_results() {
-    conformance::run_t04_catalog_coverage();
+    conformance::run_t05_mutation_boundary_characterization();
 }
 
 #[test]

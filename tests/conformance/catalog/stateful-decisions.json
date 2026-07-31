@@ -292,6 +292,46 @@
       "operation_id": "coordinator_start"
     },
     {
+      "boundary": "mcp.submission_mutation",
+      "decision": "accept",
+      "operation_id": "coordinator_submit.accepted"
+    },
+    {
+      "boundary": "mcp.submission_mutation",
+      "decision": "block",
+      "operation_id": "coordinator_submit.blocked"
+    },
+    {
+      "boundary": "mcp.submission_mutation",
+      "decision": "complete_and_release",
+      "operation_id": "coordinator_submit.completed"
+    },
+    {
+      "boundary": "mcp.submission_mutation",
+      "decision": "complete_generated_planning",
+      "operation_id": "coordinator_submit.completed"
+    },
+    {
+      "boundary": "mcp.submission_mutation",
+      "decision": "complete_publication",
+      "operation_id": "coordinator_submit.completed"
+    },
+    {
+      "boundary": "mcp.submission_mutation",
+      "decision": "complete_worker_git",
+      "operation_id": "coordinator_submit.completed"
+    },
+    {
+      "boundary": "mcp.submission_mutation",
+      "decision": "return_and_release",
+      "operation_id": "coordinator_submit.returned"
+    },
+    {
+      "boundary": "mcp.submission_mutation",
+      "decision": "return_planning_review",
+      "operation_id": "coordinator_submit.returned"
+    },
+    {
       "boundary": "verification.boundary",
       "decision": "coordinator_observe",
       "operation_id": "coordinator_verify"
