@@ -19,7 +19,9 @@ use super::{
     schema::{SCHEMA_V5, TABLES},
     store::{CoordinationStore, CoordinationStoreError},
     transaction_boundary::{
-        InterruptionPoint, MutationProcedure as InterruptionProcedure, with_interruption,
+        CleanupPredicate, InterruptionEffect, InterruptionPoint,
+        MutationProcedure as InterruptionProcedure, ReplayEquivalence, interruption_catalog,
+        with_interruption,
     },
 };
 
@@ -263,6 +265,20 @@ async fn p04_c02_t06_concurrent_exact_retry_appends_one_event() {
 
 #[tokio::test]
 async fn p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_cleanly() {
+    let row = interruption_catalog()
+        .into_iter()
+        .find(|row| row.point == InterruptionPoint::BeforeCommit)
+        .expect("pre-commit catalog row");
+    assert_eq!(row.effect, InterruptionEffect::Rollback);
+    assert_eq!(
+        row.replay_equivalence,
+        ReplayEquivalence::NoEffectThenSingleCommit
+    );
+    assert_eq!(row.cleanup, CleanupPredicate::ConnectionReusable);
+    assert_eq!(
+        row.focused_test_id,
+        "p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_cleanly"
+    );
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/interrupted-before-commit", "Project", 0);
     let actor_provenance = intent.actor_provenance.clone();
@@ -296,6 +312,20 @@ async fn p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_clea
 
 #[tokio::test]
 async fn p04_c02_t07_committed_but_unacknowledged_retry_returns_the_durable_receipt() {
+    let row = interruption_catalog()
+        .into_iter()
+        .find(|row| row.point == InterruptionPoint::AfterCommitBeforeAcknowledge)
+        .expect("post-commit catalog row");
+    assert_eq!(row.effect, InterruptionEffect::CompleteCommit);
+    assert_eq!(
+        row.replay_equivalence,
+        ReplayEquivalence::ExactRetryIsEquivalent
+    );
+    assert_eq!(row.cleanup, CleanupPredicate::ConnectionReusable);
+    assert_eq!(
+        row.focused_test_id,
+        "p04_c02_t07_committed_but_unacknowledged_retry_returns_the_durable_receipt"
+    );
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/interrupted-after-commit", "Project", 0);
 

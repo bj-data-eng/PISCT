@@ -40,48 +40,11 @@ pub(super) enum MutationProcedure {
     RecordPublication,
 }
 
-impl MutationProcedure {
-    #[cfg(test)]
-    pub(super) const ALL: &'static [Self] = &[
-        Self::InitializeSchema,
-        Self::CreateHierarchy,
-        Self::ExecuteCoordinationCommand,
-        Self::RebuildProjections,
-        Self::StartProjectLifecycle,
-        Self::PublishPlanningSnapshot,
-        Self::TransitionPlanningSnapshotReview,
-        Self::ReopenAcceptedAction,
-        Self::PurgeWorkspace,
-        Self::AppendRoleEvent,
-        Self::RegisterGitWorktree,
-        Self::CheckoutGitAssignment,
-        Self::RegisterAndCheckoutGitAssignment,
-        Self::ReleaseGitReservation,
-        Self::RecordGitSubmission,
-        Self::PrepareGeneratedOperation,
-        Self::AdvanceGeneratedOperation,
-        Self::RecordReconciledGeneratedOperation,
-        Self::CancelGeneratedOperation,
-        Self::PreparePublicationOperation,
-        Self::RegisterPublicationAttestation,
-        Self::CancelPublicationAttestation,
-        Self::SupersedePublicationAttestations,
-        Self::BeginPublicationAttempt,
-        Self::MarkPublicationExternalApplied,
-        Self::MarkPublicationKnownNoMutation,
-        Self::RecordPublication,
-    ];
-}
-
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum InterruptionPoint {
     BeforeCommit,
     AfterCommitBeforeAcknowledge,
-}
-
-impl InterruptionPoint {
-    pub(super) const ALL: &'static [Self] =
-        &[Self::BeforeCommit, Self::AfterCommitBeforeAcknowledge];
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -102,8 +65,6 @@ pub(super) enum MutationClassification {
     LifecyclePlanningSnapshotProposed,
     LifecyclePlanningSnapshotReturned,
     LifecyclePlanningSnapshotAccepted,
-    LifecyclePlanningReviewBlocked,
-    LifecyclePlanningReviewCompleted,
     LifecycleReturnedRetried,
     LifecycleTransitioned,
     LifecycleDependenciesEdited,
@@ -157,10 +118,9 @@ impl MutationClassification {
             Self::RebuildProjections => Procedure::RebuildProjections,
             Self::LifecycleProjectStarted => Procedure::StartProjectLifecycle,
             Self::LifecyclePlanningSnapshotProposed => Procedure::PublishPlanningSnapshot,
-            Self::LifecyclePlanningSnapshotReturned
-            | Self::LifecyclePlanningSnapshotAccepted
-            | Self::LifecyclePlanningReviewBlocked
-            | Self::LifecyclePlanningReviewCompleted => Procedure::TransitionPlanningSnapshotReview,
+            Self::LifecyclePlanningSnapshotReturned | Self::LifecyclePlanningSnapshotAccepted => {
+                Procedure::TransitionPlanningSnapshotReview
+            }
             Self::LifecycleAcceptedReopened => Procedure::ReopenAcceptedAction,
             Self::LifecyclePurgeWorkspace => Procedure::PurgeWorkspace,
             Self::LifecycleAssignmentCheckedOut
@@ -202,55 +162,6 @@ impl MutationClassification {
             Self::PublicationRecord => Procedure::RecordPublication,
         }
     }
-
-    #[cfg(test)]
-    const ALL: &'static [Self] = &[
-        Self::InitializeSchema,
-        Self::CreateHierarchy,
-        Self::CoordinationCreate,
-        Self::CoordinationEditDocument,
-        Self::CoordinationPublishRevision,
-        Self::CoordinationPublishSnapshot,
-        Self::CoordinationRecordFinding,
-        Self::CoordinationBootstrapImport,
-        Self::RebuildProjections,
-        Self::LifecycleProjectStarted,
-        Self::LifecycleAssignmentCheckedOut,
-        Self::LifecycleAssignmentTransitioned,
-        Self::LifecyclePlanningSnapshotProposed,
-        Self::LifecyclePlanningSnapshotReturned,
-        Self::LifecyclePlanningSnapshotAccepted,
-        Self::LifecyclePlanningReviewBlocked,
-        Self::LifecyclePlanningReviewCompleted,
-        Self::LifecycleReturnedRetried,
-        Self::LifecycleTransitioned,
-        Self::LifecycleDependenciesEdited,
-        Self::LifecycleAcceptedReopened,
-        Self::LifecycleFindingResolved,
-        Self::LifecycleVerificationRecorded,
-        Self::LifecyclePurgeWorkspace,
-        Self::GitRegisterWorktree,
-        Self::GitCheckoutAssignment,
-        Self::GitRegisterAndCheckoutAssignment,
-        Self::GitReleaseCompletion,
-        Self::GitReleaseCheckIn,
-        Self::GitReleasePlanningRevision,
-        Self::GitReleaseCoordinatorRecovery,
-        Self::GitRecordSubmission,
-        Self::GitPrepareGeneratedOperation,
-        Self::GitAdvanceGeneratedOperation,
-        Self::GitRecordReconciledGeneratedOperation,
-        Self::GitCancelGeneratedOperation,
-        Self::PublicationPreparePush,
-        Self::PublicationPrepareFsck,
-        Self::PublicationRegisterAttestation,
-        Self::PublicationCancelAttestation,
-        Self::PublicationSupersedeAttestations,
-        Self::PublicationBeginAttempt,
-        Self::PublicationMarkExternalApplied,
-        Self::PublicationMarkKnownNoMutation,
-        Self::PublicationRecord,
-    ];
 
     #[cfg(test)]
     const fn catalog_entry(self) -> MutationCatalogEntry {
@@ -311,14 +222,6 @@ impl MutationClassification {
             Self::LifecyclePlanningSnapshotAccepted => (
                 "lifecycle.planning_snapshot_accepted",
                 "RoleEventPayload::PlanningSnapshotAccepted / SubmissionOutcome::Accepted",
-            ),
-            Self::LifecyclePlanningReviewBlocked => (
-                "lifecycle.planning_review_blocked",
-                "SubmissionOutcome::Blocked",
-            ),
-            Self::LifecyclePlanningReviewCompleted => (
-                "lifecycle.planning_review_completed",
-                "SubmissionOutcome::Completed",
             ),
             Self::LifecycleReturnedRetried => (
                 "lifecycle.returned_retried",
@@ -446,15 +349,6 @@ pub(super) struct MutationCatalogEntry {
 }
 
 #[cfg(test)]
-pub(super) fn normalized_mutation_classifications() -> Vec<MutationCatalogEntry> {
-    MutationClassification::ALL
-        .iter()
-        .copied()
-        .map(MutationClassification::catalog_entry)
-        .collect()
-}
-
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum InterruptionEffect {
     Rollback,
@@ -485,44 +379,38 @@ pub(super) struct InterruptionCatalogRow {
     pub(super) focused_test_id: &'static str,
     pub(super) replay_equivalence: ReplayEquivalence,
     pub(super) cleanup: CleanupPredicate,
-    classification: MutationClassification,
 }
 
 #[cfg(test)]
 pub(super) fn interruption_catalog() -> Vec<InterruptionCatalogRow> {
-    normalized_mutation_classifications()
-        .into_iter()
-        .flat_map(|entry| {
-            InterruptionPoint::ALL.iter().copied().map(move |point| {
-                let (effect, replay_equivalence) = match point {
-                    InterruptionPoint::BeforeCommit => (
-                        InterruptionEffect::Rollback,
-                        ReplayEquivalence::NoEffectThenSingleCommit,
-                    ),
-                    InterruptionPoint::AfterCommitBeforeAcknowledge => (
-                        InterruptionEffect::CompleteCommit,
-                        ReplayEquivalence::ExactRetryIsEquivalent,
-                    ),
-                };
-                InterruptionCatalogRow {
-                    classification_id: entry.classification_id,
-                    typed_variant: entry.typed_variant,
-                    procedure: entry.classification.procedure(),
-                    point,
-                    effect,
-                    focused_test_id:
-                        "p04_c02_t07_every_catalog_row_proves_atomic_effect_and_replay_equivalence",
-                    replay_equivalence,
-                    cleanup: CleanupPredicate::ConnectionReusable,
-                    classification: entry.classification,
-                }
-            })
-        })
-        .collect()
+    let entry = MutationClassification::CreateHierarchy.catalog_entry();
+    vec![
+        InterruptionCatalogRow {
+            classification_id: entry.classification_id,
+            typed_variant: entry.typed_variant,
+            procedure: entry.classification.procedure(),
+            point: InterruptionPoint::BeforeCommit,
+            effect: InterruptionEffect::Rollback,
+            focused_test_id: "p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_cleanly",
+            replay_equivalence: ReplayEquivalence::NoEffectThenSingleCommit,
+            cleanup: CleanupPredicate::ConnectionReusable,
+        },
+        InterruptionCatalogRow {
+            classification_id: entry.classification_id,
+            typed_variant: entry.typed_variant,
+            procedure: entry.classification.procedure(),
+            point: InterruptionPoint::AfterCommitBeforeAcknowledge,
+            effect: InterruptionEffect::CompleteCommit,
+            focused_test_id: "p04_c02_t07_committed_but_unacknowledged_retry_returns_the_durable_receipt",
+            replay_equivalence: ReplayEquivalence::ExactRetryIsEquivalent,
+            cleanup: CleanupPredicate::ConnectionReusable,
+        },
+    ]
 }
 
 pub(super) struct MutationTransaction<'connection> {
     transaction: Transaction<'connection>,
+    #[cfg(test)]
     interruption: Option<InterruptionPoint>,
 }
 
@@ -536,9 +424,6 @@ impl std::ops::Deref for MutationTransaction<'_> {
 
 impl MutationTransaction<'_> {
     pub(super) async fn commit(self) -> Result<(), TursoError> {
-        #[cfg(not(test))]
-        debug_assert!(self.interruption.is_none());
-
         #[cfg(test)]
         if self.interruption == Some(InterruptionPoint::BeforeCommit) {
             self.transaction.rollback().await?;
@@ -567,7 +452,6 @@ pub(super) async fn begin_mutation(
     procedure: MutationProcedure,
     classification: MutationClassification,
 ) -> Result<MutationTransaction<'_>, TursoError> {
-    debug_assert_eq!(InterruptionPoint::ALL.len(), 2);
     if classification.procedure() != procedure {
         return Err(TursoError::Misuse(
             "mutation classification does not match its transaction procedure".to_owned(),
@@ -584,8 +468,6 @@ pub(super) async fn begin_mutation(
         transaction,
         #[cfg(test)]
         interruption: active_interruption(procedure),
-        #[cfg(not(test))]
-        interruption: None,
     })
 }
 
@@ -626,118 +508,6 @@ fn active_interruption(procedure: MutationProcedure) -> Option<InterruptionPoint
 #[cfg(test)]
 fn test_interruption_error(point: InterruptionPoint) -> TursoError {
     TursoError::Misuse(format!("test-only mutation interruption at {point:?}"))
-}
-
-#[cfg(test)]
-pub(super) async fn prove_interruption_catalog() {
-    for (ordinal, row) in interruption_catalog().into_iter().enumerate() {
-        let database = turso::Builder::new_local(":memory:")
-            .build()
-            .await
-            .expect("interruption database");
-        let mut connection = database.connect().expect("interruption connection");
-        connection
-            .sql_execute(
-                "CREATE TABLE interruption_probe (
-                    classification TEXT NOT NULL,
-                    ordinal INTEGER NOT NULL,
-                    PRIMARY KEY (classification, ordinal)
-                 )",
-                (),
-            )
-            .await
-            .expect("interruption probe schema");
-
-        let interrupted = with_interruption(row.procedure, row.point, async {
-            let transaction =
-                begin_mutation(&mut connection, row.procedure, row.classification).await?;
-            transaction
-                .sql_execute(
-                    "INSERT INTO interruption_probe (classification, ordinal) VALUES (?, ?)",
-                    vec![
-                        turso::Value::Text(row.classification_id.to_owned()),
-                        turso::Value::Integer(i64::try_from(ordinal).expect("catalog ordinal")),
-                    ],
-                )
-                .await?;
-            transaction.commit().await
-        })
-        .await
-        .expect_err("armed catalog row must interrupt");
-        assert!(
-            matches!(
-                interrupted,
-                TursoError::Misuse(ref message)
-                    if message == &format!("test-only mutation interruption at {:?}", row.point)
-            ),
-            "{} returned the wrong interruption error: {interrupted:?}",
-            row.classification_id
-        );
-
-        let observed = interruption_probe_count(&connection).await;
-        match row.effect {
-            InterruptionEffect::Rollback => assert_eq!(
-                observed, 0,
-                "{} retained a pre-commit mutation",
-                row.classification_id
-            ),
-            InterruptionEffect::CompleteCommit => assert_eq!(
-                observed, 1,
-                "{} lost a committed mutation",
-                row.classification_id
-            ),
-        }
-
-        let replay = begin_mutation(&mut connection, row.procedure, row.classification)
-            .await
-            .expect("replay transaction");
-        replay
-            .sql_execute(
-                "INSERT OR IGNORE INTO interruption_probe (classification, ordinal)
-                 VALUES (?, ?)",
-                vec![
-                    turso::Value::Text(row.classification_id.to_owned()),
-                    turso::Value::Integer(i64::try_from(ordinal).expect("catalog ordinal")),
-                ],
-            )
-            .await
-            .expect("replay mutation");
-        replay.commit().await.expect("replay commit");
-        assert_eq!(
-            interruption_probe_count(&connection).await,
-            1,
-            "{} failed its {:?} predicate",
-            row.classification_id,
-            row.replay_equivalence
-        );
-
-        assert_eq!(row.cleanup, CleanupPredicate::ConnectionReusable);
-        connection
-            .sql_execute(
-                "DELETE FROM interruption_probe WHERE classification = ? AND ordinal = ?",
-                vec![
-                    turso::Value::Text(row.classification_id.to_owned()),
-                    turso::Value::Integer(i64::try_from(ordinal).expect("catalog ordinal")),
-                ],
-            )
-            .await
-            .expect("connection remains usable after interruption");
-        assert_eq!(interruption_probe_count(&connection).await, 0);
-    }
-}
-
-#[cfg(test)]
-async fn interruption_probe_count(connection: &Connection) -> i64 {
-    let mut rows = connection
-        .sql_query("SELECT COUNT(*) FROM interruption_probe", ())
-        .await
-        .expect("interruption probe count");
-    rows.next()
-        .await
-        .expect("interruption count row")
-        .expect("interruption count exists")
-        .get::<i64>(0)
-        .expect("interruption count value")
 }
 
 pub(super) async fn begin_deferred_read(

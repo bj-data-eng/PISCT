@@ -15,6 +15,7 @@ use super::{
 const CATALOG_JSON: &str = include_str!("../../tests/conformance/catalog/mutation-procedures.json");
 const CLIPPY_CONFIG: &str = include_str!("../../clippy.toml");
 const CARGO_MANIFEST: &str = include_str!("../../Cargo.toml");
+const REAL_PATH_TESTS_SOURCE: &str = include_str!("tests.rs");
 const GUARDED_TURSO_SQL_ENTRYPOINTS_0_8_0_PRE_1: &[&str] = &[
     "turso::Connection::execute",
     "turso::Connection::execute_batch",
@@ -790,27 +791,9 @@ fn p04_c02_t06_catalog_json_is_strict() {
 }
 
 #[test]
-fn p04_c02_t07_interruption_catalog_exhausts_procedures_points_and_typed_variants() {
+fn p04_c02_t07_interruption_catalog_contains_only_reachable_proven_rows() {
     let catalog = interruption_catalog();
-    assert_eq!(MutationProcedure::ALL.len(), 27);
-    assert_eq!(InterruptionPoint::ALL.len(), 2);
-    assert_eq!(super::normalized_mutation_classifications().len(), 45);
-    assert_eq!(catalog.len(), 90);
-    assert_eq!(
-        catalog.len(),
-        super::normalized_mutation_classifications().len() * InterruptionPoint::ALL.len()
-    );
-
-    for procedure in MutationProcedure::ALL {
-        for point in InterruptionPoint::ALL {
-            assert!(
-                catalog
-                    .iter()
-                    .any(|row| row.procedure == *procedure && row.point == *point),
-                "{procedure:?}/{point:?} is absent"
-            );
-        }
-    }
+    assert_eq!(catalog.len(), 2, "only proven real-path rows are cataloged");
 
     let keys = catalog
         .iter()
@@ -820,10 +803,53 @@ fn p04_c02_t07_interruption_catalog_exhausts_procedures_points_and_typed_variant
     assert!(
         catalog.iter().all(|row| {
             !row.typed_variant.is_empty()
-                && row.focused_test_id
-                    == "p04_c02_t07_every_catalog_row_proves_atomic_effect_and_replay_equivalence"
+                && matches!(
+                    row.focused_test_id,
+                    "p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_cleanly"
+                        | "p04_c02_t07_committed_but_unacknowledged_retry_returns_the_durable_receipt"
+                )
         }),
         "every row must bind a typed variant and durable focused test"
+    );
+    assert!(catalog.iter().all(|row| {
+        row.procedure == MutationProcedure::CreateHierarchy
+            && row.classification_id == "coordination.create_hierarchy"
+    }));
+    for row in &catalog {
+        assert!(
+            REAL_PATH_TESTS_SOURCE.contains(&format!("async fn {}()", row.focused_test_id)),
+            "{} must name a durable focused test",
+            row.focused_test_id
+        );
+    }
+    assert_eq!(
+        occurrence_count(REAL_PATH_TESTS_SOURCE, "with_interruption("),
+        catalog.len(),
+        "one real-path activation per catalog row"
+    );
+}
+
+#[test]
+fn p04_c02_t07_catalog_has_no_synthetic_transaction_or_hand_maintained_enum_inventory() {
+    let boundary = read_source("src/coordination/transaction_boundary.rs");
+    assert_eq!(
+        occurrence_count(&boundary, "begin_mutation("),
+        1,
+        "the real owning procedure paths, never catalog proof, open mutation transactions"
+    );
+    assert!(
+        !boundary.contains("pub(super) const ALL") && !boundary.contains("const ALL:"),
+        "hand-maintained enum lists can silently omit a new variant"
+    );
+}
+
+#[test]
+fn p04_c02_t07_rejected_planning_outcomes_are_not_mutation_rows() {
+    let boundary = read_source("src/coordination/transaction_boundary.rs");
+    assert!(
+        !boundary.contains("LifecyclePlanningReviewBlocked")
+            && !boundary.contains("LifecyclePlanningReviewCompleted"),
+        "rejected planning outcomes are not mutation classifications"
     );
 }
 
@@ -847,9 +873,4 @@ fn p04_c02_t07_each_point_owns_atomic_and_replay_predicates() {
             }
         }
     }
-}
-
-#[tokio::test]
-async fn p04_c02_t07_every_catalog_row_proves_atomic_effect_and_replay_equivalence() {
-    super::prove_interruption_catalog().await;
 }

@@ -1945,25 +1945,25 @@ impl CoordinationStore {
         context_digest: &ContextDigest,
         outcome: SubmissionOutcome,
     ) -> Result<(ActionRecord, u64), LifecycleError> {
+        let classification = match outcome {
+            SubmissionOutcome::Returned => {
+                MutationClassification::LifecyclePlanningSnapshotReturned
+            }
+            SubmissionOutcome::Accepted => {
+                MutationClassification::LifecyclePlanningSnapshotAccepted
+            }
+            SubmissionOutcome::Blocked | SubmissionOutcome::Completed => {
+                return Err(LifecycleError::Corrupt(
+                    "planning candidate review received a nonterminal outcome".into(),
+                ));
+            }
+        };
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::TransitionPlanningSnapshotReview,
-            match outcome {
-                SubmissionOutcome::Returned => {
-                    MutationClassification::LifecyclePlanningSnapshotReturned
-                }
-                SubmissionOutcome::Accepted => {
-                    MutationClassification::LifecyclePlanningSnapshotAccepted
-                }
-                SubmissionOutcome::Blocked => {
-                    MutationClassification::LifecyclePlanningReviewBlocked
-                }
-                SubmissionOutcome::Completed => {
-                    MutationClassification::LifecyclePlanningReviewCompleted
-                }
-            },
+            classification,
         )
         .await?;
         let attempt = async {
