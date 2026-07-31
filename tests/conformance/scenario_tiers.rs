@@ -388,6 +388,40 @@ entries=alpha:fast:declarative,beta:fast:declarative,overlay:stress:imperative-o
     }
 
     #[test]
+    fn p04_c02_t08_default_gate_has_no_direct_checked_in_scenario_entrypoint() {
+        let integration_source = include_str!("../mcp_conformance.rs");
+        assert!(
+            !integration_source.contains("p04_c02_t03_checked_in_scenarios_execute"),
+            "the ordinary all-targets gate retains a direct checked-in scenario target"
+        );
+
+        let runner_source = include_str!("scenario_runner.rs");
+        assert!(
+            !runner_source.contains("pub(crate) fn run_t03_checked_in_scenarios"),
+            "checked-in scenario execution can bypass the validated tier dispatcher"
+        );
+    }
+
+    #[test]
+    fn p04_c02_t08_single_id_filter_has_no_direct_t03_entrypoint() {
+        let integration_source = include_str!("../mcp_conformance.rs");
+        assert!(
+            !integration_source.contains("p04_c02_t03_run_one_scenario"),
+            "the direct T03 single-ID target bypasses registry and catalog validation"
+        );
+
+        let runner_source = include_str!("scenario_runner.rs");
+        assert!(
+            !runner_source.contains("pub(crate) fn run_t03_selected_scenario"),
+            "single-ID selection can bypass the validated tier dispatcher"
+        );
+        assert!(
+            !runner_source.contains("std::env::var(\"SURGEIST_CONFORMANCE_SCENARIO\")"),
+            "the raw scenario runner still owns a bypassing filter path"
+        );
+    }
+
+    #[test]
     fn p04_c02_t08_documented_filters_match_named_runners_and_retire_stale_text() {
         let documentation =
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/conformance.md"));

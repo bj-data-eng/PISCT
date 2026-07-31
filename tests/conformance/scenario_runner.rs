@@ -252,23 +252,6 @@ fn run_checked_in_scenario_by_id_with_order(
     Err(format!("checked-in scenario {scenario_id:?} was not found"))
 }
 
-pub(crate) fn run_t03_checked_in_scenarios() {
-    let root =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/scenario_cases/schema-v1");
-    let paths = discover_scenario_files(&root).expect("discover checked-in T03 scenarios");
-    for path in paths {
-        let scenario = load_scenario_file(&path).expect("load checked-in T03 scenario");
-        run_validated_scenario(&scenario, ParallelFinishOrder::Declared)
-            .unwrap_or_else(|error| panic!("{error}"));
-    }
-}
-
-pub(crate) fn run_t03_selected_scenario() {
-    let scenario = std::env::var("SURGEIST_CONFORMANCE_SCENARIO")
-        .unwrap_or_else(|_| "runner-controls".to_owned());
-    run_checked_in_scenario_by_id(&scenario).unwrap_or_else(|error| panic!("{error}"));
-}
-
 fn run_validated_scenario(
     validated: &ValidatedScenario,
     parallel_finish_order: ParallelFinishOrder,
