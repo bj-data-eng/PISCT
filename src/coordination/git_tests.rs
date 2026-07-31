@@ -25,8 +25,28 @@ use super::{
     path::HierarchyPath,
     renderer::test_candidate,
     store::CoordinationStore,
-    transaction_boundary::{InterruptionPoint, MutationClassification, with_interruption},
+    transaction_boundary::{
+        InterruptionPoint, MutationClassification, ReplayEquivalence, with_interruption,
+    },
 };
+
+fn exact_retry_replay(point: InterruptionPoint) -> ReplayEquivalence {
+    match point {
+        InterruptionPoint::BeforeCommit => ReplayEquivalence::NoEffectThenSingleCommit,
+        InterruptionPoint::AfterCommitBeforeAcknowledge => {
+            ReplayEquivalence::ExactRetryReturnsDurableResult
+        }
+    }
+}
+
+fn state_preserving_retry_replay(point: InterruptionPoint) -> ReplayEquivalence {
+    match point {
+        InterruptionPoint::BeforeCommit => ReplayEquivalence::NoEffectThenSingleCommit,
+        InterruptionPoint::AfterCommitBeforeAcknowledge => {
+            ReplayEquivalence::RetryPreservesCommittedState
+        }
+    }
+}
 
 fn assert_git_interrupted<T: std::fmt::Debug, E: std::fmt::Debug>(
     result: Result<T, E>,
@@ -1317,7 +1337,7 @@ async fn assert_stale_and_superseded(
     ));
 }
 
-async fn prove_register_git_worktree(point: InterruptionPoint) {
+async fn prove_register_git_worktree(point: InterruptionPoint) -> ReplayEquivalence {
     let repository = TestRepository::with_base();
     let store = CoordinationStore::open_memory().await.expect("store");
     let workspace_id = canonical_projects(
@@ -1352,9 +1372,13 @@ async fn prove_register_git_worktree(point: InterruptionPoint) {
     let committed = git_projection_bytes(&store).await;
     assert_ne!(committed, before);
     store.validate_git_event_replay().await.expect("Git replay");
+    exact_retry_replay(point)
 }
 
-async fn prove_checkout(classification: MutationClassification, point: InterruptionPoint) {
+async fn prove_checkout(
+    classification: MutationClassification,
+    point: InterruptionPoint,
+) -> ReplayEquivalence {
     let repository = TestRepository::with_base();
     let (store, workspace_id) =
         if classification == MutationClassification::GitRegisterAndCheckoutAssignment {
@@ -1420,9 +1444,13 @@ async fn prove_checkout(classification: MutationClassification, point: Interrupt
     let committed = git_projection_bytes(&store).await;
     assert_ne!(committed, before);
     store.validate_git_event_replay().await.expect("Git replay");
+    state_preserving_retry_replay(point)
 }
 
-async fn prove_release(classification: MutationClassification, point: InterruptionPoint) {
+async fn prove_release(
+    classification: MutationClassification,
+    point: InterruptionPoint,
+) -> ReplayEquivalence {
     let repository = TestRepository::with_base();
     let (store, workspace_id) = registered_store(&repository).await;
     let assignment = store
@@ -1464,9 +1492,10 @@ async fn prove_release(classification: MutationClassification, point: Interrupti
         .expect("release retry");
     assert_ne!(git_projection_bytes(&store).await, before);
     store.validate_git_event_replay().await.expect("Git replay");
+    exact_retry_replay(point)
 }
 
-async fn prove_record_submission(point: InterruptionPoint) {
+async fn prove_record_submission(point: InterruptionPoint) -> ReplayEquivalence {
     let repository = TestRepository::with_base();
     let (store, workspace_id) = registered_store(&repository).await;
     let request = checkout_request(&workspace_id, repository.canonical_path(), "T01");
@@ -1499,6 +1528,7 @@ async fn prove_record_submission(point: InterruptionPoint) {
         .expect("submission retry");
     assert_ne!(git_projection_bytes(&store).await, before);
     store.validate_git_event_replay().await.expect("Git replay");
+    exact_retry_replay(point)
 }
 
 async fn generated_operation_fixture() -> (
@@ -1522,7 +1552,7 @@ async fn generated_operation_fixture() -> (
     (repository, store, workspace_id, assignment)
 }
 
-async fn prove_prepare_generated(point: InterruptionPoint) {
+async fn prove_prepare_generated(point: InterruptionPoint) -> ReplayEquivalence {
     let (_repository, store, _workspace_id, assignment) = generated_operation_fixture().await;
     let before = git_projection_bytes(&store).await;
     assert_git_interrupted(
@@ -1552,9 +1582,10 @@ async fn prove_prepare_generated(point: InterruptionPoint) {
         .expect("generated-prepare retry");
     assert_ne!(git_projection_bytes(&store).await, before);
     store.validate_git_event_replay().await.expect("Git replay");
+    exact_retry_replay(point)
 }
 
-async fn prove_advance_generated(point: InterruptionPoint) {
+async fn prove_advance_generated(point: InterruptionPoint) -> ReplayEquivalence {
     let (repository, store, _workspace_id, assignment) = generated_operation_fixture().await;
     let prepared = store
         .prepare_generated_operation(
@@ -1595,9 +1626,10 @@ async fn prove_advance_generated(point: InterruptionPoint) {
         "recovery must not duplicate Git commit"
     );
     store.validate_git_event_replay().await.expect("Git replay");
+    ReplayEquivalence::RecoveryCompletesExternalEffect
 }
 
-async fn prove_record_reconciled_generated(point: InterruptionPoint) {
+async fn prove_record_reconciled_generated(point: InterruptionPoint) -> ReplayEquivalence {
     let (repository, store, _workspace_id, assignment) = generated_operation_fixture().await;
     let prepared = store
         .prepare_generated_operation(
@@ -1642,9 +1674,10 @@ async fn prove_record_reconciled_generated(point: InterruptionPoint) {
         .expect("record-reconciled retry");
     assert_eq!(repository.head(), committed_head);
     store.validate_git_event_replay().await.expect("Git replay");
+    ReplayEquivalence::RecoveryCompletesExternalEffect
 }
 
-async fn prove_cancel_generated(point: InterruptionPoint) {
+async fn prove_cancel_generated(point: InterruptionPoint) -> ReplayEquivalence {
     let (_repository, store, _workspace_id, assignment) = generated_operation_fixture().await;
     let prepared = store
         .prepare_generated_operation(
@@ -1675,6 +1708,7 @@ async fn prove_cancel_generated(point: InterruptionPoint) {
         .expect("generated-cancel retry");
     assert_ne!(git_projection_bytes(&store).await, before);
     store.validate_git_event_replay().await.expect("Git replay");
+    exact_retry_replay(point)
 }
 
 fn publication_target(classification: MutationClassification) -> PublicationTarget {
@@ -1780,7 +1814,7 @@ async fn publication_states(
 async fn prove_prepare_publication(
     classification: MutationClassification,
     point: InterruptionPoint,
-) {
+) -> ReplayEquivalence {
     let mut repository = TestRepository::with_base();
     let target = publication_target(classification);
     if matches!(target, PublicationTarget::Push { .. }) {
@@ -1829,9 +1863,10 @@ async fn prove_prepare_publication(
         .expect("publication-prepare retry");
     assert_ne!(git_projection_bytes(&store).await, before);
     store.validate_git_event_replay().await.expect("Git replay");
+    exact_retry_replay(point)
 }
 
-async fn prove_register_attestation(point: InterruptionPoint) {
+async fn prove_register_attestation(point: InterruptionPoint) -> ReplayEquivalence {
     let (_repository, store, _assignment, prepared) =
         publication_fixture(PublicationTarget::Fsck).await;
     let attestation = prepared
@@ -1859,6 +1894,7 @@ async fn prove_register_attestation(point: InterruptionPoint) {
         .expect("attestation-register retry");
     assert_ne!(git_projection_bytes(&store).await, before);
     store.validate_git_event_replay().await.expect("Git replay");
+    exact_retry_replay(point)
 }
 
 async fn registered_attestation_fixture() -> (
@@ -1879,7 +1915,7 @@ async fn registered_attestation_fixture() -> (
     (repository, store, prepared, attestation)
 }
 
-async fn prove_cancel_attestation(point: InterruptionPoint) {
+async fn prove_cancel_attestation(point: InterruptionPoint) -> ReplayEquivalence {
     let (_repository, store, prepared, _attestation) = registered_attestation_fixture().await;
     let before = git_projection_bytes(&store).await;
     assert_git_interrupted(
@@ -1903,9 +1939,10 @@ async fn prove_cancel_attestation(point: InterruptionPoint) {
         .expect("attestation-cancel retry");
     assert_ne!(git_projection_bytes(&store).await, before);
     store.validate_git_event_replay().await.expect("Git replay");
+    exact_retry_replay(point)
 }
 
-async fn prove_supersede_attestations(point: InterruptionPoint) {
+async fn prove_supersede_attestations(point: InterruptionPoint) -> ReplayEquivalence {
     let (_repository, store, _prepared, _attestation) = registered_attestation_fixture().await;
     let before = git_projection_bytes(&store).await;
     assert_git_interrupted(
@@ -1929,12 +1966,13 @@ async fn prove_supersede_attestations(point: InterruptionPoint) {
         .expect("attestation-supersede retry");
     assert_ne!(git_projection_bytes(&store).await, before);
     store.validate_git_event_replay().await.expect("Git replay");
+    exact_retry_replay(point)
 }
 
 async fn prove_publication_execution(
     classification: MutationClassification,
     point: InterruptionPoint,
-) {
+) -> ReplayEquivalence {
     let (_repository, store, prepared, attestation) = registered_attestation_fixture().await;
     assert_git_interrupted(
         with_interruption(
@@ -1946,29 +1984,43 @@ async fn prove_publication_execution(
         classification,
     );
     let interrupted_states = publication_states(&store, prepared.operation_id()).await;
-    let expected_states = match (classification, point) {
-        (MutationClassification::PublicationBeginAttempt, InterruptionPoint::BeforeCommit) => {
-            ("prepared", "available")
-        }
+    let (expected_states, observed_replay) = match (classification, point) {
+        (MutationClassification::PublicationBeginAttempt, InterruptionPoint::BeforeCommit) => (
+            ("prepared", "available"),
+            ReplayEquivalence::NoEffectThenSingleCommit,
+        ),
         (
             MutationClassification::PublicationBeginAttempt,
             InterruptionPoint::AfterCommitBeforeAcknowledge,
-        ) => ("prepared", "consuming"),
+        ) => (
+            ("prepared", "consuming"),
+            ReplayEquivalence::RecoveryCompletesExternalEffect,
+        ),
         (
             MutationClassification::PublicationMarkExternalApplied,
             InterruptionPoint::BeforeCommit,
-        ) => ("prepared", "consuming"),
+        ) => (
+            ("prepared", "consuming"),
+            ReplayEquivalence::RecoveryCompletesExternalEffect,
+        ),
         (
             MutationClassification::PublicationMarkExternalApplied,
             InterruptionPoint::AfterCommitBeforeAcknowledge,
-        ) => ("external_applied", "consuming"),
-        (MutationClassification::PublicationRecord, InterruptionPoint::BeforeCommit) => {
-            ("external_applied", "consuming")
-        }
+        ) => (
+            ("external_applied", "consuming"),
+            ReplayEquivalence::RecoveryCompletesExternalEffect,
+        ),
+        (MutationClassification::PublicationRecord, InterruptionPoint::BeforeCommit) => (
+            ("external_applied", "consuming"),
+            ReplayEquivalence::RecoveryCompletesExternalEffect,
+        ),
         (
             MutationClassification::PublicationRecord,
             InterruptionPoint::AfterCommitBeforeAcknowledge,
-        ) => ("recorded", "consumed"),
+        ) => (
+            ("recorded", "consumed"),
+            ReplayEquivalence::RecoveryCompletesExternalEffect,
+        ),
         _ => unreachable!("not a successful publication execution classification"),
     };
     assert_eq!(
@@ -1989,9 +2041,10 @@ async fn prove_publication_execution(
         .await
         .expect("idempotent publication recovery");
     store.validate_git_event_replay().await.expect("Git replay");
+    observed_replay
 }
 
-async fn prove_known_no_mutation(point: InterruptionPoint) {
+async fn prove_known_no_mutation(point: InterruptionPoint) -> ReplayEquivalence {
     let mut repository = TestRepository::with_base();
     let base = repository.head();
     repository.add_bare_remote("publish");
@@ -2064,12 +2117,13 @@ async fn prove_known_no_mutation(point: InterruptionPoint) {
         "a rejected push does not mutate local Git"
     );
     store.validate_git_event_replay().await.expect("Git replay");
+    ReplayEquivalence::RetryConfirmsKnownNoMutation
 }
 
 pub(super) async fn prove_git_interruption(
     classification: MutationClassification,
     point: InterruptionPoint,
-) {
+) -> ReplayEquivalence {
     match classification {
         MutationClassification::GitRegisterWorktree => prove_register_git_worktree(point).await,
         MutationClassification::GitCheckoutAssignment

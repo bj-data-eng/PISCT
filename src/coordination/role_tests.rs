@@ -36,7 +36,9 @@ use super::{
     },
     store::CoordinationStore,
     tool_registry::ToolName,
-    transaction_boundary::{InterruptionPoint, MutationClassification, with_interruption},
+    transaction_boundary::{
+        InterruptionPoint, MutationClassification, ReplayEquivalence, with_interruption,
+    },
     verification::mapped_process,
 };
 
@@ -1279,7 +1281,25 @@ fn assert_role_interruption_count(
     );
 }
 
-async fn prove_project_started(point: InterruptionPoint) {
+fn exact_retry_replay(point: InterruptionPoint) -> ReplayEquivalence {
+    match point {
+        InterruptionPoint::BeforeCommit => ReplayEquivalence::NoEffectThenSingleCommit,
+        InterruptionPoint::AfterCommitBeforeAcknowledge => {
+            ReplayEquivalence::ExactRetryReturnsDurableResult
+        }
+    }
+}
+
+fn state_preserving_retry_replay(point: InterruptionPoint) -> ReplayEquivalence {
+    match point {
+        InterruptionPoint::BeforeCommit => ReplayEquivalence::NoEffectThenSingleCommit,
+        InterruptionPoint::AfterCommitBeforeAcknowledge => {
+            ReplayEquivalence::RetryPreservesCommittedState
+        }
+    }
+}
+
+async fn prove_project_started(point: InterruptionPoint) -> ReplayEquivalence {
     let (store, workspace_id, project, _repository) =
         lifecycle_unstarted_store_with_task_count(1).await;
     let before = role_event_count(&store).await;
@@ -1315,9 +1335,10 @@ async fn prove_project_started(point: InterruptionPoint) {
             .expect("replayed role projection"),
         committed
     );
+    exact_retry_replay(point)
 }
 
-async fn prove_assignment_checked_out(point: InterruptionPoint) {
+async fn prove_assignment_checked_out(point: InterruptionPoint) -> ReplayEquivalence {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     let action = store
         .next_action(&workspace_id, &project)
@@ -1347,6 +1368,7 @@ async fn prove_assignment_checked_out(point: InterruptionPoint) {
         .expect("assignment-checkout retry");
     assert_eq!(role_event_count(&store).await, before + 1);
     assert!(!context.as_str().is_empty());
+    exact_retry_replay(point)
 }
 
 async fn checked_out_planning_action(
@@ -1377,7 +1399,7 @@ async fn checked_out_planning_action(
     (store, workspace_id, project, repository, action, context)
 }
 
-async fn prove_assignment_transitioned(point: InterruptionPoint) {
+async fn prove_assignment_transitioned(point: InterruptionPoint) -> ReplayEquivalence {
     let (store, workspace_id, _project, _repository, action, context) =
         checked_out_planning_action(91, false).await;
     let before = role_event_count(&store).await;
@@ -1415,12 +1437,13 @@ async fn prove_assignment_transitioned(point: InterruptionPoint) {
         );
     }
     assert_eq!(role_event_count(&store).await, before + 1);
+    state_preserving_retry_replay(point)
 }
 
 async fn prove_planning_review_transition(
     classification: MutationClassification,
     point: InterruptionPoint,
-) {
+) -> ReplayEquivalence {
     let (store, workspace_id, _project, _repository, action, context) =
         checked_out_planning_action(92, true).await;
     let outcome = match classification {
@@ -1482,9 +1505,10 @@ async fn prove_planning_review_transition(
             .expect("replayed role projection"),
         committed
     );
+    state_preserving_retry_replay(point)
 }
 
-async fn prove_returned_retried(point: InterruptionPoint) {
+async fn prove_returned_retried(point: InterruptionPoint) -> ReplayEquivalence {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
     let action = store
@@ -1529,9 +1553,10 @@ async fn prove_returned_retried(point: InterruptionPoint) {
         );
     }
     assert_eq!(role_event_count(&store).await, before + 1);
+    state_preserving_retry_replay(point)
 }
 
-async fn prove_dependencies_edited(point: InterruptionPoint) {
+async fn prove_dependencies_edited(point: InterruptionPoint) -> ReplayEquivalence {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
     let action = store
@@ -1565,6 +1590,7 @@ async fn prove_dependencies_edited(point: InterruptionPoint) {
     );
     operation().await.expect("dependency-edit retry");
     assert_eq!(role_event_count(&store).await, before + 1);
+    exact_retry_replay(point)
 }
 
 async fn replacement_snapshot_command(
@@ -1627,7 +1653,7 @@ async fn replacement_snapshot_command(
     .expect("replacement snapshot")
 }
 
-async fn prove_planning_snapshot_proposed(point: InterruptionPoint) {
+async fn prove_planning_snapshot_proposed(point: InterruptionPoint) -> ReplayEquivalence {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
     let command = replacement_snapshot_command(&store, &workspace_id).await;
@@ -1664,6 +1690,7 @@ async fn prove_planning_snapshot_proposed(point: InterruptionPoint) {
             .expect("replayed role projection"),
         committed
     );
+    state_preserving_retry_replay(point)
 }
 
 async fn accepted_task_review_fixture() -> (
@@ -1719,7 +1746,7 @@ async fn accepted_task_review_fixture() -> (
     (store, workspace_id, project, repository, review.target_path)
 }
 
-async fn prove_accepted_reopened(point: InterruptionPoint) {
+async fn prove_accepted_reopened(point: InterruptionPoint) -> ReplayEquivalence {
     let (store, workspace_id, _project, _repository, task) = accepted_task_review_fixture().await;
     let before = role_event_count(&store).await;
     let operation = || {
@@ -1752,9 +1779,10 @@ async fn prove_accepted_reopened(point: InterruptionPoint) {
         assert!(retry.is_err(), "the committed reopen is not repeated");
     }
     assert_eq!(role_event_count(&store).await, before + 1);
+    state_preserving_retry_replay(point)
 }
 
-async fn prove_finding_resolved(point: InterruptionPoint) {
+async fn prove_finding_resolved(point: InterruptionPoint) -> ReplayEquivalence {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
     let task = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("task path");
@@ -1819,9 +1847,10 @@ async fn prove_finding_resolved(point: InterruptionPoint) {
         assert!(retry.is_err(), "the resolved finding is not resolved twice");
     }
     assert_eq!(role_event_count(&store).await, before + 1);
+    state_preserving_retry_replay(point)
 }
 
-async fn prove_verification_recorded(point: InterruptionPoint) {
+async fn prove_verification_recorded(point: InterruptionPoint) -> ReplayEquivalence {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     let action = store
         .next_action(&workspace_id, &project)
@@ -1909,9 +1938,10 @@ async fn prove_verification_recorded(point: InterruptionPoint) {
     );
     operation().await.expect("verification-record retry");
     assert_eq!(role_event_count(&store).await, before + 1);
+    exact_retry_replay(point)
 }
 
-async fn prove_purge_workspace(point: InterruptionPoint) {
+async fn prove_purge_workspace(point: InterruptionPoint) -> ReplayEquivalence {
     let (store, workspace_id, _project, _repository) = lifecycle_store().await;
     assert_lifecycle_interrupted(
         with_interruption(
@@ -1946,12 +1976,13 @@ async fn prove_purge_workspace(point: InterruptionPoint) {
             .is_empty()
     );
     assert_eq!(store.event_count().await.expect("connection reuse"), 0);
+    exact_retry_replay(point)
 }
 
 pub(super) async fn prove_lifecycle_interruption(
     classification: MutationClassification,
     point: InterruptionPoint,
-) {
+) -> ReplayEquivalence {
     match classification {
         MutationClassification::LifecycleProjectStarted => prove_project_started(point).await,
         MutationClassification::LifecycleAssignmentCheckedOut => {

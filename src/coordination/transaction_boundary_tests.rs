@@ -932,10 +932,6 @@ fn p04_c02_t07_each_point_owns_atomic_and_replay_predicates() {
         match row.point {
             InterruptionPoint::BeforeCommit => {
                 assert_eq!(row.effect, InterruptionEffect::Rollback);
-                assert_eq!(
-                    row.replay_equivalence,
-                    ReplayEquivalence::NoEffectThenSingleCommit
-                );
             }
             InterruptionPoint::AfterCommitBeforeAcknowledge => {
                 assert_eq!(row.effect, InterruptionEffect::CompleteCommit);
@@ -945,5 +941,49 @@ fn p04_c02_t07_each_point_owns_atomic_and_replay_predicates() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn p04_c02_t07_pre_commit_replay_classifies_preexisting_external_outcomes() {
+    let catalog = interruption_catalog();
+    for (classification, expected) in [
+        (
+            MutationClassification::GitAdvanceGeneratedOperation,
+            ReplayEquivalence::RecoveryCompletesExternalEffect,
+        ),
+        (
+            MutationClassification::GitRecordReconciledGeneratedOperation,
+            ReplayEquivalence::RecoveryCompletesExternalEffect,
+        ),
+        (
+            MutationClassification::PublicationMarkExternalApplied,
+            ReplayEquivalence::RecoveryCompletesExternalEffect,
+        ),
+        (
+            MutationClassification::PublicationRecord,
+            ReplayEquivalence::RecoveryCompletesExternalEffect,
+        ),
+        (
+            MutationClassification::PublicationMarkKnownNoMutation,
+            ReplayEquivalence::RetryConfirmsKnownNoMutation,
+        ),
+        (
+            MutationClassification::PublicationBeginAttempt,
+            ReplayEquivalence::NoEffectThenSingleCommit,
+        ),
+    ] {
+        let classification_id = classification.catalog_entry().classification_id;
+        let row = catalog
+            .iter()
+            .find(|row| {
+                row.classification_id == classification_id
+                    && row.point == InterruptionPoint::BeforeCommit
+            })
+            .expect("pre-commit catalog row");
+        assert_eq!(
+            row.replay_equivalence, expected,
+            "{classification:?} pre-commit replay semantics"
+        );
     }
 }

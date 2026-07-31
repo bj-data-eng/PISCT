@@ -17,6 +17,15 @@ use super::{
     },
 };
 
+fn exact_retry_replay(point: InterruptionPoint) -> ReplayEquivalence {
+    match point {
+        InterruptionPoint::BeforeCommit => ReplayEquivalence::NoEffectThenSingleCommit,
+        InterruptionPoint::AfterCommitBeforeAcknowledge => {
+            ReplayEquivalence::ExactRetryReturnsDurableResult
+        }
+    }
+}
+
 fn assert_interrupted<T: Debug, E: Debug>(
     result: Result<T, E>,
     classification: MutationClassification,
@@ -44,7 +53,7 @@ async fn schema_table_count(database: &turso::Database) -> usize {
     count
 }
 
-async fn prove_initialize_schema(point: InterruptionPoint) {
+async fn prove_initialize_schema(point: InterruptionPoint) -> ReplayEquivalence {
     let database = Builder::new_local(":memory:")
         .build()
         .await
@@ -75,6 +84,7 @@ async fn prove_initialize_schema(point: InterruptionPoint) {
             .expect("schema readback")
             .is_empty()
     );
+    exact_retry_replay(point)
 }
 
 async fn normalized_create_command() -> NormalizedCommand {
@@ -164,7 +174,7 @@ async fn command_case(
 async fn prove_coordination_command(
     classification: MutationClassification,
     point: InterruptionPoint,
-) {
+) -> ReplayEquivalence {
     let (store, command) = command_case(classification).await;
     let before_count = store.event_count().await.expect("event count before");
     let before_projection = store
@@ -207,9 +217,10 @@ async fn prove_coordination_command(
         committed_projection,
         "{classification:?} replay must be byte-equivalent"
     );
+    exact_retry_replay(point)
 }
 
-async fn prove_create_hierarchy(point: InterruptionPoint) {
+async fn prove_create_hierarchy(point: InterruptionPoint) -> ReplayEquivalence {
     let store = CoordinationStore::open_memory().await.expect("store");
     let intent = canonical_project_intent("/workspace/interruption-create-hierarchy", "Project", 0);
     assert_interrupted(
@@ -240,9 +251,10 @@ async fn prove_create_hierarchy(point: InterruptionPoint) {
             .expect("replayed projection"),
         committed
     );
+    exact_retry_replay(point)
 }
 
-async fn prove_rebuild_projections(point: InterruptionPoint) {
+async fn prove_rebuild_projections(point: InterruptionPoint) -> ReplayEquivalence {
     let store = CoordinationStore::open_memory().await.expect("store");
     store
         .create(canonical_project_intent(
@@ -281,12 +293,13 @@ async fn prove_rebuild_projections(point: InterruptionPoint) {
         before
     );
     assert_eq!(store.event_count().await.expect("connection reuse"), 1);
+    exact_retry_replay(point)
 }
 
 async fn prove_store_interruption(
     classification: MutationClassification,
     point: InterruptionPoint,
-) {
+) -> ReplayEquivalence {
     match classification {
         MutationClassification::InitializeSchema => prove_initialize_schema(point).await,
         MutationClassification::CreateHierarchy => prove_create_hierarchy(point).await,
@@ -343,10 +356,6 @@ async fn p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation() {
         match row.point {
             InterruptionPoint::BeforeCommit => {
                 assert_eq!(row.effect, InterruptionEffect::Rollback);
-                assert_eq!(
-                    row.replay_equivalence,
-                    ReplayEquivalence::NoEffectThenSingleCommit
-                );
             }
             InterruptionPoint::AfterCommitBeforeAcknowledge => {
                 assert_eq!(row.effect, InterruptionEffect::CompleteCommit);
@@ -374,7 +383,8 @@ async fn p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation() {
             | MutationClassification::CoordinationRecordFinding
             | MutationClassification::CoordinationBootstrapImport
             | MutationClassification::RebuildProjections => {
-                prove_store_interruption(classification, row.point).await;
+                let observed = prove_store_interruption(classification, row.point).await;
+                assert_eq!(observed, row.replay_equivalence, "{classification:?}");
             }
             MutationClassification::LifecycleProjectStarted
             | MutationClassification::LifecycleAssignmentCheckedOut
@@ -388,7 +398,8 @@ async fn p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation() {
             | MutationClassification::LifecycleFindingResolved
             | MutationClassification::LifecycleVerificationRecorded
             | MutationClassification::LifecyclePurgeWorkspace => {
-                prove_lifecycle_interruption(classification, row.point).await;
+                let observed = prove_lifecycle_interruption(classification, row.point).await;
+                assert_eq!(observed, row.replay_equivalence, "{classification:?}");
             }
             MutationClassification::GitRegisterWorktree
             | MutationClassification::GitCheckoutAssignment
@@ -411,7 +422,8 @@ async fn p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation() {
             | MutationClassification::PublicationMarkExternalApplied
             | MutationClassification::PublicationMarkKnownNoMutation
             | MutationClassification::PublicationRecord => {
-                prove_git_interruption(classification, row.point).await;
+                let observed = prove_git_interruption(classification, row.point).await;
+                assert_eq!(observed, row.replay_equivalence, "{classification:?}");
             }
             MutationClassification::LifecycleTransitioned => {
                 unreachable!("replay-only classifications have no catalog row")

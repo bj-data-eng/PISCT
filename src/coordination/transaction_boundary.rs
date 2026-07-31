@@ -496,15 +496,11 @@ pub(super) fn interruption_catalog() -> Vec<InterruptionCatalogRow> {
         .flat_map(|classification| {
             InterruptionPoint::ALL.iter().map(move |point| {
                 let entry = classification.catalog_entry();
-                let (effect, replay_equivalence) = match point {
-                    InterruptionPoint::BeforeCommit => (
-                        InterruptionEffect::Rollback,
-                        ReplayEquivalence::NoEffectThenSingleCommit,
-                    ),
-                    InterruptionPoint::AfterCommitBeforeAcknowledge => (
-                        InterruptionEffect::CompleteCommit,
-                        classification.post_commit_replay_equivalence(),
-                    ),
+                let effect = match point {
+                    InterruptionPoint::BeforeCommit => InterruptionEffect::Rollback,
+                    InterruptionPoint::AfterCommitBeforeAcknowledge => {
+                        InterruptionEffect::CompleteCommit
+                    }
                 };
                 InterruptionCatalogRow {
                     classification_id: entry.classification_id,
@@ -514,7 +510,7 @@ pub(super) fn interruption_catalog() -> Vec<InterruptionCatalogRow> {
                     effect,
                     focused_test_id:
                         "p04_c02_t07_every_catalog_row_invokes_its_real_owning_operation",
-                    replay_equivalence,
+                    replay_equivalence: classification.replay_equivalence(*point),
                     cleanup: CleanupPredicate::ConnectionReusable,
                 }
             })
@@ -524,55 +520,116 @@ pub(super) fn interruption_catalog() -> Vec<InterruptionCatalogRow> {
 
 #[cfg(test)]
 impl MutationClassification {
-    const fn post_commit_replay_equivalence(self) -> ReplayEquivalence {
-        match self {
-            Self::InitializeSchema
-            | Self::CreateHierarchy
-            | Self::CoordinationCreate
-            | Self::CoordinationEditDocument
-            | Self::CoordinationPublishRevision
-            | Self::CoordinationPublishSnapshot
-            | Self::CoordinationRecordFinding
-            | Self::CoordinationBootstrapImport
-            | Self::RebuildProjections
-            | Self::LifecycleProjectStarted
-            | Self::LifecycleAssignmentCheckedOut
-            | Self::LifecycleDependenciesEdited
-            | Self::LifecycleVerificationRecorded
-            | Self::LifecyclePurgeWorkspace
-            | Self::GitRegisterWorktree
-            | Self::GitReleaseCompletion
-            | Self::GitReleaseCheckIn
-            | Self::GitReleasePlanningRevision
-            | Self::GitReleaseCoordinatorRecovery
-            | Self::GitRecordSubmission
-            | Self::GitPrepareGeneratedOperation
-            | Self::GitCancelGeneratedOperation
-            | Self::PublicationPreparePush
-            | Self::PublicationPrepareFsck
-            | Self::PublicationRegisterAttestation
-            | Self::PublicationCancelAttestation
-            | Self::PublicationSupersedeAttestations => {
-                ReplayEquivalence::ExactRetryReturnsDurableResult
+    const fn replay_equivalence(self, point: InterruptionPoint) -> ReplayEquivalence {
+        match (self, point) {
+            (
+                Self::InitializeSchema
+                | Self::CreateHierarchy
+                | Self::CoordinationCreate
+                | Self::CoordinationEditDocument
+                | Self::CoordinationPublishRevision
+                | Self::CoordinationPublishSnapshot
+                | Self::CoordinationRecordFinding
+                | Self::CoordinationBootstrapImport
+                | Self::RebuildProjections
+                | Self::LifecycleProjectStarted
+                | Self::LifecycleAssignmentCheckedOut
+                | Self::LifecycleAssignmentTransitioned
+                | Self::LifecyclePlanningSnapshotProposed
+                | Self::LifecyclePlanningSnapshotReturned
+                | Self::LifecyclePlanningSnapshotAccepted
+                | Self::LifecycleReturnedRetried
+                | Self::LifecycleDependenciesEdited
+                | Self::LifecycleAcceptedReopened
+                | Self::LifecycleFindingResolved
+                | Self::LifecycleVerificationRecorded
+                | Self::LifecyclePurgeWorkspace
+                | Self::GitRegisterWorktree
+                | Self::GitCheckoutAssignment
+                | Self::GitRegisterAndCheckoutAssignment
+                | Self::GitReleaseCompletion
+                | Self::GitReleaseCheckIn
+                | Self::GitReleasePlanningRevision
+                | Self::GitReleaseCoordinatorRecovery
+                | Self::GitRecordSubmission
+                | Self::GitPrepareGeneratedOperation
+                | Self::GitCancelGeneratedOperation
+                | Self::PublicationPreparePush
+                | Self::PublicationPrepareFsck
+                | Self::PublicationRegisterAttestation
+                | Self::PublicationCancelAttestation
+                | Self::PublicationSupersedeAttestations
+                | Self::PublicationBeginAttempt,
+                InterruptionPoint::BeforeCommit,
+            ) => ReplayEquivalence::NoEffectThenSingleCommit,
+            (
+                Self::GitAdvanceGeneratedOperation
+                | Self::GitRecordReconciledGeneratedOperation
+                | Self::PublicationMarkExternalApplied
+                | Self::PublicationRecord,
+                InterruptionPoint::BeforeCommit,
+            ) => ReplayEquivalence::RecoveryCompletesExternalEffect,
+            (Self::PublicationMarkKnownNoMutation, InterruptionPoint::BeforeCommit) => {
+                ReplayEquivalence::RetryConfirmsKnownNoMutation
             }
-            Self::LifecycleAssignmentTransitioned
-            | Self::LifecyclePlanningSnapshotProposed
-            | Self::LifecyclePlanningSnapshotReturned
-            | Self::LifecyclePlanningSnapshotAccepted
-            | Self::LifecycleReturnedRetried
-            | Self::LifecycleAcceptedReopened
-            | Self::LifecycleFindingResolved
-            | Self::GitCheckoutAssignment
-            | Self::GitRegisterAndCheckoutAssignment => {
-                ReplayEquivalence::RetryPreservesCommittedState
-            }
-            Self::GitAdvanceGeneratedOperation
-            | Self::GitRecordReconciledGeneratedOperation
-            | Self::PublicationBeginAttempt
-            | Self::PublicationMarkExternalApplied
-            | Self::PublicationRecord => ReplayEquivalence::RecoveryCompletesExternalEffect,
-            Self::PublicationMarkKnownNoMutation => ReplayEquivalence::RetryConfirmsKnownNoMutation,
-            Self::LifecycleTransitioned => panic!("replay-only classification has no row"),
+            (
+                Self::InitializeSchema
+                | Self::CreateHierarchy
+                | Self::CoordinationCreate
+                | Self::CoordinationEditDocument
+                | Self::CoordinationPublishRevision
+                | Self::CoordinationPublishSnapshot
+                | Self::CoordinationRecordFinding
+                | Self::CoordinationBootstrapImport
+                | Self::RebuildProjections
+                | Self::LifecycleProjectStarted
+                | Self::LifecycleAssignmentCheckedOut
+                | Self::LifecycleDependenciesEdited
+                | Self::LifecycleVerificationRecorded
+                | Self::LifecyclePurgeWorkspace
+                | Self::GitRegisterWorktree
+                | Self::GitReleaseCompletion
+                | Self::GitReleaseCheckIn
+                | Self::GitReleasePlanningRevision
+                | Self::GitReleaseCoordinatorRecovery
+                | Self::GitRecordSubmission
+                | Self::GitPrepareGeneratedOperation
+                | Self::GitCancelGeneratedOperation
+                | Self::PublicationPreparePush
+                | Self::PublicationPrepareFsck
+                | Self::PublicationRegisterAttestation
+                | Self::PublicationCancelAttestation
+                | Self::PublicationSupersedeAttestations,
+                InterruptionPoint::AfterCommitBeforeAcknowledge,
+            ) => ReplayEquivalence::ExactRetryReturnsDurableResult,
+            (
+                Self::LifecycleAssignmentTransitioned
+                | Self::LifecyclePlanningSnapshotProposed
+                | Self::LifecyclePlanningSnapshotReturned
+                | Self::LifecyclePlanningSnapshotAccepted
+                | Self::LifecycleReturnedRetried
+                | Self::LifecycleAcceptedReopened
+                | Self::LifecycleFindingResolved
+                | Self::GitCheckoutAssignment
+                | Self::GitRegisterAndCheckoutAssignment,
+                InterruptionPoint::AfterCommitBeforeAcknowledge,
+            ) => ReplayEquivalence::RetryPreservesCommittedState,
+            (
+                Self::GitAdvanceGeneratedOperation
+                | Self::GitRecordReconciledGeneratedOperation
+                | Self::PublicationBeginAttempt
+                | Self::PublicationMarkExternalApplied
+                | Self::PublicationRecord,
+                InterruptionPoint::AfterCommitBeforeAcknowledge,
+            ) => ReplayEquivalence::RecoveryCompletesExternalEffect,
+            (
+                Self::PublicationMarkKnownNoMutation,
+                InterruptionPoint::AfterCommitBeforeAcknowledge,
+            ) => ReplayEquivalence::RetryConfirmsKnownNoMutation,
+            (
+                Self::LifecycleTransitioned,
+                InterruptionPoint::BeforeCommit | InterruptionPoint::AfterCommitBeforeAcknowledge,
+            ) => panic!("replay-only classification has no row"),
         }
     }
 }
