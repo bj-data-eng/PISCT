@@ -91,12 +91,13 @@ This cycle does not:
 
 ### T01 Build The Independent Lifecycle Oracle
 
-- Files/area: new oracle model and unit-test modules under
-  `tests/conformance/`; `tests/conformance/mod.rs`; no production module.
+- Files/area: oracle model, unit tests, request-normalization and public-
+  observation adapter seam under `tests/conformance/`; no production module.
 - Outcome: encode the closed fixture-phase lifecycle state, normalized MCP
   intents and semantic actions, public observations, legal transitions, stable
   rejections, dependency readiness, invalidation, reservation, and cursor
-  effects without importing production semantics.
+  effects, while the stdio adapter consumes that authority without importing
+  production semantics or creating a second oracle.
 - RED evidence: add `p04_c03_t01_` mutation/meta-tests that intentionally alter
   one expected stage, intent/action lowering, dependency release, invalidation
   closure, error, or cursor effect and first fail against the absent oracle;
@@ -113,7 +114,9 @@ This cycle does not:
   publish branches; worker/reviewer prompt and verify; all four `admin_correct`
   branches; import; and purge. Every tool/discriminator/normalized-argument and
   pre-state pair lowers without scenario/step/catalog/observation authority;
-  oracle unit tests use only test-owned values.
+  oracle unit tests use only test-owned values. The existing adapter consumes
+  every corrected post-holistic assignment and the full configured suite passes
+  without filtering an oracle action or weakening later T02 comparison.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c03_t01_ -- --nocapture`;
   `cargo fmt --check`;
