@@ -36,26 +36,19 @@ mutation procedures, and 84 interruption rows. Those are inputs to C03, not
 production semantic authority.
 
 The C03 oracle is owned by `tests/conformance/` in the fixture phase. It models
-only normalized public observations: project stage, planning generation,
-eligible action role/kind/path/generation/state, dependency readiness,
-accepted implementation and review state, reservation and invalidation state,
-workspace cursor effect, and the public result or stable error expected from an
-admitted operation. It imports no production lifecycle enum, reducer, selector,
-decision ID, catalog result, expected error, or state-transition helper.
+normalized public stage, generation, eligible action, dependency readiness,
+implementation/review, reservation/invalidation, cursor effect, and expected
+result or stable error. It imports no production lifecycle enum, reducer,
+selector, decision ID, catalog result, expected error, or transition helper.
 
-The oracle uses closed private fixture enums and private constructors so invalid
-oracle states cannot be assembled accidentally. A test-owned normalized intent
-layer covers every lifecycle-affecting MCP request class and lowers the actual
-tool plus normalized request arguments and pre-oracle state to one semantic
-oracle action or stable rejection; scenario IDs, step IDs, catalog rows, and
-observed production state cannot select an expectation. The transition method
-returns the expected public observation or stable rejection plus the next
-oracle state and records no backend detail. Scenario execution converts raw
-public MCP results and explicit public readbacks into a separately parsed
-observation before comparison. It commits the oracle successor only after that
-comparison; a mutation requiring readback owns one typed pending expectation
-that must be closed before a later mutation. Generated and pairwise cases use
-the same validated schema-v1 model and runner as checked-in cases.
+Closed private fixture enums and constructors prevent invalid oracle states. A
+test-owned intent layer lowers actual tool, normalized arguments, and pre-oracle
+state to a semantic action or stable rejection; scenario/step IDs, catalog rows,
+and observed production state cannot select expectations. Execution parses raw
+MCP results and explicit public readbacks, compares them, and only then commits
+the oracle successor. A mutation requiring readback owns one typed pending
+expectation that must close before another mutation. Generated and pairwise
+cases use the same validated schema-v1 model and runner as checked-in cases.
 
 Deterministic generation uses no new dependency. Seed set, operation alphabet,
 state and step budgets, pairwise axes, ordering, prefix minimization, and
@@ -71,16 +64,10 @@ No test hook or oracle type enters production Rust or MCP output.
 
 This cycle does not:
 
-- claim C04 exact-retry, restart, interruption, lost-response, replay-failure,
-  process-contention, leader-loss, or multi-writer recovery outcomes;
-- claim C05 performance budgets, compact-output closure, final dashboard or
-  realistic-agent usability, planning reconciliation, sprawl removal, or
-  version closure;
-- add a production operation, compatibility alias, dependency, script,
-  generator binary, CI rule, hook, cloud service, authentication surface, or
-  plugin-runtime requirement;
-- remove overlapping imperative or Node evidence before strict-scenario parity
-  is mechanically demonstrated;
+- claim C04 exact-retry, restart, interruption, lost-response, replay-failure, process-contention, leader-loss, or multi-writer recovery outcomes;
+- claim C05 performance, compact-output closure, final usability, planning reconciliation, sprawl removal, or version closure;
+- add a production operation, alias, dependency, script, generator binary, CI rule, hook, cloud/auth surface, or plugin-runtime requirement;
+- remove overlapping imperative or Node evidence before mechanically demonstrated strict-scenario parity;
 - modify the immutable legacy P03/P04 planning trees; or
 - introduce `unsafe`.
 
@@ -120,12 +107,13 @@ This cycle does not:
   worker/reviewer return, immediate task-review insertion, dependency
   readiness, correction, holistic closure, and publication eligibility have
   one exhaustive oracle result; invalid oracle combinations are
-  unconstructable or deterministically rejected; a closed intent inventory
-  covers coordinator start/next/prompt/verify/submit/generate/publish,
-  worker/reviewer prompt and verify, and lifecycle-affecting correction requests
-  from their actual normalized arguments; every request/pre-state pair lowers
-  without scenario-step identity or observed-state input; oracle unit tests use
-  only test-owned values.
+  unconstructable or deterministically rejected. The closed stateful inventory
+  covers `coordinator_create`; all seven `coordinator_edit` branches;
+  start/next/prompt/verify; all four submit and two generate branches; all six
+  publish branches; worker/reviewer prompt and verify; all four `admin_correct`
+  branches; import; and purge. Every tool/discriminator/normalized-argument and
+  pre-state pair lowers without scenario/step/catalog/observation authority;
+  oracle unit tests use only test-owned values.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c03_t01_ -- --nocapture`;
   `cargo fmt --check`;
