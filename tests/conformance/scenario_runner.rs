@@ -378,6 +378,8 @@ impl<'a> ScenarioRuntime<'a> {
         let process = spawn_initialized(&fixture)?;
         let transport_client = process.client();
         let clients = build_clients(document.clients(), &repositories, &fixture)?;
+        let oracle_adapter =
+            LifecycleObservationAdapter::for_fixture(validated.source(), fixture.root());
         Ok(Self {
             validated,
             fixture,
@@ -391,7 +393,7 @@ impl<'a> ScenarioRuntime<'a> {
             state_effects: BTreeSet::new(),
             metrics,
             parallel_finish_order,
-            oracle_adapter: LifecycleObservationAdapter::for_fixture(validated.source()),
+            oracle_adapter,
         })
     }
 
@@ -584,6 +586,16 @@ impl<'a> ScenarioRuntime<'a> {
             "arguments":arguments,
             "_meta":metadata
         });
+        let oracle_prepare = self.oracle_adapter.as_mut().map(|adapter| {
+            adapter.prepare(
+                &call.id,
+                &call.tool,
+                request.get("arguments").unwrap_or(&Value::Null),
+            )
+        });
+        if let Some(Err(mismatch)) = oracle_prepare {
+            return Err(self.oracle_failure(index, &call, request, mismatch));
+        }
         let result = if matches!(call.tool.as_str(), "resources/list" | "resources/read") {
             client.request(&call.tool, arguments)
         } else {
@@ -635,6 +647,16 @@ impl<'a> ScenarioRuntime<'a> {
                 "arguments":arguments,
                 "_meta":metadata
             });
+            let oracle_prepare = self.oracle_adapter.as_mut().map(|adapter| {
+                adapter.prepare(
+                    &call.id,
+                    &call.tool,
+                    request.get("arguments").unwrap_or(&Value::Null),
+                )
+            });
+            if let Some(Err(mismatch)) = oracle_prepare {
+                return Err(self.oracle_failure(index, &call, request, mismatch));
+            }
             let pending = if matches!(call.tool.as_str(), "resources/list" | "resources/read") {
                 Err(HarnessError::new(
                     super::error::FailureClass::Harness,

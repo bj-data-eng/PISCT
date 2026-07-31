@@ -9,6 +9,7 @@ use serde_json::json;
 fn assignment_envelope(action: &LifecycleAction) -> Option<&EligibleAction> {
     match action {
         LifecycleAction::Reserve(action)
+        | LifecycleAction::Reseed(action)
         | LifecycleAction::Complete(action)
         | LifecycleAction::AcceptReview(action)
         | LifecycleAction::RequestCorrection(action)
@@ -24,6 +25,7 @@ fn assignment_envelope(action: &LifecycleAction) -> Option<&EligibleAction> {
 fn assignment_operation(action: &LifecycleAction) -> Option<&'static str> {
     match action {
         LifecycleAction::Reserve(_) => Some("reserve"),
+        LifecycleAction::Reseed(_) => Some("reseed"),
         LifecycleAction::Complete(_) => Some("complete"),
         LifecycleAction::AcceptReview(_) => Some("accept_review"),
         LifecycleAction::RequestCorrection(_) => Some("request_correction"),
@@ -40,6 +42,13 @@ fn accept(oracle: LifecycleOracle, action: LifecycleAction) -> LifecycleOracle {
     oracle
         .transition(action)
         .expect_accepted("fixture action should be admitted")
+}
+
+fn current_assignment_generation(observation: &super::lifecycle_oracle::PublicObservation) -> u64 {
+    observation
+        .eligible_action()
+        .expect("matrix work state has a current assignment")
+        .generation()
 }
 
 fn reserve(oracle: LifecycleOracle) -> LifecycleOracle {
@@ -131,6 +140,157 @@ fn canonical_authorized_publication() -> LifecycleOracle {
     reserve(oracle)
 }
 
+#[test]
+fn p04_c03_t01_lifecycle_revision_and_assignment_generation_are_independent() {
+    let started = accept(LifecycleOracle::initial(), LifecycleAction::start_fresh());
+    let author = started.observation().eligible_action().unwrap().clone();
+    let planning = accept(
+        accept(started, LifecycleAction::reserve(author.clone())),
+        LifecycleAction::complete(author),
+    );
+    assert_eq!(planning.observation().lifecycle_revision(), 2);
+    assert_eq!(
+        planning
+            .observation()
+            .eligible_action()
+            .expect("planning review")
+            .generation(),
+        1
+    );
+
+    let holistic = canonical_through_task_two_review();
+    assert_eq!(holistic.observation().lifecycle_revision(), 7);
+    assert_eq!(
+        holistic
+            .observation()
+            .eligible_action()
+            .expect("holistic review")
+            .generation(),
+        1
+    );
+}
+
+#[test]
+fn p04_c03_t01_same_key_retry_retains_and_new_or_reseed_advances_generation() {
+    let started = accept(LifecycleOracle::initial(), LifecycleAction::start_fresh());
+    let author = started.observation().eligible_action().unwrap().clone();
+    let reserved = accept(started, LifecycleAction::reserve(author.clone()));
+    let returned = accept(reserved, LifecycleAction::return_assignment(author.clone()));
+    assert_eq!(
+        returned
+            .observation()
+            .eligible_action()
+            .unwrap()
+            .generation(),
+        1
+    );
+    let reseeded = lower_mcp_intent("coordinator_next", &json!({"path":"P01"}), &returned)
+        .expect_action("selecting returned work creates a reseeded assignment");
+    let reseeded = accept(
+        returned.clone(),
+        reseeded
+            .lifecycle_action()
+            .expect("reseed transition")
+            .clone(),
+    );
+    assert_eq!(
+        reseeded
+            .observation()
+            .eligible_action()
+            .unwrap()
+            .generation(),
+        2
+    );
+
+    let rereserved = accept(returned, LifecycleAction::reserve(author.clone()));
+    assert_eq!(
+        rereserved
+            .observation()
+            .eligible_action()
+            .unwrap()
+            .generation(),
+        1
+    );
+
+    let planning = accept(rereserved, LifecycleAction::complete(author));
+    let planning_review = planning.observation().eligible_action().unwrap().clone();
+    let planning = accept(planning, LifecycleAction::reserve(planning_review.clone()));
+    let corrected_author = accept(
+        planning,
+        LifecycleAction::request_correction(planning_review),
+    );
+    assert_eq!(
+        corrected_author
+            .observation()
+            .eligible_action()
+            .unwrap()
+            .generation(),
+        2,
+        "a new author assignment at the same workspace/path/action key advances"
+    );
+    let corrected = corrected_author
+        .observation()
+        .eligible_action()
+        .unwrap()
+        .clone();
+    let reseeded_review = accept(
+        accept(
+            corrected_author,
+            LifecycleAction::reserve(corrected.clone()),
+        ),
+        LifecycleAction::complete(corrected),
+    );
+    assert_eq!(
+        reseeded_review
+            .observation()
+            .eligible_action()
+            .unwrap()
+            .generation(),
+        2,
+        "reseeded planning review advances only its own ledger key"
+    );
+}
+
+#[test]
+fn p04_c03_t01_same_path_action_in_two_fixture_workspaces_both_allocate_one() {
+    let first = accept(
+        LifecycleOracle::initial_for_fixture("fixture-workspace/one"),
+        LifecycleAction::start_fresh(),
+    );
+    let second = accept(
+        LifecycleOracle::initial_for_fixture("fixture-workspace/two"),
+        LifecycleAction::start_fresh(),
+    );
+
+    assert_eq!(
+        first.observation().eligible_action().unwrap().generation(),
+        1
+    );
+    assert_eq!(
+        second.observation().eligible_action().unwrap().generation(),
+        1
+    );
+    assert_eq!(first.assignment_ledger_len(), 1);
+    assert_eq!(second.assignment_ledger_len(), 1);
+}
+
+#[test]
+fn p04_c03_t01_reachable_matrix_and_ledger_cardinalities_are_frozen() {
+    let states = LifecycleOracle::fixtures_for_each_stage();
+    let requests = intent_branch_inventory();
+    assert_eq!(states.len(), 43);
+    assert_eq!(requests.len(), 34);
+    assert_eq!(states.len() * requests.len(), 1_462);
+    assert_eq!(LifecycleOracle::closed_action_matrix().len(), 1_129);
+
+    let mut complete = canonical_through_holistic_acceptance();
+    for _ in 0..4 {
+        complete = accept_current_post_holistic_assignment(complete);
+    }
+    assert_eq!(complete.assignment_ledger_len(), 11);
+    assert!(complete.observation().is_terminal());
+}
+
 fn request_correction_with_exact_target(
     oracle: LifecycleOracle,
     expected_stage: OracleStage,
@@ -138,20 +298,25 @@ fn request_correction_with_exact_target(
     expected_kind: ActionKind,
     expected_path: Path,
 ) -> LifecycleOracle {
-    let generation = oracle.observation().generation();
+    let lifecycle_revision = oracle.observation().lifecycle_revision();
+    let assignment_generation = oracle
+        .observation()
+        .eligible_action()
+        .expect("review assignment")
+        .generation();
     let review = oracle.observation().eligible_action().unwrap().clone();
     let transition = oracle.transition(LifecycleAction::request_correction(review));
     assert_eq!(transition.result(), Some(PublicResult::CorrectionRequested));
     let next = transition.expect_accepted("reserved review must admit correction request");
     let observation = next.observation();
     assert_eq!(observation.stage(), expected_stage);
-    assert_eq!(observation.generation(), generation + 1);
+    assert_eq!(observation.lifecycle_revision(), lifecycle_revision + 1);
     assert_eq!(observation.reservation(), ReservationState::Available);
     let action = observation.eligible_action().unwrap();
     assert_eq!(action.role(), expected_role);
     assert_eq!(action.kind(), expected_kind);
     assert_eq!(action.path(), expected_path);
-    assert_eq!(action.generation(), generation + 1);
+    assert_eq!(action.generation(), assignment_generation);
     assert_eq!(action.state(), WorkState::Eligible);
     next
 }
@@ -213,7 +378,7 @@ fn p04_c03_t01_author_completed_retains_assignment_until_accepted_submission() {
         lower_mcp_intent("coordinator_submit", &accepted_arguments, &next)
             .expect_rejected("the superseded author envelope cannot be accepted twice")
             .code(),
-        IntentRejectionCode::StaleGeneration
+        IntentRejectionCode::AuthorizationDenied
     );
 }
 
@@ -614,7 +779,7 @@ fn p04_c03_t01_normalized_intent_is_independent_of_arbitrary_scenario_and_step_i
     let worker = reserve(canonical_through_planning());
     let arguments = json!({
         "path": "P01/I01/S01/C01/T01",
-        "generation": worker.observation().generation(),
+        "generation": worker.observation().eligible_action().expect("worker").generation(),
         "context_digest": "sha256:fixture-context",
         "format": "json"
     });
@@ -673,7 +838,7 @@ fn p04_c03_t01_fresh_and_imported_starts_admit_exact_initial_actions() {
     assert_eq!(action.role(), Role::Coordinator);
     assert_eq!(action.kind(), ActionKind::Author);
     assert_eq!(action.path(), Path::Project);
-    assert_eq!(action.generation(), fresh.observation().generation());
+    assert_eq!(action.generation(), 1);
     assert_eq!(action.state(), WorkState::Eligible);
 
     let transition =
@@ -920,10 +1085,10 @@ fn p04_c03_t01_duplicate_out_of_order_and_stale_actions_have_stable_rejections()
     let duplicate_submission = completed
         .clone()
         .transition(LifecycleAction::complete(eligible))
-        .expect_rejected("duplicate submission must be stale");
+        .expect_rejected("duplicate submission must not match the successor assignment");
     assert_eq!(
         duplicate_submission.error().code(),
-        StableErrorCode::StaleGeneration
+        StableErrorCode::CoordinationRejected
     );
     assert_eq!(duplicate_submission.next_state(), &completed);
 }
@@ -940,7 +1105,7 @@ fn p04_c03_t01_matrix_covers_same_generation_retained_envelopes() {
                 && matches!(
                     case.action(),
                     LifecycleAction::Reserve(action)
-                        if action.generation() == before.generation()
+                        if action.generation() == current_assignment_generation(&before)
                             && action.state() == WorkState::Eligible
                 )
         })
@@ -974,7 +1139,7 @@ fn p04_c03_t01_matrix_covers_same_generation_retained_envelopes() {
                     && matches!(
                         case.action(),
                         LifecycleAction::Complete(action)
-                            if action.generation() == before.generation()
+                            if action.generation() == current_assignment_generation(&before)
                                 && action.state() == retained_state
                     )
             })
@@ -1037,7 +1202,7 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
         .iter()
         .filter(|case| {
             assignment_envelope(case.action()).is_some_and(|action| {
-                action.generation() == case.before().observation().generation()
+                action.generation() == current_assignment_generation(&case.before().observation())
             })
         })
         .count();
@@ -1045,17 +1210,17 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
         .iter()
         .filter(|case| {
             assignment_envelope(case.action()).is_some_and(|action| {
-                action.generation() != case.before().observation().generation()
+                action.generation() != current_assignment_generation(&case.before().observation())
             })
         })
         .count();
     let non_assignment_cells =
         matrix.len() - same_generation_assignment_cells - stale_generation_assignment_cells;
 
-    assert_eq!(same_generation_assignment_cells, 485);
-    assert_eq!(stale_generation_assignment_cells, 205);
+    assert_eq!(same_generation_assignment_cells, 582);
+    assert_eq!(stale_generation_assignment_cells, 246);
     assert_eq!(non_assignment_cells, 301);
-    assert_eq!(matrix.len(), 991);
+    assert_eq!(matrix.len(), 1_129);
 
     let reachable_pairs = [
         (ReservationState::Available, WorkState::Eligible),
@@ -1069,6 +1234,7 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
     for (reservation, envelope_state) in reachable_pairs {
         for operation in [
             "reserve",
+            "reseed",
             "complete",
             "accept_review",
             "request_correction",
@@ -1081,7 +1247,7 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
                     before.reservation() == reservation
                         && assignment_operation(case.action()) == Some(operation)
                         && assignment_envelope(case.action()).is_some_and(|action| {
-                            action.generation() == before.generation()
+                            action.generation() == current_assignment_generation(&before)
                                 && action.state() == envelope_state
                         })
                 })
@@ -1100,7 +1266,7 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
     assert!(matrix.iter().all(|case| {
         let before = case.before().observation();
         assignment_envelope(case.action()).is_none_or(|action| {
-            action.generation() != before.generation()
+            action.generation() != current_assignment_generation(&before)
                 || reachable_pairs.contains(&(before.reservation(), action.state()))
         })
     }));
@@ -1196,7 +1362,8 @@ fn p04_c03_t01_oracle_mutations_are_detected_for_each_observable_axis() {
     let expected = oracle.observation().clone();
     for mutation in [
         FixtureMutation::Stage,
-        FixtureMutation::Generation,
+        FixtureMutation::LifecycleRevision,
+        FixtureMutation::AssignmentGeneration,
         FixtureMutation::Action,
         FixtureMutation::TaskOneImplementation,
         FixtureMutation::TaskOneReview,

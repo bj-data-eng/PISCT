@@ -1,11 +1,15 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use std::collections::BTreeMap;
+
+use serde_json::{Map, Value, json};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Role {
     Coordinator,
     Worker,
     Reviewer,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ActionKind {
     Author,
     PlanningReview,
@@ -23,7 +27,7 @@ pub(crate) enum PublicationAssignment {
     AuthorizedPublication,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Path {
     Project,
     TaskOne,
@@ -121,7 +125,8 @@ impl PublicResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FixtureMutation {
     Stage,
-    Generation,
+    LifecycleRevision,
+    AssignmentGeneration,
     Action,
     TaskOneImplementation,
     TaskOneReview,
@@ -352,7 +357,7 @@ pub(crate) fn intent_branch_inventory() -> Vec<IntentInventoryEntry> {
     let envelope = |outcome| {
         json!({
             "path": "P01/I01/S01/C01/T01",
-            "generation": 7,
+            "generation": 1,
             "context_digest": "sha256:fixture-context",
             "outcome": outcome
         })
@@ -360,7 +365,7 @@ pub(crate) fn intent_branch_inventory() -> Vec<IntentInventoryEntry> {
     let verify = || {
         json!({
             "path": "P01/I01/S01/C01/T01",
-            "generation": 7,
+            "generation": 1,
             "context_digest": "sha256:fixture-context",
             "format": "json"
         })
@@ -370,7 +375,7 @@ pub(crate) fn intent_branch_inventory() -> Vec<IntentInventoryEntry> {
             "correction": {
                 "operation": operation,
                 "path": "P01/I01/S01/C01/T01",
-                "generation": 7,
+                "generation": 1,
                 "context_digest": "sha256:fixture-context",
                 "reason": "fixture reason"
             }
@@ -575,7 +580,7 @@ pub(crate) fn intent_branch_inventory() -> Vec<IntentInventoryEntry> {
             json!({"correction": {
                 "operation": "resolve_finding",
                 "path": "P01/I01/S01/C01/T01",
-                "generation": 7,
+                "generation": 1,
                 "context_digest": "sha256:fixture-context",
                 "finding_id": "F01",
                 "reason": "fixture reason"
@@ -587,7 +592,7 @@ pub(crate) fn intent_branch_inventory() -> Vec<IntentInventoryEntry> {
             json!({"correction": {
                 "operation": "release_reservation",
                 "path": "P01/I01/S01/C01/T01",
-                "generation": 7,
+                "generation": 1,
                 "reason": "fixture reason"
             }}),
         ),
@@ -1394,7 +1399,12 @@ fn lower_next(
     ) {
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     }
-    mutate_intent(branch, Some(LifecycleAction::reserve(current)))
+    let lifecycle = if before.reservation == ReservationState::Returned {
+        LifecycleAction::reseed(current)
+    } else {
+        LifecycleAction::reserve(current)
+    };
+    mutate_intent(branch, Some(lifecycle))
 }
 
 fn lower_prompt(
@@ -1575,6 +1585,68 @@ const fn rejected_intent(code: IntentRejectionCode) -> IntentLowering {
     IntentLowering::Rejected(IntentRejection { code, branch: None })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct FixtureWorkspace(String);
+
+impl FixtureWorkspace {
+    fn new(workspace: impl Into<String>) -> Self {
+        let workspace = workspace.into();
+        assert!(
+            !workspace.trim().is_empty(),
+            "fixture workspace must be nonempty"
+        );
+        Self(workspace)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum NormalizedAssignmentKind {
+    Author,
+    PlanningReview,
+    Implement,
+    Correct,
+    TaskReview,
+    HolisticReview,
+    InitiativeSprawlReview,
+    SemverClassification,
+    GeneratedPlanningSnapshot,
+    AuthorizedPublication,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct AssignmentLedgerKey {
+    workspace: FixtureWorkspace,
+    path: Path,
+    action: NormalizedAssignmentKind,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct AssignmentLedger {
+    allocations: BTreeMap<AssignmentLedgerKey, u64>,
+}
+
+impl AssignmentLedger {
+    fn allocate_new(&mut self, key: AssignmentLedgerKey) -> u64 {
+        let generation = self
+            .allocations
+            .get(&key)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .expect("fixture assignment generation overflow");
+        self.allocations.insert(key, generation);
+        generation
+    }
+
+    fn generation(&self, key: &AssignmentLedgerKey) -> Option<u64> {
+        self.allocations.get(key).copied()
+    }
+
+    fn len(&self) -> usize {
+        self.allocations.len()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EligibleAction {
     role: Role,
@@ -1640,7 +1712,7 @@ impl TaskObservation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PublicObservation {
     stage: OracleStage,
-    generation: u64,
+    lifecycle_revision: u64,
     eligible_action: Option<EligibleAction>,
     task_one: TaskObservation,
     task_two: TaskObservation,
@@ -1657,8 +1729,8 @@ impl PublicObservation {
         self.stage
     }
 
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation
+    pub(crate) fn lifecycle_revision(&self) -> u64 {
+        self.lifecycle_revision
     }
 
     pub(crate) fn eligible_action(&self) -> Option<&EligibleAction> {
@@ -1704,13 +1776,20 @@ impl PublicObservation {
     pub(crate) fn mutated(mut self, mutation: FixtureMutation) -> Self {
         match mutation {
             FixtureMutation::Stage => self.stage = OracleStage::NotStarted,
-            FixtureMutation::Generation => self.generation = self.generation.saturating_add(1),
+            FixtureMutation::LifecycleRevision => {
+                self.lifecycle_revision = self.lifecycle_revision.saturating_add(1);
+            }
+            FixtureMutation::AssignmentGeneration => {
+                if let Some(action) = self.eligible_action.as_mut() {
+                    action.generation = action.generation.saturating_add(1);
+                }
+            }
             FixtureMutation::Action => {
                 self.eligible_action = Some(EligibleAction {
                     role: Role::Coordinator,
                     kind: ActionKind::Author,
                     path: Path::Project,
-                    generation: self.generation,
+                    generation: self.lifecycle_revision,
                     state: WorkState::Eligible,
                     publication_assignment: None,
                 });
@@ -1783,6 +1862,7 @@ pub(crate) enum LifecycleAction {
     StartFresh,
     StartImportedCandidate,
     Reserve(EligibleAction),
+    Reseed(EligibleAction),
     Complete(EligibleAction),
     AcceptReview(EligibleAction),
     RequestCorrection(EligibleAction),
@@ -1803,6 +1883,10 @@ impl LifecycleAction {
 
     pub(crate) fn reserve(action: EligibleAction) -> Self {
         Self::Reserve(action)
+    }
+
+    pub(crate) fn reseed(action: EligibleAction) -> Self {
+        Self::Reseed(action)
     }
 
     pub(crate) fn complete(action: EligibleAction) -> Self {
@@ -1872,8 +1956,10 @@ impl LifecycleMatrixCase {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LifecycleOracle {
+    workspace: FixtureWorkspace,
     state: LifecycleState,
-    generation: u64,
+    lifecycle_revision: u64,
+    assignment_ledger: AssignmentLedger,
     reservation: ReservationState,
     task_one: TaskProgress,
     task_two: TaskProgress,
@@ -1883,9 +1969,15 @@ pub(crate) struct LifecycleOracle {
 
 impl LifecycleOracle {
     pub(crate) fn initial() -> Self {
+        Self::initial_for_fixture("fixture-workspace/default")
+    }
+
+    pub(crate) fn initial_for_fixture(workspace: impl Into<String>) -> Self {
         Self {
+            workspace: FixtureWorkspace::new(workspace),
             state: LifecycleState::NotStarted,
-            generation: 0,
+            lifecycle_revision: 0,
+            assignment_ledger: AssignmentLedger::default(),
             reservation: ReservationState::None,
             task_one: TaskProgress::Pending,
             task_two: TaskProgress::Pending,
@@ -1896,6 +1988,28 @@ impl LifecycleOracle {
 
     pub(crate) fn observation(&self) -> PublicObservation {
         self.observation_with_error(None)
+    }
+
+    pub(crate) fn assignment_ledger_len(&self) -> usize {
+        self.assignment_ledger.len()
+    }
+
+    pub(crate) fn pending_completion_observation(
+        &self,
+        action: &EligibleAction,
+    ) -> PublicObservation {
+        let successor = self
+            .clone()
+            .transition(LifecycleAction::complete(action.clone()))
+            .expect_accepted("reserved implementation completion must have a successor");
+        let mut pending = self.observation();
+        let successor = successor.observation();
+        pending.lifecycle_revision = successor.lifecycle_revision;
+        pending.task_one = successor.task_one;
+        pending.task_two = successor.task_two;
+        pending.task_two_readiness = successor.task_two_readiness;
+        pending.invalidation = successor.invalidation;
+        pending
     }
 
     pub(crate) fn transition(self, action: LifecycleAction) -> Transition {
@@ -1915,6 +2029,7 @@ impl LifecycleOracle {
                 )
             }
             LifecycleAction::Reserve(action) => self.reserve_current(action),
+            LifecycleAction::Reseed(action) => self.reseed_current(action),
             LifecycleAction::Complete(action) => self.complete_current(action),
             LifecycleAction::AcceptReview(action) => self.accept_current_review(action),
             LifecycleAction::RequestCorrection(action) => self.request_current_correction(action),
@@ -2089,9 +2204,10 @@ impl LifecycleOracle {
             .collect()
     }
 
-    fn assignment_actions(action: EligibleAction) -> [LifecycleAction; 5] {
+    fn assignment_actions(action: EligibleAction) -> [LifecycleAction; 6] {
         [
             LifecycleAction::reserve(action.clone()),
+            LifecycleAction::reseed(action.clone()),
             LifecycleAction::complete(action.clone()),
             LifecycleAction::accept_review(action.clone()),
             LifecycleAction::request_correction(action.clone()),
@@ -2157,6 +2273,18 @@ impl LifecycleOracle {
                         self.expected_matrix_rejection(StableErrorCode::CoordinationRejected)
                     }
                 }
+            }
+            LifecycleAction::Reseed(supplied) => {
+                if let Some(error) = self.expected_assignment_error(supplied, false) {
+                    return self.expected_matrix_rejection(error);
+                }
+                if self.reservation != ReservationState::Returned {
+                    return self.expected_matrix_rejection(StableErrorCode::CoordinationRejected);
+                }
+                let mut next = self.clone();
+                next.allocate_assignment_for_state(next.state);
+                next.reservation = ReservationState::Reserved;
+                self.expected_matrix_accept(next, PublicResult::AssignmentReserved)
             }
             LifecycleAction::Complete(supplied) => {
                 if let Some(error) = self.expected_assignment_error(supplied, true) {
@@ -2330,7 +2458,7 @@ impl LifecycleOracle {
         let Some(current) = self.current_action() else {
             return Some(StableErrorCode::CoordinationRejected);
         };
-        if supplied.generation != self.generation {
+        if supplied.generation != current.generation {
             return Some(StableErrorCode::StaleGeneration);
         }
         if supplied.role != current.role
@@ -2357,7 +2485,8 @@ impl LifecycleOracle {
     ) {
         let mut next = self.clone();
         next.state = state;
-        next.generation += 1;
+        next.lifecycle_revision += 1;
+        next.allocate_assignment_for_state(state);
         next.reservation = if matches!(state, LifecycleState::Work(_)) {
             ReservationState::Available
         } else {
@@ -2403,8 +2532,10 @@ impl LifecycleOracle {
         task_two: TaskProgress,
     ) -> Self {
         Self {
+            workspace: FixtureWorkspace::new("fixture-workspace/matrix"),
             state,
-            generation: 7,
+            lifecycle_revision: 7,
+            assignment_ledger: Self::fixture_assignment_ledger(state),
             reservation,
             task_one,
             task_two,
@@ -2428,6 +2559,18 @@ impl LifecycleOracle {
             return self.accept(PublicResult::AssignmentReserved);
         }
         self.reject(StableErrorCode::CoordinationRejected)
+    }
+
+    fn reseed_current(mut self, action: EligibleAction) -> Transition {
+        if let Err(error) = self.validate_current(&action) {
+            return self.reject(error);
+        }
+        if self.reservation != ReservationState::Returned {
+            return self.reject(StableErrorCode::CoordinationRejected);
+        }
+        self.allocate_assignment_for_state(self.state);
+        self.reservation = ReservationState::Reserved;
+        self.accept(PublicResult::AssignmentReserved)
     }
 
     fn complete_current(mut self, action: EligibleAction) -> Transition {
@@ -2588,7 +2731,7 @@ impl LifecycleOracle {
         let Some(current) = self.current_action() else {
             return Err(StableErrorCode::CoordinationRejected);
         };
-        if supplied.generation != self.generation {
+        if supplied.generation != current.generation {
             return Err(StableErrorCode::StaleGeneration);
         }
         if supplied.role != current.role
@@ -2611,7 +2754,8 @@ impl LifecycleOracle {
 
     fn advance_to(mut self, state: LifecycleState, result: PublicResult) -> Transition {
         self.state = state;
-        self.generation += 1;
+        self.lifecycle_revision += 1;
+        self.allocate_assignment_for_state(state);
         self.reservation = if matches!(state, LifecycleState::Work(_)) {
             ReservationState::Available
         } else {
@@ -2637,7 +2781,7 @@ impl LifecycleOracle {
     fn observation_with_error(&self, last_error: Option<StableErrorCode>) -> PublicObservation {
         PublicObservation {
             stage: self.stage(),
-            generation: self.generation,
+            lifecycle_revision: self.lifecycle_revision,
             eligible_action: self.current_action(),
             task_one: self.task_one.observation(),
             task_two: self.task_two.observation(),
@@ -2737,10 +2881,42 @@ impl LifecycleOracle {
             role,
             kind,
             path,
-            generation: self.generation,
+            generation: self
+                .assignment_ledger
+                .generation(&self.assignment_key(path, normalized_assignment_kind(work)))
+                .expect("every live fixture assignment is allocated"),
             state,
             publication_assignment,
         })
+    }
+
+    fn assignment_key(&self, path: Path, action: NormalizedAssignmentKind) -> AssignmentLedgerKey {
+        AssignmentLedgerKey {
+            workspace: self.workspace.clone(),
+            path,
+            action,
+        }
+    }
+
+    fn allocate_assignment_for_state(&mut self, state: LifecycleState) {
+        let LifecycleState::Work(work) = state else {
+            return;
+        };
+        let path = work_path(work);
+        let key = self.assignment_key(path, normalized_assignment_kind(work));
+        self.assignment_ledger.allocate_new(key);
+    }
+
+    fn fixture_assignment_ledger(state: LifecycleState) -> AssignmentLedger {
+        let mut ledger = AssignmentLedger::default();
+        if let LifecycleState::Work(work) = state {
+            ledger.allocate_new(AssignmentLedgerKey {
+                workspace: FixtureWorkspace::new("fixture-workspace/matrix"),
+                path: work_path(work),
+                action: normalized_assignment_kind(work),
+            });
+        }
+        ledger
     }
 
     fn planning_is_accepted(&self) -> bool {
@@ -2858,6 +3034,41 @@ enum Work {
     AuthorizedPublication,
 }
 
+const fn work_path(work: Work) -> Path {
+    match work {
+        Work::TaskOneImplementation | Work::TaskOneCorrection | Work::TaskOneReview => {
+            Path::TaskOne
+        }
+        Work::TaskTwoImplementation | Work::TaskTwoCorrection | Work::TaskTwoReview => {
+            Path::TaskTwo
+        }
+        Work::Author
+        | Work::PlanningReview
+        | Work::HolisticReview
+        | Work::InitiativeSprawlReview
+        | Work::SemverClassification
+        | Work::GeneratedPlanningSnapshot
+        | Work::AuthorizedPublication => Path::Project,
+    }
+}
+
+const fn normalized_assignment_kind(work: Work) -> NormalizedAssignmentKind {
+    match work {
+        Work::Author => NormalizedAssignmentKind::Author,
+        Work::PlanningReview => NormalizedAssignmentKind::PlanningReview,
+        Work::TaskOneImplementation | Work::TaskTwoImplementation => {
+            NormalizedAssignmentKind::Implement
+        }
+        Work::TaskOneCorrection | Work::TaskTwoCorrection => NormalizedAssignmentKind::Correct,
+        Work::TaskOneReview | Work::TaskTwoReview => NormalizedAssignmentKind::TaskReview,
+        Work::HolisticReview => NormalizedAssignmentKind::HolisticReview,
+        Work::InitiativeSprawlReview => NormalizedAssignmentKind::InitiativeSprawlReview,
+        Work::SemverClassification => NormalizedAssignmentKind::SemverClassification,
+        Work::GeneratedPlanningSnapshot => NormalizedAssignmentKind::GeneratedPlanningSnapshot,
+        Work::AuthorizedPublication => NormalizedAssignmentKind::AuthorizedPublication,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TaskProgress {
     Pending,
@@ -2933,4 +3144,3 @@ impl Invalidation {
         }
     }
 }
-use serde_json::{Map, Value, json};
