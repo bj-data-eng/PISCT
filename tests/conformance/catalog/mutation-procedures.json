@@ -1,0 +1,257 @@
+{
+  "schema": 1,
+  "procedures": [
+    {
+      "id": "advance-generated-operation",
+      "path": "src/coordination/git_operation.rs",
+      "module": "git_operation",
+      "function": "advance_generated_operation",
+      "variant": "AdvanceGeneratedOperation",
+      "cfg_test": false
+    },
+    {
+      "id": "append-role-event",
+      "path": "src/coordination/lifecycle.rs",
+      "module": "lifecycle",
+      "function": "append_role_event",
+      "variant": "AppendRoleEvent",
+      "cfg_test": false
+    },
+    {
+      "id": "begin-publication-attempt",
+      "path": "src/coordination/git_publication.rs",
+      "module": "git_publication",
+      "function": "persist_consuming_attempt",
+      "variant": "BeginPublicationAttempt",
+      "cfg_test": false
+    },
+    {
+      "id": "cancel-generated-operation",
+      "path": "src/coordination/git_operation.rs",
+      "module": "git_operation",
+      "function": "cancel_generated_operation",
+      "variant": "CancelGeneratedOperation",
+      "cfg_test": true
+    },
+    {
+      "id": "cancel-publication-attestation",
+      "path": "src/coordination/git_publication.rs",
+      "module": "git_publication",
+      "function": "cancel_publication_attestation",
+      "variant": "CancelPublicationAttestation",
+      "cfg_test": true
+    },
+    {
+      "id": "checkout-git-assignment",
+      "path": "src/coordination/git_store.rs",
+      "module": "git_store",
+      "function": "checkout_git_assignment",
+      "variant": "CheckoutGitAssignment",
+      "cfg_test": true
+    },
+    {
+      "id": "create-hierarchy",
+      "path": "src/coordination/store.rs",
+      "module": "store",
+      "function": "create",
+      "variant": "CreateHierarchy",
+      "cfg_test": false
+    },
+    {
+      "id": "execute-coordination-command",
+      "path": "src/coordination/store.rs",
+      "module": "store",
+      "function": "execute",
+      "variant": "ExecuteCoordinationCommand",
+      "cfg_test": false
+    },
+    {
+      "id": "initialize-schema",
+      "path": "src/coordination/store.rs",
+      "module": "store",
+      "function": "initialize_fresh",
+      "variant": "InitializeSchema",
+      "cfg_test": false
+    },
+    {
+      "id": "mark-publication-external-applied",
+      "path": "src/coordination/git_publication.rs",
+      "module": "git_publication",
+      "function": "mark_external_applied",
+      "variant": "MarkPublicationExternalApplied",
+      "cfg_test": false
+    },
+    {
+      "id": "mark-publication-known-no-mutation",
+      "path": "src/coordination/git_publication.rs",
+      "module": "git_publication",
+      "function": "mark_known_no_mutation",
+      "variant": "MarkPublicationKnownNoMutation",
+      "cfg_test": false
+    },
+    {
+      "id": "prepare-generated-operation",
+      "path": "src/coordination/git_operation.rs",
+      "module": "git_operation",
+      "function": "prepare_generated_operation",
+      "variant": "PrepareGeneratedOperation",
+      "cfg_test": false
+    },
+    {
+      "id": "prepare-publication-operation",
+      "path": "src/coordination/git_publication.rs",
+      "module": "git_publication",
+      "function": "prepare_publication_operation",
+      "variant": "PreparePublicationOperation",
+      "cfg_test": false
+    },
+    {
+      "id": "publish-planning-snapshot",
+      "path": "src/coordination/lifecycle.rs",
+      "module": "lifecycle",
+      "function": "publish_planning_snapshot",
+      "variant": "PublishPlanningSnapshot",
+      "cfg_test": false
+    },
+    {
+      "id": "purge-workspace",
+      "path": "src/coordination/lifecycle.rs",
+      "module": "lifecycle",
+      "function": "purge_workspace",
+      "variant": "PurgeWorkspace",
+      "cfg_test": false
+    },
+    {
+      "id": "rebuild-projections",
+      "path": "src/coordination/store.rs",
+      "module": "store",
+      "function": "rebuild_projections",
+      "variant": "RebuildProjections",
+      "cfg_test": true
+    },
+    {
+      "id": "record-git-submission",
+      "path": "src/coordination/git_store.rs",
+      "module": "git_store",
+      "function": "submit_git_assignment_with_status_policy",
+      "variant": "RecordGitSubmission",
+      "cfg_test": false
+    },
+    {
+      "id": "record-publication",
+      "path": "src/coordination/git_publication.rs",
+      "module": "git_publication",
+      "function": "record_publication",
+      "variant": "RecordPublication",
+      "cfg_test": false
+    },
+    {
+      "id": "record-reconciled-generated-operation",
+      "path": "src/coordination/git_operation.rs",
+      "module": "git_operation",
+      "function": "reconcile_generated_operation",
+      "variant": "RecordReconciledGeneratedOperation",
+      "cfg_test": false
+    },
+    {
+      "id": "register-and-checkout-git-assignment",
+      "path": "src/coordination/git_store.rs",
+      "module": "git_store",
+      "function": "register_and_checkout_git_assignment",
+      "variant": "RegisterAndCheckoutGitAssignment",
+      "cfg_test": false
+    },
+    {
+      "id": "register-git-worktree",
+      "path": "src/coordination/git_store.rs",
+      "module": "git_store",
+      "function": "register_git_worktree",
+      "variant": "RegisterGitWorktree",
+      "cfg_test": true
+    },
+    {
+      "id": "register-publication-attestation",
+      "path": "src/coordination/git_publication.rs",
+      "module": "git_publication",
+      "function": "register_publication_attestation",
+      "variant": "RegisterPublicationAttestation",
+      "cfg_test": false
+    },
+    {
+      "id": "release-git-reservation",
+      "path": "src/coordination/git_store.rs",
+      "module": "git_store",
+      "function": "release_git_reservation",
+      "variant": "ReleaseGitReservation",
+      "cfg_test": false
+    },
+    {
+      "id": "reopen-accepted-action",
+      "path": "src/coordination/lifecycle.rs",
+      "module": "lifecycle",
+      "function": "reopen_accepted",
+      "variant": "ReopenAcceptedAction",
+      "cfg_test": false
+    },
+    {
+      "id": "start-project-lifecycle",
+      "path": "src/coordination/lifecycle.rs",
+      "module": "lifecycle",
+      "function": "start_project_lifecycle_in",
+      "variant": "StartProjectLifecycle",
+      "cfg_test": false
+    },
+    {
+      "id": "supersede-publication-attestations",
+      "path": "src/coordination/git_publication.rs",
+      "module": "git_publication",
+      "function": "supersede_publication_attestations",
+      "variant": "SupersedePublicationAttestations",
+      "cfg_test": true
+    },
+    {
+      "id": "transition-planning-snapshot-review",
+      "path": "src/coordination/lifecycle.rs",
+      "module": "lifecycle",
+      "function": "transition_planning_snapshot_review",
+      "variant": "TransitionPlanningSnapshotReview",
+      "cfg_test": false
+    }
+  ],
+  "deferred_reads": [
+    {
+      "id": "caller-workspace-status",
+      "path": "src/coordination/lifecycle.rs",
+      "module": "lifecycle",
+      "function": "caller_workspace_status",
+      "cfg_test": false
+    },
+    {
+      "id": "coordinator-prompt-snapshot",
+      "path": "src/coordination/lifecycle.rs",
+      "module": "lifecycle",
+      "function": "coordinator_prompt_snapshot",
+      "cfg_test": false
+    },
+    {
+      "id": "resolve-coordinator-create-authorization",
+      "path": "src/coordination/lifecycle.rs",
+      "module": "lifecycle",
+      "function": "resolve_coordinator_create_authorization",
+      "cfg_test": false
+    },
+    {
+      "id": "resolve-project-snapshot-with-basis",
+      "path": "src/coordination/search.rs",
+      "module": "search",
+      "function": "resolve_project_snapshot_with_basis",
+      "cfg_test": false
+    }
+  ],
+  "immediate_opener": {
+    "path": "src/coordination/transaction_boundary.rs",
+    "module": "transaction_boundary",
+    "function": "begin_mutation",
+    "cfg_test": false
+  }
+}
