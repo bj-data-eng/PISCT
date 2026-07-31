@@ -3,8 +3,9 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::lifecycle_oracle::{
-    ActionKind, LifecycleAction, LifecycleOracle, OracleStage, Path, PublicObservation,
-    ReservationState, Role, TaskReadiness, WorkState,
+    ActionKind, IntentLowering, LifecycleAction, LifecycleOracle, McpSemanticAction, OracleStage,
+    Path, PublicObservation, PublicationAssignment, ReservationState, Role, TaskReadiness,
+    WorkState, lower_mcp_intent,
 };
 
 #[derive(Debug)]
@@ -19,7 +20,6 @@ pub(crate) struct OracleMismatch {
 pub(crate) struct LifecycleObservationAdapter {
     oracle: LifecycleOracle,
     receipts: BTreeSet<String>,
-    completion_pending: bool,
     implementation_completion_pending: Option<super::lifecycle_oracle::EligibleAction>,
     selected_action: Option<Value>,
     last_public_state: Option<Value>,
@@ -30,7 +30,6 @@ impl LifecycleObservationAdapter {
         (id == "canonical-lifecycle-oracle").then(|| Self {
             oracle: LifecycleOracle::initial(),
             receipts: BTreeSet::new(),
-            completion_pending: false,
             implementation_completion_pending: None,
             selected_action: None,
             last_public_state: None,
@@ -55,6 +54,20 @@ impl LifecycleObservationAdapter {
     ) -> Result<(), OracleMismatch> {
         let prior = self.oracle.observation();
         let successful = result.get("isError").and_then(Value::as_bool) != Some(true);
+        if successful
+            && tool == "coordinator_next"
+            && let Some(completed) = self.implementation_completion_pending.take()
+        {
+            self.accept_transition(LifecycleAction::complete(completed));
+        }
+        let normalized_arguments = normalize_request_for_oracle(
+            tool,
+            arguments,
+            &self.oracle,
+            self.selected_action.as_ref(),
+        );
+        let lowered = oracle_intent_call(tool)
+            .then(|| lower_mcp_intent(tool, &normalized_arguments, &self.oracle));
         if !successful {
             self.observe_rejection(step, tool);
             let rejection = expected_rejection(step).ok_or_else(|| OracleMismatch {
@@ -145,72 +158,70 @@ impl LifecycleObservationAdapter {
             self.receipts.insert("publication-eligible".to_owned());
         }
 
-        if !oracle_relevant_call(step, tool, arguments) {
+        if !oracle_observation_call(tool) {
             if let Some(public_state) = public_state {
                 self.last_public_state = Some(public_state.clone());
             }
             return Ok(());
         }
 
-        if prior.stage() == OracleStage::PublicationEligible {
-            if public_state.is_some_and(public_status_is_complete) {
-                self.accept_transition(LifecycleAction::publish());
+        let semantic = match lowered {
+            Some(IntentLowering::Action(action)) => Some(action),
+            Some(IntentLowering::Rejected(rejection)) => {
+                return Err(OracleMismatch {
+                    prior: oracle_value(&prior),
+                    expected: json!({"normalized_intent":"admitted"}),
+                    observed: json!({"normalized_rejection": format!("{:?}", rejection.code())}),
+                    detail: format!(
+                        "production accepted an oracle-rejected normalized request at {step}"
+                    ),
+                });
             }
-        } else {
-            match (tool, arguments.get("outcome").and_then(Value::as_str)) {
-                ("coordinator_start", _) => self.accept_transition(LifecycleAction::start_fresh()),
-                ("coordinator_next", _) => {
-                    if let Some(completed) = self.implementation_completion_pending.take() {
-                        self.accept_transition(LifecycleAction::complete(completed));
+            None => None,
+        };
+        if tool == "coordinator_next" {
+            let action = self.current_action(&self.oracle.observation(), step)?;
+            self.assert_assignment_result(step, &action, result, &prior)?;
+        }
+        if tool == "coordinator_submit"
+            && arguments.get("outcome").and_then(Value::as_str) == Some("returned")
+        {
+            self.receipts.insert("correction-return".to_owned());
+        }
+        if tool == "coordinator_submit"
+            && arguments.get("outcome").and_then(Value::as_str) == Some("accepted")
+            && let Some(action) = prior.eligible_action()
+        {
+            if action.kind() == ActionKind::TaskReview && action.path() == Path::TaskOne {
+                self.receipts
+                    .insert("dependency-release-after-review".to_owned());
+            }
+            if action.kind() == ActionKind::HolisticReview
+                && action.publication_assignment().is_none()
+            {
+                self.receipts
+                    .insert("holistic-and-publication-gates".to_owned());
+            }
+        }
+        if let Some(McpSemanticAction::Mutate {
+            lifecycle: Some(action),
+            ..
+        }) = semantic
+        {
+            match action {
+                LifecycleAction::Complete(completed)
+                    if matches!(
+                        completed.kind(),
+                        ActionKind::Implement | ActionKind::Correct
+                    ) && arguments.get("outcome").and_then(Value::as_str)
+                        == Some("completed") =>
+                {
+                    if step.contains("task-one") || step.contains("worker-two") {
+                        self.receipts.insert("immediate-task-review".to_owned());
                     }
-                    let action = self.current_action(&self.oracle.observation(), step)?;
-                    self.assert_assignment_result(step, &action, result, &prior)?;
-                    self.accept_transition(LifecycleAction::reserve(action));
-                    self.completion_pending = false;
+                    self.implementation_completion_pending = Some(completed);
                 }
-                ("coordinator_submit", Some("returned")) => {
-                    let action = self.current_action(&prior, step)?;
-                    self.accept_transition(LifecycleAction::return_assignment(action));
-                    self.receipts.insert("correction-return".to_owned());
-                }
-                ("coordinator_submit", Some("completed")) => {
-                    let action = self.current_action(&prior, step)?;
-                    if matches!(action.kind(), ActionKind::Implement | ActionKind::Correct) {
-                        self.implementation_completion_pending = Some(action);
-                        if step.contains("task-one") || step.contains("worker-two") {
-                            self.receipts.insert("immediate-task-review".to_owned());
-                        }
-                    } else {
-                        self.completion_pending = true;
-                    }
-                }
-                ("coordinator_submit", Some("accepted")) => {
-                    let action = self.current_action(&prior, step)?;
-                    match action.kind() {
-                        ActionKind::Author => {
-                            self.accept_transition(LifecycleAction::complete(action));
-                        }
-                        ActionKind::PlanningReview
-                        | ActionKind::TaskReview
-                        | ActionKind::HolisticReview => {
-                            let was_task_one = action.kind() == ActionKind::TaskReview
-                                && action.path() == Path::TaskOne;
-                            let was_holistic = action.kind() == ActionKind::HolisticReview;
-                            self.accept_transition(LifecycleAction::accept_review(action));
-                            if was_task_one {
-                                self.receipts
-                                    .insert("dependency-release-after-review".to_owned());
-                            }
-                            if was_holistic {
-                                self.receipts
-                                    .insert("holistic-and-publication-gates".to_owned());
-                            }
-                        }
-                        ActionKind::Implement | ActionKind::Correct => {}
-                    }
-                    self.completion_pending = false;
-                }
-                _ => {}
+                action => self.accept_transition(action),
             }
         }
 
@@ -273,7 +284,7 @@ impl LifecycleObservationAdapter {
         prior: &PublicObservation,
     ) -> Result<(), OracleMismatch> {
         let structured = result.get("structuredContent").unwrap_or(&Value::Null);
-        let observed = normalized_action_value(structured);
+        let observed = normalized_action_value_for_expected(structured, Some(expected));
         let expected_value = action_value(expected);
         let identity_matches = observed.get("role") == expected_value.get("role")
             && observed.get("kind") == expected_value.get("kind")
@@ -320,13 +331,14 @@ pub(crate) fn compare_public_observation(
     raw_status: &Value,
 ) -> Result<(), (Value, Value, String)> {
     let expected_value = oracle_value(expected);
-    compare_public_observation_value(
-        expected_value,
+    let observed = parse_public_observation(
+        expected.eligible_action(),
         result,
         selected_action,
         prior_status,
         raw_status,
-    )
+    );
+    compare_observation_values(expected_value, observed)
 }
 
 fn compare_public_observation_value(
@@ -336,7 +348,15 @@ fn compare_public_observation_value(
     prior_status: Option<&Value>,
     raw_status: &Value,
 ) -> Result<(), (Value, Value, String)> {
-    let observed = parse_public_observation(result, selected_action, prior_status, raw_status);
+    let observed =
+        parse_public_observation(None, result, selected_action, prior_status, raw_status);
+    compare_observation_values(expected_value, observed)
+}
+
+fn compare_observation_values(
+    expected_value: Value,
+    observed: Value,
+) -> Result<(), (Value, Value, String)> {
     if expected_value == observed {
         Ok(())
     } else {
@@ -349,6 +369,7 @@ fn compare_public_observation_value(
 }
 
 fn parse_public_observation(
+    expected_action: Option<&super::lifecycle_oracle::EligibleAction>,
     result: &Value,
     selected_action: Option<&Value>,
     prior_status: Option<&Value>,
@@ -371,7 +392,8 @@ fn parse_public_observation(
             && candidate.get("role").and_then(Value::as_str).is_some()
             && candidate.get("stage").and_then(Value::as_str).is_some()
             && candidate.get("state").and_then(Value::as_str).is_some()
-            && normalized_action_value(candidate)["kind"] != json!("unknown")
+            && normalized_action_value_for_expected(candidate, expected_action)["kind"]
+                != json!("unknown")
     });
     let status_action = actions.iter().rev().find(|candidate| {
         let action_stage = candidate.get("stage").and_then(Value::as_str);
@@ -381,12 +403,16 @@ fn parse_public_observation(
                 .get("state")
                 .and_then(Value::as_str)
                 .is_some_and(|state| !matches!(state, "accepted" | "blocked"))
-            && action_dependencies_ready(actions, candidate)
-            && normalized_action_value(candidate)["kind"] != json!("unknown")
+            && (expected_action
+                .is_some_and(|expected| public_assignment_matches(candidate, expected))
+                || action_dependencies_ready(actions, candidate))
+            && normalized_action_value_for_expected(candidate, expected_action)["kind"]
+                != json!("unknown")
     });
     let captured_action = selected_action.filter(|action| {
         action.get("state").and_then(Value::as_str) != Some("accepted")
-            && normalized_action_value(action)["kind"] != json!("unknown")
+            && normalized_action_value_for_expected(action, expected_action)["kind"]
+                != json!("unknown")
     });
     let observed_action = result_action.or(captured_action).or(status_action);
     let task_state = |task: &str, action: &str| {
@@ -409,7 +435,8 @@ fn parse_public_observation(
     let task_two_implementation = task_two_review_action.is_some()
         || accepted(task_state("P01/I01/S01/C01/T02", "implement"));
     let task_two_review = accepted(task_two_review_action);
-    let normalized_action = observed_action.map(normalized_action_value);
+    let normalized_action =
+        observed_action.map(|action| normalized_action_value_for_expected(action, expected_action));
     let stage = if observed_action
         .and_then(|action| action.get("stage"))
         .and_then(Value::as_str)
@@ -613,37 +640,50 @@ fn normalized_last_error(result: &Value) -> Value {
     }
 }
 
-fn oracle_relevant_call(step: &str, tool: &str, arguments: &Value) -> bool {
-    match tool {
-        "coordinator_start"
-        | "coordinator_next"
-        | "coordinator_prompt"
-        | "coordinator_submit"
-        | "coordinator_verify"
-        | "worker_prompt"
-        | "worker_verify"
-        | "reviewer_prompt"
-        | "reviewer_verify"
-        | "coordinator_generate"
-        | "coordinator_status" => true,
-        "coordinator_publish" => {
-            step.contains("premature")
-                || matches!(
-                    arguments
-                        .pointer("/command/operation")
-                        .and_then(Value::as_str),
-                    Some("publication_prepare" | "publication_attestation")
-                )
-        }
-        _ => false,
+fn normalize_request_for_oracle(
+    tool: &str,
+    arguments: &Value,
+    oracle: &LifecycleOracle,
+    selected_action: Option<&Value>,
+) -> Value {
+    let mut normalized = arguments.clone();
+    if matches!(
+        tool,
+        "coordinator_submit" | "coordinator_verify" | "worker_verify" | "reviewer_verify"
+    ) && let (Some(request_generation), Some(public_generation), Some(oracle_action)) = (
+        arguments.get("generation").and_then(Value::as_u64),
+        selected_action
+            .and_then(|action| action.get("generation"))
+            .and_then(Value::as_u64),
+        oracle.observation().eligible_action(),
+    ) && request_generation == public_generation
+        && selected_action
+            .is_some_and(|action| public_action_identity_matches(action, oracle_action))
+    {
+        normalized["generation"] = json!(oracle_action.generation());
     }
+    normalized
 }
 
-fn public_status_is_complete(status: &Value) -> bool {
-    status
-        .pointer("/structuredContent/scope/lifecycle_stage")
-        .and_then(Value::as_str)
-        == Some("complete")
+fn oracle_intent_call(tool: &str) -> bool {
+    matches!(
+        tool,
+        "coordinator_start"
+            | "coordinator_next"
+            | "coordinator_prompt"
+            | "coordinator_submit"
+            | "coordinator_verify"
+            | "worker_prompt"
+            | "worker_verify"
+            | "reviewer_prompt"
+            | "reviewer_verify"
+            | "coordinator_generate"
+            | "coordinator_publish"
+    )
+}
+
+fn oracle_observation_call(tool: &str) -> bool {
+    oracle_intent_call(tool) || tool == "coordinator_status"
 }
 
 fn normalized_lifecycle_generation(stage: &str, actions: &[Value]) -> u64 {
@@ -681,7 +721,10 @@ fn normalized_lifecycle_generation(stage: &str, actions: &[Value]) -> u64 {
         u64::from(accepted("implementation", Some("/T02")) || present("task_review", "/T02"));
     generation += u64::from(accepted("task_review", Some("/T02")));
     generation += u64::from(accepted("holistic_cycle_review", None));
-    generation + u64::from(stage == "published")
+    generation += u64::from(accepted("initiative_sprawl_review", None));
+    generation += u64::from(accepted("semver_classification", None));
+    generation += u64::from(accepted("generated_planning_snapshot", None));
+    generation + u64::from(accepted("authorized_publication", None))
 }
 
 fn public_cursor(status: &Value) -> Option<u64> {
@@ -727,6 +770,59 @@ fn normalized_action_value(value: &Value) -> Value {
         "path": normalize_path(path),
         "state": normalize_work_state(value.get("state").and_then(Value::as_str).unwrap_or("pending"))
     })
+}
+
+fn normalized_action_value_for_expected(
+    value: &Value,
+    expected: Option<&super::lifecycle_oracle::EligibleAction>,
+) -> Value {
+    let mut normalized = normalized_action_value(value);
+    if normalized["kind"] == json!("unknown")
+        && let Some(expected) = expected
+        && public_assignment_matches(value, expected)
+    {
+        normalized["kind"] = json!(action_kind_label(expected.kind()));
+    }
+    normalized
+}
+
+fn public_action_identity_matches(
+    value: &Value,
+    expected: &super::lifecycle_oracle::EligibleAction,
+) -> bool {
+    let normalized = normalized_action_value_for_expected(value, Some(expected));
+    let expected = action_value(expected);
+    normalized.get("role") == expected.get("role")
+        && normalized.get("kind") == expected.get("kind")
+        && normalized.get("path") == expected.get("path")
+}
+
+fn public_assignment_matches(
+    value: &Value,
+    expected: &super::lifecycle_oracle::EligibleAction,
+) -> bool {
+    let Some(assignment) = expected.publication_assignment() else {
+        return false;
+    };
+    let expected_wire = match assignment {
+        PublicationAssignment::InitiativeSprawlReview => {
+            ("reviewer", "review", "initiative_sprawl_review")
+        }
+        PublicationAssignment::SemverClassification => {
+            ("coordinator", "verify", "semver_classification")
+        }
+        PublicationAssignment::GeneratedPlanningSnapshot => {
+            ("coordinator", "generate", "generated_planning_snapshot")
+        }
+        PublicationAssignment::AuthorizedPublication => {
+            ("coordinator", "publish", "authorized_publication")
+        }
+    };
+    value.get("role").and_then(Value::as_str) == Some(expected_wire.0)
+        && value.get("action").and_then(Value::as_str) == Some(expected_wire.1)
+        && value.get("stage").and_then(Value::as_str) == Some(expected_wire.2)
+        && normalize_path(value.get("path").and_then(Value::as_str).unwrap_or(""))
+            == path_label(expected.path())
 }
 
 fn oracle_value(observation: &PublicObservation) -> Value {
@@ -937,8 +1033,13 @@ fn composed_observation_for_mutation_test(
     prior_status: Option<&Value>,
     raw_status: &Value,
 ) -> Value {
-    let _ = expected;
-    parse_public_observation(result, None, prior_status, raw_status)
+    parse_public_observation(
+        expected.eligible_action(),
+        result,
+        None,
+        prior_status,
+        raw_status,
+    )
 }
 
 #[cfg(test)]
@@ -1279,7 +1380,35 @@ mod tests {
             )
         ]);
         let eligible = status("initiative_sprawl_review", 5, actions.clone());
-        let complete = status("complete", 5, actions);
+        let mut complete_actions = actions;
+        complete_actions[7]["state"] = json!("accepted");
+        complete_actions.as_array_mut().expect("actions").extend([
+            action(
+                "P01/I01",
+                1,
+                "coordinator",
+                "verify",
+                "semver_classification",
+                "accepted",
+            ),
+            action(
+                "P01",
+                1,
+                "coordinator",
+                "generate",
+                "generated_planning_snapshot",
+                "accepted",
+            ),
+            action(
+                "P01",
+                1,
+                "coordinator",
+                "publish",
+                "authorized_publication",
+                "accepted",
+            ),
+        ]);
+        let complete = status("complete", 5, complete_actions);
         let eligible = composed_observation_for_mutation_test(
             &expected,
             &json!({"isError": false}),
@@ -1295,8 +1424,124 @@ mod tests {
         assert_eq!(eligible["stage"], json!("publication_eligible"));
         assert_eq!(eligible["generation"], json!(8));
         assert_eq!(complete["stage"], json!("published"));
-        assert_eq!(complete["generation"], json!(9));
+        assert_eq!(complete["generation"], json!(12));
         assert_ne!(eligible, complete);
+    }
+
+    #[test]
+    fn p04_c03_t01_public_observation_adapter_consumes_every_post_holistic_assignment() {
+        use crate::conformance::lifecycle_oracle::PublicationAssignment;
+
+        let cases = [
+            (
+                PublicationAssignment::InitiativeSprawlReview,
+                "reviewer",
+                "review",
+                "initiative_sprawl_review",
+            ),
+            (
+                PublicationAssignment::SemverClassification,
+                "coordinator",
+                "verify",
+                "semver_classification",
+            ),
+            (
+                PublicationAssignment::GeneratedPlanningSnapshot,
+                "coordinator",
+                "generate",
+                "generated_planning_snapshot",
+            ),
+            (
+                PublicationAssignment::AuthorizedPublication,
+                "coordinator",
+                "publish",
+                "authorized_publication",
+            ),
+        ];
+
+        for (assignment, role, kind, stage) in cases {
+            let oracle = LifecycleOracle::fixtures_for_each_stage()
+                .into_iter()
+                .find(|candidate| {
+                    let observation = candidate.observation();
+                    observation.reservation() == ReservationState::Available
+                        && observation.eligible_action().is_some_and(|action| {
+                            action.publication_assignment() == Some(assignment)
+                        })
+                })
+                .expect("post-holistic oracle fixture");
+            let expected = oracle.observation();
+            let raw = status(
+                stage,
+                5,
+                json!([action("P01", 1, role, kind, stage, "pending")]),
+            );
+            let observed = composed_observation_for_mutation_test(
+                &expected,
+                &json!({"isError": false}),
+                None,
+                &raw,
+            );
+
+            assert_eq!(
+                observed["eligible_action"],
+                action_value(expected.eligible_action().expect("eligible assignment")),
+                "adapter filtered oracle-owned assignment {assignment:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn p04_c03_t01_request_generation_normalization_requires_assignment_identity() {
+        let oracle = LifecycleOracle::fixtures_for_each_stage()
+            .into_iter()
+            .find(|candidate| {
+                candidate
+                    .observation()
+                    .eligible_action()
+                    .is_some_and(|action| {
+                        action.publication_assignment()
+                            == Some(PublicationAssignment::InitiativeSprawlReview)
+                    })
+            })
+            .expect("initiative sprawl oracle fixture");
+        let oracle_generation = oracle
+            .observation()
+            .eligible_action()
+            .expect("eligible assignment")
+            .generation();
+        let arguments = json!({"generation": 1, "outcome": "accepted"});
+        let selected = action(
+            "P01",
+            1,
+            "reviewer",
+            "review",
+            "initiative_sprawl_review",
+            "pending",
+        );
+
+        assert_eq!(
+            normalize_request_for_oracle(
+                "coordinator_submit",
+                &arguments,
+                &oracle,
+                Some(&selected),
+            )["generation"],
+            json!(oracle_generation)
+        );
+
+        let mut wrong_assignment = selected;
+        wrong_assignment["role"] = json!("coordinator");
+        assert_eq!(
+            normalize_request_for_oracle(
+                "coordinator_submit",
+                &arguments,
+                &oracle,
+                Some(&wrong_assignment),
+            )["generation"],
+            json!(1),
+            "a coincidental public generation must not select oracle semantics"
+        );
     }
 
     #[test]
