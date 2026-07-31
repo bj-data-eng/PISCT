@@ -36,6 +36,11 @@ const EXHAUSTION_TEST_ID: &str =
 const EXHAUSTION_TEST_COMMAND: &str = "cargo test --offline --locked --all-targets \
 coordination::mcp::tests::p04_c01_t06_rollback_code_and_cursor_exhaustion_have_no_effect -- \
 --exact --nocapture";
+const CORRUPT_LEDGER_TEST_ID: &str = "coordination::database_family::tests::\
+p04_c01_t02_malformed_event_payload_is_corrupt_before_open_without_artifacts";
+const CORRUPT_LEDGER_TEST_COMMAND: &str = "cargo test --offline --locked --all-targets \
+coordination::database_family::tests::\
+p04_c01_t02_malformed_event_payload_is_corrupt_before_open_without_artifacts -- --exact --nocapture";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,9 +163,6 @@ enum CoveragePredicate {
     FocusedTestEvidence {
         evidence_id: String,
     },
-    StartupFailure {
-        code: String,
-    },
     Transition {
         source_step_id: String,
         operation_step_id: String,
@@ -272,6 +274,7 @@ struct FocusedTestEvidence {
 #[serde(rename_all = "snake_case")]
 enum FocusedEvidenceClassification {
     BoundedUnconstructible,
+    RealStartupReplay,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -512,13 +515,15 @@ fn validate_focused_evidence_document(
                 receipt.id
             ));
         }
-        if receipt.test_id != EXHAUSTION_TEST_ID {
+        if ![EXHAUSTION_TEST_ID, CORRUPT_LEDGER_TEST_ID].contains(&receipt.test_id.as_str()) {
             return Err(format!(
                 "{} names unexpected focused test {:?}",
                 receipt.id, receipt.test_id
             ));
         }
-        if receipt.command != EXHAUSTION_TEST_COMMAND {
+        if ![EXHAUSTION_TEST_COMMAND, CORRUPT_LEDGER_TEST_COMMAND]
+            .contains(&receipt.command.as_str())
+        {
             return Err(format!(
                 "{} names unexpected focused command {:?}",
                 receipt.id, receipt.command
@@ -530,11 +535,9 @@ fn validate_focused_evidence_document(
                 receipt.id
             ));
         }
-        if receipt.classification != FocusedEvidenceClassification::BoundedUnconstructible
-            || receipt.classification_reason.is_empty()
-        {
+        if receipt.classification_reason.is_empty() {
             return Err(format!(
-                "{} omits its bounded-unconstructible classification",
+                "{} omits its focused-evidence classification reason",
                 receipt.id
             ));
         }
@@ -549,6 +552,19 @@ fn validate_focused_evidence_document(
             (
                 "error:code_exhausted",
                 "code-exhausted-code-retryability-fields-projection-events-cursor-unchanged",
+                EXHAUSTION_TEST_ID,
+                EXHAUSTION_TEST_COMMAND,
+                FocusedEvidenceClassification::BoundedUnconstructible,
+            ),
+        ),
+        (
+            "corrupt-ledger-startup-replay-no-effect",
+            (
+                "error:corrupt_ledger",
+                "corrupt-ledger-structured-nonretryable-startup-replay-rejection-no-serving-or-mutation",
+                CORRUPT_LEDGER_TEST_ID,
+                CORRUPT_LEDGER_TEST_COMMAND,
+                FocusedEvidenceClassification::RealStartupReplay,
             ),
         ),
         (
@@ -556,23 +572,35 @@ fn validate_focused_evidence_document(
             (
                 "error:cursor_exhausted",
                 "cursor-exhausted-code-retryability-fields-projection-events-cursor-unchanged",
+                EXHAUSTION_TEST_ID,
+                EXHAUSTION_TEST_COMMAND,
+                FocusedEvidenceClassification::BoundedUnconstructible,
             ),
         ),
     ]);
-    for (id, (coverage_key, predicate)) in expected {
+    for (id, (coverage_key, predicate, test_id, command, classification)) in expected {
         let receipt = evidence
             .get(id)
             .ok_or_else(|| format!("focused-test evidence omits {id:?}"))?;
-        if receipt.coverage_key != coverage_key || receipt.asserted_predicate != predicate {
+        if receipt.coverage_key != coverage_key
+            || receipt.asserted_predicate != predicate
+            || receipt.test_id != test_id
+            || receipt.command != command
+            || receipt.classification != classification
+        {
             return Err(format!(
-                "{id} focused-test evidence mapping mismatch: key={:?} predicate={:?}",
-                receipt.coverage_key, receipt.asserted_predicate
+                "{id} focused-test evidence mapping mismatch: key={:?} predicate={:?} test={:?} command={:?} classification={:?}",
+                receipt.coverage_key,
+                receipt.asserted_predicate,
+                receipt.test_id,
+                receipt.command,
+                receipt.classification,
             ));
         }
     }
-    if evidence.len() != 2 {
+    if evidence.len() != 3 {
         return Err(format!(
-            "focused-test evidence must contain exactly two receipts, observed {}",
+            "focused-test evidence must contain exactly three receipts, observed {}",
             evidence.len()
         ));
     }
@@ -1280,7 +1308,6 @@ fn find_step_index(scenario: &ValidatedScenario, step_id: &str) -> Option<usize>
             | Step::GitDirty { id, .. }
             | Step::GitClean { id, .. }
             | Step::ServerRestart { id }
-            | Step::ServerRestartFailure { id, .. }
             | Step::LeaderKill { id }
             | Step::Barrier { id, .. }
             | Step::Readback { id, .. } => id == step_id,
@@ -1897,30 +1924,6 @@ fn validate_coverage_evidence(
                 "{identity} focused-test evidence entered scenario validation"
             ));
             false
-        }
-        CoveragePredicate::StartupFailure { code } => {
-            let CoverageKey::ErrorCode(expected) = key else {
-                failures.insert(format!(
-                    "{identity} uses startup-failure evidence for a non-error"
-                ));
-                return false;
-            };
-            let matching = scenario.document().steps().iter().any(|step| {
-                matches!(
-                    step,
-                    Step::ServerRestartFailure {
-                        id,
-                        code: observed
-                    } if id == step_id && observed == code
-                )
-            });
-            if expected.as_str() != code || !matching {
-                failures.insert(format!(
-                    "{identity} does not execute matching startup failure {code:?}"
-                ));
-                return false;
-            }
-            true
         }
         CoveragePredicate::Transition {
             source_step_id,
@@ -4265,7 +4268,7 @@ mod tests {
             (
                 "classification_reason",
                 json!(""),
-                "bounded-unconstructible classification",
+                "focused-evidence classification reason",
             ),
         ] {
             let mut changed = original.clone();
@@ -4519,6 +4522,31 @@ mod tests {
                 "{code} is not credited by typed focused-test evidence"
             );
         }
+    }
+
+    #[test]
+    fn p04_c02_t08_corrupt_ledger_uses_real_startup_replay_focused_evidence() {
+        let catalog = load_catalog().expect("catalog");
+        let reference = catalog
+            .coverage_evidence
+            .iter()
+            .find(|evidence| evidence.key == "error:corrupt_ledger")
+            .expect("corrupt-ledger evidence");
+        assert!(reference.scenario_id.is_none());
+        assert!(reference.step_id.is_none());
+        let CoveragePredicate::FocusedTestEvidence { evidence_id } = &reference.predicate else {
+            panic!("corrupt_ledger is not credited by typed focused-test evidence");
+        };
+        let receipts = load_focused_evidence().expect("focused evidence");
+        let receipt = receipts
+            .get(evidence_id)
+            .expect("corrupt-ledger focused evidence receipt");
+        assert_eq!(receipt.test_id, CORRUPT_LEDGER_TEST_ID);
+        assert_eq!(receipt.command, CORRUPT_LEDGER_TEST_COMMAND);
+        assert_eq!(
+            receipt.classification,
+            FocusedEvidenceClassification::RealStartupReplay
+        );
     }
 
     #[test]

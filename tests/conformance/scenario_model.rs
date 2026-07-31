@@ -284,10 +284,6 @@ pub(crate) enum Step {
     ServerRestart {
         id: String,
     },
-    ServerRestartFailure {
-        id: String,
-        code: String,
-    },
     LeaderKill {
         id: String,
     },
@@ -310,6 +306,34 @@ pub(crate) enum Step {
         captures: Vec<Capture>,
         state_effect: StateEffect,
     },
+}
+
+impl Step {
+    pub(crate) const SPEC_AUTHORIZED_KINDS: [&'static str; 9] = [
+        "mcp_call",
+        "git_commit",
+        "git_dirty",
+        "git_clean",
+        "server_restart",
+        "leader_kill",
+        "parallel",
+        "barrier",
+        "readback",
+    ];
+
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::McpCall { .. } => "mcp_call",
+            Self::GitCommit { .. } => "git_commit",
+            Self::GitDirty { .. } => "git_dirty",
+            Self::GitClean { .. } => "git_clean",
+            Self::ServerRestart { .. } => "server_restart",
+            Self::LeaderKill { .. } => "leader_kill",
+            Self::Parallel { .. } => "parallel",
+            Self::Barrier { .. } => "barrier",
+            Self::Readback { .. } => "readback",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -970,15 +994,6 @@ fn validate_steps<'a>(
             }
             Step::ServerRestart { id } | Step::LeaderKill { id } => {
                 validate_step_id(&location, id, state)?;
-            }
-            Step::ServerRestartFailure { id, code } => {
-                validate_step_id(&location, id, state)?;
-                if code != "corrupt_ledger" {
-                    return Err(ModelError::at(
-                        format!("{location}.code"),
-                        format!("unknown closed startup failure code {code:?}"),
-                    ));
-                }
             }
             Step::Parallel { id, group, calls } => {
                 validate_step_id(&location, id, state)?;

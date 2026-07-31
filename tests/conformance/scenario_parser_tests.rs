@@ -42,6 +42,34 @@ fn rejected(value: &Value, expected: &str) {
 }
 
 #[test]
+fn p04_c02_t08_spec_authorized_step_inventory_rejects_undeclared_control() {
+    assert_eq!(
+        super::scenario_model::Step::SPEC_AUTHORIZED_KINDS,
+        [
+            "mcp_call",
+            "git_commit",
+            "git_dirty",
+            "git_clean",
+            "server_restart",
+            "leader_kill",
+            "parallel",
+            "barrier",
+            "readback",
+        ]
+    );
+    let admitted = parse(&valid_document()).expect("spec-authorized minimal scenario");
+    assert_eq!(admitted.document().steps()[0].kind(), "mcp_call");
+
+    let mut document = valid_document();
+    document["steps"] = json!([{
+        "id":"corrupt-ledger",
+        "kind":"server_restart_failure",
+        "code":"corrupt_ledger"
+    }]);
+    rejected(&document, "unknown variant `server_restart_failure`");
+}
+
+#[test]
 fn p04_c02_t03_authored_identifier_namespaces_admit_the_same_spelling() {
     let mut repository_and_client = valid_document();
     repository_and_client["clients"][0]["id"] = json!("main");

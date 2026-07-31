@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "stable-error-contract",
-  "summary": "Exercise every stable public error discriminator with its exact retryability and unchanged-state predicate.",
+  "summary": "Exercise every scenario-constructible stable public error discriminator with its exact retryability and unchanged-state predicate.",
   "tier": "fast",
   "platform": "any",
   "database_fixture": "exact_v5",
@@ -16,7 +16,6 @@
     {"kind": "error_code", "code": "backend_error"},
     {"kind": "error_code", "code": "code_exhausted"},
     {"kind": "error_code", "code": "coordination_rejected"},
-    {"kind": "error_code", "code": "corrupt_ledger"},
     {"kind": "error_code", "code": "cursor_exhausted"},
     {"kind": "error_code", "code": "invalid_input"},
     {"kind": "error_code", "code": "protocol_error"},
@@ -243,7 +242,6 @@
       ],
       "captures": [],
       "state_effect": {"kind": "cursor_delta", "delta": 1}
-    },
-    {"id": "corrupt-ledger", "kind": "server_restart_failure", "code": "corrupt_ledger"}
+    }
   ]
 }

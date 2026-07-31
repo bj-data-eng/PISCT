@@ -8,7 +8,6 @@ use std::{
 };
 
 use serde_json::{Map, Value, json};
-use turso::Builder;
 
 use super::{
     client::{McpClient, PendingToolCall},
@@ -532,47 +531,6 @@ impl<'a> ScenarioRuntime<'a> {
                     })?;
                     self.transport_client = process.client();
                     self.process = Some(process);
-                }
-                Step::ServerRestartFailure { id, code } => {
-                    self.controls.insert("server_restart_failure");
-                    self.stop_gracefully().map_err(|error| {
-                        self.control_failure(index, id, "-", Value::Null, error)
-                    })?;
-                    seed_corrupt_ledger(self.fixture.database()).map_err(|error| {
-                        self.control_failure(index, id, "-", json!({"expected_code":code}), error)
-                    })?;
-                    let process = McpProcess::spawn(&self.fixture).map_err(|error| {
-                        self.control_failure(index, id, "-", Value::Null, error.to_string())
-                    })?;
-                    let error = process
-                        .client()
-                        .initialize()
-                        .expect_err("validated server_restart_failure requires startup rejection");
-                    let diagnostic = error.to_string();
-                    if !diagnostic.contains(code) {
-                        return Err(self.control_failure(
-                            index,
-                            id,
-                            "-",
-                            json!({"expected_code":code}),
-                            format!(
-                                "startup diagnostic omitted stable code {code:?}: {diagnostic}"
-                            ),
-                        ));
-                    }
-                    drop(process);
-                    if !self.metrics.wait_until_no_processes(PROCESS_SETTLE_TIMEOUT) {
-                        return Err(self.control_failure(
-                            index,
-                            id,
-                            "-",
-                            Value::Null,
-                            format!(
-                                "failed-start cleanup deadline expired with process_live={}",
-                                self.metrics.snapshot().process_live
-                            ),
-                        ));
-                    }
                 }
                 Step::LeaderKill { id } => {
                     self.controls.insert("leader_kill");
@@ -1253,39 +1211,6 @@ fn build_clients(
         );
     }
     Ok(clients)
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the conformance fixture corrupts an offline database without a production store connection"
-)]
-fn seed_corrupt_ledger(path: &Path) -> Result<(), String> {
-    let sql = "DROP TRIGGER coordination_events_no_update;
-               UPDATE coordination_events
-               SET command_json = '{}'
-               WHERE sequence = 1;
-               CREATE TRIGGER coordination_events_no_update
-               BEFORE UPDATE ON coordination_events
-               BEGIN
-                   SELECT RAISE(ABORT, 'coordination events are append-only');
-               END;";
-    let runtime = tokio::runtime::Runtime::new()
-        .map_err(|error| format!("failed to create database-seed runtime: {error}"))?;
-    runtime.block_on(async {
-        let path = path
-            .to_str()
-            .ok_or_else(|| "database seed path is not UTF-8".to_owned())?;
-        let database = Builder::new_local(path)
-            .build()
-            .await
-            .map_err(|error| format!("failed to open database seed: {error}"))?;
-        database
-            .connect()
-            .map_err(|error| format!("failed to connect database seed: {error}"))?
-            .execute_batch(sql)
-            .await
-            .map_err(|error| format!("failed to seed corrupt ledger: {error}"))
-    })
 }
 
 fn install_fixture_packet(declaration: &Repository, repository: &Path) -> Result<(), String> {

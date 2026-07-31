@@ -646,7 +646,7 @@ fn p04_c02_t06_source_contract_closes_lint_exceptions() {
             (count > 0).then_some((path, count, source))
         })
         .collect::<Vec<_>>();
-    assert_eq!(exceptions.len(), 2, "unexpected lint-exception owner");
+    assert_eq!(exceptions.len(), 1, "unexpected lint-exception owner");
     assert_eq!(
         exceptions[0].0,
         Path::new("src/coordination/transaction_boundary.rs")
@@ -654,14 +654,6 @@ fn p04_c02_t06_source_contract_closes_lint_exceptions() {
     assert_eq!(
         exceptions[0].1, 5,
         "the private SQL/transaction boundary owns five exact entries"
-    );
-    assert_eq!(
-        exceptions[1].0,
-        Path::new("tests/conformance/scenario_runner.rs")
-    );
-    assert_eq!(
-        exceptions[1].1, 1,
-        "the offline corrupt-ledger fixture owns one exact exception"
     );
     assert!(
         exceptions

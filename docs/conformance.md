@@ -110,17 +110,22 @@ SHA-256 values below are over the committed bytes at the C02 T08 boundary.
 
 | Frozen input | Exact source | Count | SHA-256 |
 | --- | --- | ---: | --- |
-| public operation IDs and lifecycle pre-states | `tests/conformance/catalog/public-operations.json` | 41 operations, 1 resource, 20 pre-states | `d1b52ebb1f7203e8cf4a9400f974b82b2dff12d0066d62145c4b6cfa03de9b77` |
+| public operation IDs and lifecycle pre-states | `tests/conformance/catalog/public-operations.json` | 41 operations, 1 resource, 20 pre-states | `d5c84a5d654903ca4d28357e3ce818ce34abcb1ad29ccaa42a97038acb09a9b6` |
 | coverage keys | `tests/conformance/catalog/coverage-registry.json` | 104 | `4443164a4247356a3e6bbb0b968887b3ae4e872d0aeefd77288d04228bfcdc48` |
 | private stateful-decision IDs | `tests/conformance/catalog/stateful-decisions.json` | 70 boundary/decision rows | `653a0c55470c20d8ef51146cd737a19e1b1a31f5e0bb8ca2406d61c7be45f756` |
 | mutation procedure IDs and read classifications | `tests/conformance/catalog/mutation-procedures.json` | 27 procedures, 4 deferred reads, 1 write opener | `071128f1e92767f882367f9a3a3d73c6717bc39d20435670d748766524adde0a` |
-| bounded focused evidence IDs | `tests/conformance/catalog/focused-test-evidence.json` | 2 | `2887f39ed9c9f382f9479f30dd626b1da4eeb4ee3b7e4ff0ab01d4de846d8ee4` |
+| focused evidence IDs | `tests/conformance/catalog/focused-test-evidence.json` | 3 | `0f5c4bcbcad565dad698a3d444e76f3c8888361775083556033342aa981ad57f` |
 
 The six declarative scenario IDs are `admin-import-contract`,
 `control-results`, `minimal-status`, `public-operation-contract`,
 `runner-controls`, and `stable-error-contract`. All six have minimum tier
 `fast`; their exact file-to-ID mapping is validated at runtime rather than
 maintained in a separate manifest.
+
+The `error:corrupt_ledger` key is bound to focused evidence ID
+`corrupt-ledger-startup-replay-no-effect`. That receipt runs a real file-backed
+replay and production CLI startup rejection; strict scenarios do not mutate
+Turso bytes or add a database-corruption control.
 
 The test-owned lifecycle pre-state vocabulary is exactly: `any`,
 `coordinator_assignment_reserved`, `coordinator_assignment_verified`,

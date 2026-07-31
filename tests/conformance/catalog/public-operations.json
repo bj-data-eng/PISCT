@@ -87,11 +87,9 @@
     },
     {
       "key": "error:corrupt_ledger",
-      "scenario_id": "stable-error-contract",
-      "step_id": "corrupt-ledger",
       "predicate": {
-        "kind": "startup_failure",
-        "code": "corrupt_ledger"
+        "kind": "focused_test_evidence",
+        "evidence_id": "corrupt-ledger-startup-replay-no-effect"
       }
     },
     {
