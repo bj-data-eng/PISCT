@@ -16,6 +16,14 @@ pub(crate) enum ActionKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PublicationAssignment {
+    InitiativeSprawlReview,
+    SemverClassification,
+    GeneratedPlanningSnapshot,
+    AuthorizedPublication,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Path {
     Project,
     TaskOne,
@@ -79,6 +87,7 @@ pub(crate) enum PublicResult {
     ReviewAccepted,
     CorrectionRequested,
     AssignmentsInvalidated,
+    PublicationAttested,
     Published,
 }
 
@@ -105,6 +114,7 @@ pub(crate) enum FixtureMutation {
     Invalidation,
     StableError,
     CursorEffect,
+    PublicationAttestation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1266,7 +1276,7 @@ fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> Intent
         }
         IntentBranch::CoordinatorPublishPreparePush
         | IntentBranch::CoordinatorPublishPrepareFsck => {
-            if before.state == LifecycleState::PublicationEligible {
+            if before.publication_is_authorized() {
                 mutate_intent(branch, None)
             } else {
                 rejected_intent(IntentRejectionCode::CoordinationRejected)
@@ -1274,8 +1284,8 @@ fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> Intent
         }
         IntentBranch::CoordinatorPublishAttestationPush
         | IntentBranch::CoordinatorPublishAttestationFsck => {
-            if before.state == LifecycleState::PublicationEligible {
-                mutate_intent(branch, Some(LifecycleAction::publish()))
+            if before.publication_is_authorized() {
+                mutate_intent(branch, Some(LifecycleAction::attest_publication()))
             } else {
                 rejected_intent(IntentRejectionCode::CoordinationRejected)
             }
@@ -1351,6 +1361,13 @@ fn lower_prompt(
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     };
     if current.role != role || Some(current.path) != path {
+        if branch == IntentBranch::CoordinatorPrompt
+            && path == Some(Path::Project)
+            && current.role != Role::Coordinator
+            && before.reservation == ReservationState::Reserved
+        {
+            return rejected_intent(IntentRejectionCode::AuthorizationDenied);
+        }
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     }
     if before.reservation != ReservationState::Reserved {
@@ -1399,17 +1416,20 @@ fn lower_submit(
     if before.reservation != ReservationState::Reserved {
         return rejected_intent(IntentRejectionCode::AuthorizationDenied);
     }
+    if branch == IntentBranch::CoordinatorSubmitAccepted
+        && current.publication_assignment == Some(PublicationAssignment::AuthorizedPublication)
+        && !before.publication_attested
+    {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    }
     match branch {
         IntentBranch::CoordinatorSubmitBlocked => mutate_intent(branch, None),
         IntentBranch::CoordinatorSubmitReturned => {
             mutate_intent(branch, Some(LifecycleAction::return_assignment(current)))
         }
         IntentBranch::CoordinatorSubmitCompleted => {
-            let lifecycle = matches!(
-                current.kind,
-                ActionKind::Author | ActionKind::Implement | ActionKind::Correct
-            )
-            .then(|| LifecycleAction::complete(current));
+            let lifecycle = matches!(current.kind, ActionKind::Implement | ActionKind::Correct)
+                .then(|| LifecycleAction::complete(current));
             mutate_intent(branch, lifecycle)
         }
         IntentBranch::CoordinatorSubmitAccepted => match current.kind {
@@ -1513,6 +1533,7 @@ pub(crate) struct EligibleAction {
     path: Path,
     generation: u64,
     state: WorkState,
+    publication_assignment: Option<PublicationAssignment>,
 }
 
 impl EligibleAction {
@@ -1534,6 +1555,10 @@ impl EligibleAction {
 
     pub(crate) fn state(&self) -> WorkState {
         self.state
+    }
+
+    pub(crate) fn publication_assignment(&self) -> Option<PublicationAssignment> {
+        self.publication_assignment
     }
 
     pub(crate) fn stale(mut self) -> Self {
@@ -1575,6 +1600,7 @@ pub(crate) struct PublicObservation {
     invalidation: Invalidation,
     cursor_effect: CursorEffect,
     last_error: Option<StableErrorCode>,
+    publication_attested: bool,
 }
 
 impl PublicObservation {
@@ -1622,6 +1648,10 @@ impl PublicObservation {
         self.stage == OracleStage::Published
     }
 
+    pub(crate) fn publication_attested(&self) -> bool {
+        self.publication_attested
+    }
+
     pub(crate) fn mutated(mut self, mutation: FixtureMutation) -> Self {
         match mutation {
             FixtureMutation::Stage => self.stage = OracleStage::NotStarted,
@@ -1633,6 +1663,7 @@ impl PublicObservation {
                     path: Path::Project,
                     generation: self.generation,
                     state: WorkState::Eligible,
+                    publication_assignment: None,
                 });
             }
             FixtureMutation::TaskOneImplementation => {
@@ -1674,6 +1705,9 @@ impl PublicObservation {
                 };
             }
             FixtureMutation::CursorEffect => self.cursor_effect = CursorEffect::AdvancedOnce,
+            FixtureMutation::PublicationAttestation => {
+                self.publication_attested = !self.publication_attested;
+            }
         }
         self
     }
@@ -1705,6 +1739,7 @@ pub(crate) enum LifecycleAction {
     RequestCorrection(EligibleAction),
     ReturnAssignment(EligibleAction),
     InvalidateFrom(Path),
+    AttestPublication,
     Publish,
 }
 
@@ -1743,6 +1778,10 @@ impl LifecycleAction {
 
     pub(crate) fn publish() -> Self {
         Self::Publish
+    }
+
+    pub(crate) fn attest_publication() -> Self {
+        Self::AttestPublication
     }
 }
 
@@ -1790,6 +1829,7 @@ pub(crate) struct LifecycleOracle {
     task_one: TaskProgress,
     task_two: TaskProgress,
     invalidation: Invalidation,
+    publication_attested: bool,
 }
 
 impl LifecycleOracle {
@@ -1801,6 +1841,7 @@ impl LifecycleOracle {
             task_one: TaskProgress::Pending,
             task_two: TaskProgress::Pending,
             invalidation: Invalidation::None,
+            publication_attested: false,
         }
     }
 
@@ -1830,9 +1871,7 @@ impl LifecycleOracle {
             LifecycleAction::RequestCorrection(action) => self.request_current_correction(action),
             LifecycleAction::ReturnAssignment(action) => self.return_current(action),
             LifecycleAction::InvalidateFrom(path) => self.invalidate_from(path),
-            LifecycleAction::Publish if self.state == LifecycleState::PublicationEligible => {
-                self.advance_to(LifecycleState::Published, PublicResult::Published)
-            }
+            LifecycleAction::AttestPublication => self.attest_publication(),
             LifecycleAction::StartFresh
             | LifecycleAction::StartImportedCandidate
             | LifecycleAction::Publish => self.reject(StableErrorCode::CoordinationRejected),
@@ -1906,6 +1945,26 @@ impl LifecycleOracle {
                 TaskProgress::ReviewAccepted,
                 TaskProgress::ReviewAccepted,
             ),
+            (
+                LifecycleState::Work(Work::InitiativeSprawlReview),
+                TaskProgress::ReviewAccepted,
+                TaskProgress::ReviewAccepted,
+            ),
+            (
+                LifecycleState::Work(Work::SemverClassification),
+                TaskProgress::ReviewAccepted,
+                TaskProgress::ReviewAccepted,
+            ),
+            (
+                LifecycleState::Work(Work::GeneratedPlanningSnapshot),
+                TaskProgress::ReviewAccepted,
+                TaskProgress::ReviewAccepted,
+            ),
+            (
+                LifecycleState::Work(Work::AuthorizedPublication),
+                TaskProgress::ReviewAccepted,
+                TaskProgress::ReviewAccepted,
+            ),
         ] {
             for reservation in [
                 ReservationState::Available,
@@ -1915,12 +1974,16 @@ impl LifecycleOracle {
                 fixtures.push(Self::fixture(state, reservation, task_one, task_two));
             }
         }
-        fixtures.push(Self::fixture(
-            LifecycleState::PublicationEligible,
-            ReservationState::None,
-            TaskProgress::ReviewAccepted,
-            TaskProgress::ReviewAccepted,
-        ));
+        for reservation in [ReservationState::Reserved, ReservationState::Returned] {
+            let mut attested = Self::fixture(
+                LifecycleState::Work(Work::AuthorizedPublication),
+                reservation,
+                TaskProgress::ReviewAccepted,
+                TaskProgress::ReviewAccepted,
+            );
+            attested.publication_attested = true;
+            fixtures.push(attested);
+        }
         fixtures.push(Self::fixture(
             LifecycleState::Published,
             ReservationState::None,
@@ -1953,6 +2016,7 @@ impl LifecycleOracle {
             LifecycleAction::invalidate_from(Path::Project),
             LifecycleAction::invalidate_from(Path::TaskOne),
             LifecycleAction::invalidate_from(Path::TaskTwo),
+            LifecycleAction::attest_publication(),
             LifecycleAction::publish(),
         ]);
         actions
@@ -2049,11 +2113,31 @@ impl LifecycleOracle {
                 if let Some(error) = self.expected_assignment_error(supplied, true) {
                     return self.expected_matrix_rejection(error);
                 }
+                if self.state == LifecycleState::Work(Work::AuthorizedPublication)
+                    && !self.publication_attested
+                {
+                    return self.expected_matrix_rejection(StableErrorCode::CoordinationRejected);
+                }
                 match self.state {
                     LifecycleState::Work(Work::Author) => self.expected_matrix_advance(
                         LifecycleState::Work(Work::PlanningReview),
                         PublicResult::SubmissionAccepted,
                     ),
+                    LifecycleState::Work(Work::SemverClassification) => self
+                        .expected_matrix_advance(
+                            LifecycleState::Work(Work::GeneratedPlanningSnapshot),
+                            PublicResult::SubmissionAccepted,
+                        ),
+                    LifecycleState::Work(Work::GeneratedPlanningSnapshot) => self
+                        .expected_matrix_advance(
+                            LifecycleState::Work(Work::AuthorizedPublication),
+                            PublicResult::SubmissionAccepted,
+                        ),
+                    LifecycleState::Work(Work::AuthorizedPublication) => self
+                        .expected_matrix_advance(
+                            LifecycleState::Published,
+                            PublicResult::Published,
+                        ),
                     LifecycleState::Work(Work::TaskOneImplementation | Work::TaskOneCorrection) => {
                         let mut next = self.clone();
                         next.task_one = TaskProgress::ImplementationAccepted;
@@ -2104,9 +2188,14 @@ impl LifecycleOracle {
                         )
                     }
                     LifecycleState::Work(Work::HolisticReview) => self.expected_matrix_advance(
-                        LifecycleState::PublicationEligible,
+                        LifecycleState::Work(Work::InitiativeSprawlReview),
                         PublicResult::ReviewAccepted,
                     ),
+                    LifecycleState::Work(Work::InitiativeSprawlReview) => self
+                        .expected_matrix_advance(
+                            LifecycleState::Work(Work::SemverClassification),
+                            PublicResult::ReviewAccepted,
+                        ),
                     _ => self.expected_matrix_rejection(StableErrorCode::CoordinationRejected),
                 }
             }
@@ -2146,8 +2235,14 @@ impl LifecycleOracle {
                 next.reservation = ReservationState::Returned;
                 self.expected_matrix_accept(next, PublicResult::AssignmentReturned)
             }
+            LifecycleAction::AttestPublication if self.publication_is_authorized() => {
+                let mut next = self.clone();
+                next.publication_attested = true;
+                self.expected_matrix_accept(next, PublicResult::PublicationAttested)
+            }
             LifecycleAction::InvalidateFrom(Path::TaskOne) if self.planning_is_accepted() => {
                 let mut next = self.clone();
+                next.publication_attested = false;
                 next.task_one = TaskProgress::Pending;
                 next.task_two = TaskProgress::Pending;
                 next.invalidation = Invalidation::TaskOneAndDependent;
@@ -2160,6 +2255,7 @@ impl LifecycleOracle {
                 if self.planning_is_accepted() && self.task_one == TaskProgress::ReviewAccepted =>
             {
                 let mut next = self.clone();
+                next.publication_attested = false;
                 next.task_two = TaskProgress::Pending;
                 next.invalidation = Invalidation::TaskTwo;
                 next.expected_matrix_advance(
@@ -2167,12 +2263,10 @@ impl LifecycleOracle {
                     PublicResult::AssignmentsInvalidated,
                 )
             }
-            LifecycleAction::Publish if self.state == LifecycleState::PublicationEligible => {
-                self.expected_matrix_advance(LifecycleState::Published, PublicResult::Published)
-            }
             LifecycleAction::StartFresh
             | LifecycleAction::StartImportedCandidate
             | LifecycleAction::InvalidateFrom(_)
+            | LifecycleAction::AttestPublication
             | LifecycleAction::Publish => {
                 self.expected_matrix_rejection(StableErrorCode::CoordinationRejected)
             }
@@ -2193,6 +2287,7 @@ impl LifecycleOracle {
         if supplied.role != current.role
             || supplied.kind != current.kind
             || supplied.path != current.path
+            || supplied.publication_assignment != current.publication_assignment
         {
             return Some(StableErrorCode::CoordinationRejected);
         }
@@ -2265,6 +2360,7 @@ impl LifecycleOracle {
             task_one,
             task_two,
             invalidation: Invalidation::None,
+            publication_attested: false,
         }
     }
 
@@ -2289,11 +2385,27 @@ impl LifecycleOracle {
         if let Err(error) = self.validate_reserved(&action) {
             return self.reject(error);
         }
+        if self.state == LifecycleState::Work(Work::AuthorizedPublication)
+            && !self.publication_attested
+        {
+            return self.reject(StableErrorCode::CoordinationRejected);
+        }
         match self.state {
             LifecycleState::Work(Work::Author) => self.advance_to(
                 LifecycleState::Work(Work::PlanningReview),
                 PublicResult::SubmissionAccepted,
             ),
+            LifecycleState::Work(Work::SemverClassification) => self.advance_to(
+                LifecycleState::Work(Work::GeneratedPlanningSnapshot),
+                PublicResult::SubmissionAccepted,
+            ),
+            LifecycleState::Work(Work::GeneratedPlanningSnapshot) => self.advance_to(
+                LifecycleState::Work(Work::AuthorizedPublication),
+                PublicResult::SubmissionAccepted,
+            ),
+            LifecycleState::Work(Work::AuthorizedPublication) => {
+                self.advance_to(LifecycleState::Published, PublicResult::Published)
+            }
             LifecycleState::Work(Work::TaskOneImplementation | Work::TaskOneCorrection) => {
                 self.task_one = TaskProgress::ImplementationAccepted;
                 self.invalidation = match self.invalidation {
@@ -2341,7 +2453,11 @@ impl LifecycleOracle {
                 )
             }
             LifecycleState::Work(Work::HolisticReview) => self.advance_to(
-                LifecycleState::PublicationEligible,
+                LifecycleState::Work(Work::InitiativeSprawlReview),
+                PublicResult::ReviewAccepted,
+            ),
+            LifecycleState::Work(Work::InitiativeSprawlReview) => self.advance_to(
+                LifecycleState::Work(Work::SemverClassification),
                 PublicResult::ReviewAccepted,
             ),
             _ => self.reject(StableErrorCode::CoordinationRejected),
@@ -2383,12 +2499,21 @@ impl LifecycleOracle {
         self.accept(PublicResult::AssignmentReturned)
     }
 
+    fn attest_publication(mut self) -> Transition {
+        if !self.publication_is_authorized() {
+            return self.reject(StableErrorCode::CoordinationRejected);
+        }
+        self.publication_attested = true;
+        self.accept(PublicResult::PublicationAttested)
+    }
+
     fn invalidate_from(mut self, path: Path) -> Transition {
         if !self.planning_is_accepted() {
             return self.reject(StableErrorCode::CoordinationRejected);
         }
         match path {
             Path::TaskOne => {
+                self.publication_attested = false;
                 self.task_one = TaskProgress::Pending;
                 self.task_two = TaskProgress::Pending;
                 self.invalidation = Invalidation::TaskOneAndDependent;
@@ -2398,6 +2523,7 @@ impl LifecycleOracle {
                 )
             }
             Path::TaskTwo if self.task_one == TaskProgress::ReviewAccepted => {
+                self.publication_attested = false;
                 self.task_two = TaskProgress::Pending;
                 self.invalidation = Invalidation::TaskTwo;
                 self.advance_to(
@@ -2419,6 +2545,7 @@ impl LifecycleOracle {
         if supplied.role != current.role
             || supplied.kind != current.kind
             || supplied.path != current.path
+            || supplied.publication_assignment != current.publication_assignment
         {
             return Err(StableErrorCode::CoordinationRejected);
         }
@@ -2470,6 +2597,7 @@ impl LifecycleOracle {
             invalidation: self.invalidation,
             cursor_effect: CursorEffect::Unchanged,
             last_error,
+            publication_attested: self.publication_attested,
         }
     }
 
@@ -2488,7 +2616,12 @@ impl LifecycleOracle {
                 OracleStage::TaskReview
             }
             LifecycleState::Work(Work::HolisticReview) => OracleStage::HolisticReview,
-            LifecycleState::PublicationEligible => OracleStage::PublicationEligible,
+            LifecycleState::Work(
+                Work::InitiativeSprawlReview
+                | Work::SemverClassification
+                | Work::GeneratedPlanningSnapshot
+                | Work::AuthorizedPublication,
+            ) => OracleStage::PublicationEligible,
             LifecycleState::Published => OracleStage::Published,
         }
     }
@@ -2497,16 +2630,54 @@ impl LifecycleOracle {
         let LifecycleState::Work(work) = self.state else {
             return None;
         };
-        let (role, kind, path) = match work {
-            Work::Author => (Role::Coordinator, ActionKind::Author, Path::Project),
-            Work::PlanningReview => (Role::Reviewer, ActionKind::PlanningReview, Path::Project),
-            Work::TaskOneImplementation => (Role::Worker, ActionKind::Implement, Path::TaskOne),
-            Work::TaskOneCorrection => (Role::Worker, ActionKind::Correct, Path::TaskOne),
-            Work::TaskOneReview => (Role::Reviewer, ActionKind::TaskReview, Path::TaskOne),
-            Work::TaskTwoImplementation => (Role::Worker, ActionKind::Implement, Path::TaskTwo),
-            Work::TaskTwoCorrection => (Role::Worker, ActionKind::Correct, Path::TaskTwo),
-            Work::TaskTwoReview => (Role::Reviewer, ActionKind::TaskReview, Path::TaskTwo),
-            Work::HolisticReview => (Role::Reviewer, ActionKind::HolisticReview, Path::Project),
+        let (role, kind, path, publication_assignment) = match work {
+            Work::Author => (Role::Coordinator, ActionKind::Author, Path::Project, None),
+            Work::PlanningReview => (
+                Role::Reviewer,
+                ActionKind::PlanningReview,
+                Path::Project,
+                None,
+            ),
+            Work::TaskOneImplementation => {
+                (Role::Worker, ActionKind::Implement, Path::TaskOne, None)
+            }
+            Work::TaskOneCorrection => (Role::Worker, ActionKind::Correct, Path::TaskOne, None),
+            Work::TaskOneReview => (Role::Reviewer, ActionKind::TaskReview, Path::TaskOne, None),
+            Work::TaskTwoImplementation => {
+                (Role::Worker, ActionKind::Implement, Path::TaskTwo, None)
+            }
+            Work::TaskTwoCorrection => (Role::Worker, ActionKind::Correct, Path::TaskTwo, None),
+            Work::TaskTwoReview => (Role::Reviewer, ActionKind::TaskReview, Path::TaskTwo, None),
+            Work::HolisticReview => (
+                Role::Reviewer,
+                ActionKind::HolisticReview,
+                Path::Project,
+                None,
+            ),
+            Work::InitiativeSprawlReview => (
+                Role::Reviewer,
+                ActionKind::HolisticReview,
+                Path::Project,
+                Some(PublicationAssignment::InitiativeSprawlReview),
+            ),
+            Work::SemverClassification => (
+                Role::Coordinator,
+                ActionKind::Author,
+                Path::Project,
+                Some(PublicationAssignment::SemverClassification),
+            ),
+            Work::GeneratedPlanningSnapshot => (
+                Role::Coordinator,
+                ActionKind::Author,
+                Path::Project,
+                Some(PublicationAssignment::GeneratedPlanningSnapshot),
+            ),
+            Work::AuthorizedPublication => (
+                Role::Coordinator,
+                ActionKind::Author,
+                Path::Project,
+                Some(PublicationAssignment::AuthorizedPublication),
+            ),
         };
         let state = match self.reservation {
             ReservationState::Reserved => WorkState::Reserved,
@@ -2519,6 +2690,7 @@ impl LifecycleOracle {
             path,
             generation: self.generation,
             state,
+            publication_assignment,
         })
     }
 
@@ -2533,8 +2705,18 @@ impl LifecycleOracle {
                     | Work::TaskTwoCorrection
                     | Work::TaskTwoReview
                     | Work::HolisticReview
-            ) | LifecycleState::PublicationEligible
+                    | Work::InitiativeSprawlReview
+                    | Work::SemverClassification
+                    | Work::GeneratedPlanningSnapshot
+                    | Work::AuthorizedPublication
+            )
         )
+    }
+
+    fn publication_is_authorized(&self) -> bool {
+        self.state == LifecycleState::Work(Work::AuthorizedPublication)
+            && self.reservation == ReservationState::Reserved
+            && !self.publication_attested
     }
 
     fn task_two_readiness(&self) -> TaskReadiness {
@@ -2607,7 +2789,6 @@ impl RejectedTransition {
 enum LifecycleState {
     NotStarted,
     Work(Work),
-    PublicationEligible,
     Published,
 }
 
@@ -2622,6 +2803,10 @@ enum Work {
     TaskTwoCorrection,
     TaskTwoReview,
     HolisticReview,
+    InitiativeSprawlReview,
+    SemverClassification,
+    GeneratedPlanningSnapshot,
+    AuthorizedPublication,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

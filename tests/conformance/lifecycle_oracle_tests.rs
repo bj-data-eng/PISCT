@@ -1,8 +1,8 @@
 use super::lifecycle_oracle::{
     ActionKind, CursorEffect, EligibleAction, FixtureMutation, IntentBranch, IntentRejectionCode,
     LifecycleAction, LifecycleOracle, McpSemanticAction, OracleStage, Path, PublicResult,
-    ReservationState, Role, StableErrorCode, TaskReadiness, WorkState, intent_branch_inventory,
-    lower_mcp_intent,
+    PublicationAssignment, ReservationState, Role, StableErrorCode, TaskReadiness, WorkState,
+    intent_branch_inventory, lower_mcp_intent,
 };
 use serde_json::json;
 
@@ -16,6 +16,7 @@ fn assignment_envelope(action: &LifecycleAction) -> Option<&EligibleAction> {
         LifecycleAction::StartFresh
         | LifecycleAction::StartImportedCandidate
         | LifecycleAction::InvalidateFrom(_)
+        | LifecycleAction::AttestPublication
         | LifecycleAction::Publish => None,
     }
 }
@@ -30,6 +31,7 @@ fn assignment_operation(action: &LifecycleAction) -> Option<&'static str> {
         LifecycleAction::StartFresh
         | LifecycleAction::StartImportedCandidate
         | LifecycleAction::InvalidateFrom(_)
+        | LifecycleAction::AttestPublication
         | LifecycleAction::Publish => None,
     }
 }
@@ -83,6 +85,52 @@ fn canonical_through_task_two_review() -> LifecycleOracle {
     accept(oracle, LifecycleAction::accept_review(review))
 }
 
+fn submit_arguments(action: &EligibleAction, outcome: &str) -> serde_json::Value {
+    let path = match action.path() {
+        Path::Project => "P01",
+        Path::TaskOne => "P01/I01/S01/C01/T01",
+        Path::TaskTwo => "P01/I01/S01/C01/T02",
+    };
+    json!({
+        "path": path,
+        "generation": action.generation(),
+        "context_digest": "sha256:fixture-context",
+        "outcome": outcome
+    })
+}
+
+fn canonical_through_holistic_acceptance() -> LifecycleOracle {
+    let oracle = reserve(canonical_through_task_two_review());
+    let review = oracle.observation().eligible_action().unwrap().clone();
+    accept(oracle, LifecycleAction::accept_review(review))
+}
+
+fn accept_current_post_holistic_assignment(oracle: LifecycleOracle) -> LifecycleOracle {
+    let oracle = reserve(oracle);
+    let assignment = oracle.observation().eligible_action().unwrap().clone();
+    let oracle = if assignment.publication_assignment()
+        == Some(PublicationAssignment::AuthorizedPublication)
+    {
+        accept(oracle, LifecycleAction::attest_publication())
+    } else {
+        oracle
+    };
+    let action = if assignment.role() == Role::Reviewer {
+        LifecycleAction::accept_review(assignment)
+    } else {
+        LifecycleAction::complete(assignment)
+    };
+    accept(oracle, action)
+}
+
+fn canonical_authorized_publication() -> LifecycleOracle {
+    let mut oracle = canonical_through_holistic_acceptance();
+    for _ in 0..3 {
+        oracle = accept_current_post_holistic_assignment(oracle);
+    }
+    reserve(oracle)
+}
+
 fn request_correction_with_exact_target(
     oracle: LifecycleOracle,
     expected_stage: OracleStage,
@@ -123,6 +171,249 @@ fn p04_c03_t01_worker_prompt_during_planning_review_is_request_derived_rejection
     .expect_rejected("a worker cannot consume a planning-review assignment");
 
     assert_eq!(rejection.code(), IntentRejectionCode::CoordinationRejected);
+}
+
+#[test]
+fn p04_c03_t01_author_completed_retains_assignment_until_accepted_submission() {
+    let author = reserve(accept(
+        LifecycleOracle::initial(),
+        LifecycleAction::start_fresh(),
+    ));
+    let assignment = author.observation().eligible_action().unwrap().clone();
+    let completed_arguments = submit_arguments(&assignment, "completed");
+    let completed = lower_mcp_intent("coordinator_submit", &completed_arguments, &author)
+        .expect_action("completed author submission is admitted without advancing");
+    assert_eq!(completed.branch(), IntentBranch::CoordinatorSubmitCompleted);
+    assert_eq!(completed.lifecycle_action(), None);
+    assert_eq!(author.observation().stage(), OracleStage::AuthoredPlanning);
+    assert_eq!(
+        author.observation().reservation(),
+        ReservationState::Reserved
+    );
+    assert_eq!(
+        lower_mcp_intent("coordinator_submit", &completed_arguments, &author)
+            .expect_action("duplicate completed author submissions retain the same assignment")
+            .lifecycle_action(),
+        None
+    );
+
+    let accepted_arguments = submit_arguments(&assignment, "accepted");
+    let accepted = lower_mcp_intent("coordinator_submit", &accepted_arguments, &author)
+        .expect_action("accepted author submission advances planning");
+    let next = accept(
+        author,
+        accepted
+            .lifecycle_action()
+            .expect("accepted author submission must carry its lifecycle action")
+            .clone(),
+    );
+    assert_eq!(next.observation().stage(), OracleStage::PlanningReview);
+
+    assert_eq!(
+        lower_mcp_intent("coordinator_submit", &accepted_arguments, &next)
+            .expect_rejected("the superseded author envelope cannot be accepted twice")
+            .code(),
+        IntentRejectionCode::StaleGeneration
+    );
+}
+
+#[test]
+fn p04_c03_t01_stale_coordinator_prompt_during_planning_review_is_authorization_denied() {
+    let planning_review = reserve(reserve_and_complete(accept(
+        LifecycleOracle::initial(),
+        LifecycleAction::start_fresh(),
+    )));
+
+    assert_eq!(
+        lower_mcp_intent(
+            "coordinator_prompt",
+            &json!({"path": "P01", "format": "json"}),
+            &planning_review,
+        )
+        .expect_rejected("the superseded coordinator prompt is no longer authorized")
+        .code(),
+        IntentRejectionCode::AuthorizationDenied
+    );
+    assert!(
+        lower_mcp_intent(
+            "reviewer_prompt",
+            &json!({"path": "P01", "format": "json"}),
+            &planning_review,
+        )
+        .is_action(),
+        "the current planning reviewer remains authorized"
+    );
+    assert_eq!(
+        lower_mcp_intent(
+            "worker_prompt",
+            &json!({"path": "P01", "format": "json"}),
+            &planning_review,
+        )
+        .expect_rejected("a different non-current role remains a coordination rejection")
+        .code(),
+        IntentRejectionCode::CoordinationRejected
+    );
+}
+
+#[test]
+fn p04_c03_t01_post_holistic_lifecycle_selects_four_ordered_assignments() {
+    let mut oracle = canonical_through_holistic_acceptance();
+    let expected_assignments = [
+        (
+            Role::Reviewer,
+            PublicationAssignment::InitiativeSprawlReview,
+        ),
+        (
+            Role::Coordinator,
+            PublicationAssignment::SemverClassification,
+        ),
+        (
+            Role::Coordinator,
+            PublicationAssignment::GeneratedPlanningSnapshot,
+        ),
+        (
+            Role::Coordinator,
+            PublicationAssignment::AuthorizedPublication,
+        ),
+    ];
+
+    for (expected_role, expected_assignment) in expected_assignments {
+        assert_eq!(
+            oracle.observation().stage(),
+            OracleStage::PublicationEligible
+        );
+        let next = lower_mcp_intent("coordinator_next", &json!({"path": "P01"}), &oracle)
+            .expect_action("each post-holistic stage must expose its next assignment");
+        let reserve_action = next
+            .lifecycle_action()
+            .expect("coordinator_next must reserve the selected assignment")
+            .clone();
+        oracle = accept(oracle, reserve_action);
+        let assignment = oracle.observation().eligible_action().unwrap().clone();
+        assert_eq!(assignment.role(), expected_role);
+        assert_eq!(
+            assignment.publication_assignment(),
+            Some(expected_assignment)
+        );
+
+        let completed = lower_mcp_intent(
+            "coordinator_submit",
+            &submit_arguments(&assignment, "completed"),
+            &oracle,
+        )
+        .expect_action("post-holistic completion is retained until acceptance");
+        assert_eq!(completed.lifecycle_action(), None);
+        assert_eq!(
+            oracle.observation().reservation(),
+            ReservationState::Reserved
+        );
+
+        if expected_assignment == PublicationAssignment::AuthorizedPublication {
+            assert_eq!(
+                lower_mcp_intent(
+                    "coordinator_submit",
+                    &submit_arguments(&assignment, "accepted"),
+                    &oracle,
+                )
+                .expect_rejected("publication cannot be accepted before its attestation")
+                .code(),
+                IntentRejectionCode::CoordinationRejected
+            );
+            oracle = accept(oracle, LifecycleAction::attest_publication());
+        }
+
+        let accepted = lower_mcp_intent(
+            "coordinator_submit",
+            &submit_arguments(&assignment, "accepted"),
+            &oracle,
+        )
+        .expect_action("post-holistic acceptance advances to its successor");
+        oracle = accept(
+            oracle,
+            accepted
+                .lifecycle_action()
+                .expect("accepted post-holistic assignment must advance")
+                .clone(),
+        );
+    }
+
+    assert!(oracle.observation().is_terminal());
+    assert_eq!(oracle.observation().stage(), OracleStage::Published);
+    assert_eq!(
+        lower_mcp_intent("coordinator_next", &json!({"path": "P01"}), &oracle)
+            .expect_rejected("terminal publication has no duplicate next assignment")
+            .code(),
+        IntentRejectionCode::CoordinationRejected
+    );
+}
+
+#[test]
+fn p04_c03_t01_publication_attestation_retains_authorized_assignment_until_acceptance() {
+    let attestation_arguments = json!({"command": {
+        "operation": "publication_attestation",
+        "path": "P01",
+        "target": {"target": "fsck"},
+        "snapshot_digest": "sha256:fixture-snapshot",
+        "expected_head": "0123456789abcdef",
+        "prepared_operation_digest": "sha256:fixture-operation",
+        "one_use_proof": "fixture-proof"
+    }});
+    let authorized = canonical_authorized_publication();
+    assert_eq!(
+        lower_mcp_intent(
+            "coordinator_publish",
+            &attestation_arguments,
+            &canonical_through_holistic_acceptance(),
+        )
+        .expect_rejected("attestation is premature before authorized publication")
+        .code(),
+        IntentRejectionCode::CoordinationRejected
+    );
+    let assignment = authorized
+        .observation()
+        .eligible_action()
+        .expect("authorized publication remains an assignment")
+        .clone();
+    let attestation = lower_mcp_intent("coordinator_publish", &attestation_arguments, &authorized)
+        .expect_action("publication attestation is admitted in authorized publication");
+    let attested = accept(
+        authorized,
+        attestation
+            .lifecycle_action()
+            .expect("attestation must record its nonterminal lifecycle effect")
+            .clone(),
+    );
+    assert!(!attested.observation().is_terminal());
+    assert!(attested.observation().publication_attested());
+    assert_eq!(
+        attested.observation().stage(),
+        OracleStage::PublicationEligible
+    );
+    assert_eq!(
+        lower_mcp_intent("coordinator_publish", &attestation_arguments, &attested)
+            .expect_rejected("the one-use attestation cannot be consumed twice")
+            .code(),
+        IntentRejectionCode::CoordinationRejected
+    );
+
+    let accepted_arguments = submit_arguments(&assignment, "accepted");
+    let accepted = lower_mcp_intent("coordinator_submit", &accepted_arguments, &attested)
+        .expect_action("accepted publication assignment reaches terminal completion");
+    let published = accept(
+        attested,
+        accepted
+            .lifecycle_action()
+            .expect("final acceptance carries the terminal transition")
+            .clone(),
+    );
+    assert!(published.observation().is_terminal());
+    assert_eq!(published.observation().stage(), OracleStage::Published);
+    assert_eq!(
+        lower_mcp_intent("coordinator_submit", &accepted_arguments, &published)
+            .expect_rejected("terminal publication rejects duplicate acceptance")
+            .code(),
+        IntentRejectionCode::CoordinationRejected
+    );
 }
 
 #[test]
@@ -175,7 +466,7 @@ fn p04_c03_t01_closed_intent_inventory_has_all_34_request_branches_for_every_pre
     );
 
     let states = LifecycleOracle::fixtures_for_each_stage();
-    assert_eq!(states.len(), 30);
+    assert_eq!(states.len(), 43);
     let mut cells = 0;
     for entry in inventory {
         let mut admitted = false;
@@ -207,7 +498,7 @@ fn p04_c03_t01_closed_intent_inventory_has_all_34_request_branches_for_every_pre
             "inventory branch has no reachable admitted state: {entry:?}"
         );
     }
-    assert_eq!(cells, 34 * 30);
+    assert_eq!(cells, 34 * 43);
 }
 
 #[test]
@@ -332,15 +623,14 @@ fn p04_c03_t01_initial_and_terminal_states_are_closed_public_observations() {
     assert_eq!(observation.eligible_action(), None);
     assert_eq!(observation.cursor_effect(), CursorEffect::Unchanged);
 
-    let oracle = canonical_through_task_two_review();
-    let oracle = reserve(oracle);
-    let holistic = oracle.observation().eligible_action().unwrap().clone();
-    let oracle = accept(oracle, LifecycleAction::accept_review(holistic));
+    let mut oracle = canonical_through_holistic_acceptance();
     assert_eq!(
         oracle.observation().stage(),
         OracleStage::PublicationEligible
     );
-    let oracle = accept(oracle, LifecycleAction::publish());
+    for _ in 0..4 {
+        oracle = accept_current_post_holistic_assignment(oracle);
+    }
     assert_eq!(oracle.observation().stage(), OracleStage::Published);
     assert_eq!(oracle.observation().eligible_action(), None);
     assert!(oracle.observation().is_terminal());
@@ -734,10 +1024,10 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
     let non_assignment_cells =
         matrix.len() - same_generation_assignment_cells - stale_generation_assignment_cells;
 
-    assert_eq!(same_generation_assignment_cells, 315);
-    assert_eq!(stale_generation_assignment_cells, 135);
-    assert_eq!(non_assignment_cells, 180);
-    assert_eq!(matrix.len(), 630);
+    assert_eq!(same_generation_assignment_cells, 485);
+    assert_eq!(stale_generation_assignment_cells, 205);
+    assert_eq!(non_assignment_cells, 301);
+    assert_eq!(matrix.len(), 991);
 
     let reachable_pairs = [
         (ReservationState::Available, WorkState::Eligible),
@@ -768,8 +1058,13 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
                         })
                 })
                 .count();
+            let expected_count = if reservation == ReservationState::Available {
+                13
+            } else {
+                14
+            };
             assert_eq!(
-                count, 9,
+                count, expected_count,
                 "each work stage must cover {reservation:?} x {envelope_state:?} x {operation}"
             );
         }
@@ -827,6 +1122,7 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
         PublicResult::ReviewAccepted,
         PublicResult::CorrectionRequested,
         PublicResult::AssignmentsInvalidated,
+        PublicResult::PublicationAttested,
         PublicResult::Published,
     ] {
         assert!(
@@ -834,7 +1130,7 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
             "closed matrix omitted public result {result:?}"
         );
     }
-    assert_eq!(authorization_denials, 144);
+    assert_eq!(authorization_denials, 220);
     assert_eq!(stale_generations, stale_generation_assignment_cells);
 }
 
@@ -883,6 +1179,7 @@ fn p04_c03_t01_oracle_mutations_are_detected_for_each_observable_axis() {
         FixtureMutation::Invalidation,
         FixtureMutation::StableError,
         FixtureMutation::CursorEffect,
+        FixtureMutation::PublicationAttestation,
     ] {
         assert_ne!(
             expected,
