@@ -96,6 +96,9 @@ All commands use the checked-in lockfile and already-present dependencies:
 ```sh
 cargo fmt --check
 cargo test --offline --locked --all-targets
+cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture
 node --test tests/*.test.cjs tests/*.test.mjs
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
@@ -106,7 +109,12 @@ cargo doc --offline --locked --no-deps
 
 Surgeist-owned Rust forbids `unsafe` code.
 
-The ordinary Rust gate includes fast MCP conformance. Comprehensive and stress
-tiers, exact reproduction filters, measured costs, failure-only fixture
-retention, parity boundaries, and platform-specific repository-task behavior
-are documented in the [conformance guide](docs/conformance.md).
+The ordinary Rust gate includes every validated fast MCP scenario and the
+catalog/meta-tests. Comprehensive adds fast plus comprehensive membership;
+stress validates the same frozen registry/catalog foundation before running
+only stress membership. All named runners select one stable ID with
+`SURGEIST_CONFORMANCE_SCENARIO` and print its exact filter. Tier membership,
+frozen C03 handoff IDs, measured costs, failure-only fixture retention and
+cleanup, imperative/Node parity boundaries, and platform-specific
+repository-task behavior are documented in the
+[conformance guide](docs/conformance.md).

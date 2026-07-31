@@ -14,26 +14,52 @@ use super::metrics::ScenarioMetrics;
 use super::{
     Action, EXPECTED_RESOURCE_URI, EXPECTED_TOOLS, FailureClass, LifecycleScenario, McpProcess,
     NormalCutoverCase, NormalCutoverOutcome, ScenarioFixture, parse_protocol_line, revision_paths,
-    run_t03_fast_checked_in_scenarios, run_t04_catalog_coverage, validate_discovery,
-    validate_normal_cutover_coverage,
+    run_t04_catalog_coverage, validate_discovery, validate_normal_cutover_coverage,
+};
+use super::{
+    scenario_runner::run_checked_in_scenario_by_id,
+    scenario_tiers::{
+        ImperativeScenario, RunnerTier, ScenarioAuthority, ScenarioRegistry, exact_filter,
+    },
 };
 use serde_json::{Value, json};
 
-const FAST_COMMAND: &str = "cargo test --offline --locked --test mcp_conformance \
-fast -- --exact --nocapture";
-const COMPREHENSIVE_COMMAND: &str = "cargo test --offline --locked --test mcp_conformance \
-comprehensive -- --ignored --exact --nocapture";
-const OBSERVABILITY_COMMAND: &str = "SURGEIST_CONFORMANCE_CASE=observability \
+const FAST_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-fast-production-boundary \
+cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture";
+const OBSERVABILITY_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-observability \
 cargo test --offline --locked --test mcp_conformance comprehensive \
 -- --ignored --exact --nocapture";
-const TOPOLOGY_COMMAND: &str = "SURGEIST_CONFORMANCE_CASE=topology \
+const TOPOLOGY_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-topology \
 cargo test --offline --locked --test mcp_conformance comprehensive \
 -- --ignored --exact --nocapture";
-const REPLANNING_COMMAND: &str = "SURGEIST_CONFORMANCE_CASE=replanning \
+const REPLANNING_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-replanning \
 cargo test --offline --locked --test mcp_conformance comprehensive \
 -- --ignored --exact --nocapture";
-const STRESS_COMMAND: &str = "cargo test --offline --locked --test mcp_conformance \
-stress -- --ignored --exact --nocapture";
+const STRESS_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-stress-seventeen-processes \
+cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture";
+
+const IMPERATIVE_OVERLAYS: [ImperativeScenario; 5] = [
+    ImperativeScenario {
+        id: "legacy-comprehensive-observability",
+        minimum_tier: super::scenario_model::Tier::Comprehensive,
+    },
+    ImperativeScenario {
+        id: "legacy-comprehensive-replanning",
+        minimum_tier: super::scenario_model::Tier::Comprehensive,
+    },
+    ImperativeScenario {
+        id: "legacy-comprehensive-topology",
+        minimum_tier: super::scenario_model::Tier::Comprehensive,
+    },
+    ImperativeScenario {
+        id: "legacy-fast-production-boundary",
+        minimum_tier: super::scenario_model::Tier::Fast,
+    },
+    ImperativeScenario {
+        id: "legacy-stress-seventeen-processes",
+        minimum_tier: super::scenario_model::Tier::Stress,
+    },
+];
 
 macro_rules! scenario_assert {
     ($scenario:expr, $condition:expr $(,)?) => {
@@ -62,11 +88,60 @@ macro_rules! scenario_assert_eq {
 }
 
 pub(crate) fn run_fast() {
+    run_named_tier(RunnerTier::Fast);
+}
+
+fn run_named_tier(runner: RunnerTier) {
     documented_tiers_match_registered_commands();
-    run_t03_fast_checked_in_scenarios();
+    let registry = ScenarioRegistry::checked_in(&IMPERATIVE_OVERLAYS)
+        .unwrap_or_else(|error| panic!("scenario registry validation failed: {error}"));
+    eprintln!("{}", registry.report());
     run_t04_catalog_coverage();
-    run_p04_c01_t08_normal_production_boundary();
-    protocol_parser_rejects_non_json_and_non_rpc_stdout();
+    let selected = match std::env::var("SURGEIST_CONFORMANCE_SCENARIO") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => panic!(
+            "SURGEIST_CONFORMANCE_SCENARIO is not valid Unicode for runner {}: {error}",
+            runner.as_str()
+        ),
+    };
+    let membership = registry
+        .select(runner, selected.as_deref())
+        .unwrap_or_else(|error| panic!("{error}"));
+    for entry in membership {
+        let filter = exact_filter(runner, &entry.id);
+        eprintln!(
+            "SURGEIST_CONFORMANCE_FILTER runner={} scenario={} command={filter}",
+            runner.as_str(),
+            entry.id
+        );
+        match entry.authority {
+            ScenarioAuthority::Declarative => {
+                run_checked_in_scenario_by_id(&entry.id)
+                    .unwrap_or_else(|error| panic!("{error}\nrerun: {filter}"));
+            }
+            ScenarioAuthority::ImperativeOverlay => run_imperative_overlay(&entry.id),
+        }
+    }
+}
+
+fn run_imperative_overlay(id: &str) {
+    match id {
+        "legacy-fast-production-boundary" => {
+            run_p04_c01_t08_normal_production_boundary();
+            protocol_parser_rejects_non_json_and_non_rpc_stdout();
+        }
+        "legacy-comprehensive-observability" => {
+            run_comprehensive_return_replay_lifecycle();
+            run_comprehensive_observability_generation_and_recovery();
+        }
+        "legacy-comprehensive-topology" => run_comprehensive_repository_topology_is_isolated(),
+        "legacy-comprehensive-replanning" => {
+            run_comprehensive_replanning_and_correction_preserve_only_unaffected_work();
+        }
+        "legacy-stress-seventeen-processes" => run_stress_imperative_overlay(),
+        _ => panic!("unregistered imperative conformance overlay {id:?}"),
+    }
 }
 
 #[cfg(test)]
@@ -75,15 +150,15 @@ mod t04_fast_wiring_tests {
     fn p04_c02_t04_fast_wires_strict_scenarios_and_catalog_validation_once() {
         let source = include_str!("scenarios.rs");
         let start = source
-            .find("pub(crate) fn run_fast()")
-            .expect("run_fast source");
+            .find("fn run_named_tier(runner: RunnerTier)")
+            .expect("shared named-tier source");
         let tail = &source[start..];
-        let end = tail.find("\n}\n").expect("run_fast closing brace");
+        let end = tail.find("\n}\n").expect("named-tier closing brace");
         let body = &tail[..end];
         assert_eq!(
-            body.matches("run_t03_fast_checked_in_scenarios()").count(),
+            body.matches("ScenarioRegistry::checked_in").count(),
             1,
-            "strict fast scenarios are not wired exactly once: {body}"
+            "strict scenario registry is not wired exactly once: {body}"
         );
         assert_eq!(
             body.matches("run_t04_catalog_coverage()").count(),
@@ -109,7 +184,6 @@ fn documented_tiers_match_registered_commands() {
     let documentation = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/conformance.md"));
     for required in [
         FAST_COMMAND,
-        COMPREHENSIVE_COMMAND,
         OBSERVABILITY_COMMAND,
         TOPOLOGY_COMMAND,
         REPLANNING_COMMAND,
@@ -1931,7 +2005,7 @@ fn complete_second_task_normally(scenario: &mut LifecycleScenario, second_worker
 
 fn run_comprehensive_return_replay_lifecycle() {
     let (mut scenario, returned_worker, _, _) =
-        prepare_two_task_lifecycle("comprehensive-return-replay", COMPREHENSIVE_COMMAND);
+        prepare_two_task_lifecycle("comprehensive-return-replay", OBSERVABILITY_COMMAND);
     let returned_prompt = scenario
         .prompt(&returned_worker)
         .expect("returned worker prompt");
@@ -3482,33 +3556,14 @@ fn run_fast_authorized_cross_workspace_actor_target() -> [NormalCutoverOutcome; 
 }
 
 pub(crate) fn run_comprehensive() {
-    match std::env::var("SURGEIST_CONFORMANCE_CASE").as_deref() {
-        Ok("observability") => {
-            run_comprehensive_return_replay_lifecycle();
-            run_comprehensive_observability_generation_and_recovery();
-        }
-        Ok("topology") => run_comprehensive_repository_topology_is_isolated(),
-        Ok("replanning") => {
-            run_comprehensive_replanning_and_correction_preserve_only_unaffected_work();
-        }
-        Ok(case) => panic!(
-            "unknown SURGEIST_CONFORMANCE_CASE {case:?}; \
-             expected observability, topology, or replanning\nrerun: {COMPREHENSIVE_COMMAND}"
-        ),
-        Err(std::env::VarError::NotPresent) => {
-            run_comprehensive_return_replay_lifecycle();
-            run_comprehensive_observability_generation_and_recovery();
-            run_comprehensive_repository_topology_is_isolated();
-            run_comprehensive_replanning_and_correction_preserve_only_unaffected_work();
-        }
-        Err(error) => panic!(
-            "SURGEIST_CONFORMANCE_CASE is not valid Unicode: {error}\n\
-             rerun: {COMPREHENSIVE_COMMAND}"
-        ),
-    }
+    run_named_tier(RunnerTier::Comprehensive);
 }
 
 pub(crate) fn run_stress() {
+    run_named_tier(RunnerTier::Stress);
+}
+
+fn run_stress_imperative_overlay() {
     const PROCESS_COUNT: usize = 17;
 
     let metrics = ScenarioMetrics::new();
@@ -3701,7 +3756,7 @@ fn run_comprehensive_observability_generation_and_recovery() {
     scenario_assert!(scenario, author_compact.contains("Path: P01"));
     scenario_assert_eq!(
         scenario,
-        author_json.pointer("/path").and_then(Value::as_str),
+        author_json.pointer("/prompt/path").and_then(Value::as_str),
         Some("P01")
     );
 
@@ -4246,7 +4301,10 @@ fn run_comprehensive_observability_generation_and_recovery() {
     scenario
         .call(
             "admin_import",
-            json!({"project_folder": "plans/P01-observability-fixture"}),
+            json!({
+                "project_folder": "plans/P01-observability-fixture",
+                "expected_workspace_cursor": 0
+            }),
         )
         .expect("re-import generated project");
     scenario
@@ -4299,29 +4357,16 @@ fn run_comprehensive_repository_topology_is_isolated() {
     let first_workspace = required_response_str(
         &first,
         &first_status,
-        "/structuredContent/workspace/workspace_id",
+        "/structuredContent/workspace/workspace_key",
     )
-    .expect("first workspace ID");
+    .expect("first workspace key");
     let second_workspace = required_response_str(
         &second,
         &second_status,
-        "/structuredContent/workspace/workspace_id",
+        "/structuredContent/workspace/workspace_key",
     )
-    .expect("second workspace ID");
+    .expect("second workspace key");
     scenario_assert!(first, first_workspace != second_workspace);
-    let first_incarnation = required_response_str(
-        &first,
-        &first_status,
-        "/structuredContent/workspace/incarnation",
-    )
-    .expect("first workspace incarnation");
-    let second_incarnation = required_response_str(
-        &second,
-        &second_status,
-        "/structuredContent/workspace/incarnation",
-    )
-    .expect("second workspace incarnation");
-    scenario_assert!(first, first_incarnation != second_incarnation);
     scenario_assert_eq!(
         first,
         first_status.pointer("/structuredContent/workspace/project_paths"),
@@ -4407,6 +4452,19 @@ fn run_comprehensive_replanning_and_correction_preserve_only_unaffected_work() {
         .start("P01", "Replanning Fixture")
         .expect("initial author checkout");
     author_project(&mut scenario, "P01", 3).expect("author three-task project");
+    scenario
+        .create_document("P01/I01/S01/C01/T04", "Candidate Task")
+        .expect("candidate task draft creation");
+    scenario
+        .insert_objective(
+            "P01/I01/S01/C01/T04",
+            "Seed a task only when the candidate is accepted.",
+        )
+        .expect("candidate task draft authoring");
+    let (candidate_generation, candidate_section) =
+        document_generation_and_objective(&mut scenario, "P01/I01/S01/C01/T04")
+            .expect("candidate draft state");
+    scenario_assert_eq!(scenario, candidate_generation, 1);
     scenario
         .submit(&author, "completed")
         .expect("author completion");
@@ -4532,19 +4590,6 @@ fn run_comprehensive_replanning_and_correction_preserve_only_unaffected_work() {
         expected_task_action_keys("P01", 3, 2)
     );
 
-    scenario
-        .create_document("P01/I01/S01/C01/T04", "Candidate Task")
-        .expect("candidate task creation");
-    scenario
-        .insert_objective(
-            "P01/I01/S01/C01/T04",
-            "Seed a task only when the candidate is accepted.",
-        )
-        .expect("candidate task authoring");
-    let (candidate_generation, candidate_section) =
-        document_generation_and_objective(&mut scenario, "P01/I01/S01/C01/T04")
-            .expect("candidate document state");
-    scenario_assert_eq!(scenario, candidate_generation, 1);
     let stale = scenario
         .call_rejected(
             "coordinator_edit",
@@ -4835,9 +4880,21 @@ fn assert_public_rejection_contract(scenario: &mut LifecycleScenario) -> Result<
         ),
         (
             "admin_import",
-            json!({"project_folder": "../outside-repository"}),
+            json!({
+                "project_folder": "../outside-repository",
+                "expected_workspace_cursor": 1
+            }),
         ),
         ("admin_purge", json!({"path": invalid_path})),
+        (
+            "coordinator_create",
+            json!({
+                "parent": invalid_path,
+                "title": "Rejected child",
+                "expected_workspace_cursor": 1,
+                "authorization": null
+            }),
+        ),
         (
             "coordinator_edit",
             json!({

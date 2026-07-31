@@ -9,36 +9,48 @@ network dependency, or alternate lifecycle oracle.
 
 ## Tiers
 
-Fast conformance is part of the ordinary `--all-targets` gate. Its exact
-development command is:
+Every named runner first loads the sorted schema-v1 files, validates their IDs
+and minimum tiers against the public-operation catalog, and runs the complete
+registry/catalog consistency foundation. `SURGEIST_CONFORMANCE_SCENARIO`
+selects one eligible stable ID after that foundation passes. The runner prints
+`SURGEIST_CONFORMANCE_FILTER` with the exact single-ID command before every
+selected case.
+
+Fast conformance is part of the ordinary `--all-targets` gate. It runs every
+declarative `fast` scenario, then the retained fast imperative overlay:
 
 ```sh
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 ```
 
-Comprehensive conformance is ignored by the ordinary gate and runs all
-lifecycle, replanning, topology, administration, generation, Git-evidence, and
-representative recovery cases:
+Comprehensive conformance is ignored by the ordinary gate. It runs the same
+foundation, every declarative `fast` and `comprehensive` member, the retained
+fast imperative overlay, and the comprehensive observability, replanning, and
+topology overlays:
 
 ```sh
 cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
 ```
 
-A failed comprehensive case prints one of these exact single-case commands:
-
-```sh
-SURGEIST_CONFORMANCE_CASE=observability cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
-SURGEIST_CONFORMANCE_CASE=topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
-SURGEIST_CONFORMANCE_CASE=replanning cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
-```
-
-Stress conformance is also ignored by the ordinary gate. It starts seventeen
-production server processes against one database, contends on one idempotent
-project start, compares public status and dashboard ownership, and closes every
-process:
+Stress conformance is also ignored. It runs the same registry/catalog
+consistency foundation first, then only `stress` membership. At the C02 freeze
+that membership is the retained seventeen-process imperative overlay; no
+stress-only case supplies mandatory fast or comprehensive catalog evidence.
 
 ```sh
 cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture
+```
+
+These are exact single-ID reproductions for one declarative fast scenario, one
+comprehensive overlay, and the stress overlay:
+
+```sh
+SURGEIST_CONFORMANCE_SCENARIO=public-operation-contract cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+SURGEIST_CONFORMANCE_SCENARIO=legacy-fast-production-boundary cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-observability cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-replanning cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+SURGEIST_CONFORMANCE_SCENARIO=legacy-stress-seventeen-processes cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture
 ```
 
 ## Measurements
@@ -81,12 +93,60 @@ Retention is exact opt-in, applies only while a scenario is failing, and prints
 the retained path plus its regular-file byte total. Successful scenarios always
 clean up, even when retention is enabled.
 
+The harness stops or reaps every owned server before deleting its fixture root.
+If a background reaper is still pending, cleanup fails closed and prints
+`SURGEIST_CONFORMANCE_RETAINED` with `reason=process_reaper_pending`; the harness
+never deletes a directory while its process count is nonzero. For an opted-in
+failed fixture, inspect the exact printed `path`, wait until no process from that
+case remains, and remove only that literal directory. Do not use a wildcard or
+delete another `surgeist-mcp-conformance-*` directory. Successful runs require
+no manual cleanup.
+
+## C02 Frozen Foundation
+
+The checked-in JSON is authoritative; this guide identifies the exact C02
+handoff inputs without copying their contents into a second catalog. Counts and
+SHA-256 values below are over the committed bytes at the C02 T08 boundary.
+
+| Frozen input | Exact source | Count | SHA-256 |
+| --- | --- | ---: | --- |
+| public operation IDs and lifecycle pre-states | `tests/conformance/catalog/public-operations.json` | 41 operations, 1 resource, 20 pre-states | `d1b52ebb1f7203e8cf4a9400f974b82b2dff12d0066d62145c4b6cfa03de9b77` |
+| coverage keys | `tests/conformance/catalog/coverage-registry.json` | 104 | `4443164a4247356a3e6bbb0b968887b3ae4e872d0aeefd77288d04228bfcdc48` |
+| private stateful-decision IDs | `tests/conformance/catalog/stateful-decisions.json` | 70 boundary/decision rows | `653a0c55470c20d8ef51146cd737a19e1b1a31f5e0bb8ca2406d61c7be45f756` |
+| mutation procedure IDs and read classifications | `tests/conformance/catalog/mutation-procedures.json` | 27 procedures, 4 deferred reads, 1 write opener | `071128f1e92767f882367f9a3a3d73c6717bc39d20435670d748766524adde0a` |
+| bounded focused evidence IDs | `tests/conformance/catalog/focused-test-evidence.json` | 2 | `2887f39ed9c9f382f9479f30dd626b1da4eeb4ee3b7e4ff0ab01d4de846d8ee4` |
+
+The six declarative scenario IDs are `admin-import-contract`,
+`control-results`, `minimal-status`, `public-operation-contract`,
+`runner-controls`, and `stable-error-contract`. All six have minimum tier
+`fast`; their exact file-to-ID mapping is validated at runtime rather than
+maintained in a separate manifest.
+
+The test-owned lifecycle pre-state vocabulary is exactly: `any`,
+`coordinator_assignment_reserved`, `coordinator_assignment_verified`,
+`document_draft`, `generation_authorized`, `hierarchy_authored`,
+`initial_workspace`, `planning_review_assignment_reserved`,
+`planning_review_assignment_verified`, `planning_accepted`,
+`planning_published`, `project_authored`, `project_started`,
+`publication_accepted`, `publication_authorized`, `publication_prepared`,
+`purge_previewed`, `stateless`, `task_review_assignment_reserved`, and
+`worker_assignment_reserved`. The ordered `pre_states` array in the public
+operation catalog is the authority; adding, removing, reordering, or renaming a
+value fails the meta-tests.
+
+The five retained overlay IDs are
+`legacy-comprehensive-observability`, `legacy-comprehensive-replanning`,
+`legacy-comprehensive-topology`, `legacy-fast-production-boundary`, and
+`legacy-stress-seventeen-processes`. They remain supplementary imperative
+evidence and never satisfy catalog linkage or mandatory tier rows. Node cases
+remain outside this registry for the parity reasons below.
+
 ## Contract Coverage
 
 The fast tier independently fixes the 23-tool and one-resource inventory,
 requires inlined input and output schemas, checks every finalized annotation,
 and compares `tool_help` for every operation with its discovered descriptor.
-Its T08 production-boundary cases construct every cross-workspace execution
+Its production-boundary cases construct every cross-workspace execution
 binding through public `coordinator_create` and owner-issued
 `coordinator_start`; a source guard rejects direct Turso projection access from
 the fixture and scenario layers. They cover omitted/null and selected

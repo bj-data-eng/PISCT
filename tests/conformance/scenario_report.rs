@@ -5,7 +5,10 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::scenario_normalization::normalize_public_value;
+use super::{
+    scenario_normalization::normalize_public_value,
+    scenario_tiers::{RunnerTier, exact_filter},
+};
 
 const MAX_VALUE_BYTES: usize = 4096;
 const MAX_STREAM_BYTES: usize = 8192;
@@ -21,12 +24,14 @@ pub(crate) struct FailureReport {
 impl FailureReport {
     pub(crate) fn builder(
         scenario: &str,
+        runner: RunnerTier,
         source: &Path,
         step: &str,
         step_index: usize,
     ) -> FailureReportBuilder {
         FailureReportBuilder {
             scenario: scenario.to_owned(),
+            runner,
             source: repository_relative_source(source),
             step: step.to_owned(),
             step_index,
@@ -50,6 +55,7 @@ impl fmt::Display for FailureReport {
 
 pub(crate) struct FailureReportBuilder {
     scenario: String,
+    runner: RunnerTier,
     source: String,
     step: String,
     step_index: usize,
@@ -133,7 +139,7 @@ impl FailureReportBuilder {
                 MAX_STREAM_BYTES,
             ),
             "seed": "none",
-            "rerun": rerun_command(&self.scenario),
+            "rerun": rerun_command(self.runner, &self.scenario),
         });
         let mut rendered =
             serde_json::to_string_pretty(&value).expect("failure report values serialize");
@@ -164,11 +170,8 @@ fn is_valid_relative_source(path: &Path) -> bool {
     })
 }
 
-pub(crate) fn rerun_command(scenario: &str) -> String {
-    format!(
-        "SURGEIST_CONFORMANCE_SCENARIO={scenario} cargo test --offline --locked \
---test mcp_conformance p04_c02_t03_run_one_scenario -- --exact --nocapture"
-    )
+pub(crate) fn rerun_command(runner: RunnerTier, scenario: &str) -> String {
+    exact_filter(runner, scenario)
 }
 
 fn bounded_value(value: &Value) -> Value {

@@ -29,6 +29,7 @@ use super::{
     },
     scenario_normalization::normalize_public_value,
     scenario_report::FailureReport,
+    scenario_tiers::RunnerTier,
 };
 
 const PROCESS_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -260,27 +261,6 @@ pub(crate) fn run_t03_checked_in_scenarios() {
         run_validated_scenario(&scenario, ParallelFinishOrder::Declared)
             .unwrap_or_else(|error| panic!("{error}"));
     }
-}
-
-pub(crate) fn run_t03_fast_checked_in_scenarios() {
-    let root =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/scenario_cases/schema-v1");
-    let paths = discover_scenario_files(&root).expect("discover checked-in fast scenarios");
-    let mut executed = Vec::new();
-    for path in paths {
-        let scenario = load_scenario_file(&path).expect("load checked-in fast scenario");
-        if scenario.document().tier() != Tier::Fast {
-            continue;
-        }
-        executed.push(scenario.document().id().to_owned());
-        run_validated_scenario(&scenario, ParallelFinishOrder::Declared)
-            .unwrap_or_else(|error| panic!("{error}"));
-    }
-    eprintln!(
-        "STRICT_FAST_SCENARIOS_EXECUTED count={} ids={}",
-        executed.len(),
-        executed.join(",")
-    );
 }
 
 pub(crate) fn run_t03_selected_scenario() {
@@ -1081,6 +1061,7 @@ impl<'a> ScenarioRuntime<'a> {
             .unwrap_or("-");
         FailureReport::builder(
             self.validated.document().id(),
+            runner_for(self.validated.document().tier()),
             self.validated.source(),
             &call.id,
             index,
@@ -1118,6 +1099,7 @@ impl<'a> ScenarioRuntime<'a> {
     ) -> String {
         FailureReport::builder(
             self.validated.document().id(),
+            runner_for(self.validated.document().tier()),
             self.validated.source(),
             step,
             index,
@@ -1129,6 +1111,14 @@ impl<'a> ScenarioRuntime<'a> {
         .oracle_state(Value::Null)
         .finish()
         .to_string()
+    }
+}
+
+const fn runner_for(tier: Tier) -> RunnerTier {
+    match tier {
+        Tier::Fast => RunnerTier::Fast,
+        Tier::Comprehensive => RunnerTier::Comprehensive,
+        Tier::Stress => RunnerTier::Stress,
     }
 }
 

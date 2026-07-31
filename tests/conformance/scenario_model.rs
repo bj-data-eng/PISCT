@@ -95,6 +95,16 @@ pub(crate) enum Tier {
     Stress,
 }
 
+impl Tier {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Comprehensive => "comprehensive",
+            Self::Stress => "stress",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Platform {

@@ -24,6 +24,7 @@ use super::{
         run_checked_in_scenario_by_id, run_checked_in_scenario_reversing_parallel_for_test,
         run_failing_validated_scenario_for_test,
     },
+    scenario_tiers::validate_mandatory_tier,
 };
 
 const CATALOG_JSON: &str = include_str!("catalog/public-operations.json");
@@ -376,6 +377,30 @@ fn load_catalog() -> Result<Catalog, String> {
         ));
     }
     Ok(catalog)
+}
+
+pub(crate) fn catalog_scenario_ids() -> Result<BTreeSet<String>, String> {
+    let catalog = load_catalog()?;
+    let operation_ids = catalog.operations.iter().flat_map(|row| {
+        row.success_scenarios
+            .iter()
+            .chain(&row.rejection_scenarios)
+            .chain(&row.help_scenarios)
+            .chain(&row.input_schema_scenarios)
+            .chain(&row.output_schema_scenarios)
+            .chain(&row.annotation_scenarios)
+            .chain(&row.compact_scenarios)
+            .chain(&row.json_scenarios)
+            .map(|reference| reference.scenario_id.clone())
+    });
+    let resource_ids = catalog.resources.iter().flat_map(|row| {
+        row.discovery_scenarios
+            .iter()
+            .chain(&row.read_scenarios)
+            .chain(&row.rejection_scenarios)
+            .map(|reference| reference.scenario_id.clone())
+    });
+    Ok(operation_ids.chain(resource_ids).collect())
 }
 
 fn load_stateful_decisions() -> Result<StatefulDecisionCatalog, String> {
@@ -1051,6 +1076,20 @@ fn validate_links(catalog: &Catalog, scenarios: &Scenarios, failures: &mut BTree
             if required && references.is_empty() {
                 failures.insert(format!("{} lacks {kind} evidence", row.id));
             }
+            if required {
+                let evidence_tiers = references
+                    .iter()
+                    .filter_map(|reference| scenarios.0.get(&reference.scenario_id))
+                    .map(|scenario| scenario.document().tier())
+                    .collect::<Vec<_>>();
+                if let Err(error) = validate_mandatory_tier(
+                    &format!("{}.{}", row.id, kind.replace(' ', "_")),
+                    row.highest_tier,
+                    &evidence_tiers,
+                ) {
+                    failures.insert(error);
+                }
+            }
             if !required {
                 if !references.is_empty() {
                     failures.insert(format!(
@@ -1123,6 +1162,18 @@ fn validate_links(catalog: &Catalog, scenarios: &Scenarios, failures: &mut BTree
         ] {
             if references.is_empty() {
                 failures.insert(format!("{} lacks resource {kind} evidence", row.id));
+            }
+            let evidence_tiers = references
+                .iter()
+                .filter_map(|reference| scenarios.0.get(&reference.scenario_id))
+                .map(|scenario| scenario.document().tier())
+                .collect::<Vec<_>>();
+            if let Err(error) = validate_mandatory_tier(
+                &format!("{}.resource_{kind}", row.id),
+                row.highest_tier,
+                &evidence_tiers,
+            ) {
+                failures.insert(error);
             }
             for reference in references {
                 linked.insert(reference.scenario_id.clone());

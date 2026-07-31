@@ -15,6 +15,7 @@ use super::{
         run_checked_in_scenario_by_id, run_checked_in_scenario_reversing_parallel_for_test,
         run_failing_validated_scenario_for_test,
     },
+    scenario_tiers::RunnerTier,
 };
 
 #[test]
@@ -423,9 +424,15 @@ fn p04_c02_t03_expected_result_classes_are_distinct() {
 #[test]
 fn p04_c02_t03_manifest_root_parent_traversal_is_an_invalid_report_source() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../outside-scenario.json");
-    let report = FailureReport::builder("diagnostic-scenario", &source, "assert-value", 3)
-        .finish()
-        .to_string();
+    let report = FailureReport::builder(
+        "diagnostic-scenario",
+        RunnerTier::Fast,
+        &source,
+        "assert-value",
+        3,
+    )
+    .finish()
+    .to_string();
     let report: serde_json::Value =
         serde_json::from_str(&report).expect("invalid-source report is JSON");
 
@@ -453,6 +460,7 @@ fn p04_c02_t03_deliberate_assertion_failure_has_bounded_deterministic_diagnostic
     let error = apply_assertion(&assertion, &context).expect_err("deliberate mismatch");
     let report = FailureReport::builder(
         "diagnostic-scenario",
+        RunnerTier::Fast,
         Path::new("tests/conformance/scenario_cases/schema-v1/diagnostic.json"),
         "assert-value",
         3,
@@ -488,13 +496,14 @@ fn p04_c02_t03_deliberate_assertion_failure_has_bounded_deterministic_diagnostic
     assert!(rendered.len() <= 64 * 1024, "report is not bounded");
     assert_eq!(rendered, report.to_string(), "report is not deterministic");
     assert_eq!(
-        rerun_command("diagnostic-scenario"),
+        rerun_command(RunnerTier::Fast, "diagnostic-scenario"),
         "SURGEIST_CONFORMANCE_SCENARIO=diagnostic-scenario cargo test --offline --locked \
---test mcp_conformance p04_c02_t03_run_one_scenario -- --exact --nocapture"
+--test mcp_conformance fast -- --exact --nocapture"
     );
 
     let invalid_source = FailureReport::builder(
         "diagnostic-scenario",
+        RunnerTier::Fast,
         Path::new("../outside-scenario.json"),
         "assert-value",
         3,

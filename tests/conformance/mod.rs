@@ -19,6 +19,7 @@ mod scenario_report;
 mod scenario_runner;
 #[cfg(test)]
 mod scenario_runner_tests;
+mod scenario_tiers;
 mod scenarios;
 #[cfg(test)]
 pub(crate) use scenario_loader::test_checked_in_scenarios;
@@ -36,9 +37,7 @@ pub(crate) use operation_catalog::{
 };
 pub(crate) use process::McpProcess;
 pub(crate) use protocol::parse_protocol_line;
-pub(crate) use scenario_runner::{
-    run_t03_checked_in_scenarios, run_t03_fast_checked_in_scenarios, run_t03_selected_scenario,
-};
+pub(crate) use scenario_runner::{run_t03_checked_in_scenarios, run_t03_selected_scenario};
 pub(crate) use scenarios::{
     run_comprehensive, run_fast, run_p04_c01_t08_normal_production_boundary, run_stress,
 };
