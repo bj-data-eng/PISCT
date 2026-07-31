@@ -52,6 +52,31 @@ fn canonical_through_task_two_review() -> LifecycleOracle {
     accept(oracle, LifecycleAction::accept_review(review))
 }
 
+fn request_correction_with_exact_target(
+    oracle: LifecycleOracle,
+    expected_stage: OracleStage,
+    expected_role: Role,
+    expected_kind: ActionKind,
+    expected_path: Path,
+) -> LifecycleOracle {
+    let generation = oracle.observation().generation();
+    let review = oracle.observation().eligible_action().unwrap().clone();
+    let transition = oracle.transition(LifecycleAction::request_correction(review));
+    assert_eq!(transition.result(), Some(PublicResult::CorrectionRequested));
+    let next = transition.expect_accepted("reserved review must admit correction request");
+    let observation = next.observation();
+    assert_eq!(observation.stage(), expected_stage);
+    assert_eq!(observation.generation(), generation + 1);
+    assert_eq!(observation.reservation(), ReservationState::Available);
+    let action = observation.eligible_action().unwrap();
+    assert_eq!(action.role(), expected_role);
+    assert_eq!(action.kind(), expected_kind);
+    assert_eq!(action.path(), expected_path);
+    assert_eq!(action.generation(), generation + 1);
+    assert_eq!(action.state(), WorkState::Eligible);
+    next
+}
+
 #[test]
 fn p04_c03_t01_initial_and_terminal_states_are_closed_public_observations() {
     let initial = LifecycleOracle::initial();
@@ -168,20 +193,102 @@ fn p04_c03_t01_worker_and_reviewer_returns_are_retryable_reservations() {
 
 #[test]
 fn p04_c03_t01_review_findings_insert_correction_before_review_retry() {
+    let planning = accept(
+        LifecycleOracle::initial(),
+        LifecycleAction::start_imported_candidate(),
+    );
+    let planning = reserve(planning);
+    request_correction_with_exact_target(
+        planning,
+        OracleStage::AuthoredPlanning,
+        Role::Coordinator,
+        ActionKind::Author,
+        Path::Project,
+    );
+
     let oracle = reserve_and_complete(canonical_through_planning());
     let oracle = reserve(oracle);
-    let review = oracle.observation().eligible_action().unwrap().clone();
-    let oracle = accept(oracle, LifecycleAction::request_correction(review));
-    let correction = oracle.observation().eligible_action().unwrap().clone();
-    assert_eq!(correction.role(), Role::Worker);
-    assert_eq!(correction.kind(), ActionKind::Correct);
-    assert_eq!(correction.path(), Path::TaskOne);
-
-    let oracle = reserve_and_complete(oracle);
-    assert_eq!(
-        oracle.observation().eligible_action().unwrap().path(),
-        Path::TaskOne
+    request_correction_with_exact_target(
+        oracle,
+        OracleStage::Implementation,
+        Role::Worker,
+        ActionKind::Correct,
+        Path::TaskOne,
     );
+
+    let oracle = reserve_and_complete(canonical_through_task_one_review());
+    let oracle = reserve(oracle);
+    request_correction_with_exact_target(
+        oracle,
+        OracleStage::Implementation,
+        Role::Worker,
+        ActionKind::Correct,
+        Path::TaskTwo,
+    );
+
+    let oracle = reserve(canonical_through_task_two_review());
+    request_correction_with_exact_target(
+        oracle,
+        OracleStage::Implementation,
+        Role::Worker,
+        ActionKind::Correct,
+        Path::TaskTwo,
+    );
+}
+
+#[test]
+fn p04_c03_t01_correction_assignment_returns_preserve_exact_retry_target() {
+    let task_one_review = reserve(reserve_and_complete(canonical_through_planning()));
+    let task_one_correction = request_correction_with_exact_target(
+        task_one_review,
+        OracleStage::Implementation,
+        Role::Worker,
+        ActionKind::Correct,
+        Path::TaskOne,
+    );
+    let task_one_correction = reserve(task_one_correction);
+    let assignment = task_one_correction
+        .observation()
+        .eligible_action()
+        .unwrap()
+        .clone();
+    let transition = task_one_correction.transition(LifecycleAction::return_assignment(assignment));
+    assert_eq!(transition.result(), Some(PublicResult::AssignmentReturned));
+    let returned = transition.expect_accepted("task-one correction return must be admitted");
+    let observation = returned.observation();
+    assert_eq!(observation.stage(), OracleStage::Implementation);
+    assert_eq!(observation.reservation(), ReservationState::Returned);
+    let action = observation.eligible_action().unwrap();
+    assert_eq!(action.role(), Role::Worker);
+    assert_eq!(action.kind(), ActionKind::Correct);
+    assert_eq!(action.path(), Path::TaskOne);
+    assert_eq!(action.state(), WorkState::Returned);
+
+    let holistic_review = reserve(canonical_through_task_two_review());
+    let task_two_correction = request_correction_with_exact_target(
+        holistic_review,
+        OracleStage::Implementation,
+        Role::Worker,
+        ActionKind::Correct,
+        Path::TaskTwo,
+    );
+    let task_two_correction = reserve(task_two_correction);
+    let assignment = task_two_correction
+        .observation()
+        .eligible_action()
+        .unwrap()
+        .clone();
+    let transition = task_two_correction.transition(LifecycleAction::return_assignment(assignment));
+    assert_eq!(transition.result(), Some(PublicResult::AssignmentReturned));
+    let returned = transition.expect_accepted("task-two correction return must be admitted");
+    let observation = returned.observation();
+    assert_eq!(observation.stage(), OracleStage::Implementation);
+    assert_eq!(observation.reservation(), ReservationState::Returned);
+    let action = observation.eligible_action().unwrap();
+    assert_eq!(action.role(), Role::Worker);
+    assert_eq!(action.kind(), ActionKind::Correct);
+    assert_eq!(action.path(), Path::TaskTwo);
+    assert_eq!(action.state(), WorkState::Returned);
 }
 
 #[test]
@@ -257,24 +364,91 @@ fn p04_c03_t01_duplicate_out_of_order_and_stale_actions_have_stable_rejections()
 }
 
 #[test]
-fn p04_c03_t01_every_stage_admits_only_its_closed_action_set() {
-    for fixture in LifecycleOracle::fixtures_for_each_stage() {
-        let admitted = fixture.admitted_actions();
-        assert!(!admitted.is_empty() || fixture.observation().is_terminal());
-        for action in admitted {
-            let next = fixture
-                .clone()
-                .transition(action)
-                .expect_accepted("declared admitted action must transition");
-            assert_eq!(next.observation().cursor_effect(), CursorEffect::Unchanged);
+fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
+    let matrix = LifecycleOracle::closed_action_matrix();
+    assert_eq!(matrix.len(), 450);
+
+    let mut admitted_results = Vec::new();
+    let mut authorization_denials = 0;
+    let mut stale_generations = 0;
+    for case in matrix {
+        let transition = case.before().clone().transition(case.action().clone());
+        let observed_result = transition.result();
+        assert_eq!(observed_result, case.expected_result());
+
+        if let Some(expected_result) = case.expected_result() {
+            admitted_results.push(expected_result);
+            assert_ne!(
+                observed_result,
+                Some(expected_result.mutated()),
+                "result mutation must be detected for {:?}",
+                case.action()
+            );
+            let next = transition.expect_accepted("matrix-declared action must be admitted");
+            assert_eq!(&next, case.expected_next());
+            assert_eq!(&next.observation(), case.expected_observation());
+        } else {
+            let rejection = transition.expect_rejected("matrix-declared action must reject");
+            let expected = case
+                .expected_rejection()
+                .expect("rejected matrix cell must name its stable rejection");
+            assert_eq!(rejection.error(), expected);
+            assert_eq!(rejection.next_state(), case.before());
+            assert_eq!(rejection.next_state(), case.expected_next());
+            assert_eq!(&rejection.observation(), case.expected_observation());
+            match expected.code() {
+                StableErrorCode::AuthorizationDenied => authorization_denials += 1,
+                StableErrorCode::StaleGeneration => stale_generations += 1,
+                StableErrorCode::CoordinationRejected => {}
+            }
         }
-        for action in fixture.illegal_adjacent_actions() {
-            let rejection = fixture
-                .clone()
-                .transition(action)
-                .expect_rejected("illegal adjacent action must reject");
-            assert_eq!(rejection.next_state(), &fixture);
-        }
+    }
+
+    for result in [
+        PublicResult::LifecycleStarted,
+        PublicResult::ImportedReviewSeeded,
+        PublicResult::AssignmentReserved,
+        PublicResult::AssignmentReturned,
+        PublicResult::SubmissionAccepted,
+        PublicResult::ReviewAccepted,
+        PublicResult::CorrectionRequested,
+        PublicResult::AssignmentsInvalidated,
+        PublicResult::Published,
+    ] {
+        assert!(
+            admitted_results.contains(&result),
+            "closed matrix omitted public result {result:?}"
+        );
+    }
+    assert!(authorization_denials > 0);
+    assert!(stale_generations > 0);
+}
+
+#[test]
+fn p04_c03_t01_unreserved_author_matrix_includes_every_assignment_only_rejection() {
+    let author = accept(LifecycleOracle::initial(), LifecycleAction::start_fresh());
+    let assignment = author.observation().eligible_action().unwrap().clone();
+    let illegal = author.illegal_adjacent_actions();
+
+    for action in [
+        LifecycleAction::accept_review(assignment.clone()),
+        LifecycleAction::request_correction(assignment.clone()),
+        LifecycleAction::return_assignment(assignment),
+    ] {
+        assert!(
+            illegal.contains(&action),
+            "closed matrix omitted constructible unreserved action {action:?}"
+        );
+        let rejection = author
+            .clone()
+            .transition(action)
+            .expect_rejected("unreserved assignment-only action must reject");
+        assert_eq!(
+            rejection.error().code(),
+            StableErrorCode::AuthorizationDenied
+        );
+        assert!(!rejection.error().retryable());
+        assert_eq!(rejection.next_state(), &author);
     }
 }
 
@@ -284,8 +458,14 @@ fn p04_c03_t01_oracle_mutations_are_detected_for_each_observable_axis() {
     let expected = oracle.observation().clone();
     for mutation in [
         FixtureMutation::Stage,
+        FixtureMutation::Generation,
         FixtureMutation::Action,
+        FixtureMutation::TaskOneImplementation,
+        FixtureMutation::TaskOneReview,
+        FixtureMutation::TaskTwoImplementation,
+        FixtureMutation::TaskTwoReview,
         FixtureMutation::DependencyReadiness,
+        FixtureMutation::Reservation,
         FixtureMutation::Invalidation,
         FixtureMutation::StableError,
         FixtureMutation::CursorEffect,

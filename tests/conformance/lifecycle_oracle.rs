@@ -82,11 +82,26 @@ pub(crate) enum PublicResult {
     Published,
 }
 
+impl PublicResult {
+    pub(crate) fn mutated(self) -> Self {
+        match self {
+            Self::LifecycleStarted => Self::Published,
+            _ => Self::LifecycleStarted,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FixtureMutation {
     Stage,
+    Generation,
     Action,
+    TaskOneImplementation,
+    TaskOneReview,
+    TaskTwoImplementation,
+    TaskTwoReview,
     DependencyReadiness,
+    Reservation,
     Invalidation,
     StableError,
     CursorEffect,
@@ -206,6 +221,7 @@ impl PublicObservation {
     pub(crate) fn mutated(mut self, mutation: FixtureMutation) -> Self {
         match mutation {
             FixtureMutation::Stage => self.stage = OracleStage::NotStarted,
+            FixtureMutation::Generation => self.generation = self.generation.saturating_add(1),
             FixtureMutation::Action => {
                 self.eligible_action = Some(EligibleAction {
                     role: Role::Coordinator,
@@ -215,10 +231,30 @@ impl PublicObservation {
                     state: WorkState::Eligible,
                 });
             }
+            FixtureMutation::TaskOneImplementation => {
+                self.task_one.implementation_accepted = !self.task_one.implementation_accepted;
+            }
+            FixtureMutation::TaskOneReview => {
+                self.task_one.review_accepted = !self.task_one.review_accepted;
+            }
+            FixtureMutation::TaskTwoImplementation => {
+                self.task_two.implementation_accepted = !self.task_two.implementation_accepted;
+            }
+            FixtureMutation::TaskTwoReview => {
+                self.task_two.review_accepted = !self.task_two.review_accepted;
+            }
             FixtureMutation::DependencyReadiness => {
                 self.task_two_readiness = match self.task_two_readiness {
                     TaskReadiness::Blocked => TaskReadiness::Ready,
                     TaskReadiness::Ready | TaskReadiness::Accepted => TaskReadiness::Blocked,
+                };
+            }
+            FixtureMutation::Reservation => {
+                self.reservation = match self.reservation {
+                    ReservationState::Reserved => ReservationState::Returned,
+                    ReservationState::None
+                    | ReservationState::Available
+                    | ReservationState::Returned => ReservationState::Reserved,
                 };
             }
             FixtureMutation::Invalidation => {
@@ -307,6 +343,42 @@ impl LifecycleAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LifecycleMatrixCase {
+    before: LifecycleOracle,
+    action: LifecycleAction,
+    expected_result: Option<PublicResult>,
+    expected_rejection: Option<StableRejection>,
+    expected_next: LifecycleOracle,
+    expected_observation: PublicObservation,
+}
+
+impl LifecycleMatrixCase {
+    pub(crate) fn before(&self) -> &LifecycleOracle {
+        &self.before
+    }
+
+    pub(crate) fn action(&self) -> &LifecycleAction {
+        &self.action
+    }
+
+    pub(crate) fn expected_result(&self) -> Option<PublicResult> {
+        self.expected_result
+    }
+
+    pub(crate) fn expected_rejection(&self) -> Option<StableRejection> {
+        self.expected_rejection
+    }
+
+    pub(crate) fn expected_next(&self) -> &LifecycleOracle {
+        &self.expected_next
+    }
+
+    pub(crate) fn expected_observation(&self) -> &PublicObservation {
+        &self.expected_observation
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LifecycleOracle {
     state: LifecycleState,
     generation: u64,
@@ -363,74 +435,23 @@ impl LifecycleOracle {
         }
     }
 
-    pub(crate) fn admitted_actions(&self) -> Vec<LifecycleAction> {
-        match self.state {
-            LifecycleState::NotStarted => vec![
-                LifecycleAction::start_fresh(),
-                LifecycleAction::start_imported_candidate(),
-            ],
-            LifecycleState::Work(_) => {
-                let action = self
-                    .current_action()
-                    .expect("work state has one fixture action");
-                let mut actions = match self.reservation {
-                    ReservationState::Available | ReservationState::Returned => {
-                        vec![LifecycleAction::reserve(action)]
-                    }
-                    ReservationState::Reserved => {
-                        let mut actions = vec![LifecycleAction::return_assignment(action.clone())];
-                        if matches!(
-                            action.kind,
-                            ActionKind::PlanningReview
-                                | ActionKind::TaskReview
-                                | ActionKind::HolisticReview
-                        ) {
-                            actions.push(LifecycleAction::accept_review(action.clone()));
-                            actions.push(LifecycleAction::request_correction(action));
-                        } else {
-                            actions.push(LifecycleAction::complete(action));
-                        }
-                        actions
-                    }
-                    ReservationState::None => Vec::new(),
-                };
-                if self.planning_is_accepted() {
-                    actions.push(LifecycleAction::invalidate_from(Path::TaskOne));
-                    if self.task_one == TaskProgress::ReviewAccepted {
-                        actions.push(LifecycleAction::invalidate_from(Path::TaskTwo));
-                    }
-                }
-                actions
-            }
-            LifecycleState::PublicationEligible => vec![
-                LifecycleAction::publish(),
-                LifecycleAction::invalidate_from(Path::TaskOne),
-                LifecycleAction::invalidate_from(Path::TaskTwo),
-            ],
-            LifecycleState::Published => Vec::new(),
-        }
+    pub(crate) fn illegal_adjacent_actions(&self) -> Vec<LifecycleAction> {
+        self.constructible_normalized_actions()
+            .into_iter()
+            .filter(|action| self.expected_matrix_effect(action).1.is_some())
+            .collect()
     }
 
-    pub(crate) fn illegal_adjacent_actions(&self) -> Vec<LifecycleAction> {
-        match self.state {
-            LifecycleState::NotStarted => vec![LifecycleAction::publish()],
-            LifecycleState::Work(_) => {
-                let action = self
-                    .current_action()
-                    .expect("work state has one fixture action");
-                let mut actions = vec![LifecycleAction::publish()];
-                match self.reservation {
-                    ReservationState::Reserved => actions.push(LifecycleAction::start_fresh()),
-                    ReservationState::Available | ReservationState::Returned => {
-                        actions.push(LifecycleAction::complete(action))
-                    }
-                    ReservationState::None => {}
-                }
-                actions
-            }
-            LifecycleState::PublicationEligible => vec![LifecycleAction::start_fresh()],
-            LifecycleState::Published => vec![LifecycleAction::publish()],
-        }
+    pub(crate) fn closed_action_matrix() -> Vec<LifecycleMatrixCase> {
+        Self::fixtures_for_each_stage()
+            .into_iter()
+            .flat_map(|before| {
+                before
+                    .constructible_normalized_actions()
+                    .into_iter()
+                    .map(move |action| before.matrix_case(action))
+            })
+            .collect()
     }
 
     pub(crate) fn fixtures_for_each_stage() -> Vec<Self> {
@@ -453,7 +474,7 @@ impl LifecycleOracle {
             ),
             (
                 LifecycleState::Work(Work::TaskOneCorrection),
-                TaskProgress::ImplementationAccepted,
+                TaskProgress::Pending,
                 TaskProgress::Pending,
             ),
             (
@@ -469,7 +490,7 @@ impl LifecycleOracle {
             (
                 LifecycleState::Work(Work::TaskTwoCorrection),
                 TaskProgress::ReviewAccepted,
-                TaskProgress::ImplementationAccepted,
+                TaskProgress::Pending,
             ),
             (
                 LifecycleState::Work(Work::TaskTwoReview),
@@ -503,6 +524,301 @@ impl LifecycleOracle {
             TaskProgress::ReviewAccepted,
         ));
         fixtures
+    }
+
+    fn constructible_normalized_actions(&self) -> Vec<LifecycleAction> {
+        let mut actions = vec![
+            LifecycleAction::start_fresh(),
+            LifecycleAction::start_imported_candidate(),
+        ];
+        if let Some(current) = self.current_action() {
+            let stale = current.clone().stale();
+            actions.extend([
+                LifecycleAction::reserve(current.clone()),
+                LifecycleAction::complete(current.clone()),
+                LifecycleAction::accept_review(current.clone()),
+                LifecycleAction::request_correction(current.clone()),
+                LifecycleAction::return_assignment(current),
+                LifecycleAction::reserve(stale.clone()),
+                LifecycleAction::complete(stale.clone()),
+                LifecycleAction::accept_review(stale.clone()),
+                LifecycleAction::request_correction(stale.clone()),
+                LifecycleAction::return_assignment(stale),
+            ]);
+        }
+        actions.extend([
+            LifecycleAction::invalidate_from(Path::Project),
+            LifecycleAction::invalidate_from(Path::TaskOne),
+            LifecycleAction::invalidate_from(Path::TaskTwo),
+            LifecycleAction::publish(),
+        ]);
+        actions
+    }
+
+    fn matrix_case(&self, action: LifecycleAction) -> LifecycleMatrixCase {
+        let (expected_result, expected_rejection, expected_next) =
+            self.expected_matrix_effect(&action);
+        let expected_observation = match expected_rejection {
+            Some(rejection) => expected_next.observation_with_error(Some(rejection.code())),
+            None => expected_next.observation(),
+        };
+        LifecycleMatrixCase {
+            before: self.clone(),
+            action,
+            expected_result,
+            expected_rejection,
+            expected_next,
+            expected_observation,
+        }
+    }
+
+    fn expected_matrix_effect(
+        &self,
+        action: &LifecycleAction,
+    ) -> (
+        Option<PublicResult>,
+        Option<StableRejection>,
+        LifecycleOracle,
+    ) {
+        if self.state == LifecycleState::Published {
+            return self.expected_matrix_rejection(StableErrorCode::CoordinationRejected);
+        }
+
+        match action {
+            LifecycleAction::StartFresh if self.state == LifecycleState::NotStarted => self
+                .expected_matrix_advance(
+                    LifecycleState::Work(Work::Author),
+                    PublicResult::LifecycleStarted,
+                ),
+            LifecycleAction::StartImportedCandidate if self.state == LifecycleState::NotStarted => {
+                self.expected_matrix_advance(
+                    LifecycleState::Work(Work::PlanningReview),
+                    PublicResult::ImportedReviewSeeded,
+                )
+            }
+            LifecycleAction::Reserve(supplied) => {
+                if let Some(error) = self.expected_assignment_error(supplied, false) {
+                    return self.expected_matrix_rejection(error);
+                }
+                match self.reservation {
+                    ReservationState::Reserved => {
+                        self.expected_matrix_accept(self.clone(), PublicResult::AssignmentReserved)
+                    }
+                    ReservationState::Available | ReservationState::Returned => {
+                        let mut next = self.clone();
+                        next.reservation = ReservationState::Reserved;
+                        self.expected_matrix_accept(next, PublicResult::AssignmentReserved)
+                    }
+                    ReservationState::None => {
+                        self.expected_matrix_rejection(StableErrorCode::CoordinationRejected)
+                    }
+                }
+            }
+            LifecycleAction::Complete(supplied) => {
+                if let Some(error) = self.expected_assignment_error(supplied, true) {
+                    return self.expected_matrix_rejection(error);
+                }
+                match self.state {
+                    LifecycleState::Work(Work::Author) => self.expected_matrix_advance(
+                        LifecycleState::Work(Work::PlanningReview),
+                        PublicResult::SubmissionAccepted,
+                    ),
+                    LifecycleState::Work(Work::TaskOneImplementation | Work::TaskOneCorrection) => {
+                        let mut next = self.clone();
+                        next.task_one = TaskProgress::ImplementationAccepted;
+                        next.invalidation = match next.invalidation {
+                            Invalidation::TaskOneAndDependent => Invalidation::TaskTwo,
+                            other => other,
+                        };
+                        next.expected_matrix_advance(
+                            LifecycleState::Work(Work::TaskOneReview),
+                            PublicResult::SubmissionAccepted,
+                        )
+                    }
+                    LifecycleState::Work(Work::TaskTwoImplementation | Work::TaskTwoCorrection) => {
+                        let mut next = self.clone();
+                        next.task_two = TaskProgress::ImplementationAccepted;
+                        next.invalidation = Invalidation::None;
+                        next.expected_matrix_advance(
+                            LifecycleState::Work(Work::TaskTwoReview),
+                            PublicResult::SubmissionAccepted,
+                        )
+                    }
+                    _ => self.expected_matrix_rejection(StableErrorCode::CoordinationRejected),
+                }
+            }
+            LifecycleAction::AcceptReview(supplied) => {
+                if let Some(error) = self.expected_assignment_error(supplied, true) {
+                    return self.expected_matrix_rejection(error);
+                }
+                match self.state {
+                    LifecycleState::Work(Work::PlanningReview) => self.expected_matrix_advance(
+                        LifecycleState::Work(Work::TaskOneImplementation),
+                        PublicResult::ReviewAccepted,
+                    ),
+                    LifecycleState::Work(Work::TaskOneReview) => {
+                        let mut next = self.clone();
+                        next.task_one = TaskProgress::ReviewAccepted;
+                        next.expected_matrix_advance(
+                            LifecycleState::Work(Work::TaskTwoImplementation),
+                            PublicResult::ReviewAccepted,
+                        )
+                    }
+                    LifecycleState::Work(Work::TaskTwoReview) => {
+                        let mut next = self.clone();
+                        next.task_two = TaskProgress::ReviewAccepted;
+                        next.expected_matrix_advance(
+                            LifecycleState::Work(Work::HolisticReview),
+                            PublicResult::ReviewAccepted,
+                        )
+                    }
+                    LifecycleState::Work(Work::HolisticReview) => self.expected_matrix_advance(
+                        LifecycleState::PublicationEligible,
+                        PublicResult::ReviewAccepted,
+                    ),
+                    _ => self.expected_matrix_rejection(StableErrorCode::CoordinationRejected),
+                }
+            }
+            LifecycleAction::RequestCorrection(supplied) => {
+                if let Some(error) = self.expected_assignment_error(supplied, true) {
+                    return self.expected_matrix_rejection(error);
+                }
+                match self.state {
+                    LifecycleState::Work(Work::PlanningReview) => self.expected_matrix_advance(
+                        LifecycleState::Work(Work::Author),
+                        PublicResult::CorrectionRequested,
+                    ),
+                    LifecycleState::Work(Work::TaskOneReview) => {
+                        let mut next = self.clone();
+                        next.task_one = TaskProgress::Pending;
+                        next.expected_matrix_advance(
+                            LifecycleState::Work(Work::TaskOneCorrection),
+                            PublicResult::CorrectionRequested,
+                        )
+                    }
+                    LifecycleState::Work(Work::TaskTwoReview | Work::HolisticReview) => {
+                        let mut next = self.clone();
+                        next.task_two = TaskProgress::Pending;
+                        next.expected_matrix_advance(
+                            LifecycleState::Work(Work::TaskTwoCorrection),
+                            PublicResult::CorrectionRequested,
+                        )
+                    }
+                    _ => self.expected_matrix_rejection(StableErrorCode::CoordinationRejected),
+                }
+            }
+            LifecycleAction::ReturnAssignment(supplied) => {
+                if let Some(error) = self.expected_assignment_error(supplied, true) {
+                    return self.expected_matrix_rejection(error);
+                }
+                let mut next = self.clone();
+                next.reservation = ReservationState::Returned;
+                self.expected_matrix_accept(next, PublicResult::AssignmentReturned)
+            }
+            LifecycleAction::InvalidateFrom(Path::TaskOne) if self.planning_is_accepted() => {
+                let mut next = self.clone();
+                next.task_one = TaskProgress::Pending;
+                next.task_two = TaskProgress::Pending;
+                next.invalidation = Invalidation::TaskOneAndDependent;
+                next.expected_matrix_advance(
+                    LifecycleState::Work(Work::TaskOneCorrection),
+                    PublicResult::AssignmentsInvalidated,
+                )
+            }
+            LifecycleAction::InvalidateFrom(Path::TaskTwo)
+                if self.planning_is_accepted() && self.task_one == TaskProgress::ReviewAccepted =>
+            {
+                let mut next = self.clone();
+                next.task_two = TaskProgress::Pending;
+                next.invalidation = Invalidation::TaskTwo;
+                next.expected_matrix_advance(
+                    LifecycleState::Work(Work::TaskTwoCorrection),
+                    PublicResult::AssignmentsInvalidated,
+                )
+            }
+            LifecycleAction::Publish if self.state == LifecycleState::PublicationEligible => {
+                self.expected_matrix_advance(LifecycleState::Published, PublicResult::Published)
+            }
+            LifecycleAction::StartFresh
+            | LifecycleAction::StartImportedCandidate
+            | LifecycleAction::InvalidateFrom(_)
+            | LifecycleAction::Publish => {
+                self.expected_matrix_rejection(StableErrorCode::CoordinationRejected)
+            }
+        }
+    }
+
+    fn expected_assignment_error(
+        &self,
+        supplied: &EligibleAction,
+        requires_reservation: bool,
+    ) -> Option<StableErrorCode> {
+        let Some(current) = self.current_action() else {
+            return Some(StableErrorCode::CoordinationRejected);
+        };
+        if supplied.generation != self.generation {
+            return Some(StableErrorCode::StaleGeneration);
+        }
+        if supplied.role != current.role
+            || supplied.kind != current.kind
+            || supplied.path != current.path
+        {
+            return Some(StableErrorCode::CoordinationRejected);
+        }
+        if requires_reservation && self.reservation != ReservationState::Reserved {
+            return Some(StableErrorCode::AuthorizationDenied);
+        }
+        None
+    }
+
+    fn expected_matrix_advance(
+        &self,
+        state: LifecycleState,
+        result: PublicResult,
+    ) -> (
+        Option<PublicResult>,
+        Option<StableRejection>,
+        LifecycleOracle,
+    ) {
+        let mut next = self.clone();
+        next.state = state;
+        next.generation += 1;
+        next.reservation = if matches!(state, LifecycleState::Work(_)) {
+            ReservationState::Available
+        } else {
+            ReservationState::None
+        };
+        self.expected_matrix_accept(next, result)
+    }
+
+    fn expected_matrix_accept(
+        &self,
+        next: LifecycleOracle,
+        result: PublicResult,
+    ) -> (
+        Option<PublicResult>,
+        Option<StableRejection>,
+        LifecycleOracle,
+    ) {
+        (Some(result), None, next)
+    }
+
+    fn expected_matrix_rejection(
+        &self,
+        code: StableErrorCode,
+    ) -> (
+        Option<PublicResult>,
+        Option<StableRejection>,
+        LifecycleOracle,
+    ) {
+        (
+            None,
+            Some(StableRejection {
+                code,
+                retryable: code == StableErrorCode::StaleGeneration,
+            }),
+            self.clone(),
+        )
     }
 
     fn fixture(
