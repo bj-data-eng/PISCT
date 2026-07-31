@@ -9,10 +9,12 @@ The standalone P04 packet is the only active planning authority.
 | `plans/specs/p04-server-owned-hierarchy.md` | reviewed | `8f8a328650435298ee41d0e3c3a327e5cac918e30dd849696b171465e2febd74` | `fe035b8af5ec9db0a41e85bbf4c69771c1b114ca` |
 | `plans/sequences/p04-server-owned-hierarchy.md` | reviewed | `7b5318f4a14d010d6b8a693d2cbaa9bd6066e18a4dfd58788d9fca04520bd0e5` | `f0c7c3c8d6de74e7f3fe420dbd215c78828beb90` |
 | `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | complete | `1fc37bce7280e5cc27ba27b4763ddf35a2ad7763e409a5c7cd208ed51a42bf2a` | `624f4a8f8bd89914a84dea5c63b78d411b3ac0e1` |
-| `plans/cycles/p04-server-owned-hierarchy-c02-declarative-harness-foundation.md` | in progress | `34f0c7cc86dcded8bce6a0e44e236d8b624a24463f6fd400ab5da77695e391c2` | `564d9c9fd97a5461115152cd68768b9cbd2d2ac9` |
+| `plans/cycles/p04-server-owned-hierarchy-c02-declarative-harness-foundation.md` | complete | `0f00faac02fba94f693edfffbf5388524b0c0ca2caa1289e734e39d6caf99e7e` | `5f70414b33c713830cfa83eb2d2e1152423b6671` |
+| `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | draft | pending review | pending |
 
-The current cycle is `C02 Declarative Harness Foundation`, its recorded cycle
-base is `624f4a8f8bd89914a84dea5c63b78d411b3ac0e1`, and its next action is T01.
+The current cycle is `C03 Lifecycle And Authority Matrix`, its recorded cycle
+base is `5f70414b33c713830cfa83eb2d2e1152423b6671`, and its next action is cycle-plan
+review.
 
 ## 2. Historical Evidence
 
