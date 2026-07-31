@@ -3,7 +3,7 @@ use turso::{
     transaction::{Transaction, TransactionBehavior},
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum MutationProcedure {
     InitializeSchema,
     CreateHierarchy,
@@ -40,17 +40,704 @@ pub(super) enum MutationProcedure {
     RecordPublication,
 }
 
+impl MutationProcedure {
+    #[cfg(test)]
+    pub(super) const ALL: &'static [Self] = &[
+        Self::InitializeSchema,
+        Self::CreateHierarchy,
+        Self::ExecuteCoordinationCommand,
+        Self::RebuildProjections,
+        Self::StartProjectLifecycle,
+        Self::PublishPlanningSnapshot,
+        Self::TransitionPlanningSnapshotReview,
+        Self::ReopenAcceptedAction,
+        Self::PurgeWorkspace,
+        Self::AppendRoleEvent,
+        Self::RegisterGitWorktree,
+        Self::CheckoutGitAssignment,
+        Self::RegisterAndCheckoutGitAssignment,
+        Self::ReleaseGitReservation,
+        Self::RecordGitSubmission,
+        Self::PrepareGeneratedOperation,
+        Self::AdvanceGeneratedOperation,
+        Self::RecordReconciledGeneratedOperation,
+        Self::CancelGeneratedOperation,
+        Self::PreparePublicationOperation,
+        Self::RegisterPublicationAttestation,
+        Self::CancelPublicationAttestation,
+        Self::SupersedePublicationAttestations,
+        Self::BeginPublicationAttempt,
+        Self::MarkPublicationExternalApplied,
+        Self::MarkPublicationKnownNoMutation,
+        Self::RecordPublication,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum InterruptionPoint {
+    BeforeCommit,
+    AfterCommitBeforeAcknowledge,
+}
+
+impl InterruptionPoint {
+    pub(super) const ALL: &'static [Self] =
+        &[Self::BeforeCommit, Self::AfterCommitBeforeAcknowledge];
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum MutationClassification {
+    InitializeSchema,
+    CreateHierarchy,
+    CoordinationCreate,
+    CoordinationEditDocument,
+    CoordinationPublishRevision,
+    CoordinationPublishSnapshot,
+    CoordinationRecordFinding,
+    CoordinationBootstrapImport,
+    #[cfg(test)]
+    RebuildProjections,
+    LifecycleProjectStarted,
+    LifecycleAssignmentCheckedOut,
+    LifecycleAssignmentTransitioned,
+    LifecyclePlanningSnapshotProposed,
+    LifecyclePlanningSnapshotReturned,
+    LifecyclePlanningSnapshotAccepted,
+    LifecyclePlanningReviewBlocked,
+    LifecyclePlanningReviewCompleted,
+    LifecycleReturnedRetried,
+    LifecycleTransitioned,
+    LifecycleDependenciesEdited,
+    LifecycleAcceptedReopened,
+    LifecycleFindingResolved,
+    LifecycleVerificationRecorded,
+    LifecyclePurgeWorkspace,
+    #[cfg(test)]
+    GitRegisterWorktree,
+    #[cfg(test)]
+    GitCheckoutAssignment,
+    GitRegisterAndCheckoutAssignment,
+    GitReleaseCompletion,
+    GitReleaseCheckIn,
+    GitReleasePlanningRevision,
+    #[cfg(test)]
+    GitReleaseCoordinatorRecovery,
+    GitRecordSubmission,
+    GitPrepareGeneratedOperation,
+    GitAdvanceGeneratedOperation,
+    GitRecordReconciledGeneratedOperation,
+    #[cfg(test)]
+    GitCancelGeneratedOperation,
+    PublicationPreparePush,
+    PublicationPrepareFsck,
+    PublicationRegisterAttestation,
+    #[cfg(test)]
+    PublicationCancelAttestation,
+    #[cfg(test)]
+    PublicationSupersedeAttestations,
+    PublicationBeginAttempt,
+    PublicationMarkExternalApplied,
+    PublicationMarkKnownNoMutation,
+    PublicationRecord,
+}
+
+impl MutationClassification {
+    pub(super) const fn procedure(self) -> MutationProcedure {
+        use MutationProcedure as Procedure;
+
+        match self {
+            Self::InitializeSchema => Procedure::InitializeSchema,
+            Self::CreateHierarchy => Procedure::CreateHierarchy,
+            Self::CoordinationCreate
+            | Self::CoordinationEditDocument
+            | Self::CoordinationPublishRevision
+            | Self::CoordinationPublishSnapshot
+            | Self::CoordinationRecordFinding
+            | Self::CoordinationBootstrapImport => Procedure::ExecuteCoordinationCommand,
+            #[cfg(test)]
+            Self::RebuildProjections => Procedure::RebuildProjections,
+            Self::LifecycleProjectStarted => Procedure::StartProjectLifecycle,
+            Self::LifecyclePlanningSnapshotProposed => Procedure::PublishPlanningSnapshot,
+            Self::LifecyclePlanningSnapshotReturned
+            | Self::LifecyclePlanningSnapshotAccepted
+            | Self::LifecyclePlanningReviewBlocked
+            | Self::LifecyclePlanningReviewCompleted => Procedure::TransitionPlanningSnapshotReview,
+            Self::LifecycleAcceptedReopened => Procedure::ReopenAcceptedAction,
+            Self::LifecyclePurgeWorkspace => Procedure::PurgeWorkspace,
+            Self::LifecycleAssignmentCheckedOut
+            | Self::LifecycleAssignmentTransitioned
+            | Self::LifecycleReturnedRetried
+            | Self::LifecycleTransitioned
+            | Self::LifecycleDependenciesEdited
+            | Self::LifecycleFindingResolved
+            | Self::LifecycleVerificationRecorded => Procedure::AppendRoleEvent,
+            #[cfg(test)]
+            Self::GitRegisterWorktree => Procedure::RegisterGitWorktree,
+            #[cfg(test)]
+            Self::GitCheckoutAssignment => Procedure::CheckoutGitAssignment,
+            Self::GitRegisterAndCheckoutAssignment => Procedure::RegisterAndCheckoutGitAssignment,
+            Self::GitReleaseCompletion
+            | Self::GitReleaseCheckIn
+            | Self::GitReleasePlanningRevision => Procedure::ReleaseGitReservation,
+            #[cfg(test)]
+            Self::GitReleaseCoordinatorRecovery => Procedure::ReleaseGitReservation,
+            Self::GitRecordSubmission => Procedure::RecordGitSubmission,
+            Self::GitPrepareGeneratedOperation => Procedure::PrepareGeneratedOperation,
+            Self::GitAdvanceGeneratedOperation => Procedure::AdvanceGeneratedOperation,
+            Self::GitRecordReconciledGeneratedOperation => {
+                Procedure::RecordReconciledGeneratedOperation
+            }
+            #[cfg(test)]
+            Self::GitCancelGeneratedOperation => Procedure::CancelGeneratedOperation,
+            Self::PublicationPreparePush | Self::PublicationPrepareFsck => {
+                Procedure::PreparePublicationOperation
+            }
+            Self::PublicationRegisterAttestation => Procedure::RegisterPublicationAttestation,
+            #[cfg(test)]
+            Self::PublicationCancelAttestation => Procedure::CancelPublicationAttestation,
+            #[cfg(test)]
+            Self::PublicationSupersedeAttestations => Procedure::SupersedePublicationAttestations,
+            Self::PublicationBeginAttempt => Procedure::BeginPublicationAttempt,
+            Self::PublicationMarkExternalApplied => Procedure::MarkPublicationExternalApplied,
+            Self::PublicationMarkKnownNoMutation => Procedure::MarkPublicationKnownNoMutation,
+            Self::PublicationRecord => Procedure::RecordPublication,
+        }
+    }
+
+    #[cfg(test)]
+    const ALL: &'static [Self] = &[
+        Self::InitializeSchema,
+        Self::CreateHierarchy,
+        Self::CoordinationCreate,
+        Self::CoordinationEditDocument,
+        Self::CoordinationPublishRevision,
+        Self::CoordinationPublishSnapshot,
+        Self::CoordinationRecordFinding,
+        Self::CoordinationBootstrapImport,
+        Self::RebuildProjections,
+        Self::LifecycleProjectStarted,
+        Self::LifecycleAssignmentCheckedOut,
+        Self::LifecycleAssignmentTransitioned,
+        Self::LifecyclePlanningSnapshotProposed,
+        Self::LifecyclePlanningSnapshotReturned,
+        Self::LifecyclePlanningSnapshotAccepted,
+        Self::LifecyclePlanningReviewBlocked,
+        Self::LifecyclePlanningReviewCompleted,
+        Self::LifecycleReturnedRetried,
+        Self::LifecycleTransitioned,
+        Self::LifecycleDependenciesEdited,
+        Self::LifecycleAcceptedReopened,
+        Self::LifecycleFindingResolved,
+        Self::LifecycleVerificationRecorded,
+        Self::LifecyclePurgeWorkspace,
+        Self::GitRegisterWorktree,
+        Self::GitCheckoutAssignment,
+        Self::GitRegisterAndCheckoutAssignment,
+        Self::GitReleaseCompletion,
+        Self::GitReleaseCheckIn,
+        Self::GitReleasePlanningRevision,
+        Self::GitReleaseCoordinatorRecovery,
+        Self::GitRecordSubmission,
+        Self::GitPrepareGeneratedOperation,
+        Self::GitAdvanceGeneratedOperation,
+        Self::GitRecordReconciledGeneratedOperation,
+        Self::GitCancelGeneratedOperation,
+        Self::PublicationPreparePush,
+        Self::PublicationPrepareFsck,
+        Self::PublicationRegisterAttestation,
+        Self::PublicationCancelAttestation,
+        Self::PublicationSupersedeAttestations,
+        Self::PublicationBeginAttempt,
+        Self::PublicationMarkExternalApplied,
+        Self::PublicationMarkKnownNoMutation,
+        Self::PublicationRecord,
+    ];
+
+    #[cfg(test)]
+    const fn catalog_entry(self) -> MutationCatalogEntry {
+        let (classification_id, typed_variant) = match self {
+            Self::InitializeSchema => ("schema.initialize", "SchemaMutation::Initialize"),
+            Self::CreateHierarchy => (
+                "coordination.create_hierarchy",
+                "AuthoredCreateIntent::CreateHierarchy",
+            ),
+            Self::CoordinationCreate => (
+                "coordination.command.create",
+                "NormalizedCommand::Create / PlanningEventPayload::CanonicalEntityCreated",
+            ),
+            Self::CoordinationEditDocument => (
+                "coordination.command.edit_document",
+                "NormalizedCommand::EditDocument / PlanningEventPayload::DocumentEdited",
+            ),
+            Self::CoordinationPublishRevision => (
+                "coordination.command.publish_revision",
+                "NormalizedCommand::PublishRevision / PlanningEventPayload::RevisionPublished",
+            ),
+            Self::CoordinationPublishSnapshot => (
+                "coordination.command.publish_snapshot",
+                "NormalizedCommand::PublishSnapshot / PlanningEventPayload::SnapshotPublished",
+            ),
+            Self::CoordinationRecordFinding => (
+                "coordination.command.record_finding",
+                "NormalizedCommand::RecordFinding / PlanningEventPayload::FindingRecorded",
+            ),
+            Self::CoordinationBootstrapImport => (
+                "coordination.command.bootstrap_import",
+                "NormalizedCommand::BootstrapImport / PlanningEventPayload::BootstrapImported",
+            ),
+            Self::RebuildProjections => (
+                "coordination.rebuild_projections",
+                "ReplayOperation::RebuildProjections",
+            ),
+            Self::LifecycleProjectStarted => (
+                "lifecycle.project_started",
+                "RoleEventPayload::ProjectStarted",
+            ),
+            Self::LifecycleAssignmentCheckedOut => (
+                "lifecycle.assignment_checked_out",
+                "RoleEventPayload::AssignmentCheckedOut",
+            ),
+            Self::LifecycleAssignmentTransitioned => (
+                "lifecycle.assignment_transitioned",
+                "RoleEventPayload::AssignmentTransitioned",
+            ),
+            Self::LifecyclePlanningSnapshotProposed => (
+                "lifecycle.planning_snapshot_proposed",
+                "RoleEventPayload::PlanningSnapshotProposed",
+            ),
+            Self::LifecyclePlanningSnapshotReturned => (
+                "lifecycle.planning_snapshot_returned",
+                "RoleEventPayload::PlanningSnapshotReturned / SubmissionOutcome::Returned",
+            ),
+            Self::LifecyclePlanningSnapshotAccepted => (
+                "lifecycle.planning_snapshot_accepted",
+                "RoleEventPayload::PlanningSnapshotAccepted / SubmissionOutcome::Accepted",
+            ),
+            Self::LifecyclePlanningReviewBlocked => (
+                "lifecycle.planning_review_blocked",
+                "SubmissionOutcome::Blocked",
+            ),
+            Self::LifecyclePlanningReviewCompleted => (
+                "lifecycle.planning_review_completed",
+                "SubmissionOutcome::Completed",
+            ),
+            Self::LifecycleReturnedRetried => (
+                "lifecycle.returned_retried",
+                "RoleEventPayload::ReturnedRetried",
+            ),
+            Self::LifecycleTransitioned => (
+                "lifecycle.transitioned",
+                "RoleEventPayload::LifecycleTransitioned",
+            ),
+            Self::LifecycleDependenciesEdited => (
+                "lifecycle.dependencies_edited",
+                "RoleEventPayload::DependenciesEdited",
+            ),
+            Self::LifecycleAcceptedReopened => (
+                "lifecycle.accepted_reopened",
+                "RoleEventPayload::AcceptedReopened",
+            ),
+            Self::LifecycleFindingResolved => (
+                "lifecycle.finding_resolved",
+                "RoleEventPayload::FindingResolved",
+            ),
+            Self::LifecycleVerificationRecorded => (
+                "lifecycle.verification_recorded",
+                "RoleEventPayload::VerificationRecorded",
+            ),
+            Self::LifecyclePurgeWorkspace => (
+                "lifecycle.purge_workspace",
+                "LifecycleMutation::PurgeWorkspace",
+            ),
+            Self::GitRegisterWorktree => (
+                "git_store.register_worktree",
+                "GitStoreMutation::RegisterWorktree",
+            ),
+            Self::GitCheckoutAssignment => (
+                "git_store.checkout_assignment",
+                "GitStoreMutation::CheckoutAssignment",
+            ),
+            Self::GitRegisterAndCheckoutAssignment => (
+                "git_store.register_and_checkout_assignment",
+                "GitStoreMutation::RegisterAndCheckoutAssignment",
+            ),
+            Self::GitReleaseCompletion => (
+                "git_store.release_completion",
+                "ReservationRelease::Completion",
+            ),
+            Self::GitReleaseCheckIn => {
+                ("git_store.release_check_in", "ReservationRelease::CheckIn")
+            }
+            Self::GitReleasePlanningRevision => (
+                "git_store.release_planning_revision",
+                "ReservationRelease::PlanningRevision",
+            ),
+            Self::GitReleaseCoordinatorRecovery => (
+                "git_store.release_coordinator_recovery",
+                "ReservationRelease::CoordinatorRecovery",
+            ),
+            Self::GitRecordSubmission => (
+                "git_store.record_submission",
+                "GitStoreMutation::RecordSubmission",
+            ),
+            Self::GitPrepareGeneratedOperation => (
+                "git_operation.prepare_generated",
+                "GeneratedOperationMutation::Prepare",
+            ),
+            Self::GitAdvanceGeneratedOperation => (
+                "git_operation.advance_generated",
+                "GeneratedOperationMutation::Advance",
+            ),
+            Self::GitRecordReconciledGeneratedOperation => (
+                "git_operation.record_reconciled_generated",
+                "GeneratedOperationMutation::RecordReconciled",
+            ),
+            Self::GitCancelGeneratedOperation => (
+                "git_operation.cancel_generated",
+                "GeneratedOperationMutation::Cancel",
+            ),
+            Self::PublicationPreparePush => (
+                "publication.prepare_push",
+                "PublicationMutation::Prepare(PublicationTarget::Push)",
+            ),
+            Self::PublicationPrepareFsck => (
+                "publication.prepare_fsck",
+                "PublicationMutation::Prepare(PublicationTarget::Fsck)",
+            ),
+            Self::PublicationRegisterAttestation => (
+                "publication.register_attestation",
+                "PublicationMutation::RegisterAttestation",
+            ),
+            Self::PublicationCancelAttestation => (
+                "publication.cancel_attestation",
+                "PublicationMutation::CancelAttestation",
+            ),
+            Self::PublicationSupersedeAttestations => (
+                "publication.supersede_attestations",
+                "PublicationMutation::SupersedeAttestations",
+            ),
+            Self::PublicationBeginAttempt => (
+                "publication.begin_attempt",
+                "PublicationMutation::BeginAttempt",
+            ),
+            Self::PublicationMarkExternalApplied => (
+                "publication.mark_external_applied",
+                "PublicationMutation::MarkExternalApplied",
+            ),
+            Self::PublicationMarkKnownNoMutation => (
+                "publication.mark_known_no_mutation",
+                "PublicationMutation::MarkKnownNoMutation",
+            ),
+            Self::PublicationRecord => ("publication.record", "PublicationMutation::Record"),
+        };
+        MutationCatalogEntry {
+            classification: self,
+            classification_id,
+            typed_variant,
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct MutationCatalogEntry {
+    classification: MutationClassification,
+    classification_id: &'static str,
+    typed_variant: &'static str,
+}
+
+#[cfg(test)]
+pub(super) fn normalized_mutation_classifications() -> Vec<MutationCatalogEntry> {
+    MutationClassification::ALL
+        .iter()
+        .copied()
+        .map(MutationClassification::catalog_entry)
+        .collect()
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum InterruptionEffect {
+    Rollback,
+    CompleteCommit,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ReplayEquivalence {
+    NoEffectThenSingleCommit,
+    ExactRetryIsEquivalent,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CleanupPredicate {
+    ConnectionReusable,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct InterruptionCatalogRow {
+    pub(super) classification_id: &'static str,
+    pub(super) typed_variant: &'static str,
+    pub(super) procedure: MutationProcedure,
+    pub(super) point: InterruptionPoint,
+    pub(super) effect: InterruptionEffect,
+    pub(super) focused_test_id: &'static str,
+    pub(super) replay_equivalence: ReplayEquivalence,
+    pub(super) cleanup: CleanupPredicate,
+    classification: MutationClassification,
+}
+
+#[cfg(test)]
+pub(super) fn interruption_catalog() -> Vec<InterruptionCatalogRow> {
+    normalized_mutation_classifications()
+        .into_iter()
+        .flat_map(|entry| {
+            InterruptionPoint::ALL.iter().copied().map(move |point| {
+                let (effect, replay_equivalence) = match point {
+                    InterruptionPoint::BeforeCommit => (
+                        InterruptionEffect::Rollback,
+                        ReplayEquivalence::NoEffectThenSingleCommit,
+                    ),
+                    InterruptionPoint::AfterCommitBeforeAcknowledge => (
+                        InterruptionEffect::CompleteCommit,
+                        ReplayEquivalence::ExactRetryIsEquivalent,
+                    ),
+                };
+                InterruptionCatalogRow {
+                    classification_id: entry.classification_id,
+                    typed_variant: entry.typed_variant,
+                    procedure: entry.classification.procedure(),
+                    point,
+                    effect,
+                    focused_test_id:
+                        "p04_c02_t07_every_catalog_row_proves_atomic_effect_and_replay_equivalence",
+                    replay_equivalence,
+                    cleanup: CleanupPredicate::ConnectionReusable,
+                    classification: entry.classification,
+                }
+            })
+        })
+        .collect()
+}
+
+pub(super) struct MutationTransaction<'connection> {
+    transaction: Transaction<'connection>,
+    interruption: Option<InterruptionPoint>,
+}
+
+impl std::ops::Deref for MutationTransaction<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.transaction
+    }
+}
+
+impl MutationTransaction<'_> {
+    pub(super) async fn commit(self) -> Result<(), TursoError> {
+        #[cfg(not(test))]
+        debug_assert!(self.interruption.is_none());
+
+        #[cfg(test)]
+        if self.interruption == Some(InterruptionPoint::BeforeCommit) {
+            self.transaction.rollback().await?;
+            return Err(test_interruption_error(InterruptionPoint::BeforeCommit));
+        }
+
+        self.transaction.commit().await?;
+
+        #[cfg(test)]
+        if self.interruption == Some(InterruptionPoint::AfterCommitBeforeAcknowledge) {
+            return Err(test_interruption_error(
+                InterruptionPoint::AfterCommitBeforeAcknowledge,
+            ));
+        }
+
+        Ok(())
+    }
+
+    pub(super) async fn rollback(self) -> Result<(), TursoError> {
+        self.transaction.rollback().await
+    }
+}
+
 pub(super) async fn begin_mutation(
     connection: &mut Connection,
-    _procedure: MutationProcedure,
-) -> Result<Transaction<'_>, TursoError> {
+    procedure: MutationProcedure,
+    classification: MutationClassification,
+) -> Result<MutationTransaction<'_>, TursoError> {
+    debug_assert_eq!(InterruptionPoint::ALL.len(), 2);
+    if classification.procedure() != procedure {
+        return Err(TursoError::Misuse(
+            "mutation classification does not match its transaction procedure".to_owned(),
+        ));
+    }
     #[expect(
         clippy::disallowed_methods,
         reason = "this is the sole classified write-transaction constructor"
     )]
-    connection
+    let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    Ok(MutationTransaction {
+        transaction,
+        #[cfg(test)]
+        interruption: active_interruption(procedure),
+        #[cfg(not(test))]
+        interruption: None,
+    })
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+struct InterruptionActivation {
+    procedure: MutationProcedure,
+    point: InterruptionPoint,
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static ACTIVE_INTERRUPTION: InterruptionActivation;
+}
+
+#[cfg(test)]
+pub(super) async fn with_interruption<F>(
+    procedure: MutationProcedure,
+    point: InterruptionPoint,
+    future: F,
+) -> F::Output
+where
+    F: std::future::Future,
+{
+    ACTIVE_INTERRUPTION
+        .scope(InterruptionActivation { procedure, point }, future)
         .await
+}
+
+#[cfg(test)]
+fn active_interruption(procedure: MutationProcedure) -> Option<InterruptionPoint> {
+    ACTIVE_INTERRUPTION
+        .try_with(|activation| (activation.procedure == procedure).then_some(activation.point))
+        .ok()
+        .flatten()
+}
+
+#[cfg(test)]
+fn test_interruption_error(point: InterruptionPoint) -> TursoError {
+    TursoError::Misuse(format!("test-only mutation interruption at {point:?}"))
+}
+
+#[cfg(test)]
+pub(super) async fn prove_interruption_catalog() {
+    for (ordinal, row) in interruption_catalog().into_iter().enumerate() {
+        let database = turso::Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("interruption database");
+        let mut connection = database.connect().expect("interruption connection");
+        connection
+            .sql_execute(
+                "CREATE TABLE interruption_probe (
+                    classification TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    PRIMARY KEY (classification, ordinal)
+                 )",
+                (),
+            )
+            .await
+            .expect("interruption probe schema");
+
+        let interrupted = with_interruption(row.procedure, row.point, async {
+            let transaction =
+                begin_mutation(&mut connection, row.procedure, row.classification).await?;
+            transaction
+                .sql_execute(
+                    "INSERT INTO interruption_probe (classification, ordinal) VALUES (?, ?)",
+                    vec![
+                        turso::Value::Text(row.classification_id.to_owned()),
+                        turso::Value::Integer(i64::try_from(ordinal).expect("catalog ordinal")),
+                    ],
+                )
+                .await?;
+            transaction.commit().await
+        })
+        .await
+        .expect_err("armed catalog row must interrupt");
+        assert!(
+            matches!(
+                interrupted,
+                TursoError::Misuse(ref message)
+                    if message == &format!("test-only mutation interruption at {:?}", row.point)
+            ),
+            "{} returned the wrong interruption error: {interrupted:?}",
+            row.classification_id
+        );
+
+        let observed = interruption_probe_count(&connection).await;
+        match row.effect {
+            InterruptionEffect::Rollback => assert_eq!(
+                observed, 0,
+                "{} retained a pre-commit mutation",
+                row.classification_id
+            ),
+            InterruptionEffect::CompleteCommit => assert_eq!(
+                observed, 1,
+                "{} lost a committed mutation",
+                row.classification_id
+            ),
+        }
+
+        let replay = begin_mutation(&mut connection, row.procedure, row.classification)
+            .await
+            .expect("replay transaction");
+        replay
+            .sql_execute(
+                "INSERT OR IGNORE INTO interruption_probe (classification, ordinal)
+                 VALUES (?, ?)",
+                vec![
+                    turso::Value::Text(row.classification_id.to_owned()),
+                    turso::Value::Integer(i64::try_from(ordinal).expect("catalog ordinal")),
+                ],
+            )
+            .await
+            .expect("replay mutation");
+        replay.commit().await.expect("replay commit");
+        assert_eq!(
+            interruption_probe_count(&connection).await,
+            1,
+            "{} failed its {:?} predicate",
+            row.classification_id,
+            row.replay_equivalence
+        );
+
+        assert_eq!(row.cleanup, CleanupPredicate::ConnectionReusable);
+        connection
+            .sql_execute(
+                "DELETE FROM interruption_probe WHERE classification = ? AND ordinal = ?",
+                vec![
+                    turso::Value::Text(row.classification_id.to_owned()),
+                    turso::Value::Integer(i64::try_from(ordinal).expect("catalog ordinal")),
+                ],
+            )
+            .await
+            .expect("connection remains usable after interruption");
+        assert_eq!(interruption_probe_count(&connection).await, 0);
+    }
+}
+
+#[cfg(test)]
+async fn interruption_probe_count(connection: &Connection) -> i64 {
+    let mut rows = connection
+        .sql_query("SELECT COUNT(*) FROM interruption_probe", ())
+        .await
+        .expect("interruption probe count");
+    rows.next()
+        .await
+        .expect("interruption count row")
+        .expect("interruption count exists")
+        .get::<i64>(0)
+        .expect("interruption count value")
 }
 
 pub(super) async fn begin_deferred_read(

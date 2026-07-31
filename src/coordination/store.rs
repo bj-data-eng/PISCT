@@ -31,7 +31,7 @@ use super::{
     role::{CoordinatorCreateKind, CoordinatorCreateResult, ImportResult},
     schema::{SCHEMA_IDENTITY, SCHEMA_V5, SchemaContract, SchemaContractError},
     sha256,
-    transaction_boundary::MutationProcedure,
+    transaction_boundary::{MutationClassification, MutationProcedure},
 };
 
 #[cfg(test)]
@@ -674,6 +674,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::InitializeSchema,
+            MutationClassification::InitializeSchema,
         )
         .await?;
         transaction.sql_execute_batch(SCHEMA_V5).await?;
@@ -768,6 +769,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::CreateHierarchy,
+            MutationClassification::CreateHierarchy,
         )
         .await?;
         let result = execute_create_in_transaction(&transaction, authored).await;
@@ -792,6 +794,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::ExecuteCoordinationCommand,
+            command.mutation_classification(),
         )
         .await?;
         let result = execute_in_transaction(&transaction, command).await;
@@ -1783,6 +1786,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::RebuildProjections,
+            MutationClassification::RebuildProjections,
         )
         .await?;
         transaction
@@ -2066,16 +2070,21 @@ async fn prepare_payload(
     command: &NormalizedCommand,
     anticipated_event_sequence: u64,
 ) -> Result<StoredEventPayload, CoordinationStoreError> {
-    match command {
+    let planning = match command {
         NormalizedCommand::Create(_)
         | NormalizedCommand::EditDocument(_)
         | NormalizedCommand::PublishRevision(_)
         | NormalizedCommand::PublishSnapshot(_)
         | NormalizedCommand::RecordFinding(_)
-        | NormalizedCommand::BootstrapImport(_) => Ok(StoredEventPayload::Planning(
-            prepare_planning_event(connection, command, anticipated_event_sequence).await?,
-        )),
-    }
+        | NormalizedCommand::BootstrapImport(_) => {
+            prepare_planning_event(connection, command, anticipated_event_sequence).await?
+        }
+    };
+    debug_assert_eq!(
+        planning.mutation_classification(),
+        command.mutation_classification()
+    );
+    Ok(StoredEventPayload::Planning(planning))
 }
 
 async fn apply_payload(

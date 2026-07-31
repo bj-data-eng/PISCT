@@ -20,7 +20,7 @@ use super::{
     git_journal::{GitJournalError, append_checkpoint},
     path::{EntityKind, HierarchyPath},
     store::CoordinationStore,
-    transaction_boundary::MutationProcedure,
+    transaction_boundary::{MutationClassification, MutationProcedure},
 };
 
 #[derive(Debug)]
@@ -151,6 +151,13 @@ pub(super) enum PublicationTarget {
 }
 
 impl PublicationTarget {
+    const fn mutation_classification(&self) -> MutationClassification {
+        match self {
+            Self::Push { .. } => MutationClassification::PublicationPreparePush,
+            Self::Fsck => MutationClassification::PublicationPrepareFsck,
+        }
+    }
+
     pub(super) fn push(
         remote: RemoteName,
         destination: impl Into<String>,
@@ -511,6 +518,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::PreparePublicationOperation,
+            target.mutation_classification(),
         )
         .await?;
         let basis = publication_basis(&transaction, assignment_id).await?;
@@ -604,6 +612,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::RegisterPublicationAttestation,
+            MutationClassification::PublicationRegisterAttestation,
         )
         .await?;
         let operation = read_publication(&transaction, operation_id).await?;
@@ -807,6 +816,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::CancelPublicationAttestation,
+            MutationClassification::PublicationCancelAttestation,
         )
         .await?;
         let operation = read_publication(&transaction, operation_id).await?;
@@ -839,6 +849,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::SupersedePublicationAttestations,
+            MutationClassification::PublicationSupersedeAttestations,
         )
         .await?;
         let mut rows = transaction
@@ -955,6 +966,7 @@ async fn persist_consuming_attempt(
     let transaction = super::transaction_boundary::begin_mutation(
         &mut transaction_connection,
         MutationProcedure::BeginPublicationAttempt,
+        MutationClassification::PublicationBeginAttempt,
     )
     .await?;
     transaction
@@ -1313,6 +1325,7 @@ async fn mark_external_applied(
     let transaction = super::transaction_boundary::begin_mutation(
         &mut transaction_connection,
         MutationProcedure::MarkPublicationExternalApplied,
+        MutationClassification::PublicationMarkExternalApplied,
     )
     .await?;
     transaction
@@ -1355,6 +1368,7 @@ async fn mark_known_no_mutation(
     let transaction = super::transaction_boundary::begin_mutation(
         &mut transaction_connection,
         MutationProcedure::MarkPublicationKnownNoMutation,
+        MutationClassification::PublicationMarkKnownNoMutation,
     )
     .await?;
     transaction
@@ -1395,6 +1409,7 @@ async fn record_publication(
     let transaction = super::transaction_boundary::begin_mutation(
         &mut transaction_connection,
         MutationProcedure::RecordPublication,
+        MutationClassification::PublicationRecord,
     )
     .await?;
     transaction

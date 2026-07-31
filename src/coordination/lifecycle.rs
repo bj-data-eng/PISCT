@@ -41,7 +41,7 @@ use super::{
         CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction,
         published_snapshot_for_result,
     },
-    transaction_boundary::MutationProcedure,
+    transaction_boundary::{MutationClassification, MutationProcedure},
 };
 
 const OBSERVABILITY_ACTION_LIMIT: usize = 256;
@@ -540,6 +540,37 @@ enum RoleEventPayload {
         git_observation_digest: String,
         git_observation_json: String,
     },
+}
+
+impl RoleEventPayload {
+    const fn mutation_classification(&self) -> MutationClassification {
+        match self {
+            Self::ProjectStarted { .. } => MutationClassification::LifecycleProjectStarted,
+            Self::AssignmentCheckedOut { .. } => {
+                MutationClassification::LifecycleAssignmentCheckedOut
+            }
+            Self::AssignmentTransitioned { .. } => {
+                MutationClassification::LifecycleAssignmentTransitioned
+            }
+            Self::PlanningSnapshotProposed { .. } => {
+                MutationClassification::LifecyclePlanningSnapshotProposed
+            }
+            Self::PlanningSnapshotReturned { .. } => {
+                MutationClassification::LifecyclePlanningSnapshotReturned
+            }
+            Self::PlanningSnapshotAccepted { .. } => {
+                MutationClassification::LifecyclePlanningSnapshotAccepted
+            }
+            Self::ReturnedRetried { .. } => MutationClassification::LifecycleReturnedRetried,
+            Self::LifecycleTransitioned { .. } => MutationClassification::LifecycleTransitioned,
+            Self::DependenciesEdited { .. } => MutationClassification::LifecycleDependenciesEdited,
+            Self::AcceptedReopened { .. } => MutationClassification::LifecycleAcceptedReopened,
+            Self::FindingResolved { .. } => MutationClassification::LifecycleFindingResolved,
+            Self::VerificationRecorded { .. } => {
+                MutationClassification::LifecycleVerificationRecorded
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -1062,6 +1093,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::StartProjectLifecycle,
+            MutationClassification::LifecycleProjectStarted,
         )
         .await?;
         if !workspace_owns_project_in(&transaction, workspace_id, project_path).await? {
@@ -1163,6 +1195,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::PublishPlanningSnapshot,
+            MutationClassification::LifecyclePlanningSnapshotProposed,
         )
         .await?;
         let attempt = async {
@@ -1917,6 +1950,20 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::TransitionPlanningSnapshotReview,
+            match outcome {
+                SubmissionOutcome::Returned => {
+                    MutationClassification::LifecyclePlanningSnapshotReturned
+                }
+                SubmissionOutcome::Accepted => {
+                    MutationClassification::LifecyclePlanningSnapshotAccepted
+                }
+                SubmissionOutcome::Blocked => {
+                    MutationClassification::LifecyclePlanningReviewBlocked
+                }
+                SubmissionOutcome::Completed => {
+                    MutationClassification::LifecyclePlanningReviewCompleted
+                }
+            },
         )
         .await?;
         let attempt = async {
@@ -2169,6 +2216,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::ReopenAcceptedAction,
+            MutationClassification::LifecycleAcceptedReopened,
         )
         .await?;
         let attempt = async {
@@ -2731,6 +2779,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::PurgeWorkspace,
+            MutationClassification::LifecyclePurgeWorkspace,
         )
         .await?;
         let workspace = Value::Text(workspace_id.to_string());
@@ -2844,6 +2893,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::AppendRoleEvent,
+            payload.mutation_classification(),
         )
         .await?;
         let workspace_sequence = append_role_event_in_transaction(

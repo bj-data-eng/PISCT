@@ -43,6 +43,21 @@ pub(super) enum PlanningEventPayload {
 }
 
 impl PlanningEventPayload {
+    pub(super) const fn mutation_classification(
+        &self,
+    ) -> super::transaction_boundary::MutationClassification {
+        use super::transaction_boundary::MutationClassification;
+
+        match self {
+            Self::CanonicalEntityCreated(_) => MutationClassification::CoordinationCreate,
+            Self::DocumentEdited(_) => MutationClassification::CoordinationEditDocument,
+            Self::RevisionPublished(_) => MutationClassification::CoordinationPublishRevision,
+            Self::SnapshotPublished(_) => MutationClassification::CoordinationPublishSnapshot,
+            Self::FindingRecorded(_) => MutationClassification::CoordinationRecordFinding,
+            Self::BootstrapImported(_) => MutationClassification::CoordinationBootstrapImport,
+        }
+    }
+
     pub(super) const fn workspace_id(&self) -> &WorkspaceId {
         match self {
             Self::CanonicalEntityCreated(event) => &event.intent().target().workspace_id,

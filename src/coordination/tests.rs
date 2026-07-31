@@ -18,6 +18,9 @@ use super::{
     planning_store::load_revision_by_path,
     schema::{SCHEMA_V5, TABLES},
     store::{CoordinationStore, CoordinationStoreError},
+    transaction_boundary::{
+        InterruptionPoint, MutationProcedure as InterruptionProcedure, with_interruption,
+    },
 };
 
 #[test]
@@ -256,6 +259,65 @@ async fn p04_c02_t06_concurrent_exact_retry_appends_one_event() {
     let (left, right) = tokio::join!(store.create(intent.clone()), store.create(intent));
     assert_eq!(left.expect("left"), right.expect("right"));
     assert_eq!(store.event_count().await.expect("event count"), 1);
+}
+
+#[tokio::test]
+async fn p04_c02_t07_pre_commit_interruption_rolls_back_receipt_and_replays_cleanly() {
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let intent = canonical_project_intent("/workspace/interrupted-before-commit", "Project", 0);
+    let actor_provenance = intent.actor_provenance.clone();
+    let actor_repository = intent.actor_repository.clone();
+    let request_key = intent.request_key.clone();
+
+    let error = with_interruption(
+        InterruptionProcedure::CreateHierarchy,
+        InterruptionPoint::BeforeCommit,
+        store.create(intent.clone()),
+    )
+    .await
+    .expect_err("pre-commit failpoint must interrupt create");
+    assert!(matches!(error, CoordinationStoreError::Backend(_)));
+    assert_eq!(store.event_count().await.expect("event count"), 0);
+    assert!(
+        store
+            .create_receipt(&actor_provenance, &actor_repository, &request_key,)
+            .await
+            .expect("receipt read")
+            .is_none()
+    );
+
+    let committed = store.create(intent).await.expect("retry commits once");
+    assert_eq!(store.event_count().await.expect("event count"), 1);
+    let before_replay = projection_bytes(&store).await;
+    store.rebuild_projections().await.expect("replay");
+    assert_eq!(projection_bytes(&store).await, before_replay);
+    assert_eq!(committed.path, "P01");
+}
+
+#[tokio::test]
+async fn p04_c02_t07_committed_but_unacknowledged_retry_returns_the_durable_receipt() {
+    let store = CoordinationStore::open_memory().await.expect("store");
+    let intent = canonical_project_intent("/workspace/interrupted-after-commit", "Project", 0);
+
+    let error = with_interruption(
+        InterruptionProcedure::CreateHierarchy,
+        InterruptionPoint::AfterCommitBeforeAcknowledge,
+        store.create(intent.clone()),
+    )
+    .await
+    .expect_err("post-commit failpoint must withhold acknowledgement");
+    assert!(matches!(error, CoordinationStoreError::Backend(_)));
+    assert_eq!(store.event_count().await.expect("event count"), 1);
+
+    let retry = store
+        .create(intent)
+        .await
+        .expect("exact retry reads receipt");
+    assert_eq!(retry.path, "P01");
+    assert_eq!(store.event_count().await.expect("event count"), 1);
+    let before_replay = projection_bytes(&store).await;
+    store.rebuild_projections().await.expect("replay");
+    assert_eq!(projection_bytes(&store).await, before_replay);
 }
 
 #[tokio::test]

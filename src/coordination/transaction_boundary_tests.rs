@@ -7,7 +7,10 @@ use std::{
 use serde::Deserialize;
 use turso::{Builder, Error as TursoError};
 
-use super::{MutationProcedure, StoreSql as _};
+use super::{
+    InterruptionEffect, InterruptionPoint, MutationProcedure, ReplayEquivalence, StoreSql as _,
+    interruption_catalog,
+};
 
 const CATALOG_JSON: &str = include_str!("../../tests/conformance/catalog/mutation-procedures.json");
 const CLIPPY_CONFIG: &str = include_str!("../../clippy.toml");
@@ -784,4 +787,69 @@ fn p04_c02_t06_catalog_json_is_strict() {
     let error =
         serde_json::from_value::<Catalog>(value).expect_err("unknown catalog fields must fail");
     assert!(error.to_string().contains("unknown field"), "{error}");
+}
+
+#[test]
+fn p04_c02_t07_interruption_catalog_exhausts_procedures_points_and_typed_variants() {
+    let catalog = interruption_catalog();
+    assert_eq!(MutationProcedure::ALL.len(), 27);
+    assert_eq!(InterruptionPoint::ALL.len(), 2);
+    assert_eq!(super::normalized_mutation_classifications().len(), 45);
+    assert_eq!(catalog.len(), 90);
+    assert_eq!(
+        catalog.len(),
+        super::normalized_mutation_classifications().len() * InterruptionPoint::ALL.len()
+    );
+
+    for procedure in MutationProcedure::ALL {
+        for point in InterruptionPoint::ALL {
+            assert!(
+                catalog
+                    .iter()
+                    .any(|row| row.procedure == *procedure && row.point == *point),
+                "{procedure:?}/{point:?} is absent"
+            );
+        }
+    }
+
+    let keys = catalog
+        .iter()
+        .map(|row| (row.classification_id, row.point))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(keys.len(), catalog.len(), "duplicate interruption row");
+    assert!(
+        catalog.iter().all(|row| {
+            !row.typed_variant.is_empty()
+                && row.focused_test_id
+                    == "p04_c02_t07_every_catalog_row_proves_atomic_effect_and_replay_equivalence"
+        }),
+        "every row must bind a typed variant and durable focused test"
+    );
+}
+
+#[test]
+fn p04_c02_t07_each_point_owns_atomic_and_replay_predicates() {
+    for row in interruption_catalog() {
+        match row.point {
+            InterruptionPoint::BeforeCommit => {
+                assert_eq!(row.effect, InterruptionEffect::Rollback);
+                assert_eq!(
+                    row.replay_equivalence,
+                    ReplayEquivalence::NoEffectThenSingleCommit
+                );
+            }
+            InterruptionPoint::AfterCommitBeforeAcknowledge => {
+                assert_eq!(row.effect, InterruptionEffect::CompleteCommit);
+                assert_eq!(
+                    row.replay_equivalence,
+                    ReplayEquivalence::ExactRetryIsEquivalent
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn p04_c02_t07_every_catalog_row_proves_atomic_effect_and_replay_equivalence() {
+    super::prove_interruption_catalog().await;
 }

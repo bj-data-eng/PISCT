@@ -28,7 +28,7 @@ use super::{
         RepositoryBasisView,
     },
     store::CoordinationStore,
-    transaction_boundary::MutationProcedure,
+    transaction_boundary::{MutationClassification, MutationProcedure},
 };
 
 #[cfg(test)]
@@ -281,6 +281,18 @@ pub(super) enum ReservationRelease {
     CoordinatorRecovery,
 }
 
+impl ReservationRelease {
+    const fn mutation_classification(self) -> MutationClassification {
+        match self {
+            Self::Completion => MutationClassification::GitReleaseCompletion,
+            Self::CheckIn => MutationClassification::GitReleaseCheckIn,
+            Self::PlanningRevision => MutationClassification::GitReleasePlanningRevision,
+            #[cfg(test)]
+            Self::CoordinatorRecovery => MutationClassification::GitReleaseCoordinatorRecovery,
+        }
+    }
+}
+
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReviewGitEvidence {
@@ -366,6 +378,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::RegisterGitWorktree,
+            MutationClassification::GitRegisterWorktree,
         )
         .await?;
         let repository_id = project_repository_id(&transaction, workspace_id, project_path).await?;
@@ -435,6 +448,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::CheckoutGitAssignment,
+            MutationClassification::GitCheckoutAssignment,
         )
         .await?;
         let canonical_root = request
@@ -492,6 +506,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::RegisterAndCheckoutGitAssignment,
+            MutationClassification::GitRegisterAndCheckoutAssignment,
         )
         .await?;
         let repository_id =
@@ -587,6 +602,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::ReleaseGitReservation,
+            release.mutation_classification(),
         )
         .await?;
         release_git_reservation_in_transaction(&transaction, assignment_id, release).await?;
@@ -687,6 +703,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::RecordGitSubmission,
+            MutationClassification::GitRecordSubmission,
         )
         .await?;
         let revalidated = read_assignment_basis(&transaction, assignment_id).await?;

@@ -1007,6 +1007,21 @@ pub enum NormalizedCommand {
 }
 
 impl NormalizedCommand {
+    pub(super) const fn mutation_classification(
+        &self,
+    ) -> super::transaction_boundary::MutationClassification {
+        use super::transaction_boundary::MutationClassification;
+
+        match self {
+            Self::Create(_) => MutationClassification::CoordinationCreate,
+            Self::EditDocument(_) => MutationClassification::CoordinationEditDocument,
+            Self::PublishRevision(_) => MutationClassification::CoordinationPublishRevision,
+            Self::PublishSnapshot(_) => MutationClassification::CoordinationPublishSnapshot,
+            Self::RecordFinding(_) => MutationClassification::CoordinationRecordFinding,
+            Self::BootstrapImport(_) => MutationClassification::CoordinationBootstrapImport,
+        }
+    }
+
     #[must_use]
     pub const fn command_id(&self) -> &CommandId {
         match self {

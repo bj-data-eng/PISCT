@@ -27,7 +27,7 @@ use super::{
     path::HierarchyPath,
     renderer::GeneratedProjectCandidate,
     store::CoordinationStore,
-    transaction_boundary::MutationProcedure,
+    transaction_boundary::{MutationClassification, MutationProcedure},
 };
 
 #[derive(Debug)]
@@ -440,6 +440,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::PrepareGeneratedOperation,
+            MutationClassification::GitPrepareGeneratedOperation,
         )
         .await?;
         let basis = operation_basis(&transaction, assignment_id).await?;
@@ -551,6 +552,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::AdvanceGeneratedOperation,
+            MutationClassification::GitAdvanceGeneratedOperation,
         )
         .await?;
         let operation = read_generated_operation(&transaction, operation_id).await?;
@@ -663,6 +665,7 @@ impl CoordinationStore {
                 let transaction = super::transaction_boundary::begin_mutation(
                     &mut connection,
                     MutationProcedure::RecordReconciledGeneratedOperation,
+                    MutationClassification::GitRecordReconciledGeneratedOperation,
                 )
                 .await?;
                 transaction
@@ -697,6 +700,7 @@ impl CoordinationStore {
         let transaction = super::transaction_boundary::begin_mutation(
             &mut connection,
             MutationProcedure::CancelGeneratedOperation,
+            MutationClassification::GitCancelGeneratedOperation,
         )
         .await?;
         let operation = read_generated_operation(&transaction, operation_id).await?;
