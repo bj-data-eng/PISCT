@@ -14,9 +14,10 @@ use super::metrics::ScenarioMetrics;
 use super::{
     Action, EXPECTED_RESOURCE_URI, EXPECTED_TOOLS, FailureClass, LifecycleScenario, McpProcess,
     NormalCutoverCase, NormalCutoverOutcome, ScenarioFixture, parse_protocol_line, revision_paths,
-    run_t04_catalog_coverage, validate_discovery, validate_normal_cutover_coverage,
+    validate_discovery, validate_normal_cutover_coverage,
 };
 use super::{
+    operation_catalog::{run_t04_catalog_coverage, run_t05_mutation_boundary_characterization},
     scenario_runner::run_checked_in_scenario_by_id,
     scenario_tiers::{
         ImperativeScenario, RunnerTier, ScenarioAuthority, ScenarioRegistry, exact_filter,
@@ -96,7 +97,7 @@ fn run_named_tier(runner: RunnerTier) {
     let registry = ScenarioRegistry::checked_in(&IMPERATIVE_OVERLAYS)
         .unwrap_or_else(|error| panic!("scenario registry validation failed: {error}"));
     eprintln!("{}", registry.report());
-    run_t04_catalog_coverage();
+    run_validated_foundation();
     let selected = match std::env::var("SURGEIST_CONFORMANCE_SCENARIO") {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
@@ -123,6 +124,11 @@ fn run_named_tier(runner: RunnerTier) {
             ScenarioAuthority::ImperativeOverlay => run_imperative_overlay(&entry.id),
         }
     }
+}
+
+fn run_validated_foundation() {
+    run_t04_catalog_coverage();
+    run_t05_mutation_boundary_characterization();
 }
 
 fn run_imperative_overlay(id: &str) {
@@ -161,9 +167,48 @@ mod t04_fast_wiring_tests {
             "strict scenario registry is not wired exactly once: {body}"
         );
         assert_eq!(
-            body.matches("run_t04_catalog_coverage()").count(),
+            body.matches("run_validated_foundation()").count(),
             1,
-            "T04 catalog validation is not wired exactly once: {body}"
+            "validated catalog/meta foundation is not wired exactly once: {body}"
+        );
+        let registry = body
+            .find("ScenarioRegistry::checked_in")
+            .expect("registry validation in named tier");
+        let foundation = body
+            .find("run_validated_foundation()")
+            .expect("validated foundation in named tier");
+        let membership = body
+            .find("registry\n        .select")
+            .expect("registry membership in named tier");
+        assert!(
+            registry < foundation && foundation < membership,
+            "foundation must run after registry validation and before membership: {body}"
+        );
+
+        let foundation_start = source
+            .find("fn run_validated_foundation()")
+            .expect("validated foundation source");
+        let foundation_tail = &source[foundation_start..];
+        let foundation_end = foundation_tail
+            .find("\n}\n")
+            .expect("validated foundation closing brace");
+        let foundation_body = &foundation_tail[..foundation_end];
+        assert_eq!(
+            foundation_body
+                .matches("run_t04_catalog_coverage()")
+                .count(),
+            1
+        );
+        assert_eq!(
+            foundation_body
+                .matches("run_t05_mutation_boundary_characterization()")
+                .count(),
+            1
+        );
+        assert!(
+            foundation_body.find("run_t04_catalog_coverage()")
+                < foundation_body.find("run_t05_mutation_boundary_characterization()"),
+            "T04 catalog coverage must precede T05 mutation characterization"
         );
     }
 }

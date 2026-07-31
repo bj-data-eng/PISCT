@@ -13,18 +13,8 @@ fn p04_c02_t02_checked_in_scenarios_are_strict_and_sorted() {
 }
 
 #[test]
-fn p04_c02_t04_public_operation_catalog_is_closed() {
-    conformance::run_t04_catalog_coverage();
-}
-
-#[test]
-fn p04_c02_t05_stateful_boundaries_retain_cataloged_results() {
-    conformance::run_t05_mutation_boundary_characterization();
-}
-
-#[test]
 fn p04_c02_t05_every_stateful_decision_is_cataloged() {
-    conformance::run_t05_stateful_decision_coverage();
+    conformance::validate_t05_stateful_decision_catalog();
 }
 
 #[test]

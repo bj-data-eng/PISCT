@@ -2425,7 +2425,7 @@ fn validate_live_help(catalog: &Catalog, client: &McpClient, tools: &Value) -> R
     }
 }
 
-pub(crate) fn run_t04_catalog_coverage() {
+pub(super) fn run_t04_catalog_coverage() {
     let catalog = load_catalog().expect("load public operation catalog");
     let scenarios = Scenarios::checked_in().expect("load strict scenarios");
     let fixture = ScenarioFixture::new(
@@ -2475,7 +2475,7 @@ pub(crate) fn run_t04_catalog_coverage() {
     process.close().expect("catalog process exits");
 }
 
-pub(crate) fn run_t05_stateful_decision_coverage() {
+pub(super) fn validate_t05_stateful_decision_catalog_impl() {
     let operations = load_catalog().expect("load public operation catalog");
     let decisions = load_stateful_decisions().expect("load stateful decision catalog");
     let report = validate_stateful_decisions(&decisions, &operations)
@@ -2498,7 +2498,7 @@ pub(crate) fn run_t05_stateful_decision_coverage() {
     );
 }
 
-pub(crate) fn run_t05_mutation_boundary_characterization() {
+pub(super) fn run_t05_mutation_boundary_characterization() {
     let catalog = load_catalog().expect("load public operation catalog");
     let decisions = load_stateful_decisions().expect("load stateful decision catalog");
     let scenarios = Scenarios::checked_in().expect("load strict scenarios");

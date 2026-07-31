@@ -223,14 +223,14 @@ struct ScenarioRuntime<'a> {
     parallel_finish_order: ParallelFinishOrder,
 }
 
-pub(crate) fn run_checked_in_scenario_by_id(
+pub(super) fn run_checked_in_scenario_by_id(
     scenario_id: &str,
 ) -> Result<ScenarioRunReport, String> {
     run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::Declared)
 }
 
 #[cfg(test)]
-pub(crate) fn run_checked_in_scenario_reversing_parallel_for_test(
+pub(super) fn run_checked_in_scenario_reversing_parallel_for_test(
     scenario_id: &str,
 ) -> Result<ScenarioRunReport, String> {
     run_checked_in_scenario_by_id_with_order(scenario_id, ParallelFinishOrder::ReverseForTest)
@@ -266,7 +266,7 @@ fn run_validated_scenario(
 }
 
 #[cfg(test)]
-pub(crate) fn run_failing_validated_scenario_for_test(
+pub(super) fn run_failing_validated_scenario_for_test(
     validated: &ValidatedScenario,
 ) -> Result<(String, PathBuf), String> {
     let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
