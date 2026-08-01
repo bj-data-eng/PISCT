@@ -11,12 +11,14 @@ The standalone P04 packet is the only active planning authority.
 | `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | complete | `1fc37bce7280e5cc27ba27b4763ddf35a2ad7763e409a5c7cd208ed51a42bf2a` | `624f4a8f8bd89914a84dea5c63b78d411b3ac0e1` |
 | `plans/cycles/p04-server-owned-hierarchy-c02-declarative-harness-foundation.md` | complete | `0f00faac02fba94f693edfffbf5388524b0c0ca2caa1289e734e39d6caf99e7e` | `5f70414b33c713830cfa83eb2d2e1152423b6671` |
 | `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | complete | `9001ee145bc93636c1600470cd02f19bd3c111e77401982823cf544b9f3f1b14` | `8d588fff59d6c72c4adebd821d2c616cc5f92a54` |
+| `plans/cycles/p04-server-owned-hierarchy-c04-generated-lifecycle-model-cases.md` | draft | pending review | pending review |
 
 `C03 Independent Oracle And Canonical Lifecycle` received a clean holistic
 verdict, was fast-forwarded to local `main`, published, and remotely read back at
 `f859a97a0cc90278a7b3aca9780653f1635a2d47`; its temporary worktree and branch
-were removed. The next ready cycle is `C04 Generated Lifecycle Model Cases` at
-that exact base. No C04 implementation or later detailed cycle plan exists.
+were removed. The current cycle is `C04 Generated Lifecycle Model Cases` at that
+exact base, and its next action is cycle-plan review. No C04 implementation or
+later detailed cycle plan exists.
 
 ## 2. Historical Evidence
 
