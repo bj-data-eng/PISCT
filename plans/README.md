@@ -6,15 +6,15 @@ The standalone P04 packet is the only active planning authority.
 
 | Artifact | Administrative status | Reviewed revision | Reviewed artifact commit |
 | --- | --- | --- | --- |
-| `plans/specs/p04-server-owned-hierarchy.md` | reviewed | `8f8a328650435298ee41d0e3c3a327e5cac918e30dd849696b171465e2febd74` | `fe035b8af5ec9db0a41e85bbf4c69771c1b114ca` |
-| `plans/sequences/p04-server-owned-hierarchy.md` | reviewed | `7b5318f4a14d010d6b8a693d2cbaa9bd6066e18a4dfd58788d9fca04520bd0e5` | `f0c7c3c8d6de74e7f3fe420dbd215c78828beb90` |
+| `plans/specs/p04-server-owned-hierarchy.md` | reviewed | `339432270b412df42c35e1b925825dd7d52ffafd0ec9b66c9f188e3e60e234b3` | `718252893277b2e799f22e9ec3bf9dc474d48344` |
+| `plans/sequences/p04-server-owned-hierarchy.md` | reviewed | `eb5c089bb15a583bc3ca713f7a512a8ddf249b3ab3f2211ca7a7365197348805` | `c5e8883f3887164cf1f8ec1eae44a7cd96636e0c` |
 | `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | complete | `1fc37bce7280e5cc27ba27b4763ddf35a2ad7763e409a5c7cd208ed51a42bf2a` | `624f4a8f8bd89914a84dea5c63b78d411b3ac0e1` |
 | `plans/cycles/p04-server-owned-hierarchy-c02-declarative-harness-foundation.md` | complete | `0f00faac02fba94f693edfffbf5388524b0c0ca2caa1289e734e39d6caf99e7e` | `5f70414b33c713830cfa83eb2d2e1152423b6671` |
-| `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | in progress | `1de24b4c8d7de089c38c1207f5e4b1482495666553f68c2dd3172368a7c1bb33` | `6f51fda6e890d159508dc514c90d6db5184860fb` |
+| `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | in progress | `9001ee145bc93636c1600470cd02f19bd3c111e77401982823cf544b9f3f1b14` | `8d588fff59d6c72c4adebd821d2c616cc5f92a54` |
 
-The current cycle is `C03 Lifecycle And Authority Matrix`, its recorded cycle
-base is `5f70414b33c713830cfa83eb2d2e1152423b6671`, and its next action is cycle-plan
-review.
+The current cycle is `C03 Independent Oracle And Canonical Lifecycle`, its
+recorded cycle base is `5f70414b33c713830cfa83eb2d2e1152423b6671`, and its next action is renewed T01
+command evidence and task review before final cycle closure.
 
 ## 2. Historical Evidence
 
