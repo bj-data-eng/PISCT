@@ -3,6 +3,9 @@ mod contract;
 mod coverage_registry;
 mod error;
 mod fixture;
+mod generated_lifecycle_model;
+#[cfg(test)]
+mod generated_lifecycle_model_tests;
 mod lifecycle;
 mod lifecycle_oracle;
 #[cfg(test)]
