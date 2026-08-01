@@ -505,22 +505,27 @@ pub(crate) enum IntentRejectionCode {
     AuthorizationDenied,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IntentRejection {
     code: IntentRejectionCode,
     branch: Option<IntentBranch>,
+    requested_lifecycle_action: Option<LifecycleAction>,
 }
 
 impl IntentRejection {
-    pub(crate) const fn code(self) -> IntentRejectionCode {
+    pub(crate) const fn code(&self) -> IntentRejectionCode {
         self.code
     }
 
-    pub(crate) const fn branch(self) -> Option<IntentBranch> {
+    pub(crate) const fn branch(&self) -> Option<IntentBranch> {
         self.branch
     }
 
-    pub(crate) const fn stable_rejection(self) -> Option<StableRejection> {
+    pub(crate) const fn requested_lifecycle_action(&self) -> Option<&LifecycleAction> {
+        self.requested_lifecycle_action.as_ref()
+    }
+
+    pub(crate) const fn stable_rejection(&self) -> Option<StableRejection> {
         let code = match self.code {
             IntentRejectionCode::CoordinationRejected => StableErrorCode::CoordinationRejected,
             IntentRejectionCode::StaleGeneration => StableErrorCode::StaleGeneration,
@@ -1631,13 +1636,15 @@ fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> Intent
             }
         }
         IntentBranch::CoordinatorStart => {
+            let lifecycle = if before.project_origin == Some(ProjectOrigin::Imported) {
+                LifecycleAction::start_imported_candidate()
+            } else {
+                LifecycleAction::start_fresh()
+            };
             if before.state == LifecycleState::NotStarted && intent.path == Some(Path::Project) {
-                let lifecycle = if before.project_origin == Some(ProjectOrigin::Imported) {
-                    LifecycleAction::start_imported_candidate()
-                } else {
-                    LifecycleAction::start_fresh()
-                };
                 mutate_intent(branch, MutationEffect::Lifecycle(lifecycle))
+            } else if intent.path == Some(Path::Project) {
+                rejected_lifecycle_intent(IntentRejectionCode::CoordinationRejected, lifecycle)
             } else {
                 rejected_intent(IntentRejectionCode::CoordinationRejected)
             }
@@ -1990,6 +1997,12 @@ fn lower_admin_return(
     if before.reservation != ReservationState::Reserved {
         return rejected_intent(IntentRejectionCode::AuthorizationDenied);
     }
+    if current.kind == ActionKind::PlanningReview {
+        return mutate_intent(
+            branch,
+            MutationEffect::Lifecycle(LifecycleAction::request_correction(current)),
+        );
+    }
     mutate_intent(
         branch,
         MutationEffect::Lifecycle(LifecycleAction::return_assignment(current)),
@@ -2001,21 +2014,22 @@ fn lower_admin_reopen(
     path: Option<Path>,
     before: &LifecycleOracle,
 ) -> IntentLowering {
-    let lifecycle = match path {
-        Some(Path::TaskOne) if before.planning_is_accepted() => {
-            Some(LifecycleAction::invalidate_from(Path::TaskOne))
-        }
-        Some(Path::TaskTwo)
-            if before.planning_is_accepted() && before.task_one == TaskProgress::ReviewAccepted =>
-        {
-            Some(LifecycleAction::invalidate_from(Path::TaskTwo))
-        }
-        _ => return rejected_intent(IntentRejectionCode::CoordinationRejected),
+    let Some(path) = path else {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
     };
-    mutate_intent(
-        branch,
-        lifecycle.map_or(MutationEffect::None, MutationEffect::Lifecycle),
-    )
+    let lifecycle = LifecycleAction::invalidate_from(path);
+    let allowed = match path {
+        Path::TaskOne => before.planning_is_accepted(),
+        Path::TaskTwo => {
+            before.planning_is_accepted() && before.task_one == TaskProgress::ReviewAccepted
+        }
+        Path::Project | Path::Initiative | Path::Sequence | Path::Cycle => false,
+    };
+    if allowed {
+        mutate_intent(branch, MutationEffect::Lifecycle(lifecycle))
+    } else {
+        rejected_lifecycle_intent(IntentRejectionCode::CoordinationRejected, lifecycle)
+    }
 }
 
 fn lower_admin_finding(
@@ -2051,7 +2065,22 @@ fn mutate_intent(branch: IntentBranch, effect: MutationEffect) -> IntentLowering
 }
 
 const fn rejected_intent(code: IntentRejectionCode) -> IntentLowering {
-    IntentLowering::Rejected(IntentRejection { code, branch: None })
+    IntentLowering::Rejected(IntentRejection {
+        code,
+        branch: None,
+        requested_lifecycle_action: None,
+    })
+}
+
+const fn rejected_lifecycle_intent(
+    code: IntentRejectionCode,
+    requested_lifecycle_action: LifecycleAction,
+) -> IntentLowering {
+    IntentLowering::Rejected(IntentRejection {
+        code,
+        branch: None,
+        requested_lifecycle_action: Some(requested_lifecycle_action),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -3484,6 +3513,17 @@ impl LifecycleOracle {
         self.observation_with_error(None)
     }
 
+    pub(crate) fn normalized_rejection_readback(
+        &self,
+        code: StableErrorCode,
+        assignment_workspace: Option<&str>,
+        completed_assignment: bool,
+    ) -> Value {
+        self.observation_with_error(Some(code))
+            .public_wire_expectation(assignment_workspace, completed_assignment)
+            .comparison_value()
+    }
+
     fn public_wire_expectation_for_request(
         &self,
         readback: &PublicObservation,
@@ -3886,10 +3926,6 @@ impl LifecycleOracle {
             .collect()
     }
 
-    pub(crate) fn inspect_transition(&self, action: LifecycleAction) -> LifecycleMatrixCase {
-        self.matrix_case(action)
-    }
-
     pub(crate) fn fixtures_for_each_stage() -> Vec<Self> {
         let mut imported = Self::initial();
         imported.allocation_cursor = Some(1);
@@ -4019,31 +4055,6 @@ impl LifecycleOracle {
         oracle
     }
 
-    pub(crate) fn replay_generated_request_correction_setup(self) -> Option<Self> {
-        let observation = self.observation();
-        if !(observation.stage() == OracleStage::Implementation
-            && self.allocation_cursor == Some(5)
-            && self.allocated_paths
-                == [
-                    Path::Project,
-                    Path::Initiative,
-                    Path::Sequence,
-                    Path::Cycle,
-                    Path::TaskOne,
-                ]
-                .into_iter()
-                .collect()
-            && self.assignment_ledger.len() == 2
-            && self.reservation == ReservationState::Reserved)
-        {
-            return None;
-        }
-        let mut setup = self;
-        setup.state = LifecycleState::Work(Work::PlanningReview);
-        setup.lifecycle_revision = setup.lifecycle_revision.checked_add(1)?;
-        Some(setup)
-    }
-
     pub(crate) fn reachable_reservation_histories() -> Vec<(ReservationState, Vec<WorkState>)> {
         ReservationHistory::reachable()
             .into_iter()
@@ -4065,6 +4076,9 @@ impl LifecycleOracle {
         }
         actions.extend([
             LifecycleAction::invalidate_from(Path::Project),
+            LifecycleAction::invalidate_from(Path::Initiative),
+            LifecycleAction::invalidate_from(Path::Sequence),
+            LifecycleAction::invalidate_from(Path::Cycle),
             LifecycleAction::invalidate_from(Path::TaskOne),
             LifecycleAction::invalidate_from(Path::TaskTwo),
             LifecycleAction::attest_publication(),

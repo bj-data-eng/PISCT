@@ -17,7 +17,7 @@ use super::{
     lifecycle_oracle::{
         LifecycleAction as OracleAction, LifecycleOracle, OracleStage, Role as OracleRole,
     },
-    scenario_model::StateEffect,
+    scenario_model::{Assertion, StateEffect},
 };
 
 fn axes() -> GeneratedLifecycleAxes {
@@ -399,6 +399,99 @@ fn p04_c04_t03_omitted_full_readback_fields_fail_closure_predicate() {
         evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
         Err(Incompatibility::MissingReadbackClosure),
         "scope and lifecycle stage fragments cannot replace the full normalized readback"
+    );
+}
+
+#[test]
+fn p04_c04_t03_wrong_complete_normalized_readback_value_fails_closure_predicate() {
+    let authored = fresh_tuple();
+    let mut templates = generated_templates().expect("generated templates");
+    let parts = public_step_mut(
+        &mut templates,
+        TemplateFamily::FreshLifecycle,
+        "fresh-start-call",
+        "fresh-start-readback",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public readback");
+    parts.assertions.push(Assertion::PointerEquals {
+        pointer: "/structuredContent/scope/planning".to_owned(),
+        value: Some(json!({"candidate": "wrong"})),
+        capture: None,
+    });
+    assert_eq!(
+        evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
+        Err(Incompatibility::MissingReadbackClosure),
+        "field presence cannot override a divergent normalized readback value"
+    );
+}
+
+#[test]
+fn p04_c04_t03_literal_stale_generation_uses_replayed_assignment_ledger() {
+    let authored = axes()
+        .author([
+            AxisValue::LifecycleAction(LifecycleAction::RecordCompletion),
+            AxisValue::Role(Role::Coordinator),
+            AxisValue::Stage(Stage::AuthoredPlanning),
+            AxisValue::PathKind(PathKind::Project),
+            AxisValue::AuthorityMode(AuthorityMode::StaleGeneration),
+            AxisValue::ResultClass(ResultClass::StaleGeneration),
+        ])
+        .expect("closed tuple");
+    let mut templates = generated_templates().expect("generated templates");
+    let parts = public_step_mut(
+        &mut templates,
+        TemplateFamily::CrossWorkspaceAuthority,
+        "cross-stale-call",
+        "cross-stale-call",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public call");
+    parts.arguments.insert("generation".to_owned(), json!(1));
+    assert!(
+        evaluate_authored_tuple(&authored, &inputs_from_templates(templates)).is_ok(),
+        "the actual literal generation must be compared with the replayed ledger generation"
+    );
+}
+
+#[test]
+fn p04_c04_t03_request_correction_has_no_fixture_specific_replay_reset() {
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/conformance/generated_lifecycle_compatibility.rs"
+    ))
+    .expect("compatibility source");
+    assert!(
+        !source.contains("replay_generated_request_correction_setup"),
+        "request correction must arise from the ordinary ordered request/oracle prefix"
+    );
+}
+
+#[test]
+fn p04_c04_t03_rejected_action_does_not_depend_on_unrelated_template_content() {
+    let authored = axes()
+        .author([
+            AxisValue::LifecycleAction(LifecycleAction::FreshStart),
+            AxisValue::Role(Role::Coordinator),
+            AxisValue::Stage(Stage::Published),
+            AxisValue::PathKind(PathKind::Project),
+            AxisValue::AuthorityMode(AuthorityMode::Authorized),
+            AxisValue::ResultClass(ResultClass::Success),
+        ])
+        .expect("closed tuple");
+    let mut templates = generated_templates().expect("generated templates");
+    let parts = public_step_mut(
+        &mut templates,
+        TemplateFamily::PostHolisticPublication,
+        "published-project-call",
+        "publication-start-readback",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public readback");
+    *parts.tool = "admin_import".to_owned();
+    assert!(
+        evaluate_authored_tuple(&authored, &inputs_from_templates(templates)).is_ok(),
+        "an unrelated template operation cannot rewrite the rejected request's explicit action"
     );
 }
 

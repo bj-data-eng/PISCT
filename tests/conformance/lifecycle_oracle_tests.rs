@@ -354,7 +354,7 @@ fn p04_c03_t01_reachable_matrix_and_ledger_cardinalities_are_frozen() {
     assert_eq!(states.len(), 44);
     assert_eq!(requests.len(), 34);
     assert_eq!(states.len() * requests.len(), 1_496);
-    assert_eq!(LifecycleOracle::closed_action_matrix().len(), 1_274);
+    assert_eq!(LifecycleOracle::closed_action_matrix().len(), 1_406);
 
     let mut complete = canonical_through_holistic_acceptance();
     for _ in 0..4 {
@@ -1687,8 +1687,8 @@ fn p04_c03_t01_closed_action_matrix_has_exact_results_and_state_effects() {
 
     assert_eq!(same_generation_assignment_cells, 679);
     assert_eq!(stale_generation_assignment_cells, 287);
-    assert_eq!(non_assignment_cells, 308);
-    assert_eq!(matrix.len(), 1_274);
+    assert_eq!(non_assignment_cells, 440);
+    assert_eq!(matrix.len(), 1_406);
 
     let reachable_pairs = [
         (ReservationState::Available, WorkState::Eligible),
