@@ -101,8 +101,9 @@ defects they reveal, but they do not reopen the public hierarchy design.
   attestation, and publication transition compares raw result and public
   readback before the oracle advances; mutation and administrative-correction
   regressions prove that divergent production state fails.
-- Handoff: publish the clean T01-T02 boundary before C04. Generated cases,
-  dependency topology, and all remaining non-recovery matrices stay open.
+- Handoff: publish, read back, and hand off the clean C03 cycle candidate before
+  C04. Generated cases, dependency topology, and all remaining non-recovery
+  matrices stay assigned to their named later cycles.
 
 ### C04 Generated Lifecycle Model Cases
 
