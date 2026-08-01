@@ -961,6 +961,42 @@ fn edit_objective(id: &str, client: &str, path: &str) -> Value {
     )
 }
 
+fn read_objective_for_replacement(id: &str, client: &str, path: &str) -> Value {
+    let mut step = call(
+        id,
+        client,
+        "document_read",
+        json!({"path": path, "format": "json"}),
+        json!({"kind": "none"}),
+    );
+    step["captures"] = json!([
+        {"id": format!("{id}-section"), "pointer": "/structuredContent/sections/0/section_id"},
+        {"id": format!("{id}-generation"), "pointer": "/structuredContent/generation"}
+    ]);
+    step
+}
+
+fn replace_objective(id: &str, client: &str, path: &str, read: &str) -> Value {
+    call(
+        id,
+        client,
+        "coordinator_edit",
+        json!({
+            "path": path,
+            "expected_generation": captured(&format!("{read}-generation")),
+            "document_operations": [{
+                "operation": "replace",
+                "section_id": captured(&format!("{read}-section")),
+                "heading": "Objective",
+                "body": "Generated lifecycle correction revision.",
+                "section_kind": "objective"
+            }],
+            "dependency_operations": []
+        }),
+        effect("P01"),
+    )
+}
+
 fn publish_revision(id: &str, client: &str, path: &str) -> Value {
     call(
         id,
@@ -1079,26 +1115,6 @@ fn authored_correction() -> AuthoredTemplate {
         readback("correction-start-readback", "primary", "P01"),
         reserve_step("return-assignment-reserve", "primary"),
         readback("return-assignment-reserve-readback", "primary", "P01"),
-        rejected_call(
-            "request-correction-call",
-            "primary",
-            "admin_correct",
-            json!({"correction": {
-                "operation": "resolve_finding",
-                "path": captured("return-assignment-reserve-path"),
-                "generation": captured("return-assignment-reserve-generation"),
-                "context_digest": captured("return-assignment-reserve-context"),
-                "finding_id": "finding-missing",
-                "reason": "request generated correction"
-            }}),
-            "coordination_rejected",
-        ),
-        capability_readback(
-            "request-correction-readback",
-            "primary",
-            "P01",
-            "planning_review",
-        ),
         call(
             "return-assignment-call",
             "primary",
@@ -1245,16 +1261,104 @@ fn authored_correction() -> AuthoredTemplate {
             "corrected-review-reserve",
             effect("P01"),
         ),
+        call(
+            "request-correction-call",
+            "primary",
+            "admin_correct",
+            json!({"correction": {
+                "operation": "resolve_finding",
+                "path": captured("corrected-review-reserve-path"),
+                "generation": captured("corrected-review-reserve-generation"),
+                "context_digest": captured("corrected-review-reserve-context"),
+                "finding_id": "finding-request-correction",
+                "reason": "request generated correction"
+            }}),
+            effect("P01"),
+        ),
+        capability_readback(
+            "request-correction-readback",
+            "primary",
+            "P01",
+            "authored_planning",
+        ),
+        reserve_step("correction-author-retry-reserve", "primary"),
+        readback("correction-author-retry-reserve-readback", "primary", "P01"),
+        assignment_prompt(
+            "correction-author-retry-prompt",
+            "primary",
+            "coordinator_prompt",
+            "correction-author-retry-reserve",
+        ),
+        assignment_read(
+            "correction-author-retry-verify",
+            "primary",
+            "coordinator_verify",
+            "correction-author-retry-reserve",
+            effect("P01"),
+        ),
+        read_objective_for_replacement("correction-author-retry-read-project", "primary", "P01"),
+        replace_objective(
+            "correction-author-retry-edit-project",
+            "primary",
+            "P01",
+            "correction-author-retry-read-project",
+        ),
+        publish_revision("correction-author-retry-publish-project", "primary", "P01"),
+        publish_snapshot(
+            "correction-author-retry-snapshot",
+            "primary",
+            &[
+                "P01/V02",
+                "P01/I01/V01",
+                "P01/I01/S01/V01",
+                "P01/I01/S01/C01/V01",
+                "P01/I01/S01/C01/T01/V01",
+            ],
+        ),
+        submit_step(
+            "correction-author-retry-complete",
+            "primary",
+            "correction-author-retry-reserve",
+            "completed",
+        ),
+        submit_step(
+            "correction-author-retry-accept",
+            "primary",
+            "correction-author-retry-reserve",
+            "accepted",
+        ),
+        reserve_step("correction-review-retry-reserve", "primary"),
+        readback("correction-review-retry-reserve-readback", "primary", "P01"),
+        assignment_prompt(
+            "correction-review-retry-prompt",
+            "primary",
+            "reviewer_prompt",
+            "correction-review-retry-reserve",
+        ),
+        assignment_read(
+            "correction-review-retry-reviewer-verify",
+            "primary",
+            "reviewer_verify",
+            "correction-review-retry-reserve",
+            json!({"kind": "none"}),
+        ),
+        assignment_read(
+            "correction-review-retry-coordinator-verify",
+            "primary",
+            "coordinator_verify",
+            "correction-review-retry-reserve",
+            effect("P01"),
+        ),
         submit_step(
             "corrected-review-complete",
             "primary",
-            "corrected-review-reserve",
+            "correction-review-retry-reserve",
             "completed",
         ),
         submit_step(
             "corrected-review-accept",
             "primary",
-            "corrected-review-reserve",
+            "correction-review-retry-reserve",
             "accepted",
         ),
         reserve_step("corrected-worker-reserve", "primary"),
@@ -2093,20 +2197,6 @@ const RESERVATION_CAPABILITIES: [CapabilityCell; 3] = [
 
 const CORRECTION_CAPABILITIES: [CapabilityCell; 4] = [
     CapabilityCell {
-        action: LifecycleAction::RequestCorrection,
-        role: Role::Reviewer,
-        stage: Stage::PlanningReview,
-        path_kind: PathKind::Project,
-        authority_mode: AuthorityMode::Authorized,
-        result_class: ResultClass::CoordinationRejected,
-        operation: PublicOperation::AdminCorrect,
-        client: ClientSlot::Primary,
-        path: "P01",
-        call_id: "request-correction-call",
-        readback_id: "request-correction-readback",
-        prefix_len: 7,
-    },
-    CapabilityCell {
         action: LifecycleAction::ReturnAssignment,
         role: Role::Reviewer,
         stage: Stage::PlanningReview,
@@ -2118,7 +2208,7 @@ const CORRECTION_CAPABILITIES: [CapabilityCell; 4] = [
         path: "P01",
         call_id: "return-assignment-call",
         readback_id: "return-assignment-readback",
-        prefix_len: 9,
+        prefix_len: 7,
     },
     CapabilityCell {
         action: LifecycleAction::ReturnAssignment,
@@ -2132,7 +2222,21 @@ const CORRECTION_CAPABILITIES: [CapabilityCell; 4] = [
         path: "P01",
         call_id: "returned-review-call",
         readback_id: "returned-review-readback",
-        prefix_len: 13,
+        prefix_len: 11,
+    },
+    CapabilityCell {
+        action: LifecycleAction::RequestCorrection,
+        role: Role::Reviewer,
+        stage: Stage::PlanningReview,
+        path_kind: PathKind::Project,
+        authority_mode: AuthorityMode::Authorized,
+        result_class: ResultClass::Success,
+        operation: PublicOperation::AdminCorrect,
+        client: ClientSlot::Primary,
+        path: "P01",
+        call_id: "request-correction-call",
+        readback_id: "request-correction-readback",
+        prefix_len: 41,
     },
     CapabilityCell {
         action: LifecycleAction::Invalidate,
@@ -2146,7 +2250,7 @@ const CORRECTION_CAPABILITIES: [CapabilityCell; 4] = [
         path: "P01/I01/S01/C01/T01",
         call_id: "invalidate-call",
         readback_id: "invalidate-readback",
-        prefix_len: 59,
+        prefix_len: 74,
     },
 ];
 

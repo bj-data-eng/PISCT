@@ -352,6 +352,20 @@ impl Step {
             Self::Readback { .. } => "readback",
         }
     }
+
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Self::McpCall { id, .. }
+            | Self::GitCommit { id, .. }
+            | Self::GitDirty { id, .. }
+            | Self::GitClean { id, .. }
+            | Self::ServerRestart { id }
+            | Self::LeaderKill { id }
+            | Self::Parallel { id, .. }
+            | Self::Barrier { id, .. }
+            | Self::Readback { id, .. } => id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

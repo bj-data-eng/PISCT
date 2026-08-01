@@ -8,13 +8,12 @@ use super::{
     generated_lifecycle_templates::{
         GenerationError, authored_templates_for_test, build_templates, generated_templates,
     },
-    lifecycle_oracle::{
-        ActionKind, LifecycleAction as OracleLifecycleAction, LifecycleOracle, OracleStage,
-        ReservationState, Role as OracleRole, lower_mcp_intent,
-    },
     scenario_model::MAX_STEPS,
-    scenario_model::Step,
-    scenario_runner::run_validated_scenario_for_generated_test,
+    scenario_runner::{
+        run_validated_scenario_for_generated_test,
+        run_validated_scenario_with_open_planning_finding_for_generated_test,
+        run_validated_scenario_with_open_planning_finding_without_oracle_for_generated_test,
+    },
 };
 
 fn remove_step(document: &mut Value, id: &str) {
@@ -31,34 +30,6 @@ fn step_mut<'a>(document: &'a mut Value, id: &str) -> &'a mut Value {
         .iter_mut()
         .find(|step| step["id"] == id)
         .expect("named template step")
-}
-
-fn materialize_assignment_authority(
-    tool: &str,
-    arguments: &serde_json::Map<String, Value>,
-    before: &LifecycleOracle,
-) -> Value {
-    let mut arguments = Value::Object(arguments.clone());
-    let Some(current) = before.observation().eligible_action().cloned() else {
-        return arguments;
-    };
-    let authority = if tool == "admin_correct" {
-        &mut arguments["correction"]
-    } else {
-        &mut arguments
-    };
-    if authority["path"].is_object() {
-        authority["path"] = serde_json::json!(current.path().normalized());
-    }
-    if authority["generation"].is_object() {
-        authority["generation"] = serde_json::json!(current.generation());
-    }
-    if authority["context_digest"].is_object() {
-        authority["context_digest"] = serde_json::json!(
-            "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-        );
-    }
-    arguments
 }
 
 #[test]
@@ -116,7 +87,33 @@ fn p04_c04_t02_all_six_family_programs_execute_through_ordinary_stdio_runner() {
     for template in templates.families() {
         assert_eq!(template.prefixes().len(), template.capabilities().len());
         for (prefix, capability) in template.prefixes().iter().zip(template.capabilities()) {
-            run_validated_scenario_for_generated_test(prefix).unwrap_or_else(|error| {
+            let contains_request_correction = prefix
+                .document()
+                .steps()
+                .iter()
+                .any(|step| step.id() == "request-correction-call");
+            let execution = if capability
+                .axis_values()
+                .contains(&AxisValue::LifecycleAction(
+                    LifecycleAction::RequestCorrection,
+                )) {
+                run_validated_scenario_with_open_planning_finding_for_generated_test(
+                    prefix,
+                    "request-correction-call",
+                    "finding-request-correction",
+                    "P01",
+                )
+            } else if contains_request_correction {
+                run_validated_scenario_with_open_planning_finding_without_oracle_for_generated_test(
+                    prefix,
+                    "request-correction-call",
+                    "finding-request-correction",
+                    "P01",
+                )
+            } else {
+                run_validated_scenario_for_generated_test(prefix)
+            };
+            execution.unwrap_or_else(|error| {
                 panic!(
                     "generated {:?} {:?} prefix failed ordinary execution: {error}",
                     template.family(),
@@ -128,7 +125,7 @@ fn p04_c04_t02_all_six_family_programs_execute_through_ordinary_stdio_runner() {
 }
 
 #[test]
-fn p04_c04_t02_request_correction_capability_matches_actual_request_and_pre_state() {
+fn p04_c04_t02_request_correction_executes_with_exact_oracle_result_and_readback() {
     let templates = generated_templates().expect("all generated templates must validate");
     let template = templates
         .families()
@@ -145,85 +142,22 @@ fn p04_c04_t02_request_correction_capability_matches_actual_request_and_pre_stat
             ))
         })
         .expect("request-correction capability");
-    let mut before = LifecycleOracle::fixtures_for_each_stage()
-        .into_iter()
-        .find(|oracle| {
-            let observation = oracle.observation();
-            oracle.is_imported_candidate() && observation.stage() == OracleStage::NotStarted
-        })
-        .expect("imported candidate fixture state");
-    let mut saw_import = false;
-    let mut actual_call = None;
-    for step in prefix.document().steps() {
-        let Step::McpCall {
-            id,
-            tool,
-            arguments,
-            ..
-        } = step
-        else {
-            continue;
-        };
-        if id == capability.call_id() {
-            actual_call = Some((
-                tool.clone(),
-                materialize_assignment_authority(tool, arguments, &before),
-            ));
-            break;
-        }
-        if tool == "admin_import" {
-            saw_import = true;
-            continue;
-        }
-        let actual_arguments = materialize_assignment_authority(tool, arguments, &before);
-        let lowered = lower_mcp_intent(tool, &actual_arguments, &before)
-            .expect_action("prefix setup call must lower through the lifecycle oracle");
-        if let Some(action) = lowered.lifecycle_action() {
-            before = before
-                .transition(action.clone())
-                .expect_accepted("prefix setup transition must be reachable");
-        }
-    }
-    assert!(saw_import, "correction prefix must retain imported setup");
-    let (tool, actual_arguments) = actual_call.expect("capability call in executable prefix");
-    let observation = before.observation();
-    let current = observation
-        .eligible_action()
-        .expect("capability pre-state assignment")
-        .clone();
-
-    assert_eq!(capability.operation().tool(), tool);
     assert!(
         capability
             .axis_values()
-            .contains(&AxisValue::Role(match current.role() {
-                OracleRole::Coordinator => Role::Coordinator,
-                OracleRole::Worker => Role::Worker,
-                OracleRole::Reviewer => Role::Reviewer,
-            }))
+            .contains(&AxisValue::ResultClass(ResultClass::Success))
     );
+    let report = run_validated_scenario_with_open_planning_finding_for_generated_test(
+        prefix,
+        capability.call_id(),
+        "finding-request-correction",
+        capability.path(),
+    )
+    .expect("request correction must succeed and close its exact oracle readback");
     assert!(
-        capability
-            .axis_values()
-            .contains(&AxisValue::Stage(match observation.stage() {
-                OracleStage::NotStarted => Stage::NotStarted,
-                OracleStage::AuthoredPlanning => Stage::AuthoredPlanning,
-                OracleStage::PlanningReview => Stage::PlanningReview,
-                OracleStage::Implementation => Stage::Implementation,
-                OracleStage::TaskReview => Stage::TaskReview,
-                OracleStage::HolisticReview => Stage::HolisticReview,
-                OracleStage::PublicationEligible => Stage::PublicationEligible,
-                OracleStage::Published => Stage::Published,
-            }))
-    );
-    assert_eq!(observation.reservation(), ReservationState::Reserved);
-    assert_eq!(current.kind(), ActionKind::PlanningReview);
-    let lowered = lower_mcp_intent(&tool, &actual_arguments, &before)
-        .expect_action("capability request must lower in its exact reachable pre-state");
-    assert_eq!(
-        lowered.lifecycle_action(),
-        Some(&OracleLifecycleAction::request_correction(current)),
-        "the claimed request-correction capability must execute the reviewer-reserved resolve_finding transition"
+        report.oracle_receipts().contains("request-correction"),
+        "successful raw result and public readback must match the oracle transition: {:?}",
+        report.oracle_receipts()
     );
 }
 

@@ -1880,11 +1880,18 @@ async fn prove_finding_resolved(point: InterruptionPoint) -> ReplayEquivalence {
         .latest_finding_for_section(&workspace_id, document.sections()[0].section_id())
         .await
         .expect("finding readback");
+    let recovery = store
+        .next_action(&workspace_id, &task)
+        .await
+        .expect("finding recovery assignment");
+    let context = checkout_lifecycle_action(&store, &repository, recovery.clone(), 97).await;
     let before = role_event_count(&store).await;
     let operation = || {
         store.resolve_finding(
             &workspace_id,
             &task,
+            recovery.generation,
+            &context,
             finding.finding_id().to_string(),
             "resolved after interruption".to_owned(),
         )

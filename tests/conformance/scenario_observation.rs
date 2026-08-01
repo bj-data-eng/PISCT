@@ -49,6 +49,18 @@ impl LifecycleObservationAdapter {
         }
     }
 
+    pub(crate) fn for_generated_request_correction(
+        fixture_workspace: impl Into<String>,
+        last_public_state: Value,
+    ) -> Self {
+        Self {
+            oracle: LifecycleOracle::generated_request_correction_fixture(fixture_workspace),
+            receipts: BTreeSet::new(),
+            prepared: None,
+            last_public_state: Some(last_public_state),
+        }
+    }
+
     pub(crate) fn receipts(&self) -> &BTreeSet<String> {
         &self.receipts
     }

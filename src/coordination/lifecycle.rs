@@ -41,7 +41,7 @@ use super::{
         CommandResult, CoordinationStore, CoordinationStoreError, execute_in_transaction,
         published_snapshot_for_result,
     },
-    transaction_boundary::{MutationClassification, MutationProcedure},
+    transaction_boundary::{MutationClassification, MutationProcedure, MutationTransaction},
 };
 
 const OBSERVABILITY_ACTION_LIMIT: usize = 256;
@@ -452,6 +452,29 @@ struct PlanningProjectionState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanningReviewCorrection {
+    action: ActionRecord,
+    accepted_snapshot: Option<SnapshotBasis>,
+    candidate_snapshot: SnapshotBasis,
+    interrupted_stage: LifecycleStage,
+    discarded_action_ids: Vec<String>,
+    replacement_author: Option<ActionRecord>,
+    lifecycle_resume: LifecycleAdvance,
+}
+
+#[derive(Clone, Copy)]
+struct PlanningReviewReturnRef<'a> {
+    action: &'a ActionRecord,
+    accepted_snapshot: Option<&'a SnapshotBasis>,
+    candidate_snapshot: &'a SnapshotBasis,
+    interrupted_stage: LifecycleStage,
+    discarded_action_ids: &'a [String],
+    replacement_author: Option<&'a ActionRecord>,
+    lifecycle_resume: &'a LifecycleAdvance,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum RoleEventPayload {
     ProjectStarted {
@@ -528,6 +551,8 @@ enum RoleEventPayload {
         finding_id: String,
         path: HierarchyPath,
         reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        planning_review_correction: Option<Box<PlanningReviewCorrection>>,
     },
     VerificationRecorded {
         run_id: String,
@@ -2308,21 +2333,125 @@ impl CoordinationStore {
         &self,
         workspace_id: &WorkspaceId,
         path: &HierarchyPath,
+        generation: u64,
+        context_digest: &ContextDigest,
         finding_id: String,
         reason: String,
     ) -> Result<u64, LifecycleError> {
         let _planning_transition = self.planning_transition_guard().await;
-        let connection = self.database.connect()?;
-        let action = latest_action(&connection, workspace_id, path).await?;
-        require_action_mutation_allowed(&connection, &action).await?;
-        require_resolvable_finding(&connection, workspace_id, path, &finding_id).await?;
-        let payload = RoleEventPayload::FindingResolved {
-            finding_id,
-            path: path.clone(),
-            reason,
-        };
-        self.append_role_event(workspace_id, "finding_resolved", path, &payload, &payload)
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = begin_role_event_mutation(
+            &mut connection,
+            MutationClassification::LifecycleFindingResolved,
+        )
+        .await?;
+        let attempt = async {
+            let mut action =
+                action_for_recovery(&transaction, workspace_id, path, generation, context_digest)
+                    .await?;
+            require_action_mutation_allowed(&transaction, &action).await?;
+            require_resolvable_finding(&transaction, workspace_id, path, &finding_id).await?;
+            let planning_review_correction = if action.stage == LifecycleStage::PlanningReview
+                && action.role == CoordinationRole::Reviewer
+                && action.action == StoredActionKind::Review
+                && action.state == StoredAssignmentState::CheckedOut
+            {
+                action.state = StoredAssignmentState::Returned;
+                let project_path = action.project_path.clone();
+                let planning_state =
+                    planning_projection_state(&transaction, workspace_id, &project_path).await?;
+                let candidate_snapshot = planning_state.candidate.clone().ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "planning finding correction has no candidate snapshot".into(),
+                    )
+                })?;
+                let interrupted_stage = planning_state.interrupted_stage.ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "planning finding correction has no interrupted stage".into(),
+                    )
+                })?;
+                if action.planning_snapshot_id.as_ref() != Some(&candidate_snapshot.id)
+                    || action.planning_snapshot_digest.as_ref() != Some(&candidate_snapshot.digest)
+                {
+                    return Err(LifecycleError::StaleContext);
+                }
+                let assignment_id = action.assignment_id.as_ref().ok_or_else(|| {
+                    LifecycleError::Corrupt(
+                        "planning finding correction has no checked-out assignment".into(),
+                    )
+                })?;
+                release_git_reservation_in_transaction(
+                    &transaction,
+                    assignment_id,
+                    ReservationRelease::CheckIn,
+                )
+                .await?;
+                let discarded_action_ids = candidate_return_discarded_action_ids(
+                    &transaction,
+                    workspace_id,
+                    &project_path,
+                    planning_state.accepted.as_ref(),
+                    &candidate_snapshot,
+                )
+                .await?;
+                let replacement_author = candidate_return_replacement_author(
+                    &transaction,
+                    workspace_id,
+                    &project_path,
+                    interrupted_stage,
+                )
+                .await?;
+                let accepted_snapshot = planning_state.accepted;
+                let lifecycle_resume = LifecycleAdvance {
+                    decision_id: super::domain::LifecycleDecisionId::generate().to_string(),
+                    from: LifecycleStage::PlanningReview,
+                    to: interrupted_stage,
+                    basis_digest: candidate_review_basis_digest(
+                        accepted_snapshot.as_ref(),
+                        &candidate_snapshot,
+                        "returned",
+                    ),
+                };
+                Some(Box::new(PlanningReviewCorrection {
+                    action,
+                    accepted_snapshot,
+                    candidate_snapshot,
+                    interrupted_stage,
+                    discarded_action_ids,
+                    replacement_author,
+                    lifecycle_resume,
+                }))
+            } else {
+                None
+            };
+            let payload = RoleEventPayload::FindingResolved {
+                finding_id,
+                path: path.clone(),
+                reason,
+                planning_review_correction,
+            };
+            append_role_event_in_transaction(
+                &transaction,
+                workspace_id,
+                "finding_resolved",
+                path,
+                &payload,
+                &payload,
+            )
             .await
+        }
+        .await;
+        match attempt {
+            Ok(cursor) => {
+                transaction.commit().await?;
+                Ok(cursor)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
     }
 
     pub(super) async fn lifecycle_status(
@@ -2890,12 +3019,8 @@ impl CoordinationStore {
     ) -> Result<u64, LifecycleError> {
         let _writer = self.writer.lock().await;
         let mut connection = self.database.connect()?;
-        let transaction = super::transaction_boundary::begin_mutation(
-            &mut connection,
-            MutationProcedure::AppendRoleEvent,
-            payload.mutation_classification(),
-        )
-        .await?;
+        let transaction =
+            begin_role_event_mutation(&mut connection, payload.mutation_classification()).await?;
         let workspace_sequence = append_role_event_in_transaction(
             &transaction,
             workspace_id,
@@ -2908,6 +3033,19 @@ impl CoordinationStore {
         transaction.commit().await?;
         Ok(workspace_sequence)
     }
+}
+
+async fn begin_role_event_mutation<'connection>(
+    connection: &'connection mut Connection,
+    classification: MutationClassification,
+) -> Result<MutationTransaction<'connection>, LifecycleError> {
+    super::transaction_boundary::begin_mutation(
+        connection,
+        MutationProcedure::AppendRoleEvent,
+        classification,
+    )
+    .await
+    .map_err(LifecycleError::Backend)
 }
 
 async fn append_role_event_in_transaction<C: Serialize>(
@@ -3172,84 +3310,18 @@ async fn apply_role_payload(
             replacement_author,
             lifecycle_resume,
         } => {
-            validate_planning_review_action(
+            apply_planning_review_return(
                 connection,
                 workspace_id,
-                action,
-                accepted_snapshot.as_ref(),
-                candidate_snapshot,
-                *interrupted_stage,
-                StoredAssignmentState::Returned,
-            )
-            .await?;
-            let expected_discarded = candidate_return_discarded_action_ids(
-                connection,
-                workspace_id,
-                &action.project_path,
-                accepted_snapshot.as_ref(),
-                candidate_snapshot,
-            )
-            .await?;
-            if *discarded_action_ids != expected_discarded {
-                return Err(LifecycleError::Corrupt(
-                    "returned planning candidate discard set is invalid".into(),
-                ));
-            }
-            if lifecycle_resume.from != LifecycleStage::PlanningReview
-                || lifecycle_resume.to != *interrupted_stage
-                || lifecycle_resume.basis_digest
-                    != candidate_review_basis_digest(
-                        accepted_snapshot.as_ref(),
-                        candidate_snapshot,
-                        "returned",
-                    )
-            {
-                return Err(LifecycleError::Corrupt(
-                    "returned planning candidate has an invalid resume contract".into(),
-                ));
-            }
-            let expected_author = candidate_return_replacement_author(
-                connection,
-                workspace_id,
-                &action.project_path,
-                *interrupted_stage,
-            )
-            .await?;
-            if !same_optional_candidate_return_author(
-                replacement_author.as_ref(),
-                expected_author.as_ref(),
-            ) {
-                return Err(LifecycleError::Corrupt(
-                    "returned planning candidate has an invalid author replacement".into(),
-                ));
-            }
-            upsert_action(connection, action, event_sequence).await?;
-            let mut closed_action_ids = discarded_action_ids.clone();
-            closed_action_ids.push(action.action_id.clone());
-            invalidate_actions(connection, workspace_id, &closed_action_ids, event_sequence)
-                .await?;
-            if let Some(author) = replacement_author {
-                require_fresh_action_id(connection, workspace_id, author).await?;
-                require_fresh_unpublished_snapshot_id(connection, workspace_id, author).await?;
-                upsert_action(connection, author, event_sequence).await?;
-            }
-            write_planning_projection(
-                connection,
-                workspace_id,
-                &action.project_path,
-                &PlanningProjectionState {
-                    accepted: accepted_snapshot.clone(),
-                    candidate: None,
-                    interrupted_stage: None,
+                PlanningReviewReturnRef {
+                    action,
+                    accepted_snapshot: accepted_snapshot.as_ref(),
+                    candidate_snapshot,
+                    interrupted_stage: *interrupted_stage,
+                    discarded_action_ids,
+                    replacement_author: replacement_author.as_ref(),
+                    lifecycle_resume,
                 },
-                event_sequence,
-            )
-            .await?;
-            insert_lifecycle_advance(
-                connection,
-                workspace_id,
-                &action.project_path,
-                lifecycle_resume,
                 event_sequence,
             )
             .await?;
@@ -3496,8 +3568,15 @@ async fn apply_role_payload(
             finding_id,
             path,
             reason: _,
+            planning_review_correction,
         } => {
-            let action = latest_action(connection, workspace_id, path).await?;
+            let action = match planning_review_correction {
+                Some(correction) => {
+                    active_action_by_id(connection, workspace_id, &correction.action.action_id)
+                        .await?
+                }
+                None => latest_action(connection, workspace_id, path).await?,
+            };
             require_action_mutation_allowed(connection, &action).await?;
             require_resolvable_finding(connection, workspace_id, path, finding_id).await?;
             let changed = connection
@@ -3514,6 +3593,23 @@ async fn apply_role_payload(
                 return Err(LifecycleError::Corrupt(
                     "finding resolution changed an unexpected row count".into(),
                 ));
+            }
+            if let Some(correction) = planning_review_correction {
+                apply_planning_review_return(
+                    connection,
+                    workspace_id,
+                    PlanningReviewReturnRef {
+                        action: &correction.action,
+                        accepted_snapshot: correction.accepted_snapshot.as_ref(),
+                        candidate_snapshot: &correction.candidate_snapshot,
+                        interrupted_stage: correction.interrupted_stage,
+                        discarded_action_ids: &correction.discarded_action_ids,
+                        replacement_author: correction.replacement_author.as_ref(),
+                        lifecycle_resume: &correction.lifecycle_resume,
+                    },
+                    event_sequence,
+                )
+                .await?;
             }
         }
         RoleEventPayload::VerificationRecorded {
@@ -3552,6 +3648,94 @@ async fn apply_role_payload(
         }
     }
     Ok(())
+}
+
+async fn apply_planning_review_return(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    correction: PlanningReviewReturnRef<'_>,
+    event_sequence: u64,
+) -> Result<(), LifecycleError> {
+    validate_planning_review_action(
+        connection,
+        workspace_id,
+        correction.action,
+        correction.accepted_snapshot,
+        correction.candidate_snapshot,
+        correction.interrupted_stage,
+        StoredAssignmentState::Returned,
+    )
+    .await?;
+    let expected_discarded = candidate_return_discarded_action_ids(
+        connection,
+        workspace_id,
+        &correction.action.project_path,
+        correction.accepted_snapshot,
+        correction.candidate_snapshot,
+    )
+    .await?;
+    if correction.discarded_action_ids != expected_discarded {
+        return Err(LifecycleError::Corrupt(
+            "returned planning candidate discard set is invalid".into(),
+        ));
+    }
+    if correction.lifecycle_resume.from != LifecycleStage::PlanningReview
+        || correction.lifecycle_resume.to != correction.interrupted_stage
+        || correction.lifecycle_resume.basis_digest
+            != candidate_review_basis_digest(
+                correction.accepted_snapshot,
+                correction.candidate_snapshot,
+                "returned",
+            )
+    {
+        return Err(LifecycleError::Corrupt(
+            "returned planning candidate has an invalid resume contract".into(),
+        ));
+    }
+    let expected_author = candidate_return_replacement_author(
+        connection,
+        workspace_id,
+        &correction.action.project_path,
+        correction.interrupted_stage,
+    )
+    .await?;
+    if !same_optional_candidate_return_author(
+        correction.replacement_author,
+        expected_author.as_ref(),
+    ) {
+        return Err(LifecycleError::Corrupt(
+            "returned planning candidate has an invalid author replacement".into(),
+        ));
+    }
+    upsert_action(connection, correction.action, event_sequence).await?;
+    let mut closed_action_ids = correction.discarded_action_ids.to_vec();
+    closed_action_ids.push(correction.action.action_id.clone());
+    invalidate_actions(connection, workspace_id, &closed_action_ids, event_sequence).await?;
+    if let Some(author) = correction.replacement_author {
+        require_fresh_action_id(connection, workspace_id, author).await?;
+        require_fresh_unpublished_snapshot_id(connection, workspace_id, author).await?;
+        upsert_action(connection, author, event_sequence).await?;
+    }
+    write_planning_projection(
+        connection,
+        workspace_id,
+        &correction.action.project_path,
+        &PlanningProjectionState {
+            accepted: correction.accepted_snapshot.cloned(),
+            candidate: None,
+            interrupted_stage: None,
+        },
+        event_sequence,
+    )
+    .await?;
+    insert_lifecycle_advance(
+        connection,
+        workspace_id,
+        &correction.action.project_path,
+        correction.lifecycle_resume,
+        event_sequence,
+    )
+    .await
 }
 
 #[expect(

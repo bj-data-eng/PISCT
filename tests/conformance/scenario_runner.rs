@@ -229,6 +229,16 @@ struct ScenarioRuntime<'a> {
     metrics: ScenarioMetrics,
     parallel_finish_order: ParallelFinishOrder,
     oracle_adapter: Option<LifecycleObservationAdapter>,
+    generated_planning_finding: Option<GeneratedPlanningFinding>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone)]
+struct GeneratedPlanningFinding {
+    before_step: String,
+    finding_id: String,
+    path: String,
+    activate_request_correction_oracle: bool,
 }
 
 pub(super) fn run_checked_in_scenario_by_id(
@@ -280,6 +290,52 @@ pub(super) fn run_validated_scenario_for_generated_test(
     validated: &ValidatedScenario,
 ) -> Result<ScenarioRunReport, String> {
     run_validated_scenario(validated, ParallelFinishOrder::Declared)
+}
+
+#[cfg(test)]
+pub(super) fn run_validated_scenario_with_open_planning_finding_for_generated_test(
+    validated: &ValidatedScenario,
+    before_step: &str,
+    finding_id: &str,
+    path: &str,
+) -> Result<ScenarioRunReport, String> {
+    let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
+    runtime.oracle_adapter = None;
+    runtime.generated_planning_finding = Some(GeneratedPlanningFinding {
+        before_step: before_step.to_owned(),
+        finding_id: finding_id.to_owned(),
+        path: path.to_owned(),
+        activate_request_correction_oracle: true,
+    });
+    if let Err(error) = runtime.execute() {
+        runtime.fixture.retain_on_failure();
+        let _ = runtime.stop_gracefully();
+        return Err(error);
+    }
+    runtime.finish()
+}
+
+#[cfg(test)]
+pub(super) fn run_validated_scenario_with_open_planning_finding_without_oracle_for_generated_test(
+    validated: &ValidatedScenario,
+    before_step: &str,
+    finding_id: &str,
+    path: &str,
+) -> Result<ScenarioRunReport, String> {
+    let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
+    runtime.oracle_adapter = None;
+    runtime.generated_planning_finding = Some(GeneratedPlanningFinding {
+        before_step: before_step.to_owned(),
+        finding_id: finding_id.to_owned(),
+        path: path.to_owned(),
+        activate_request_correction_oracle: false,
+    });
+    if let Err(error) = runtime.execute() {
+        runtime.fixture.retain_on_failure();
+        let _ = runtime.stop_gracefully();
+        return Err(error);
+    }
+    runtime.finish()
 }
 
 #[cfg(test)]
@@ -425,11 +481,25 @@ impl<'a> ScenarioRuntime<'a> {
             metrics,
             parallel_finish_order,
             oracle_adapter,
+            generated_planning_finding: None,
         })
     }
 
     fn execute(&mut self) -> Result<(), String> {
         for (index, step) in self.validated.document().steps().iter().enumerate() {
+            let pending_finding = self
+                .generated_planning_finding
+                .as_ref()
+                .filter(|finding| finding.before_step == step.id())
+                .cloned();
+            if let Some(finding) = pending_finding {
+                let client = match step {
+                    Step::McpCall { client, .. } => Some(client.clone()),
+                    _ => None,
+                };
+                self.install_generated_planning_finding(&finding, client.as_deref())?;
+                self.generated_planning_finding = None;
+            }
             match step {
                 Step::McpCall {
                     id,
@@ -588,6 +658,41 @@ impl<'a> ScenarioRuntime<'a> {
                     self.finish_parallel(index, id, group)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn install_generated_planning_finding(
+        &mut self,
+        finding: &GeneratedPlanningFinding,
+        oracle_client: Option<&str>,
+    ) -> Result<(), String> {
+        self.stop_gracefully()?;
+        insert_open_planning_finding(self.fixture.database(), finding)?;
+        let process = spawn_initialized(&self.fixture)?;
+        self.transport_client = process.client();
+        self.process = Some(process);
+        if finding.activate_request_correction_oracle {
+            let client = oracle_client.ok_or_else(|| {
+                "generated request-correction oracle requires an MCP call step".to_owned()
+            })?;
+            let last_public_state = self.public_status(client)?;
+            let repository = self
+                .validated
+                .document()
+                .repositories()
+                .first()
+                .and_then(|repository| self.repositories.get(repository.id()))
+                .ok_or_else(|| {
+                    "generated request-correction fixture has no primary repository".to_owned()
+                })?;
+            self.oracle_adapter = Some(
+                LifecycleObservationAdapter::for_generated_request_correction(
+                    repository.assignment_workspace.clone(),
+                    last_public_state,
+                ),
+            );
         }
         Ok(())
     }
@@ -1293,6 +1398,113 @@ const fn runner_for(tier: Tier) -> RunnerTier {
         Tier::Comprehensive => RunnerTier::Comprehensive,
         Tier::Stress => RunnerTier::Stress,
     }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the stopped-process generated-finding fixture is an integration-test-only database seam"
+)]
+fn insert_open_planning_finding(
+    database_path: &Path,
+    finding: &GeneratedPlanningFinding,
+) -> Result<(), String> {
+    let database_path = database_path
+        .to_str()
+        .ok_or_else(|| "generated finding database path is not UTF-8".to_owned())?
+        .to_owned();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("build generated finding runtime: {error}"))?
+        .block_on(async move {
+            let database = turso::Builder::new_local(&database_path)
+                .build()
+                .await
+                .map_err(|error| format!("open generated finding database: {error}"))?;
+            let connection = database
+                .connect()
+                .map_err(|error| format!("connect generated finding database: {error}"))?;
+            let mut rows = connection
+                .query(
+                    "SELECT planning.workspace_id,
+                            COALESCE(planning.candidate_snapshot_id,
+                                     planning.accepted_snapshot_id),
+                            selection.revision_id,
+                            section.section_id,
+                            planning.last_sequence
+                     FROM coordination_project_planning_projection planning
+                     JOIN coordination_snapshot_revisions selection
+                       ON selection.snapshot_id = COALESCE(
+                            planning.candidate_snapshot_id,
+                            planning.accepted_snapshot_id
+                          )
+                      AND selection.entity_path = ?
+                     JOIN coordination_revision_sections section
+                       ON section.revision_id = selection.revision_id
+                      AND section.archived = 0
+                     WHERE planning.project_path = ?
+                     ORDER BY section.ordinal
+                     LIMIT 1",
+                    turso::params![finding.path.as_str(), finding.path.as_str()],
+                )
+                .await
+                .map_err(|error| format!("query generated finding target: {error}"))?;
+            let row = rows
+                .next()
+                .await
+                .map_err(|error| format!("read generated finding target: {error}"))?
+                .ok_or_else(|| {
+                    format!(
+                        "generated finding target {:?} has no current planning revision",
+                        finding.path
+                    )
+                })?;
+            let workspace_id = row
+                .get::<String>(0)
+                .map_err(|error| format!("read generated finding workspace: {error}"))?;
+            let snapshot_id = row
+                .get::<String>(1)
+                .map_err(|error| format!("read generated finding snapshot: {error}"))?;
+            let revision_id = row
+                .get::<String>(2)
+                .map_err(|error| format!("read generated finding revision: {error}"))?;
+            let section_id = row
+                .get::<String>(3)
+                .map_err(|error| format!("read generated finding section: {error}"))?;
+            let recorded_sequence = row
+                .get::<i64>(4)
+                .map_err(|error| format!("read generated finding sequence: {error}"))?
+                .checked_add(1)
+                .ok_or_else(|| "generated finding sequence overflowed".to_owned())?;
+            let changed = connection
+                .execute(
+                    "INSERT INTO coordination_findings (
+                        finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
+                        section_id, assignment_id, severity, summary, detail, disposition,
+                        recorded_sequence, invalidated_sequence
+                     ) VALUES (?, ?, 'planning', ?, ?, ?, NULL, 'high', ?, ?, 'open', ?, NULL)",
+                    turso::params![
+                        finding.finding_id.as_str(),
+                        workspace_id,
+                        snapshot_id,
+                        revision_id,
+                        section_id,
+                        "Generated planning review finding",
+                        "Exercise the compatible public request-correction transition.",
+                        recorded_sequence,
+                    ],
+                )
+                .await
+                .map_err(|error| format!("insert generated planning finding: {error}"))?;
+            if changed == 1 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "generated planning finding inserted {changed} rows instead of one"
+                ))
+            }
+        })
 }
 
 fn spawn_initialized(fixture: &ScenarioFixture) -> Result<McpProcess, String> {

@@ -2813,7 +2813,14 @@ impl CoordinationService {
                 self.require_recovery_worktree(&workspace_id, &path, generation, &context, caller)
                     .await?;
                 self.store
-                    .resolve_finding(&workspace_id, &path, finding_id, reason)
+                    .resolve_finding(
+                        &workspace_id,
+                        &path,
+                        generation,
+                        &context,
+                        finding_id,
+                        reason,
+                    )
                     .await
                     .map_err(tool_error)?;
                 let cursor = self
@@ -11523,6 +11530,92 @@ mod tests {
             assignment,
             finding_id,
         }
+    }
+
+    #[tokio::test]
+    async fn p04_c04_t02_resolving_reserved_planning_finding_requests_authored_correction() {
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture(include_bytes!("../../.surgeist/checks.json")).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        let review = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("initial planning review");
+        let assignment = service
+            .checkout_action(review, &caller)
+            .await
+            .expect("planning review checkout");
+        let finding_id = record_planning_finding(
+            &service.store,
+            &workspace_id,
+            &project,
+            "P02/I01/S01/C01/T01",
+        )
+        .await;
+
+        service
+            .admin_correct(
+                Parameters(AdminCorrectionRequest {
+                    correction: AdminCorrectionOperation::ResolveFinding {
+                        path: assignment.path.clone(),
+                        generation: assignment.generation,
+                        context_digest: assignment.context_digest.clone(),
+                        finding_id: finding_id.clone(),
+                        reason: "request authored correction".into(),
+                    },
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("resolve planning finding");
+
+        let status = service
+            .coordinator_status(
+                Parameters(StatusRequest {
+                    path: Some(project.to_string()),
+                    format: Some(ReadFormat::Json),
+                }),
+                caller_metadata(&repository.canonical_path()),
+            )
+            .await
+            .expect("correction status")
+            .structured_content
+            .expect("structured correction status");
+        assert_eq!(status["scope"]["lifecycle_stage"], "authored_planning");
+        assert_eq!(status["scope"]["findings"][0]["finding_id"], finding_id);
+        assert_eq!(status["scope"]["findings"][0]["disposition"], "resolved");
+        assert!(
+            status["scope"]["actions"]
+                .as_array()
+                .is_some_and(|actions| {
+                    actions.iter().any(|action| {
+                        action["path"] == project.to_string()
+                            && action["role"] == "coordinator"
+                            && action["action"] == "author"
+                            && action["stage"] == "authored_planning"
+                            && action["state"] == "pending"
+                    })
+                })
+        );
+        let committed = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("committed correction projection");
+        service
+            .store
+            .rebuild_projections()
+            .await
+            .expect("replay correction projection");
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("replayed correction projection"),
+            committed
+        );
     }
 
     async fn status_json(fixture: &AcceptedRecoveryFixture) -> serde_json::Value {
