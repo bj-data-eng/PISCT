@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
@@ -25,6 +25,7 @@ pub(crate) struct OracleMismatch {
 pub(crate) struct LifecycleObservationAdapter {
     oracle: LifecycleOracle,
     receipts: BTreeSet<String>,
+    assignment_keys: BTreeMap<(String, String, String, u64), String>,
     prepared: Option<PreparedLifecycleIntent>,
     last_public_state: Option<Value>,
 }
@@ -36,6 +37,7 @@ struct PreparedLifecycleIntent {
     arguments: Value,
     expectation: LifecycleRequestExpectation,
     selected: Option<Value>,
+    assignment_workspace: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -131,6 +133,7 @@ impl LifecycleObservationAdapter {
                 import_authority,
             ),
             receipts: BTreeSet::new(),
+            assignment_keys: BTreeMap::new(),
             prepared: None,
             last_public_state: None,
         }
@@ -143,6 +146,7 @@ impl LifecycleObservationAdapter {
         Self {
             oracle: LifecycleOracle::generated_request_correction_fixture(fixture_workspace),
             receipts: BTreeSet::new(),
+            assignment_keys: BTreeMap::new(),
             prepared: None,
             last_public_state: Some(last_public_state),
         }
@@ -217,6 +221,12 @@ impl LifecycleObservationAdapter {
             arguments: normalized_arguments,
             expectation,
             selected,
+            assignment_workspace: match authority {
+                FixtureRequestAuthority::CanonicalWorkspace(workspace) => {
+                    Some(workspace.to_owned())
+                }
+                FixtureRequestAuthority::Unavailable | FixtureRequestAuthority::TestOwned => None,
+            },
         });
         Ok(())
     }
@@ -283,6 +293,11 @@ impl LifecycleObservationAdapter {
             });
         }
         let prior = prepared.expectation.before().observation();
+        let normalized_public_before = self
+            .last_public_state
+            .as_ref()
+            .map(normalize_public_value)
+            .unwrap_or(Value::Null);
         let successful = result.get("isError").and_then(Value::as_bool) != Some(true);
         let outcome = match prepared.expectation.outcome() {
             LifecycleRequestOutcome::Untracked => "untracked",
@@ -434,14 +449,81 @@ impl LifecycleObservationAdapter {
         }
         self.prepared = None;
         let successor = self.oracle.observation();
+        if successful
+            && let (Some(workspace), Some(path), Some(generation), Some(context_digest)) = (
+                prepared.assignment_workspace.as_ref(),
+                result
+                    .pointer("/structuredContent/path")
+                    .and_then(Value::as_str),
+                result
+                    .pointer("/structuredContent/generation")
+                    .and_then(Value::as_u64),
+                result
+                    .pointer("/structuredContent/context_digest")
+                    .and_then(Value::as_str),
+            )
+            && let Some(action) = successor
+                .diagnostic_value()
+                .pointer("/eligible_action/kind")
+                .and_then(Value::as_str)
+        {
+            self.assignment_keys.insert(
+                (
+                    workspace.clone(),
+                    path.to_owned(),
+                    action.to_owned(),
+                    generation,
+                ),
+                context_digest.to_owned(),
+            );
+        }
+        let mut closed_assignment_ledger = self.oracle.assignment_ledger_value();
+        if let Some(entries) = closed_assignment_ledger.as_array_mut() {
+            for entry in entries {
+                let key = (
+                    entry
+                        .get("workspace")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    entry
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    entry
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    entry
+                        .get("generation")
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default(),
+                );
+                if let Some(assignment_key) = self.assignment_keys.get(&key) {
+                    entry["assignment_key"] = json!(assignment_key);
+                }
+            }
+        }
+        let normalized_public_after = self
+            .last_public_state
+            .as_ref()
+            .map(normalize_public_value)
+            .unwrap_or(Value::Null);
         Ok(ClosedLifecycleObservation {
             transition: json!({
                 "outcome": outcome,
                 "before": oracle_value(&prior),
                 "after": oracle_value(&successor),
                 "selected": prepared.selected,
+                "selection_basis": {
+                    "imported_candidate": prepared.expectation.before().is_imported_candidate(),
+                },
+                "normalized_public_before": normalized_public_before,
+                "normalized_public_after": normalized_public_after,
             }),
-            closed_assignment_ledger: self.oracle.assignment_ledger_value(),
+            closed_assignment_ledger,
             raw_result_compared: outcome != "untracked",
             pending_expectation_closed: true,
         })
@@ -1369,6 +1451,7 @@ mod tests {
         LifecycleObservationAdapter {
             oracle,
             receipts: BTreeSet::new(),
+            assignment_keys: BTreeMap::new(),
             prepared: None,
             last_public_state: None,
         }

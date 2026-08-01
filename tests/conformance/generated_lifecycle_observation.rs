@@ -8,6 +8,7 @@ use super::{
         ObservedLifecycleTuple, PathKind, ResultClass, Role, Stage,
     },
     generated_lifecycle_receipt::ExecutedLifecycleReceipt,
+    lifecycle_oracle::Path as OraclePath,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -127,112 +128,252 @@ fn exact_string(value: Option<&Value>, error: ReceiptMismatch) -> Result<&str, R
     value.and_then(Value::as_str).ok_or(error)
 }
 
-fn selected(semantic: &Value) -> Result<&serde_json::Map<String, Value>, ReceiptMismatch> {
-    object(
-        semantic
-            .pointer("/oracle_transition/selected")
-            .ok_or(ReceiptMismatch::Action)?,
-        ReceiptMismatch::Action,
-    )
+fn exact_keys(
+    value: &serde_json::Map<String, Value>,
+    required: &[&str],
+    optional: &[&str],
+) -> bool {
+    required.iter().all(|key| value.contains_key(*key))
+        && value
+            .keys()
+            .all(|key| required.contains(&key.as_str()) || optional.contains(&key.as_str()))
 }
 
-fn derive_action(semantic: &Value) -> Result<LifecycleAction, ReceiptMismatch> {
-    let tool = exact_string(semantic.get("actual_tool"), ReceiptMismatch::Action)?;
-    let action = match exact_string(selected(semantic)?.get("action"), ReceiptMismatch::Action)? {
-        "fresh_start" => LifecycleAction::FreshStart,
-        "imported_candidate_start" => LifecycleAction::ImportedCandidateStart,
-        "reserve" => LifecycleAction::Reserve,
-        "reseed" => LifecycleAction::Reseed,
-        "record_completion" => LifecycleAction::RecordCompletion,
-        "complete" => LifecycleAction::Complete,
-        "accept_review" => LifecycleAction::AcceptReview,
-        "request_correction" => LifecycleAction::RequestCorrection,
-        "return_assignment" => LifecycleAction::ReturnAssignment,
-        "invalidate" => LifecycleAction::Invalidate,
-        "attest_publication" => LifecycleAction::AttestPublication,
-        "publish" => LifecycleAction::Publish,
-        _ => return Err(ReceiptMismatch::Action),
-    };
-    let allowed = match tool {
-        "coordinator_start" => matches!(
-            action,
-            LifecycleAction::FreshStart | LifecycleAction::ImportedCandidateStart
-        ),
-        "coordinator_next" => matches!(action, LifecycleAction::Reserve | LifecycleAction::Reseed),
-        "coordinator_submit" => matches!(
-            action,
-            LifecycleAction::RecordCompletion
-                | LifecycleAction::Complete
-                | LifecycleAction::AcceptReview
-                | LifecycleAction::ReturnAssignment
-                | LifecycleAction::Publish
-        ),
-        "admin_correct" => matches!(
-            action,
-            LifecycleAction::RequestCorrection
-                | LifecycleAction::ReturnAssignment
-                | LifecycleAction::Invalidate
-        ),
-        "coordinator_publish" => action == LifecycleAction::AttestPublication,
-        _ => false,
-    };
-    if !allowed || !request_selects_action(semantic, action) {
+fn before_action(semantic: &Value) -> Result<&serde_json::Map<String, Value>, ReceiptMismatch> {
+    let before = object(
+        semantic
+            .pointer("/oracle_transition/before")
+            .ok_or(ReceiptMismatch::Action)?,
+        ReceiptMismatch::Action,
+    )?;
+    let action = object(
+        before
+            .get("eligible_action")
+            .ok_or(ReceiptMismatch::Action)?,
+        ReceiptMismatch::Action,
+    )?;
+    if !exact_keys(action, &["generation", "kind", "path", "state"], &["role"])
+        || action.get("generation").and_then(Value::as_u64).is_none()
+        || !matches!(
+            action.get("state").and_then(Value::as_str),
+            Some("eligible" | "pending" | "checked_out" | "reserved" | "completed" | "returned")
+        )
+    {
         return Err(ReceiptMismatch::Action);
     }
     Ok(action)
 }
 
-fn request_selects_action(semantic: &Value, action: LifecycleAction) -> bool {
-    let Some(arguments) = semantic
-        .get("normalized_request_arguments")
-        .and_then(Value::as_object)
-    else {
-        return false;
-    };
-    let outcome = arguments.get("outcome").and_then(Value::as_str);
+fn action_label(action: LifecycleAction) -> &'static str {
     match action {
-        LifecycleAction::RecordCompletion | LifecycleAction::Complete => {
-            outcome == Some("completed")
-        }
-        LifecycleAction::AcceptReview => outcome == Some("accepted"),
-        LifecycleAction::ReturnAssignment if semantic["actual_tool"] == "coordinator_submit" => {
-            outcome == Some("returned")
-        }
-        LifecycleAction::RequestCorrection
-        | LifecycleAction::ReturnAssignment
-        | LifecycleAction::Invalidate
-            if semantic["actual_tool"] == "admin_correct" =>
-        {
-            arguments.get("correction").is_some() || arguments.get("path").is_some()
-        }
-        LifecycleAction::Publish if semantic["actual_tool"] == "coordinator_submit" => {
-            outcome == Some("accepted")
-        }
-        _ => true,
+        LifecycleAction::FreshStart => "fresh_start",
+        LifecycleAction::ImportedCandidateStart => "imported_candidate_start",
+        LifecycleAction::Reserve => "reserve",
+        LifecycleAction::Reseed => "reseed",
+        LifecycleAction::RecordCompletion => "record_completion",
+        LifecycleAction::Complete => "complete",
+        LifecycleAction::AcceptReview => "accept_review",
+        LifecycleAction::RequestCorrection => "request_correction",
+        LifecycleAction::ReturnAssignment => "return_assignment",
+        LifecycleAction::Invalidate => "invalidate",
+        LifecycleAction::AttestPublication => "attest_publication",
+        LifecycleAction::Publish => "publish",
     }
 }
 
-fn derive_role(semantic: &Value, action: LifecycleAction) -> Result<Role, ReceiptMismatch> {
-    let role = match exact_string(selected(semantic)?.get("role"), ReceiptMismatch::Role)? {
-        "coordinator" => Role::Coordinator,
-        "worker" => Role::Worker,
-        "reviewer" => Role::Reviewer,
-        _ => return Err(ReceiptMismatch::Role),
-    };
-    let capability = semantic.pointer("/normalized_request_arguments/caller_capability");
-    if let Some(capability) = capability
-        && capability.as_str() != Some(role.as_str())
-    {
-        return Err(ReceiptMismatch::Role);
+fn role_from_text(value: Option<&Value>) -> Result<Role, ReceiptMismatch> {
+    match value.and_then(Value::as_str) {
+        Some("coordinator") => Ok(Role::Coordinator),
+        Some("worker") => Ok(Role::Worker),
+        Some("reviewer") => Ok(Role::Reviewer),
+        _ => Err(ReceiptMismatch::Role),
     }
-    if matches!(
+}
+
+fn request_target_text(arguments: &Value) -> Option<&str> {
+    arguments
+        .get("path")
+        .or_else(|| arguments.pointer("/correction/path"))
+        .or_else(|| arguments.pointer("/command/path"))
+        .and_then(Value::as_str)
+}
+
+fn derive_action(semantic: &Value) -> Result<LifecycleAction, ReceiptMismatch> {
+    let tool = exact_string(semantic.get("actual_tool"), ReceiptMismatch::Action)?;
+    let arguments = object(
+        semantic
+            .get("normalized_request_arguments")
+            .ok_or(ReceiptMismatch::Action)?,
+        ReceiptMismatch::Action,
+    )?;
+    let action = match tool {
+        "coordinator_start" => {
+            if !exact_keys(arguments, &["path"], &["execution_workspace"])
+                || request_target_text(&Value::Object(arguments.clone())) != Some("P01")
+            {
+                return Err(ReceiptMismatch::Action);
+            }
+            match semantic
+                .pointer("/oracle_transition/selection_basis/imported_candidate")
+                .and_then(Value::as_bool)
+            {
+                Some(true) => LifecycleAction::ImportedCandidateStart,
+                Some(false) => LifecycleAction::FreshStart,
+                None => return Err(ReceiptMismatch::Action),
+            }
+        }
+        "coordinator_next" => {
+            if !exact_keys(arguments, &["path"], &[]) {
+                return Err(ReceiptMismatch::Action);
+            }
+            match exact_string(
+                before_action(semantic)?.get("state"),
+                ReceiptMismatch::Action,
+            )? {
+                "returned" => LifecycleAction::Reseed,
+                "eligible" | "pending" | "checked_out" | "reserved" => LifecycleAction::Reserve,
+                _ => return Err(ReceiptMismatch::Action),
+            }
+        }
+        "coordinator_submit" => {
+            if !exact_keys(
+                arguments,
+                &["path", "generation", "context_digest", "outcome"],
+                &["summary"],
+            ) || arguments
+                .get("generation")
+                .and_then(Value::as_u64)
+                .is_none()
+                || exact_string(arguments.get("context_digest"), ReceiptMismatch::Action)?
+                    .is_empty()
+            {
+                return Err(ReceiptMismatch::Action);
+            }
+            let kind = exact_string(
+                before_action(semantic)?.get("kind"),
+                ReceiptMismatch::Action,
+            )?;
+            match exact_string(arguments.get("outcome"), ReceiptMismatch::Action)? {
+                "returned" => LifecycleAction::ReturnAssignment,
+                "completed" if matches!(kind, "implement" | "correct") => LifecycleAction::Complete,
+                "completed" => LifecycleAction::RecordCompletion,
+                "accepted" if kind == "authorized_publication" => LifecycleAction::Publish,
+                "accepted"
+                    if matches!(kind, "planning_review" | "task_review" | "holistic_review") =>
+                {
+                    LifecycleAction::AcceptReview
+                }
+                _ => return Err(ReceiptMismatch::Action),
+            }
+        }
+        "admin_correct" => {
+            if !exact_keys(arguments, &["correction"], &[]) {
+                return Err(ReceiptMismatch::Action);
+            }
+            let correction = object(
+                arguments.get("correction").ok_or(ReceiptMismatch::Action)?,
+                ReceiptMismatch::Action,
+            )?;
+            if !exact_keys(
+                correction,
+                &[
+                    "operation",
+                    "path",
+                    "generation",
+                    "context_digest",
+                    "reason",
+                ],
+                &["finding_id"],
+            ) || correction
+                .get("generation")
+                .and_then(Value::as_u64)
+                .is_none()
+            {
+                return Err(ReceiptMismatch::Action);
+            }
+            match exact_string(correction.get("operation"), ReceiptMismatch::Action)? {
+                "return_assignment" | "release_reservation" => LifecycleAction::ReturnAssignment,
+                "resolve_finding" => LifecycleAction::RequestCorrection,
+                "reopen_accepted" => LifecycleAction::Invalidate,
+                _ => return Err(ReceiptMismatch::Action),
+            }
+        }
+        "coordinator_publish" => {
+            if !exact_keys(arguments, &["command"], &[]) {
+                return Err(ReceiptMismatch::Action);
+            }
+            let command = object(
+                arguments.get("command").ok_or(ReceiptMismatch::Action)?,
+                ReceiptMismatch::Action,
+            )?;
+            if !exact_keys(
+                command,
+                &[
+                    "operation",
+                    "path",
+                    "target",
+                    "snapshot_digest",
+                    "expected_head",
+                    "prepared_operation_digest",
+                    "one_use_proof",
+                ],
+                &[],
+            ) || command.get("operation").and_then(Value::as_str)
+                != Some("publication_attestation")
+                || [
+                    "path",
+                    "snapshot_digest",
+                    "expected_head",
+                    "prepared_operation_digest",
+                    "one_use_proof",
+                ]
+                .into_iter()
+                .any(|key| {
+                    command
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)
+                })
+                || command.get("target").is_none_or(Value::is_null)
+            {
+                return Err(ReceiptMismatch::Action);
+            }
+            LifecycleAction::AttestPublication
+        }
+        _ => return Err(ReceiptMismatch::Action),
+    };
+    let selected = object(
+        semantic
+            .pointer("/oracle_transition/selected")
+            .ok_or(ReceiptMismatch::Action)?,
+        ReceiptMismatch::Action,
+    )?;
+    if !exact_keys(selected, &["action", "role", "target"], &[])
+        || selected.get("action").and_then(Value::as_str) != Some(action_label(action))
+    {
+        return Err(ReceiptMismatch::Action);
+    }
+    Ok(action)
+}
+
+fn derive_role(semantic: &Value, action: LifecycleAction) -> Result<Role, ReceiptMismatch> {
+    let role = if matches!(
         action,
         LifecycleAction::FreshStart
             | LifecycleAction::ImportedCandidateStart
             | LifecycleAction::AttestPublication
             | LifecycleAction::Publish
-    ) && role != Role::Coordinator
-    {
+            | LifecycleAction::Invalidate
+    ) {
+        Role::Coordinator
+    } else {
+        role_from_text(before_action(semantic)?.get("role"))?
+    };
+    let selected = semantic
+        .pointer("/oracle_transition/selected/role")
+        .and_then(Value::as_str)
+        .ok_or(ReceiptMismatch::Role)?;
+    if selected != role.as_str() {
         return Err(ReceiptMismatch::Role);
     }
     Ok(role)
@@ -273,22 +414,15 @@ fn derive_stage(semantic: &Value) -> Result<Stage, ReceiptMismatch> {
         .get("normalized_public_pre_state")
         .ok_or(ReceiptMismatch::Stage)?;
     let pre = pre_value.as_object().ok_or(ReceiptMismatch::Stage)?;
-    let facts = [pre.get("stage"), pre.get("oracle_stage")]
+    if [pre.get("stage"), pre.get("oracle_stage")]
         .into_iter()
         .flatten()
-        .map(Value::as_str)
-        .collect::<Option<Vec<_>>>()
-        .ok_or(ReceiptMismatch::Stage)?;
-    if facts.iter().any(|fact| *fact != stage_text) {
+        .any(|fact| fact.as_str() != Some(stage_text))
+    {
         return Err(ReceiptMismatch::Stage);
     }
-    let public = pre_value
-        .pointer("/structuredContent/scope/lifecycle_stage")
-        .and_then(Value::as_str);
-    if public.is_some_and(|fact| !public_stage_matches(stage, fact))
-        || (pre_value.pointer("/structuredContent/scope") == Some(&Value::Null)
-            && stage != Stage::NotStarted)
-    {
+    let public = unique_public_stage(pre_value).ok_or(ReceiptMismatch::Stage)?;
+    if !public_stage_matches(stage, public) {
         return Err(ReceiptMismatch::Stage);
     }
     if pre
@@ -303,7 +437,10 @@ fn derive_stage(semantic: &Value) -> Result<Stage, ReceiptMismatch> {
 
 fn derive_path(semantic: &Value) -> Result<PathKind, ReceiptMismatch> {
     let target = exact_string(semantic.get("target"), ReceiptMismatch::Target)?;
-    let selected_target = exact_string(selected(semantic)?.get("target"), ReceiptMismatch::Target)?;
+    let selected_target = exact_string(
+        semantic.pointer("/oracle_transition/selected/target"),
+        ReceiptMismatch::Target,
+    )?;
     let arguments = semantic
         .get("normalized_request_arguments")
         .ok_or(ReceiptMismatch::Target)?;
@@ -313,46 +450,51 @@ fn derive_path(semantic: &Value) -> Result<PathKind, ReceiptMismatch> {
         .or_else(|| arguments.pointer("/command/path"))
         .and_then(Value::as_str)
         .ok_or(ReceiptMismatch::Target)?;
-    if target != selected_target || target != request_target || !canonical_path(target) {
+    if target != selected_target || target != request_target {
         return Err(ReceiptMismatch::Target);
     }
-    let segments = target.split('/').collect::<Vec<_>>();
-    match segments.len() {
-        1 => Ok(PathKind::Project),
-        2 => Ok(PathKind::Initiative),
-        3 => Ok(PathKind::Sequence),
-        4 => Ok(PathKind::Cycle),
-        5 => {
-            let order = semantic
+    let path = OraclePath::normalize(target).ok_or(ReceiptMismatch::Target)?;
+    if let Some(before_target) = semantic
+        .pointer("/oracle_transition/before/eligible_action/path")
+        .and_then(Value::as_str)
+        && before_target != target
+    {
+        return Err(ReceiptMismatch::Target);
+    }
+    Ok(match path {
+        OraclePath::Project => PathKind::Project,
+        OraclePath::Initiative => PathKind::Initiative,
+        OraclePath::Sequence => PathKind::Sequence,
+        OraclePath::Cycle => PathKind::Cycle,
+        OraclePath::TaskOne | OraclePath::TaskTwo => {
+            if let Some(order) = semantic
                 .pointer("/normalized_public_pre_state/task_order")
                 .and_then(Value::as_array)
-                .ok_or(ReceiptMismatch::Target)?;
-            let positions = order
-                .iter()
-                .enumerate()
-                .filter(|(_, value)| value.as_str() == Some(target))
-                .map(|(index, _)| index)
-                .collect::<Vec<_>>();
-            match positions.as_slice() {
-                [0] => Ok(PathKind::FirstTask),
-                [1] => Ok(PathKind::SecondTask),
-                _ => Err(ReceiptMismatch::Target),
+            {
+                if order.len() != 2
+                    || order[0].as_str().and_then(OraclePath::normalize)
+                        == order[1].as_str().and_then(OraclePath::normalize)
+                    || order.iter().any(|path| {
+                        !matches!(
+                            path.as_str().and_then(OraclePath::normalize),
+                            Some(OraclePath::TaskOne | OraclePath::TaskTwo)
+                        )
+                    })
+                {
+                    return Err(ReceiptMismatch::Target);
+                }
+                match order.iter().position(|path| path.as_str() == Some(target)) {
+                    Some(0) => PathKind::FirstTask,
+                    Some(1) => PathKind::SecondTask,
+                    _ => return Err(ReceiptMismatch::Target),
+                }
+            } else if path == OraclePath::TaskOne {
+                PathKind::FirstTask
+            } else {
+                PathKind::SecondTask
             }
         }
-        _ => Err(ReceiptMismatch::Target),
-    }
-}
-
-fn canonical_path(path: &str) -> bool {
-    let prefixes = ["P", "I", "S", "C", "T"];
-    let segments = path.split('/').collect::<Vec<_>>();
-    !segments.is_empty()
-        && segments.len() <= prefixes.len()
-        && segments.iter().zip(prefixes).all(|(segment, prefix)| {
-            segment.strip_prefix(prefix).is_some_and(|digits| {
-                digits.len() == 2 && digits.bytes().all(|byte| byte.is_ascii_digit())
-            })
-        })
+    })
 }
 
 fn derive_authority(semantic: &Value) -> Result<AuthorityMode, ReceiptMismatch> {
@@ -364,6 +506,62 @@ fn derive_authority(semantic: &Value) -> Result<AuthorityMode, ReceiptMismatch> 
         .get("correction")
         .and_then(Value::as_object)
         .unwrap_or(arguments);
+    let ledger = semantic
+        .get("closed_assignment_ledger")
+        .and_then(Value::as_array)
+        .ok_or(ReceiptMismatch::Authority)?;
+    let mut normalized = Vec::with_capacity(ledger.len());
+    for entry in ledger {
+        let entry = object(entry, ReceiptMismatch::Authority)?;
+        if !exact_keys(
+            entry,
+            &["workspace", "path", "action", "generation"],
+            &["assignment_key"],
+        ) {
+            return Err(ReceiptMismatch::Authority);
+        }
+        let workspace = exact_string(entry.get("workspace"), ReceiptMismatch::Authority)?;
+        let path = exact_string(entry.get("path"), ReceiptMismatch::Authority)?;
+        let action = exact_string(entry.get("action"), ReceiptMismatch::Authority)?;
+        let generation = entry
+            .get("generation")
+            .and_then(Value::as_u64)
+            .filter(|generation| *generation > 0)
+            .ok_or(ReceiptMismatch::Authority)?;
+        if workspace.is_empty()
+            || OraclePath::normalize(path).is_none()
+            || !matches!(
+                action,
+                "author"
+                    | "planning_review"
+                    | "implement"
+                    | "correct"
+                    | "task_review"
+                    | "holistic_review"
+                    | "initiative_sprawl_review"
+                    | "semver_classification"
+                    | "generated_planning_snapshot"
+                    | "authorized_publication"
+            )
+        {
+            return Err(ReceiptMismatch::Authority);
+        }
+        let key = entry
+            .get("assignment_key")
+            .map(|value| {
+                exact_string(Some(value), ReceiptMismatch::Authority).and_then(|key| {
+                    (!key.is_empty())
+                        .then_some(key)
+                        .ok_or(ReceiptMismatch::Authority)
+                })
+            })
+            .transpose()?;
+        let fact = (workspace, path, action, generation, key);
+        if normalized.contains(&fact) {
+            return Err(ReceiptMismatch::Authority);
+        }
+        normalized.push(fact);
+    }
     let Some(key) = effective.get("context_digest").and_then(Value::as_str) else {
         return Ok(AuthorityMode::Authorized);
     };
@@ -376,34 +574,35 @@ fn derive_authority(semantic: &Value) -> Result<AuthorityMode, ReceiptMismatch> 
         .and_then(Value::as_u64)
         .ok_or(ReceiptMismatch::Authority)?;
     let workspace = exact_string(semantic.get("client_workspace"), ReceiptMismatch::Authority)?;
-    let ledger = semantic
-        .get("closed_assignment_ledger")
-        .and_then(Value::as_array)
-        .ok_or(ReceiptMismatch::Authority)?;
-    let path_entries = ledger
+    let action = exact_string(
+        semantic.pointer("/oracle_transition/before/eligible_action/kind"),
+        ReceiptMismatch::Authority,
+    )?;
+    let target = normalized
         .iter()
-        .filter(|entry| entry.get("path").and_then(Value::as_str) == Some(path))
+        .filter(|(_, entry_path, entry_action, _, _)| {
+            *entry_path == path && *entry_action == action
+        })
         .collect::<Vec<_>>();
-    if path_entries.is_empty()
-        || path_entries
-            .iter()
-            .all(|entry| entry.get("workspace").and_then(Value::as_str) != Some(workspace))
-    {
+    if target.is_empty() {
+        return Err(ReceiptMismatch::Authority);
+    }
+    let workspace_entries = target
+        .into_iter()
+        .filter(|(entry_workspace, _, _, _, _)| *entry_workspace == workspace)
+        .collect::<Vec<_>>();
+    if workspace_entries.is_empty() {
         return Ok(AuthorityMode::WrongWorkspace);
     }
-    let workspace_entries = path_entries
-        .into_iter()
-        .filter(|entry| entry.get("workspace").and_then(Value::as_str) == Some(workspace))
-        .collect::<Vec<_>>();
-    let keyed = workspace_entries
-        .iter()
-        .copied()
-        .filter(|entry| entry.get("assignment_key").and_then(Value::as_str) == Some(key))
-        .collect::<Vec<_>>();
-    if keyed.len() != 1 {
+    if workspace_entries.len() != 1 {
+        return Err(ReceiptMismatch::Authority);
+    }
+    let (_, _, _, expected_generation, expected_key) = workspace_entries[0];
+    let expected_key = expected_key.ok_or(ReceiptMismatch::Authority)?;
+    if expected_key != key {
         return Ok(AuthorityMode::WrongAssignmentKey);
     }
-    if keyed[0].get("generation").and_then(Value::as_u64) != Some(generation) {
+    if *expected_generation != generation {
         return Ok(AuthorityMode::StaleGeneration);
     }
     Ok(AuthorityMode::Authorized)
@@ -418,11 +617,18 @@ fn derive_result(semantic: &Value) -> Result<ResultClass, ReceiptMismatch> {
         .get("isError")
         .and_then(Value::as_bool)
         .ok_or(ReceiptMismatch::Result)?;
-    let code = raw
+    if !exact_keys(
+        raw,
+        &["isError", "structuredContent"],
+        &["content", "_meta"],
+    ) {
+        return Err(ReceiptMismatch::Result);
+    }
+    let structured = raw
         .get("structuredContent")
         .and_then(Value::as_object)
-        .and_then(|value| value.get("code"))
-        .and_then(Value::as_str);
+        .ok_or(ReceiptMismatch::Result)?;
+    let code = structured.get("code").and_then(Value::as_str);
     match (is_error, code) {
         (false, None) => Ok(ResultClass::Success),
         (true, Some("coordination_rejected")) => Ok(ResultClass::CoordinationRejected),
@@ -446,7 +652,7 @@ fn validate_authority_result(
         AuthorityMode::WrongAssignmentKey => ResultClass::CoordinationRejected,
         AuthorityMode::StaleGeneration => ResultClass::StaleGeneration,
         AuthorityMode::Authorized if outcome == "accepted" => ResultClass::Success,
-        AuthorityMode::Authorized if outcome == "rejected" => result,
+        AuthorityMode::Authorized if outcome == "rejected" => ResultClass::CoordinationRejected,
         AuthorityMode::Authorized => return Err(ReceiptMismatch::Authority),
     };
     (expected == result)
@@ -462,26 +668,246 @@ fn validate_closure(semantic: &Value) -> Result<(), ReceiptMismatch> {
     {
         return Err(ReceiptMismatch::Closure);
     }
-    let transition_stage = semantic
-        .pointer("/oracle_transition/after/stage")
+    let transition = object(
+        semantic
+            .get("oracle_transition")
+            .ok_or(ReceiptMismatch::Closure)?,
+        ReceiptMismatch::Closure,
+    )?;
+    if !exact_keys(
+        transition,
+        &[
+            "outcome",
+            "before",
+            "after",
+            "selected",
+            "selection_basis",
+            "normalized_public_before",
+            "normalized_public_after",
+        ],
+        &[],
+    ) {
+        return Err(ReceiptMismatch::Closure);
+    }
+    let selection_basis = object(
+        transition
+            .get("selection_basis")
+            .ok_or(ReceiptMismatch::Closure)?,
+        ReceiptMismatch::Closure,
+    )?;
+    if !exact_keys(selection_basis, &["imported_candidate"], &[])
+        || selection_basis
+            .get("imported_candidate")
+            .and_then(Value::as_bool)
+            .is_none()
+    {
+        return Err(ReceiptMismatch::Closure);
+    }
+    let before = validate_oracle_observation(transition.get("before"))?;
+    let after = validate_oracle_observation(transition.get("after"))?;
+    let outcome = transition
+        .get("outcome")
         .and_then(Value::as_str)
         .ok_or(ReceiptMismatch::Closure)?;
-    let transition = parse_stage(transition_stage).ok_or(ReceiptMismatch::Closure)?;
+    let before_revision = before["lifecycle_revision"]
+        .as_u64()
+        .ok_or(ReceiptMismatch::Closure)?;
+    let after_revision = after["lifecycle_revision"]
+        .as_u64()
+        .ok_or(ReceiptMismatch::Closure)?;
+    match outcome {
+        "accepted" if after_revision == before_revision.saturating_add(1) => {}
+        "rejected" if after == before => {}
+        _ => return Err(ReceiptMismatch::Closure),
+    }
+    let pre = semantic
+        .get("normalized_public_pre_state")
+        .ok_or(ReceiptMismatch::Closure)?;
     let post = semantic
         .get("normalized_public_post_state")
         .ok_or(ReceiptMismatch::Closure)?;
-    let top_matches = post
+    if transition.get("normalized_public_before") != Some(pre)
+        || transition.get("normalized_public_after") != Some(post)
+    {
+        return Err(ReceiptMismatch::Closure);
+    }
+    let transition_stage = after
         .get("stage")
         .and_then(Value::as_str)
-        .is_some_and(|value| value == transition_stage);
-    let nested_matches = post
-        .pointer("/structuredContent/scope/lifecycle_stage")
-        .and_then(Value::as_str)
-        .is_some_and(|value| public_stage_matches(transition, value));
-    if !top_matches && !nested_matches {
+        .ok_or(ReceiptMismatch::Closure)?;
+    let transition = parse_stage(transition_stage).ok_or(ReceiptMismatch::Closure)?;
+    let public = unique_public_stage(post).ok_or(ReceiptMismatch::Closure)?;
+    if !public_stage_matches(transition, public) {
+        return Err(ReceiptMismatch::Closure);
+    }
+    if post
+        .get("lifecycle_revision")
+        .and_then(Value::as_u64)
+        .is_some_and(|revision| revision != after_revision)
+    {
         return Err(ReceiptMismatch::Closure);
     }
     Ok(())
+}
+
+fn unique_public_stage(value: &Value) -> Option<&str> {
+    let top = value.get("stage").and_then(Value::as_str);
+    let nested = value
+        .pointer("/structuredContent/scope/lifecycle_stage")
+        .and_then(Value::as_str);
+    match (top, nested) {
+        (Some(left), Some(right)) if left == right => Some(left),
+        (Some(stage), None) | (None, Some(stage)) => Some(stage),
+        (None, None) if value.pointer("/structuredContent/scope") == Some(&Value::Null) => {
+            Some("not_started")
+        }
+        _ => None,
+    }
+}
+
+fn validate_oracle_observation(
+    value: Option<&Value>,
+) -> Result<&serde_json::Map<String, Value>, ReceiptMismatch> {
+    let value = object(
+        value.ok_or(ReceiptMismatch::Closure)?,
+        ReceiptMismatch::Closure,
+    )?;
+    if !exact_keys(
+        value,
+        &[
+            "stage",
+            "public_readback_stage",
+            "lifecycle_revision",
+            "eligible_action",
+            "eligible_dependencies",
+            "task_one",
+            "task_two",
+            "task_two_readiness",
+            "reservation",
+            "invalidated_paths",
+            "cursor_effect",
+            "last_error",
+        ],
+        &[],
+    ) || value
+        .get("stage")
+        .and_then(Value::as_str)
+        .and_then(parse_stage)
+        .is_none()
+        || value
+            .get("public_readback_stage")
+            .and_then(Value::as_str)
+            .is_none()
+        || value
+            .get("lifecycle_revision")
+            .and_then(Value::as_u64)
+            .is_none()
+        || value
+            .get("eligible_dependencies")
+            .and_then(Value::as_array)
+            .is_none()
+        || value
+            .get("invalidated_paths")
+            .and_then(Value::as_array)
+            .is_none()
+        || value.get("task_one").and_then(Value::as_object).is_none()
+        || value.get("task_two").and_then(Value::as_object).is_none()
+    {
+        return Err(ReceiptMismatch::Closure);
+    }
+    let stage = value
+        .get("stage")
+        .and_then(Value::as_str)
+        .and_then(parse_stage)
+        .ok_or(ReceiptMismatch::Closure)?;
+    let public_stage = exact_string(value.get("public_readback_stage"), ReceiptMismatch::Closure)?;
+    if !public_stage_matches(stage, public_stage)
+        || !matches!(
+            value.get("task_two_readiness").and_then(Value::as_str),
+            Some("blocked" | "ready" | "accepted")
+        )
+        || !matches!(
+            value.get("reservation").and_then(Value::as_str),
+            Some("none" | "available" | "reserved" | "returned")
+        )
+        || !matches!(
+            value.get("cursor_effect").and_then(Value::as_str),
+            Some("unchanged" | "advanced_once")
+        )
+        || !value.get("last_error").is_some_and(|error| {
+            error.is_null() || error.as_str().is_some_and(|error| !error.is_empty())
+        })
+    {
+        return Err(ReceiptMismatch::Closure);
+    }
+    for task in ["task_one", "task_two"] {
+        let task = value[task].as_object().ok_or(ReceiptMismatch::Closure)?;
+        if !exact_keys(task, &["implementation_accepted", "review_accepted"], &[])
+            || task.values().any(|value| !value.is_boolean())
+        {
+            return Err(ReceiptMismatch::Closure);
+        }
+    }
+    for paths in ["eligible_dependencies", "invalidated_paths"] {
+        let paths = value[paths].as_array().ok_or(ReceiptMismatch::Closure)?;
+        let mut normalized = Vec::with_capacity(paths.len());
+        for path in paths {
+            let path = path
+                .as_str()
+                .and_then(OraclePath::normalize)
+                .ok_or(ReceiptMismatch::Closure)?;
+            if normalized.contains(&path) {
+                return Err(ReceiptMismatch::Closure);
+            }
+            normalized.push(path);
+        }
+    }
+    if let Some(action) = value
+        .get("eligible_action")
+        .filter(|value| !value.is_null())
+    {
+        let action = object(action, ReceiptMismatch::Closure)?;
+        if !exact_keys(
+            action,
+            &["generation", "kind", "path", "role", "state"],
+            &[],
+        ) || action
+            .get("generation")
+            .and_then(Value::as_u64)
+            .filter(|generation| *generation > 0)
+            .is_none()
+            || role_from_text(action.get("role")).is_err()
+            || action
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(OraclePath::normalize)
+                .is_none()
+            || !matches!(
+                action.get("kind").and_then(Value::as_str),
+                Some(
+                    "author"
+                        | "planning_review"
+                        | "implement"
+                        | "correct"
+                        | "task_review"
+                        | "holistic_review"
+                        | "initiative_sprawl_review"
+                        | "semver_classification"
+                        | "generated_planning_snapshot"
+                        | "authorized_publication"
+                )
+            )
+            || !matches!(
+                action.get("state").and_then(Value::as_str),
+                Some(
+                    "eligible" | "pending" | "checked_out" | "reserved" | "completed" | "returned"
+                )
+            )
+        {
+            return Err(ReceiptMismatch::Closure);
+        }
+    }
+    Ok(value)
 }
 
 fn public_stage_matches(stage: Stage, public: &str) -> bool {
@@ -533,10 +959,6 @@ fn canonical_semantic_json(
         (
             "closed_assignment_ledger",
             semantic["closed_assignment_ledger"].clone(),
-        ),
-        (
-            "pending_expectation_closed",
-            semantic["pending_expectation_closed"].clone(),
         ),
         ("observed_lifecycle_tuple", tuple_value(tuple)),
     ];

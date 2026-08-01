@@ -69,7 +69,6 @@ fn semantic_fixture() -> Value {
     json!({
         "actual_tool": "coordinator_submit",
         "normalized_request_arguments": {
-            "caller_capability": "worker",
             "context_digest": "sha256:assignment-key",
             "generation": 1,
             "outcome": "completed",
@@ -86,14 +85,51 @@ fn semantic_fixture() -> Value {
         "raw_result": {"isError": false, "structuredContent": {"path": "P01/I01/S01/C01/T01"}},
         "normalized_public_post_state": {
             "lifecycle_revision": 8,
-            "stage": "task_review",
+            "stage": "implementation",
             "task_order": ["P01/I01/S01/C01/T01", "P01/I01/S01/C01/T02"]
         },
         "oracle_transition": {
-            "after": {"lifecycle_revision": 8, "stage": "task_review"},
-            "before": {"lifecycle_revision": 7, "stage": "implementation"},
+            "after": {
+                "cursor_effect": "unchanged",
+                "eligible_action": {"generation":1,"kind":"task_review","path":"P01/I01/S01/C01/T01","role":"reviewer","state":"pending"},
+                "eligible_dependencies": [],
+                "invalidated_paths": [],
+                "last_error": null,
+                "lifecycle_revision": 8,
+                "public_readback_stage": "implementation",
+                "reservation": "available",
+                "stage": "task_review",
+                "task_one": {"implementation_accepted":true,"review_accepted":false},
+                "task_two": {"implementation_accepted":false,"review_accepted":false},
+                "task_two_readiness": "blocked"
+            },
+            "before": {
+                "cursor_effect": "unchanged",
+                "eligible_action": {"generation":1,"kind":"implement","path":"P01/I01/S01/C01/T01","role":"worker","state":"reserved"},
+                "eligible_dependencies": [],
+                "invalidated_paths": [],
+                "last_error": null,
+                "lifecycle_revision": 7,
+                "public_readback_stage": "implementation",
+                "reservation": "reserved",
+                "stage": "implementation",
+                "task_one": {"implementation_accepted":false,"review_accepted":false},
+                "task_two": {"implementation_accepted":false,"review_accepted":false},
+                "task_two_readiness": "blocked"
+            },
+            "normalized_public_after": {
+                "lifecycle_revision": 8,
+                "stage": "implementation",
+                "task_order": ["P01/I01/S01/C01/T01", "P01/I01/S01/C01/T02"]
+            },
+            "normalized_public_before": {
+                "lifecycle_revision": 7,
+                "stage": "implementation",
+                "task_order": ["P01/I01/S01/C01/T01", "P01/I01/S01/C01/T02"]
+            },
             "outcome": "accepted",
-            "selected": {"action": "complete", "role": "worker", "target": "P01/I01/S01/C01/T01"}
+            "selected": {"action": "complete", "role": "worker", "target": "P01/I01/S01/C01/T01"},
+            "selection_basis": {"imported_candidate":false}
         },
         "closed_assignment_ledger": [{
             "action": "implement",
@@ -109,6 +145,19 @@ fn semantic_fixture() -> Value {
 fn receipt() -> ExecutedLifecycleReceipt {
     receipt_from_values_for_test(
         semantic_fixture(),
+        json!({
+            "seed":"5040342d47454e31", "ordinal":1,
+            "family":"post-holistic publication", "case":"case-label",
+            "step":"step-label", "label":"authored-label",
+            "expected_fingerprint":"sha256:authored"
+        }),
+    )
+    .expect("authoritative receipt fixture")
+}
+
+fn receipt_from_semantic(semantic: Value) -> ExecutedLifecycleReceipt {
+    receipt_from_values_for_test(
+        semantic,
         json!({
             "seed":"5040342d47454e31", "ordinal":1,
             "family":"post-holistic publication", "case":"case-label",
@@ -163,6 +212,12 @@ fn p04_c04_t06_derives_all_axes_pairs_transition_and_digest_from_authoritative_r
     assert!(coverage.semantic_digest().starts_with("sha256:"));
     assert_eq!(coverage.semantic_digest().len(), 71);
     let canonical = canonical_semantic_json_for_test(&receipt, &observed);
+    const CANONICAL_RECEIPT: &str = r#"{"normalized_actual_request":{"arguments":{"context_digest":"sha256:assignment-key","generation":1,"outcome":"completed","path":"P01/I01/S01/C01/T01"},"tool":"coordinator_submit"},"client_workspace":"repo-sha256:worker","target":"P01/I01/S01/C01/T01","normalized_public_pre_state":{"lifecycle_revision":7,"stage":"implementation","task_order":["P01/I01/S01/C01/T01","P01/I01/S01/C01/T02"]},"oracle_revision_before":7,"oracle_transition":{"after":{"cursor_effect":"unchanged","eligible_action":{"generation":1,"kind":"task_review","path":"P01/I01/S01/C01/T01","role":"reviewer","state":"pending"},"eligible_dependencies":[],"invalidated_paths":[],"last_error":null,"lifecycle_revision":8,"public_readback_stage":"implementation","reservation":"available","stage":"task_review","task_one":{"implementation_accepted":true,"review_accepted":false},"task_two":{"implementation_accepted":false,"review_accepted":false},"task_two_readiness":"blocked"},"before":{"cursor_effect":"unchanged","eligible_action":{"generation":1,"kind":"implement","path":"P01/I01/S01/C01/T01","role":"worker","state":"reserved"},"eligible_dependencies":[],"invalidated_paths":[],"last_error":null,"lifecycle_revision":7,"public_readback_stage":"implementation","reservation":"reserved","stage":"implementation","task_one":{"implementation_accepted":false,"review_accepted":false},"task_two":{"implementation_accepted":false,"review_accepted":false},"task_two_readiness":"blocked"},"normalized_public_after":{"lifecycle_revision":8,"stage":"implementation","task_order":["P01/I01/S01/C01/T01","P01/I01/S01/C01/T02"]},"normalized_public_before":{"lifecycle_revision":7,"stage":"implementation","task_order":["P01/I01/S01/C01/T01","P01/I01/S01/C01/T02"]},"outcome":"accepted","selected":{"action":"complete","role":"worker","target":"P01/I01/S01/C01/T01"},"selection_basis":{"imported_candidate":false}},"raw_result":{"isError":false,"structuredContent":{"path":"P01/I01/S01/C01/T01"}},"normalized_public_post_state":{"lifecycle_revision":8,"stage":"implementation","task_order":["P01/I01/S01/C01/T01","P01/I01/S01/C01/T02"]},"closed_assignment_ledger":[{"action":"implement","assignment_key":"sha256:assignment-key","generation":1,"path":"P01/I01/S01/C01/T01","workspace":"repo-sha256:worker"}],"observed_lifecycle_tuple":{"authority_mode":"authorized","lifecycle_action":"complete","path_kind":"first task","result_class":"success","role":"worker","stage":"implementation"}}"#;
+    assert_eq!(canonical, CANONICAL_RECEIPT);
+    assert_eq!(
+        coverage.semantic_digest(),
+        "sha256:b93eebe477304de115c4066917f5190c3f858b38c4584d26241649ffaeb97183"
+    );
     assert!(canonical.starts_with("{\"normalized_actual_request\":"));
     assert!(canonical.ends_with('}'));
     for excluded in [
@@ -186,7 +241,6 @@ fn p04_c04_t06_derives_all_axes_pairs_transition_and_digest_from_authoritative_r
         "raw_result",
         "normalized_public_post_state",
         "closed_assignment_ledger",
-        "pending_expectation_closed",
         "observed_lifecycle_tuple",
     ];
     assert!(
@@ -194,6 +248,7 @@ fn p04_c04_t06_derives_all_axes_pairs_transition_and_digest_from_authoritative_r
             .all(|pair| canonical.find(&format!("\"{}\"", pair[0])).unwrap()
                 < canonical.find(&format!("\"{}\"", pair[1])).unwrap())
     );
+    assert!(!canonical.contains("\"pending_expectation_closed\""));
 }
 
 #[test]
@@ -201,6 +256,11 @@ fn p04_c04_t06_task_position_comes_only_from_normalized_public_order() {
     let reordered = mutate(
         &receipt(),
         "/normalized_public_pre_state/task_order",
+        json!(["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]),
+    );
+    let reordered = mutate(
+        &reordered,
+        "/oracle_transition/normalized_public_before/task_order",
         json!(["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]),
     );
     let mut values = expected_values();
@@ -239,7 +299,7 @@ fn p04_c04_t06_rules_one_to_four_reject_request_role_stage_and_target_ambiguity(
             ReceiptMismatch::Action,
         ),
         (
-            "/normalized_request_arguments/caller_capability",
+            "/oracle_transition/before/eligible_action/role",
             json!(["worker", "reviewer"]),
             ReceiptMismatch::Role,
         ),
@@ -249,7 +309,7 @@ fn p04_c04_t06_rules_one_to_four_reject_request_role_stage_and_target_ambiguity(
             ReceiptMismatch::Role,
         ),
         (
-            "/normalized_request_arguments/caller_capability",
+            "/oracle_transition/before/eligible_action/role",
             json!("reviewer"),
             ReceiptMismatch::Role,
         ),
@@ -290,6 +350,56 @@ fn p04_c04_t06_rules_one_to_four_reject_request_role_stage_and_target_ambiguity(
 }
 
 #[test]
+fn p04_c04_t06_action_role_and_target_are_reconstructed_without_oracle_labels() {
+    let expected = expected_case();
+    let mut record_completion_values = expected_values();
+    record_completion_values[0] = AxisValue::LifecycleAction(LifecycleAction::RecordCompletion);
+    let relabeled = mutate(
+        &receipt(),
+        "/oracle_transition/selected/action",
+        json!("record_completion"),
+    );
+    assert_eq!(
+        ObservedLifecycleTuple::try_from(audit(
+            &relabeled,
+            &synthetic_case(record_completion_values)
+        )),
+        Err(ReceiptMismatch::Action),
+        "a completed implementation assignment selects complete, not record completion"
+    );
+
+    let mut missing_capability = semantic_fixture();
+    missing_capability["oracle_transition"]["before"]["eligible_action"]
+        .as_object_mut()
+        .expect("eligible action")
+        .remove("role");
+    assert_eq!(
+        ObservedLifecycleTuple::try_from(audit(
+            &receipt_from_semantic(missing_capability),
+            &expected
+        )),
+        Err(ReceiptMismatch::Role),
+        "a multi-role request needs an independently recorded caller capability"
+    );
+
+    let mut unknown = semantic_fixture();
+    let unknown_path = json!("P99/I99/S99/C99/T99");
+    unknown["target"] = unknown_path.clone();
+    unknown["normalized_request_arguments"]["path"] = unknown_path.clone();
+    unknown["oracle_transition"]["selected"]["target"] = unknown_path.clone();
+    unknown["normalized_public_pre_state"]["task_order"] =
+        json!(["P99/I99/S99/C99/T99", "P99/I99/S99/C99/T98"]);
+    unknown["normalized_public_post_state"]["task_order"] =
+        json!(["P99/I99/S99/C99/T99", "P99/I99/S99/C99/T98"]);
+    unknown["closed_assignment_ledger"][0]["path"] = unknown_path;
+    assert_eq!(
+        ObservedLifecycleTuple::try_from(audit(&receipt_from_semantic(unknown), &expected)),
+        Err(ReceiptMismatch::Target),
+        "syntactically shaped paths outside the typed fixture hierarchy are not targets"
+    );
+}
+
+#[test]
 fn p04_c04_t06_authority_precedence_is_workspace_then_key_then_generation_then_authorized() {
     let base = receipt();
     let wrong_workspace = mutate(
@@ -313,7 +423,7 @@ fn p04_c04_t06_authority_precedence_is_workspace_then_key_then_generation_then_a
     let mut wrong_workspace_values = expected_values();
     wrong_workspace_values[4] = AxisValue::AuthorityMode(AuthorityMode::WrongWorkspace);
     wrong_workspace_values[5] = AxisValue::ResultClass(ResultClass::AuthorizationDenied);
-    let wrong_workspace_case = compatible_case(wrong_workspace_values);
+    let wrong_workspace_case = synthetic_case(wrong_workspace_values);
     assert_eq!(
         ObservedLifecycleTuple::try_from(audit(&wrong_workspace, &wrong_workspace_case))
             .expect("wrong workspace")
@@ -339,7 +449,7 @@ fn p04_c04_t06_authority_precedence_is_workspace_then_key_then_generation_then_a
     wrong_key_values[4] = AxisValue::AuthorityMode(AuthorityMode::WrongAssignmentKey);
     wrong_key_values[5] = AxisValue::ResultClass(ResultClass::CoordinationRejected);
     assert_eq!(
-        ObservedLifecycleTuple::try_from(audit(&wrong_key, &compatible_case(wrong_key_values)))
+        ObservedLifecycleTuple::try_from(audit(&wrong_key, &synthetic_case(wrong_key_values)))
             .expect("wrong key")
             .authority_mode(),
         AuthorityMode::WrongAssignmentKey
@@ -355,7 +465,7 @@ fn p04_c04_t06_authority_precedence_is_workspace_then_key_then_generation_then_a
     stale_values[4] = AxisValue::AuthorityMode(AuthorityMode::StaleGeneration);
     stale_values[5] = AxisValue::ResultClass(ResultClass::StaleGeneration);
     assert_eq!(
-        ObservedLifecycleTuple::try_from(audit(&stale, &compatible_case(stale_values)))
+        ObservedLifecycleTuple::try_from(audit(&stale, &synthetic_case(stale_values)))
             .expect("stale")
             .authority_mode(),
         AuthorityMode::StaleGeneration
@@ -369,22 +479,24 @@ fn compatible_case(values: [AxisValue; 6]) -> CompatibleLifecycleCase {
         .iter()
         .find(|case| case.authored().values() == &values)
         .cloned()
-        .unwrap_or_else(|| {
-            use super::generated_lifecycle_model::{
-                FrozenSeed, GeneratedLifecycleAxes, TemplateFamily, TemplatePrefix,
-            };
-            let authored = GeneratedLifecycleAxes::new(FrozenSeed::from_compatibility())
-                .author(values)
-                .expect("ordered tuple");
-            CompatibleLifecycleCase::from_compatibility(
-                authored,
-                TemplatePrefix::from_compatibility(
-                    TemplateFamily::CrossWorkspaceAuthority,
-                    1,
-                    "test-audit",
-                ),
-            )
-        })
+        .unwrap_or_else(|| synthetic_case(values))
+}
+
+fn synthetic_case(values: [AxisValue; 6]) -> CompatibleLifecycleCase {
+    use super::generated_lifecycle_model::{
+        FrozenSeed, GeneratedLifecycleAxes, TemplateFamily, TemplatePrefix,
+    };
+    let authored = GeneratedLifecycleAxes::new(FrozenSeed::from_compatibility())
+        .author(values)
+        .expect("ordered tuple");
+    CompatibleLifecycleCase::from_compatibility(
+        authored,
+        TemplatePrefix::from_compatibility(
+            TemplateFamily::CrossWorkspaceAuthority,
+            1,
+            "test-audit",
+        ),
+    )
 }
 
 #[test]
@@ -441,7 +553,7 @@ fn p04_c04_t06_rules_five_to_seven_reject_result_revision_transition_closure_and
             "mutation {pointer}"
         );
     }
-    let other = compatible_case([
+    let other = synthetic_case([
         AxisValue::LifecycleAction(LifecycleAction::Complete),
         AxisValue::Role(Role::Worker),
         AxisValue::Stage(Stage::Implementation),
@@ -474,6 +586,67 @@ fn p04_c04_t06_rules_five_to_seven_reject_result_revision_transition_closure_and
         Err(ReceiptMismatch::Action),
         "rule one must reject before the later closure mismatch"
     );
+}
+
+#[test]
+fn p04_c04_t06_ledger_result_envelope_and_full_readback_closure_fail_closed() {
+    let expected = expected_case();
+
+    let mut duplicate_ledger = semantic_fixture();
+    let duplicate = duplicate_ledger["closed_assignment_ledger"][0].clone();
+    duplicate_ledger["closed_assignment_ledger"]
+        .as_array_mut()
+        .expect("ledger array")
+        .push(duplicate);
+    assert_eq!(
+        ObservedLifecycleTuple::try_from(audit(
+            &receipt_from_semantic(duplicate_ledger),
+            &expected
+        )),
+        Err(ReceiptMismatch::Authority),
+        "duplicate authority facts are ambiguity, not wrong authority"
+    );
+
+    let malformed_ledger = mutate(
+        &receipt(),
+        "/closed_assignment_ledger/0/action",
+        json!(["implement"]),
+    );
+    assert_eq!(
+        ObservedLifecycleTuple::try_from(audit(&malformed_ledger, &expected)),
+        Err(ReceiptMismatch::Authority),
+        "every ledger entry must be a fully typed authority fact"
+    );
+
+    let malformed_success = mutate(
+        &receipt(),
+        "/raw_result/structuredContent",
+        json!("not-an-object"),
+    );
+    assert_eq!(
+        ObservedLifecycleTuple::try_from(audit(&malformed_success, &expected)),
+        Err(ReceiptMismatch::Result),
+        "isError false still requires the exact structured success envelope"
+    );
+
+    for (pointer, value) in [
+        (
+            "/normalized_public_post_state/lifecycle_revision",
+            json!(99),
+        ),
+        (
+            "/normalized_public_post_state/task_order/1",
+            json!("P01/I01/S01/C01/T99"),
+        ),
+        ("/oracle_transition/after/lifecycle_revision", json!(99)),
+    ] {
+        let changed = mutate(&receipt(), pointer, value);
+        assert_eq!(
+            ObservedLifecycleTuple::try_from(audit(&changed, &expected)),
+            Err(ReceiptMismatch::Closure),
+            "full transition/readback closure mutation {pointer}"
+        );
+    }
 }
 
 #[test]
