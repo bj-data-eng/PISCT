@@ -61,7 +61,7 @@ defects they reveal, but they do not reopen the public hierarchy design.
   profiles, skills, docs, and generated-plan manifest agree. Receipt recovery
   after uncertain acknowledgement, lost-response or exact-retry readback,
   corrupt-ledger and replay-failure cases, concurrent retries, and multi-writer
-  evidence are exclusively C04 and are not claimed by C01.
+  evidence are exclusively C14 and are not claimed by C01.
 - Handoff: publish the clean cycle candidate before C02 and freeze the final
   public operation and wire schemas as conformance inputs.
 
