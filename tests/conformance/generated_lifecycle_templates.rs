@@ -1079,6 +1079,26 @@ fn authored_correction() -> AuthoredTemplate {
         readback("correction-start-readback", "primary", "P01"),
         reserve_step("return-assignment-reserve", "primary"),
         readback("return-assignment-reserve-readback", "primary", "P01"),
+        rejected_call(
+            "request-correction-call",
+            "primary",
+            "admin_correct",
+            json!({"correction": {
+                "operation": "resolve_finding",
+                "path": captured("return-assignment-reserve-path"),
+                "generation": captured("return-assignment-reserve-generation"),
+                "context_digest": captured("return-assignment-reserve-context"),
+                "finding_id": "finding-missing",
+                "reason": "request generated correction"
+            }}),
+            "coordination_rejected",
+        ),
+        capability_readback(
+            "request-correction-readback",
+            "primary",
+            "P01",
+            "planning_review",
+        ),
         call(
             "return-assignment-call",
             "primary",
@@ -1101,13 +1121,13 @@ fn authored_correction() -> AuthoredTemplate {
         reserve_step("correction-reserve", "primary"),
         readback("correction-reserve-readback", "primary", "P01"),
         submit_step(
-            "request-correction-call",
+            "returned-review-call",
             "primary",
             "correction-reserve",
             "returned",
         ),
         capability_readback(
-            "request-correction-readback",
+            "returned-review-readback",
             "primary",
             "P01",
             "authored_planning",
@@ -2071,7 +2091,21 @@ const RESERVATION_CAPABILITIES: [CapabilityCell; 3] = [
     },
 ];
 
-const CORRECTION_CAPABILITIES: [CapabilityCell; 3] = [
+const CORRECTION_CAPABILITIES: [CapabilityCell; 4] = [
+    CapabilityCell {
+        action: LifecycleAction::RequestCorrection,
+        role: Role::Reviewer,
+        stage: Stage::PlanningReview,
+        path_kind: PathKind::Project,
+        authority_mode: AuthorityMode::Authorized,
+        result_class: ResultClass::CoordinationRejected,
+        operation: PublicOperation::AdminCorrect,
+        client: ClientSlot::Primary,
+        path: "P01",
+        call_id: "request-correction-call",
+        readback_id: "request-correction-readback",
+        prefix_len: 7,
+    },
     CapabilityCell {
         action: LifecycleAction::ReturnAssignment,
         role: Role::Reviewer,
@@ -2084,21 +2118,21 @@ const CORRECTION_CAPABILITIES: [CapabilityCell; 3] = [
         path: "P01",
         call_id: "return-assignment-call",
         readback_id: "return-assignment-readback",
-        prefix_len: 7,
+        prefix_len: 9,
     },
     CapabilityCell {
-        action: LifecycleAction::RequestCorrection,
-        role: Role::Reviewer,
-        stage: Stage::PlanningReview,
+        action: LifecycleAction::ReturnAssignment,
+        role: Role::Coordinator,
+        stage: Stage::AuthoredPlanning,
         path_kind: PathKind::Project,
         authority_mode: AuthorityMode::Authorized,
         result_class: ResultClass::Success,
         operation: PublicOperation::CoordinatorSubmit,
         client: ClientSlot::Primary,
         path: "P01",
-        call_id: "request-correction-call",
-        readback_id: "request-correction-readback",
-        prefix_len: 11,
+        call_id: "returned-review-call",
+        readback_id: "returned-review-readback",
+        prefix_len: 13,
     },
     CapabilityCell {
         action: LifecycleAction::Invalidate,
@@ -2112,7 +2146,7 @@ const CORRECTION_CAPABILITIES: [CapabilityCell; 3] = [
         path: "P01/I01/S01/C01/T01",
         call_id: "invalidate-call",
         readback_id: "invalidate-readback",
-        prefix_len: 57,
+        prefix_len: 59,
     },
 ];
 
