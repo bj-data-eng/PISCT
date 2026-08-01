@@ -201,6 +201,30 @@ impl GeneratedTemplates {
     pub(super) const fn validated_max_steps(&self) -> usize {
         self.validated_max_steps
     }
+
+    #[cfg(test)]
+    pub(super) fn prefix_mut_for_test(
+        &mut self,
+        family: TemplateFamily,
+        call_id: &str,
+    ) -> &mut ValidatedScenario {
+        let template = self
+            .families
+            .iter_mut()
+            .find(|template| template.family == family)
+            .expect("generated template family");
+        template
+            .prefixes
+            .iter_mut()
+            .find(|prefix| {
+                prefix
+                    .document()
+                    .steps()
+                    .iter()
+                    .any(|step| step.id() == call_id)
+            })
+            .expect("generated template prefix containing call")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

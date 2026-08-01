@@ -3382,6 +3382,39 @@ impl LifecycleMatrixCase {
     pub(crate) fn expected_observation(&self) -> &PublicObservation {
         &self.expected_observation
     }
+
+    pub(crate) fn is_self_consistent(&self) -> bool {
+        self == &self.before.matrix_case(self.action.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mutate_expected_result_for_test(&mut self) {
+        self.expected_result = self.expected_result.map(PublicResult::mutated);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_before_for_test(&mut self, before: LifecycleOracle) {
+        self.before = before;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mutate_assignment_role_for_test(&mut self, role: Role) {
+        let assignment = match &mut self.action {
+            LifecycleAction::Reserve(action)
+            | LifecycleAction::Reseed(action)
+            | LifecycleAction::RecordCompletion(action)
+            | LifecycleAction::Complete(action)
+            | LifecycleAction::AcceptReview(action)
+            | LifecycleAction::RequestCorrection(action)
+            | LifecycleAction::ReturnAssignment(action) => action,
+            LifecycleAction::StartFresh
+            | LifecycleAction::StartImportedCandidate
+            | LifecycleAction::InvalidateFrom(_)
+            | LifecycleAction::AttestPublication
+            | LifecycleAction::Publish => return,
+        };
+        assignment.role = role;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3848,6 +3881,10 @@ impl LifecycleOracle {
                     .map(move |action| before.matrix_case(action))
             })
             .collect()
+    }
+
+    pub(crate) fn inspect_transition(&self, action: LifecycleAction) -> LifecycleMatrixCase {
+        self.matrix_case(action)
     }
 
     pub(crate) fn fixtures_for_each_stage() -> Vec<Self> {

@@ -1,14 +1,22 @@
 use std::str::FromStr;
 
+use serde_json::json;
+
 use super::{
     generated_lifecycle_compatibility::{
-        CompatibilityBuildError, compatibility_inputs_for_test, completion_evaluations_for_test,
+        CompatibilityBuildError, compatibility_inputs_for_test,
+        compatibility_inputs_from_sources_for_test, completion_evaluations_for_test,
         derive_pair_inventories, derive_pair_inventories_from, evaluate_authored_tuple,
     },
     generated_lifecycle_model::{
         AuthorityMode, Axis, AxisValue, FrozenSeed, GeneratedLifecycleAxes, Incompatibility,
-        LifecycleAction, PathKind, ResultClass, Role, Stage, all_cross_axis_pairs,
+        LifecycleAction, PathKind, ResultClass, Role, Stage, TemplateFamily, all_cross_axis_pairs,
     },
+    generated_lifecycle_templates::{GeneratedTemplates, generated_templates},
+    lifecycle_oracle::{
+        LifecycleAction as OracleAction, LifecycleOracle, OracleStage, Role as OracleRole,
+    },
+    scenario_model::StateEffect,
 };
 
 fn axes() -> GeneratedLifecycleAxes {
@@ -30,6 +38,290 @@ fn fresh_tuple() -> super::generated_lifecycle_model::AuthoredLifecycleTuple {
         .expect("closed tuple")
 }
 
+fn public_step_mut<'a>(
+    templates: &'a mut GeneratedTemplates,
+    family: TemplateFamily,
+    prefix_call: &str,
+    step_id: &str,
+) -> &'a mut super::scenario_model::Step {
+    templates
+        .prefix_mut_for_test(family, prefix_call)
+        .document_mut_for_test()
+        .steps_mut_for_test()
+        .iter_mut()
+        .find(|step| step.id() == step_id)
+        .expect("exact public step")
+}
+
+fn inputs_from_templates(
+    templates: GeneratedTemplates,
+) -> super::generated_lifecycle_compatibility::CompatibilityInputs {
+    compatibility_inputs_from_sources_for_test(templates, &LifecycleOracle::closed_action_matrix())
+        .expect("compatibility inputs")
+}
+
+#[test]
+fn p04_c04_t03_exact_request_tool_and_argument_mutations_fail_action_predicate() {
+    for mutation in ["tool", "argument"] {
+        let authored = fresh_tuple();
+        let mut templates = generated_templates().expect("generated templates");
+        let parts = public_step_mut(
+            &mut templates,
+            TemplateFamily::FreshLifecycle,
+            "fresh-start-call",
+            "fresh-start-call",
+        )
+        .public_call_parts_mut_for_test()
+        .expect("public call");
+        match mutation {
+            "tool" => *parts.tool = "coordinator_next".to_owned(),
+            "argument" => {
+                parts.arguments.insert("path".to_owned(), json!("P01/I01"));
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
+            Err(Incompatibility::ActionMismatch),
+            "real request {mutation} mutation must fail predicate 2"
+        );
+    }
+}
+
+#[test]
+fn p04_c04_t03_captured_authority_relation_mutation_fails_authority_predicate() {
+    let authored = axes()
+        .author([
+            AxisValue::LifecycleAction(LifecycleAction::RecordCompletion),
+            AxisValue::Role(Role::Coordinator),
+            AxisValue::Stage(Stage::AuthoredPlanning),
+            AxisValue::PathKind(PathKind::Project),
+            AxisValue::AuthorityMode(AuthorityMode::StaleGeneration),
+            AxisValue::ResultClass(ResultClass::StaleGeneration),
+        ])
+        .expect("closed tuple");
+    let mut templates = generated_templates().expect("generated templates");
+    let parts = public_step_mut(
+        &mut templates,
+        TemplateFamily::CrossWorkspaceAuthority,
+        "cross-stale-call",
+        "cross-stale-call",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public call");
+    parts.arguments.insert(
+        "generation".to_owned(),
+        json!({"$ref": "cross-reseed-current-generation"}),
+    );
+
+    assert_eq!(
+        evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
+        Err(Incompatibility::AuthorityUnconstructible)
+    );
+}
+
+#[test]
+fn p04_c04_t03_exact_target_mutation_fails_target_predicate() {
+    let authored = axes()
+        .author([
+            AxisValue::LifecycleAction(LifecycleAction::Invalidate),
+            AxisValue::Role(Role::Coordinator),
+            AxisValue::Stage(Stage::Implementation),
+            AxisValue::PathKind(PathKind::FirstTask),
+            AxisValue::AuthorityMode(AuthorityMode::Authorized),
+            AxisValue::ResultClass(ResultClass::Success),
+        ])
+        .expect("closed tuple");
+    let mut templates = generated_templates().expect("generated templates");
+    let parts = public_step_mut(
+        &mut templates,
+        TemplateFamily::CorrectionAndInvalidation,
+        "invalidate-call",
+        "invalidate-call",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public call");
+    parts.arguments["correction"]["path"] = json!("P01/I01/S01/C01/T02");
+
+    assert_eq!(
+        evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
+        Err(Incompatibility::TargetUnavailable)
+    );
+}
+
+#[test]
+fn p04_c04_t03_raw_success_assertion_mutation_fails_result_predicate() {
+    let authored = fresh_tuple();
+    let mut templates = generated_templates().expect("generated templates");
+    let parts = public_step_mut(
+        &mut templates,
+        TemplateFamily::FreshLifecycle,
+        "fresh-start-call",
+        "fresh-start-call",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public call");
+    parts.assertions.clear();
+
+    assert_eq!(
+        evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
+        Err(Incompatibility::ResultMismatch)
+    );
+}
+
+#[test]
+fn p04_c04_t03_raw_error_assertion_mutation_fails_result_predicate() {
+    let authored = axes()
+        .author([
+            AxisValue::LifecycleAction(LifecycleAction::RecordCompletion),
+            AxisValue::Role(Role::Coordinator),
+            AxisValue::Stage(Stage::AuthoredPlanning),
+            AxisValue::PathKind(PathKind::Project),
+            AxisValue::AuthorityMode(AuthorityMode::WrongWorkspace),
+            AxisValue::ResultClass(ResultClass::AuthorizationDenied),
+        ])
+        .expect("closed tuple");
+    let mut templates = generated_templates().expect("generated templates");
+    let parts = public_step_mut(
+        &mut templates,
+        TemplateFamily::CrossWorkspaceAuthority,
+        "cross-wrong-workspace-call",
+        "cross-wrong-workspace-call",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public call");
+    parts.assertions.clear();
+    assert_eq!(
+        evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
+        Err(Incompatibility::ResultMismatch)
+    );
+}
+
+#[test]
+fn p04_c04_t03_readback_scope_stage_and_effect_mutations_fail_closure_predicate() {
+    for mutation in ["scope", "stage", "effect"] {
+        let authored = fresh_tuple();
+        let mut templates = generated_templates().expect("generated templates");
+        let parts = public_step_mut(
+            &mut templates,
+            TemplateFamily::FreshLifecycle,
+            "fresh-start-call",
+            "fresh-start-readback",
+        )
+        .public_call_parts_mut_for_test()
+        .expect("public readback");
+        match mutation {
+            "scope" => {
+                parts.arguments.insert("path".to_owned(), json!("P01/I01"));
+            }
+            "stage" => {
+                assert!(parts.assertions.iter_mut().any(|assertion| {
+                    assertion.replace_pointer_equals_value_for_test(
+                        "/structuredContent/scope/lifecycle_stage",
+                        json!("complete"),
+                    )
+                }));
+            }
+            "effect" => *parts.state_effect = StateEffect::Unchanged,
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
+            Err(Incompatibility::MissingReadbackClosure),
+            "real readback {mutation} mutation must fail predicate 7"
+        );
+    }
+}
+
+#[test]
+fn p04_c04_t03_oracle_expected_result_and_prestate_mutations_fail_their_predicates() {
+    let authored = fresh_tuple();
+    let mut result_matrix = LifecycleOracle::closed_action_matrix();
+    result_matrix
+        .iter_mut()
+        .find(|case| {
+            matches!(case.action(), OracleAction::StartFresh)
+                && case.before().observation().stage() == OracleStage::NotStarted
+                && case.expected_result().is_some()
+        })
+        .expect("fresh-start oracle cell")
+        .mutate_expected_result_for_test();
+    assert_eq!(
+        evaluate_authored_tuple(
+            &authored,
+            &compatibility_inputs_from_sources_for_test(
+                generated_templates().expect("generated templates"),
+                &result_matrix,
+            )
+            .expect("compatibility inputs"),
+        ),
+        Err(Incompatibility::ResultMismatch)
+    );
+
+    let mut prestate_matrix = LifecycleOracle::closed_action_matrix();
+    let imported_before = prestate_matrix
+        .iter()
+        .find(|case| {
+            matches!(case.action(), OracleAction::StartImportedCandidate)
+                && case.expected_result().is_some()
+        })
+        .expect("imported-start oracle cell")
+        .before()
+        .clone();
+    let mut replaced = 0;
+    for case in prestate_matrix.iter_mut().filter(|case| {
+        matches!(case.action(), OracleAction::StartFresh) && case.expected_result().is_some()
+    }) {
+        case.replace_before_for_test(imported_before.clone());
+        replaced += 1;
+    }
+    assert!(replaced > 0, "fresh-start oracle cells");
+    assert_eq!(
+        evaluate_authored_tuple(
+            &authored,
+            &compatibility_inputs_from_sources_for_test(
+                generated_templates().expect("generated templates"),
+                &prestate_matrix,
+            )
+            .expect("compatibility inputs"),
+        ),
+        Err(Incompatibility::ActionMismatch)
+    );
+}
+
+#[test]
+fn p04_c04_t03_oracle_assignment_role_mutation_fails_role_predicate() {
+    let authored = axes()
+        .author([
+            AxisValue::LifecycleAction(LifecycleAction::RequestCorrection),
+            AxisValue::Role(Role::Reviewer),
+            AxisValue::Stage(Stage::PlanningReview),
+            AxisValue::PathKind(PathKind::Project),
+            AxisValue::AuthorityMode(AuthorityMode::Authorized),
+            AxisValue::ResultClass(ResultClass::Success),
+        ])
+        .expect("closed tuple");
+    let mut matrix = LifecycleOracle::closed_action_matrix();
+    let mut mutated = 0;
+    for case in matrix.iter_mut().filter(|case| {
+        matches!(case.action(), OracleAction::RequestCorrection(_))
+            && case.before().observation().stage() == OracleStage::PlanningReview
+    }) {
+        case.mutate_assignment_role_for_test(OracleRole::Coordinator);
+        mutated += 1;
+    }
+    assert!(mutated > 0, "planning-review correction oracle cells");
+    let inputs = compatibility_inputs_from_sources_for_test(
+        generated_templates().expect("generated templates"),
+        &matrix,
+    )
+    .expect("compatibility inputs");
+    assert_eq!(
+        evaluate_authored_tuple(&authored, &inputs),
+        Err(Incompatibility::RoleMismatch)
+    );
+}
+
 #[test]
 fn p04_c04_t03_compatible_cases_are_not_the_unconstrained_cartesian_product() {
     let inventory = derive_pair_inventories().expect("compatibility inventory");
@@ -49,91 +341,6 @@ fn p04_c04_t03_compatible_cases_are_not_the_unconstrained_cartesian_product() {
         assert!(!case.prefix().id().is_empty());
         assert!(case.prefix().ordinal() > 0);
     }
-}
-
-#[test]
-fn p04_c04_t03_predicates_reject_unreachable_and_changed_request_cells_in_order() {
-    let authored = fresh_tuple();
-
-    let mut unreachable = compatibility_inputs_for_test().expect("compatibility inputs");
-    unreachable.make_stage_unreachable_for_test(Stage::NotStarted);
-    assert_eq!(
-        evaluate_authored_tuple(&authored, &unreachable),
-        Err(Incompatibility::UnreachablePreState)
-    );
-
-    let mut changed = compatibility_inputs_for_test().expect("compatibility inputs");
-    changed.rewrite_request_action_for_test(
-        authored.values(),
-        LifecycleAction::ImportedCandidateStart,
-    );
-    assert_eq!(
-        evaluate_authored_tuple(&authored, &changed),
-        Err(Incompatibility::ActionMismatch)
-    );
-}
-
-#[test]
-fn p04_c04_t03_predicates_reject_role_stage_target_and_authority_mismatches() {
-    let authored = fresh_tuple();
-
-    let mut role = compatibility_inputs_for_test().expect("compatibility inputs");
-    role.rewrite_role_for_test(authored.values(), Role::Worker);
-    assert_eq!(
-        evaluate_authored_tuple(&authored, &role),
-        Err(Incompatibility::RoleMismatch)
-    );
-
-    let stage_mismatch = axes()
-        .author([
-            AxisValue::LifecycleAction(LifecycleAction::FreshStart),
-            AxisValue::Role(Role::Coordinator),
-            AxisValue::Stage(Stage::PlanningReview),
-            AxisValue::PathKind(PathKind::Project),
-            AxisValue::AuthorityMode(AuthorityMode::Authorized),
-            AxisValue::ResultClass(ResultClass::Success),
-        ])
-        .expect("closed tuple");
-    assert_eq!(
-        evaluate_authored_tuple(
-            &stage_mismatch,
-            &compatibility_inputs_for_test().expect("compatibility inputs")
-        ),
-        Err(Incompatibility::ActionMismatch)
-    );
-
-    let mut target = compatibility_inputs_for_test().expect("compatibility inputs");
-    target.make_target_unavailable_for_test(authored.values());
-    assert_eq!(
-        evaluate_authored_tuple(&authored, &target),
-        Err(Incompatibility::TargetUnavailable)
-    );
-
-    let mut authority = compatibility_inputs_for_test().expect("compatibility inputs");
-    authority.rewrite_authority_for_test(authored.values());
-    assert_eq!(
-        evaluate_authored_tuple(&authored, &authority),
-        Err(Incompatibility::AuthorityUnconstructible)
-    );
-}
-
-#[test]
-fn p04_c04_t03_predicates_reject_result_and_missing_readback_closure() {
-    let authored = fresh_tuple();
-
-    let mut result = compatibility_inputs_for_test().expect("compatibility inputs");
-    result.rewrite_result_for_test(authored.values(), ResultClass::CoordinationRejected);
-    assert_eq!(
-        evaluate_authored_tuple(&authored, &result),
-        Err(Incompatibility::ResultMismatch)
-    );
-
-    let mut closure = compatibility_inputs_for_test().expect("compatibility inputs");
-    closure.remove_readback_closure_for_test(authored.values());
-    assert_eq!(
-        evaluate_authored_tuple(&authored, &closure),
-        Err(Incompatibility::MissingReadbackClosure)
-    );
 }
 
 #[test]

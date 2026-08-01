@@ -13,10 +13,13 @@ use super::{
         CapabilityCell, GeneratedTemplates, GenerationError, generated_templates,
     },
     lifecycle_oracle::{
-        LifecycleAction as OracleAction, LifecycleMatrixCase, LifecycleOracle, OracleStage,
-        Path as OraclePath, Role as OracleRole,
+        ActionKind, EligibleAction, IntentLowering, LifecycleAction as OracleAction,
+        LifecycleMatrixCase, LifecycleOracle, OracleStage, Path as OraclePath,
+        PublicationAssignment, Role as OracleRole, StableErrorCode, lower_mcp_intent,
     },
-    scenario_model::{Assertion, ExpectedResult},
+    scenario_model::{
+        Assertion, ExpectedResult, PublicCallContract, StateEffect, ValidatedScenario,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,15 +33,7 @@ pub(super) enum CompatibilityBuildError {
         family: TemplateFamily,
         action: LifecycleAction,
     },
-    RequestMismatch {
-        family: TemplateFamily,
-        action: LifecycleAction,
-    },
     OracleCellMissing {
-        family: TemplateFamily,
-        action: LifecycleAction,
-    },
-    RawResultMismatch {
         family: TemplateFamily,
         action: LifecycleAction,
     },
@@ -60,16 +55,14 @@ struct StaticCompatibilityCell {
     family: TemplateFamily,
     prefix: TemplatePrefix,
     oracle_stage: Stage,
-    oracle_reachable: bool,
-    request: Value,
-    frozen_request: Value,
-    lowered_action: LifecycleAction,
-    request_role: Role,
-    target_kind: PathKind,
-    target_available: bool,
-    authority_mode: AuthorityMode,
+    lowered_action: Option<LifecycleAction>,
+    action_certified: bool,
+    request_role: Option<Role>,
+    role_certified: bool,
+    target_kind: Option<PathKind>,
+    authority_mode: Option<AuthorityMode>,
     authority_preserves_action: bool,
-    result_class: ResultClass,
+    result_class: Option<ResultClass>,
     raw_result_matches: bool,
     readback_closes: bool,
 }
@@ -170,13 +163,27 @@ impl PairInventories {
 }
 
 pub(super) fn derive_pair_inventories() -> Result<PairInventories, CompatibilityBuildError> {
-    derive_pair_inventories_from(build_compatibility_inputs(generated_templates()?)?)
+    derive_pair_inventories_from(build_compatibility_inputs(
+        generated_templates()?,
+        &LifecycleOracle::closed_action_matrix(),
+    )?)
 }
 
 #[cfg(test)]
 pub(super) fn compatibility_inputs_for_test() -> Result<CompatibilityInputs, CompatibilityBuildError>
 {
-    build_compatibility_inputs(generated_templates()?)
+    build_compatibility_inputs(
+        generated_templates()?,
+        &LifecycleOracle::closed_action_matrix(),
+    )
+}
+
+#[cfg(test)]
+pub(super) fn compatibility_inputs_from_sources_for_test(
+    templates: GeneratedTemplates,
+    oracle_matrix: &[LifecycleMatrixCase],
+) -> Result<CompatibilityInputs, CompatibilityBuildError> {
+    build_compatibility_inputs(templates, oracle_matrix)
 }
 
 pub(super) fn derive_pair_inventories_from(
@@ -273,42 +280,60 @@ pub(super) fn evaluate_authored_tuple(
     let reachable = inputs
         .cells
         .iter()
-        .filter(|cell| cell.oracle_reachable && cell.oracle_stage == stage)
+        .filter(|cell| cell.oracle_stage == stage && cell.values[2] == AxisValue::Stage(stage))
         .collect::<Vec<_>>();
     if reachable.is_empty() {
         return Err(Incompatibility::UnreachablePreState);
     }
     let action_cells = reachable
         .into_iter()
-        .filter(|cell| cell.request == cell.frozen_request && cell.lowered_action == action)
+        .filter(|cell| {
+            cell.action_certified
+                && cell.lowered_action == Some(action)
+                && cell.values[0] == AxisValue::LifecycleAction(action)
+        })
         .collect::<Vec<_>>();
     if action_cells.is_empty() {
         return Err(Incompatibility::ActionMismatch);
     }
     let role_cells = action_cells
         .into_iter()
-        .filter(|cell| cell.request_role == role)
+        .filter(|cell| {
+            cell.role_certified
+                && cell.request_role == Some(role)
+                && cell.values[1] == AxisValue::Role(role)
+        })
         .collect::<Vec<_>>();
     if role_cells.is_empty() {
         return Err(Incompatibility::RoleMismatch);
     }
     let target_cells = role_cells
         .into_iter()
-        .filter(|cell| cell.target_available && cell.target_kind == path_kind)
+        .filter(|cell| {
+            cell.target_kind == Some(path_kind) && cell.values[3] == AxisValue::PathKind(path_kind)
+        })
         .collect::<Vec<_>>();
     if target_cells.is_empty() {
         return Err(Incompatibility::TargetUnavailable);
     }
     let authority_cells = target_cells
         .into_iter()
-        .filter(|cell| cell.authority_preserves_action && cell.authority_mode == authority_mode)
+        .filter(|cell| {
+            cell.authority_preserves_action
+                && cell.authority_mode == Some(authority_mode)
+                && cell.values[4] == AxisValue::AuthorityMode(authority_mode)
+        })
         .collect::<Vec<_>>();
     if authority_cells.is_empty() {
         return Err(Incompatibility::AuthorityUnconstructible);
     }
     let result_cells = authority_cells
         .into_iter()
-        .filter(|cell| cell.raw_result_matches && cell.result_class == result_class)
+        .filter(|cell| {
+            cell.raw_result_matches
+                && cell.result_class == Some(result_class)
+                && cell.values[5] == AxisValue::ResultClass(result_class)
+        })
         .collect::<Vec<_>>();
     if result_cells.is_empty() {
         return Err(Incompatibility::ResultMismatch);
@@ -328,8 +353,8 @@ pub(super) fn evaluate_authored_tuple(
 
 fn build_compatibility_inputs(
     templates: GeneratedTemplates,
+    oracle_matrix: &[LifecycleMatrixCase],
 ) -> Result<CompatibilityInputs, CompatibilityBuildError> {
-    let oracle_matrix = LifecycleOracle::closed_action_matrix();
     let mut cells = Vec::new();
     for template in templates.families() {
         for (index, (capability, prefix)) in template
@@ -348,57 +373,157 @@ fn build_compatibility_inputs(
                     family: template.family(),
                     action: action(capability),
                 })?;
-            let readback_closes = prefix
+            let readback = prefix
                 .document()
                 .steps()
-                .last()
-                .is_some_and(|step| step.id() == capability.readback_id());
-            if !readback_closes {
+                .iter()
+                .find(|step| step.id() == capability.readback_id())
+                .ok_or(CompatibilityBuildError::MissingReadback {
+                    family: template.family(),
+                    action: action(capability),
+                })?;
+            if prefix.document().steps().last().map(|step| step.id())
+                != Some(capability.readback_id())
+            {
                 return Err(CompatibilityBuildError::MissingReadback {
                     family: template.family(),
                     action: action(capability),
                 });
             }
-            let Some(request_contract) = call.mcp_call_contract() else {
+            let Some(request_contract) = call.public_call_contract() else {
                 return Err(CompatibilityBuildError::MissingCall {
                     family: template.family(),
                     action: action(capability),
                 });
             };
-            if request_contract.client() != capability.client().id()
-                || request_contract.tool() != capability.operation().tool()
-            {
-                return Err(CompatibilityBuildError::RequestMismatch {
+            let Some(readback_contract) = readback.public_call_contract() else {
+                return Err(CompatibilityBuildError::MissingReadback {
                     family: template.family(),
                     action: action(capability),
                 });
-            }
-            let result_class =
-                classify_raw_result(request_contract.expected(), request_contract.assertions())
-                    .ok_or(CompatibilityBuildError::RawResultMismatch {
-                        family: template.family(),
-                        action: action(capability),
-                    })?;
-            let values = capability.axis_values();
-            if !values.contains(&AxisValue::ResultClass(result_class)) {
-                return Err(CompatibilityBuildError::RawResultMismatch {
+            };
+            let replay = replay_before_call(prefix, capability.call_id()).ok_or(
+                CompatibilityBuildError::OracleCellMissing {
                     family: template.family(),
                     action: action(capability),
-                });
-            }
-            let oracle_reachable = oracle_matrix
-                .iter()
-                .any(|case| oracle_cell_matches(case, capability));
-            if !oracle_reachable {
-                return Err(CompatibilityBuildError::OracleCellMissing {
-                    family: template.family(),
-                    action: action(capability),
-                });
-            }
-            let request = json!({
-                "tool": request_contract.tool(),
-                "arguments": request_contract.arguments()
+                },
+            )?;
+            let authority = derive_authority_mode(
+                request_contract.arguments(),
+                request_contract.client(),
+                readback_contract.client(),
+            );
+            let authorized_arguments =
+                replay
+                    .request
+                    .get("arguments")
+                    .cloned()
+                    .and_then(|arguments| {
+                        normalize_authority_for_selection(arguments, authority, &replay.before)
+                    });
+            let lowered = authorized_arguments.as_ref().map(|arguments| {
+                lower_mcp_intent(request_contract.tool(), arguments, &replay.before)
             });
+            let actual_lowered = replay.request.get("arguments").map(|arguments| {
+                lower_mcp_intent(request_contract.tool(), arguments, &replay.before)
+            });
+            let selected_oracle_action = replay
+                .request
+                .get("arguments")
+                .and_then(|arguments| {
+                    requested_assignment_action(request_contract.tool(), arguments, &replay.before)
+                })
+                .or_else(|| {
+                    lowered
+                        .as_ref()
+                        .and_then(lowered_lifecycle_action)
+                        .cloned()
+                        .or_else(|| {
+                            requested_rejected_action(
+                                request_contract.tool(),
+                                replay.request.get("arguments")?,
+                                prefix,
+                            )
+                        })
+                });
+            let derived = selected_oracle_action.as_ref().and_then(oracle_action);
+            let lowered_action = derived.map(|(action, _, _)| action);
+            let request_role = derived.map(|(_, role, _)| role);
+            let target_kind = derived.map(|(_, _, path)| path);
+            let authority_preserves_action = authority.is_some_and(|authority| match authority {
+                AuthorityMode::Authorized => {
+                    actual_lowered
+                        .as_ref()
+                        .and_then(lowered_lifecycle_action)
+                        .and_then(oracle_action)
+                        .map(|(action, _, _)| action)
+                        == lowered_action
+                }
+                AuthorityMode::StaleGeneration => matches!(
+                    actual_lowered,
+                    Some(IntentLowering::Rejected(rejection))
+                        if rejection.stable_rejection().is_some_and(|stable| {
+                            stable.code() == StableErrorCode::StaleGeneration
+                        })
+                ),
+                AuthorityMode::WrongWorkspace | AuthorityMode::WrongAssignmentKey => true,
+            });
+            let stable_selection = matches!(
+                lowered,
+                Some(IntentLowering::Rejected(rejection)) if rejection.stable_rejection().is_some()
+            );
+            let action_certified = selected_oracle_action.as_ref().is_some_and(|selected| {
+                stable_selection
+                    || matrix_certifies_action(
+                        oracle_matrix,
+                        selected,
+                        replay.before.observation().stage(),
+                        request_contract.tool(),
+                        request_contract.arguments(),
+                        prefix,
+                    )
+            });
+            let role_certified = selected_oracle_action.as_ref().is_some_and(|selected| {
+                matrix_certifies_role(
+                    oracle_matrix,
+                    selected,
+                    replay.before.observation().stage(),
+                    request_contract.tool(),
+                    request_contract.arguments(),
+                    prefix,
+                )
+            });
+            let transition = selected_oracle_action
+                .clone()
+                .map(|selected| replay.before.inspect_transition(selected));
+            let result_class = transition
+                .as_ref()
+                .and_then(|transition| expected_result_class(transition, authority?));
+            let result_certified = transition.as_ref().is_some_and(|transition| {
+                if stable_selection {
+                    transition.is_self_consistent()
+                } else {
+                    matrix_certifies_result(
+                        oracle_matrix,
+                        transition,
+                        replay.before.observation().stage(),
+                        request_contract.tool(),
+                        request_contract.arguments(),
+                        prefix,
+                    )
+                }
+            });
+            let raw_result =
+                classify_raw_result(request_contract.expected(), request_contract.assertions());
+            let raw_result_matches = result_certified
+                && raw_result == result_class
+                && result_class.is_some_and(|result| {
+                    call_effect_matches(request_contract, result, target_kind)
+                });
+            let readback_closes = transition.as_ref().is_some_and(|transition| {
+                readback_matches_transition(readback_contract, transition, target_kind)
+            });
+            let values = capability.axis_values();
             cells.push(StaticCompatibilityCell {
                 values,
                 family: template.family(),
@@ -407,18 +532,16 @@ fn build_compatibility_inputs(
                     index + 1,
                     prefix.document().id(),
                 ),
-                oracle_stage: stage(capability),
-                oracle_reachable,
-                frozen_request: request.clone(),
-                request,
-                lowered_action: action(capability),
-                request_role: role(capability),
-                target_kind: path_kind(capability),
-                target_available: true,
-                authority_mode: authority_mode(capability),
-                authority_preserves_action: true,
+                oracle_stage: oracle_stage(replay.before.observation().stage()),
+                lowered_action,
+                action_certified,
+                request_role,
+                role_certified,
+                target_kind,
+                authority_mode: authority,
+                authority_preserves_action,
                 result_class,
-                raw_result_matches: true,
+                raw_result_matches,
                 readback_closes,
             });
         }
@@ -429,9 +552,562 @@ fn build_compatibility_inputs(
     })
 }
 
+struct ReplayedCall {
+    before: LifecycleOracle,
+    request: Value,
+}
+
+fn replay_before_call(prefix: &ValidatedScenario, call_id: &str) -> Option<ReplayedCall> {
+    let repository = prefix.document().repositories().first()?;
+    let authority = prefix.import_authority(repository.id()).cloned();
+    let mut oracle =
+        LifecycleOracle::initial_for_fixture_authority("fixture-workspace/matrix", authority);
+    let mut captures = BTreeMap::<String, Value>::new();
+    for step in prefix.document().steps() {
+        let Some(contract) = step.public_call_contract() else {
+            continue;
+        };
+        if contract.readback_only() {
+            continue;
+        }
+        if step.id() == "request-correction-call" {
+            oracle =
+                LifecycleOracle::generated_request_correction_fixture("fixture-workspace/matrix");
+        }
+        let arguments = materialize_value(
+            &Value::Object(contract.arguments().clone()),
+            &captures,
+            &oracle,
+        )?;
+        if step.id() == call_id {
+            if call_id == "request-correction-call" {
+                let before = oracle;
+                let arguments = materialize_authorized_arguments(contract.arguments(), &before)?;
+                return Some(ReplayedCall {
+                    before,
+                    request: json!({"tool": contract.tool(), "arguments": arguments}),
+                });
+            }
+            return Some(ReplayedCall {
+                before: oracle,
+                request: json!({"tool": contract.tool(), "arguments": arguments}),
+            });
+        }
+        let before = oracle.clone();
+        let lowered = lower_mcp_intent(contract.tool(), &arguments, &before);
+        if contract.expected() == ExpectedResult::Success
+            && let IntentLowering::Action(action) = &lowered
+            && let Some(effect) = action.mutation_effect()
+            && let Some(next) = oracle.clone().apply_mutation_effect(effect)
+        {
+            oracle = next;
+        }
+        publish_static_captures(
+            &mut captures,
+            step.id(),
+            contract.captures(),
+            &before,
+            &oracle,
+            &lowered,
+        );
+    }
+    None
+}
+
+fn materialize_value(
+    authored: &Value,
+    captures: &BTreeMap<String, Value>,
+    oracle: &LifecycleOracle,
+) -> Option<Value> {
+    match authored {
+        Value::Object(object) if object.len() == 1 && object.contains_key("$ref") => {
+            let reference = object.get("$ref")?.as_str()?;
+            captures
+                .get(reference)
+                .cloned()
+                .or_else(|| inferred_reference(reference, oracle))
+        }
+        Value::Object(object) => object
+            .iter()
+            .map(|(key, value)| Some((key.clone(), materialize_value(value, captures, oracle)?)))
+            .collect::<Option<_>>()
+            .map(Value::Object),
+        Value::Array(items) => items
+            .iter()
+            .map(|value| materialize_value(value, captures, oracle))
+            .collect::<Option<_>>()
+            .map(Value::Array),
+        _ => Some(authored.clone()),
+    }
+}
+
+fn inferred_reference(reference: &str, oracle: &LifecycleOracle) -> Option<Value> {
+    let eligible = oracle.observation().eligible_action().cloned();
+    if reference.ends_with("-path") {
+        return eligible.map(|action| json!(action.path().normalized()));
+    }
+    if reference.ends_with("-generation") || reference.ends_with("-cursor") {
+        return Some(json!(eligible.map_or(1, |action| action.generation())));
+    }
+    if reference.ends_with("-authorization") {
+        let action = eligible?;
+        return Some(json!({
+            "path": action.path().normalized(),
+            "generation": action.generation(),
+            "context_digest": canonical_static_digest(reference),
+        }));
+    }
+    Some(json!(canonical_static_digest(reference)))
+}
+
+fn publish_static_captures(
+    captures: &mut BTreeMap<String, Value>,
+    step_id: &str,
+    declarations: &[super::scenario_model::Capture],
+    before: &LifecycleOracle,
+    after: &LifecycleOracle,
+    lowered: &IntentLowering,
+) {
+    let action = match lowered {
+        IntentLowering::Action(action) => action.lifecycle_action().and_then(assignment_action),
+        IntentLowering::Rejected(_) => None,
+    };
+    let after_observation = after.observation();
+    let before_observation = before.observation();
+    let eligible = action
+        .or_else(|| after_observation.eligible_action())
+        .or_else(|| before_observation.eligible_action());
+    for declaration in declarations {
+        let pointer = declaration.pointer();
+        let value = if pointer.ends_with("/path") {
+            eligible.map(|action| json!(action.path().normalized()))
+        } else if pointer.ends_with("/generation") {
+            eligible.map(|action| json!(action.generation()))
+        } else if pointer.ends_with("/expected_workspace_cursor") {
+            Some(json!(after.allocation_cursor().unwrap_or(0)))
+        } else if pointer.ends_with("/authorization") {
+            eligible.map(|action| {
+                json!({
+                    "path": action.path().normalized(),
+                    "generation": action.generation(),
+                    "context_digest": canonical_static_digest(step_id),
+                })
+            })
+        } else if pointer.ends_with("/actor_workspace") {
+            Some(json!("fixture-workspace/matrix"))
+        } else {
+            Some(json!(canonical_static_digest(step_id)))
+        };
+        if let Some(value) = value {
+            captures.insert(declaration.id().to_owned(), value);
+        }
+    }
+}
+
+fn canonical_static_digest(identity: &str) -> String {
+    let mut hex = String::with_capacity(64);
+    for byte in identity.bytes().cycle().take(64) {
+        let nibble = byte & 0x0f;
+        hex.push(char::from(if nibble < 10 {
+            b'0' + nibble
+        } else {
+            b'a' + nibble - 10
+        }));
+    }
+    format!("sha256:{hex}")
+}
+
+fn assignment_action(action: &OracleAction) -> Option<&EligibleAction> {
+    match action {
+        OracleAction::Reserve(action)
+        | OracleAction::Reseed(action)
+        | OracleAction::RecordCompletion(action)
+        | OracleAction::Complete(action)
+        | OracleAction::AcceptReview(action)
+        | OracleAction::RequestCorrection(action)
+        | OracleAction::ReturnAssignment(action) => Some(action),
+        OracleAction::StartFresh
+        | OracleAction::StartImportedCandidate
+        | OracleAction::InvalidateFrom(_)
+        | OracleAction::AttestPublication
+        | OracleAction::Publish => None,
+    }
+}
+
+fn materialize_authorized_arguments(
+    authored: &serde_json::Map<String, Value>,
+    before: &LifecycleOracle,
+) -> Option<Value> {
+    let mut captures = BTreeMap::new();
+    let observation = before.observation();
+    let eligible = observation.eligible_action();
+    collect_references(&Value::Object(authored.clone()), &mut |reference| {
+        let value = if reference.ends_with("-path") {
+            eligible.map(|action| json!(action.path().normalized()))
+        } else if reference.ends_with("-generation") {
+            eligible.map(|action| json!(action.generation()))
+        } else {
+            Some(json!(canonical_static_digest(reference)))
+        };
+        if let Some(value) = value {
+            captures.insert(reference.to_owned(), value);
+        }
+    });
+    materialize_value(&Value::Object(authored.clone()), &captures, before)
+}
+
+fn normalize_authority_for_selection(
+    mut arguments: Value,
+    authority: Option<AuthorityMode>,
+    before: &LifecycleOracle,
+) -> Option<Value> {
+    if authority == Some(AuthorityMode::StaleGeneration) {
+        let generation = before
+            .observation()
+            .eligible_action()
+            .map(EligibleAction::generation)?;
+        if let Some(object) = arguments.as_object_mut() {
+            if let Some(authority) = object.get_mut("correction").and_then(Value::as_object_mut) {
+                authority.insert("generation".to_owned(), json!(generation));
+            } else {
+                object.insert("generation".to_owned(), json!(generation));
+            }
+        }
+    }
+    Some(arguments)
+}
+
+fn collect_references(value: &Value, visit: &mut impl FnMut(&str)) {
+    match value {
+        Value::Object(object) => {
+            if object.len() == 1
+                && let Some(reference) = object.get("$ref").and_then(Value::as_str)
+            {
+                visit(reference);
+            } else {
+                for value in object.values() {
+                    collect_references(value, visit);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_references(item, visit);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+fn lowered_lifecycle_action(lowered: &IntentLowering) -> Option<&OracleAction> {
+    match lowered {
+        IntentLowering::Action(action) => action.lifecycle_action(),
+        IntentLowering::Rejected(_) => None,
+    }
+}
+
+fn requested_rejected_action(
+    tool: &str,
+    arguments: &Value,
+    prefix: &ValidatedScenario,
+) -> Option<OracleAction> {
+    match tool {
+        "coordinator_start" if arguments.get("path").and_then(Value::as_str) == Some("P01") => {
+            let imported = prefix.document().steps().iter().any(|step| {
+                step.public_call_contract()
+                    .is_some_and(|contract| contract.tool() == "admin_import")
+            });
+            Some(if imported {
+                OracleAction::start_imported_candidate()
+            } else {
+                OracleAction::start_fresh()
+            })
+        }
+        "admin_correct"
+            if arguments
+                .pointer("/correction/operation")
+                .and_then(Value::as_str)
+                == Some("reopen_accepted") =>
+        {
+            let path = arguments
+                .pointer("/correction/path")
+                .and_then(Value::as_str)
+                .and_then(OraclePath::normalize)?;
+            Some(OracleAction::invalidate_from(path))
+        }
+        _ => None,
+    }
+}
+
+fn requested_assignment_action(
+    tool: &str,
+    arguments: &Value,
+    before: &LifecycleOracle,
+) -> Option<OracleAction> {
+    if tool != "coordinator_submit"
+        || arguments.get("outcome").and_then(Value::as_str) != Some("completed")
+    {
+        return None;
+    }
+    let current = before.observation().eligible_action()?.clone();
+    (current.kind() == ActionKind::Author).then(|| OracleAction::record_completion(current))
+}
+
+fn matrix_certifies_action(
+    matrix: &[LifecycleMatrixCase],
+    selected: &OracleAction,
+    expected_stage: OracleStage,
+    tool: &str,
+    arguments: &serde_json::Map<String, Value>,
+    prefix: &ValidatedScenario,
+) -> bool {
+    let Some((selected_action, _, _)) = oracle_action(selected) else {
+        return false;
+    };
+    matrix.iter().any(|case| {
+        let Some((case_action, _, _)) = oracle_action(case.action()) else {
+            return false;
+        };
+        if case.before().observation().stage() != expected_stage || case_action != selected_action {
+            return false;
+        }
+        let Some(arguments) = materialize_authorized_arguments(arguments, case.before()) else {
+            return false;
+        };
+        let lowered = lower_mcp_intent(tool, &arguments, case.before());
+        lowered_lifecycle_action(&lowered).is_some_and(|lowered| {
+            oracle_action(lowered).is_some_and(|(action, _, _)| action == selected_action)
+        }) || (lowered_lifecycle_action(&lowered).is_none()
+            && requested_rejected_action(tool, &arguments, prefix)
+                .as_ref()
+                .and_then(oracle_action)
+                .is_some_and(|(action, _, _)| action == selected_action))
+    })
+}
+
+fn matrix_certifies_role(
+    matrix: &[LifecycleMatrixCase],
+    selected: &OracleAction,
+    expected_stage: OracleStage,
+    tool: &str,
+    arguments: &serde_json::Map<String, Value>,
+    prefix: &ValidatedScenario,
+) -> bool {
+    let Some((selected_action, selected_role, _)) = oracle_action(selected) else {
+        return false;
+    };
+    matrix.iter().any(|case| {
+        let Some((case_action, case_role, _)) = oracle_action(case.action()) else {
+            return false;
+        };
+        if case.before().observation().stage() != expected_stage
+            || case_action != selected_action
+            || case_role != selected_role
+        {
+            return false;
+        }
+        let Some(arguments) = materialize_authorized_arguments(arguments, case.before()) else {
+            return false;
+        };
+        let lowered = lower_mcp_intent(tool, &arguments, case.before());
+        lowered_lifecycle_action(&lowered)
+            .and_then(oracle_action)
+            .is_some_and(|(action, role, _)| action == selected_action && role == selected_role)
+            || (lowered_lifecycle_action(&lowered).is_none()
+                && requested_rejected_action(tool, &arguments, prefix)
+                    .as_ref()
+                    .and_then(oracle_action)
+                    .is_some_and(|(action, role, _)| {
+                        action == selected_action && role == selected_role
+                    }))
+    })
+}
+
+fn matrix_certifies_result(
+    matrix: &[LifecycleMatrixCase],
+    transition: &LifecycleMatrixCase,
+    expected_stage: OracleStage,
+    tool: &str,
+    arguments: &serde_json::Map<String, Value>,
+    prefix: &ValidatedScenario,
+) -> bool {
+    matrix.iter().any(|case| {
+        if !case.is_self_consistent()
+            || case.expected_result() != transition.expected_result()
+            || case.expected_rejection() != transition.expected_rejection()
+            || case.expected_observation().public_readback_stage()
+                != transition.expected_observation().public_readback_stage()
+        {
+            return false;
+        }
+        let Some((case_action, case_role, case_path)) = oracle_action(case.action()) else {
+            return false;
+        };
+        let Some((expected_action, expected_role, expected_path)) =
+            oracle_action(transition.action())
+        else {
+            return false;
+        };
+        (case_action, case_role, case_path) == (expected_action, expected_role, expected_path)
+            && matrix_certifies_action(
+                std::slice::from_ref(case),
+                transition.action(),
+                expected_stage,
+                tool,
+                arguments,
+                prefix,
+            )
+    })
+}
+
+fn derive_authority_mode(
+    arguments: &serde_json::Map<String, Value>,
+    request_client: &str,
+    readback_client: &str,
+) -> Option<AuthorityMode> {
+    if request_client != readback_client {
+        return Some(AuthorityMode::WrongWorkspace);
+    }
+    let value = Value::Object(arguments.clone());
+    let authority = value.get("correction").unwrap_or(&value);
+    let Some(path) = authority.get("path") else {
+        return Some(AuthorityMode::Authorized);
+    };
+    let Some(generation) = authority.get("generation") else {
+        return Some(AuthorityMode::Authorized);
+    };
+    let Some(context) = authority.get("context_digest") else {
+        return Some(AuthorityMode::Authorized);
+    };
+    let path_source = reference_source(path, "-path");
+    let generation_source = reference_source(generation, "-generation");
+    let context_source = reference_source(context, "-context");
+    match (path_source, generation_source, context_source) {
+        (Some(path), Some(generation), Some(context)) if path == context && path == generation => {
+            Some(AuthorityMode::Authorized)
+        }
+        (Some(path), Some(generation), Some(context)) if path == context && path != generation => {
+            Some(AuthorityMode::StaleGeneration)
+        }
+        (Some(_), Some(_), Some(_)) => Some(AuthorityMode::WrongAssignmentKey),
+        (_, _, None) if context.as_str().is_some_and(is_canonical_digest) => {
+            Some(AuthorityMode::WrongAssignmentKey)
+        }
+        (None, None, None)
+            if path.as_str().and_then(OraclePath::normalize).is_some()
+                && generation.as_u64().is_some()
+                && context.as_str().is_some_and(is_canonical_digest) =>
+        {
+            Some(AuthorityMode::WrongAssignmentKey)
+        }
+        _ => None,
+    }
+}
+
+fn reference_source<'a>(value: &'a Value, suffix: &str) -> Option<&'a str> {
+    value
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|reference| reference.strip_suffix(suffix))
+}
+
+fn is_canonical_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+fn expected_result_class(
+    transition: &LifecycleMatrixCase,
+    authority: AuthorityMode,
+) -> Option<ResultClass> {
+    match authority {
+        AuthorityMode::Authorized => transition_result_class(transition),
+        AuthorityMode::StaleGeneration => Some(ResultClass::StaleGeneration),
+        AuthorityMode::WrongWorkspace => Some(ResultClass::AuthorizationDenied),
+        AuthorityMode::WrongAssignmentKey => Some(ResultClass::CoordinationRejected),
+    }
+}
+
+fn transition_result_class(transition: &LifecycleMatrixCase) -> Option<ResultClass> {
+    if transition.expected_result().is_some() {
+        return Some(ResultClass::Success);
+    }
+    match transition.expected_rejection()?.code() {
+        StableErrorCode::CoordinationRejected => Some(ResultClass::CoordinationRejected),
+        StableErrorCode::StaleGeneration => Some(ResultClass::StaleGeneration),
+        StableErrorCode::AuthorizationDenied => Some(ResultClass::AuthorizationDenied),
+    }
+}
+
+fn call_effect_matches(
+    contract: PublicCallContract<'_>,
+    result: ResultClass,
+    target: Option<PathKind>,
+) -> bool {
+    match (result, contract.state_effect()) {
+        (
+            ResultClass::Success,
+            StateEffect::Readback {
+                tool, arguments, ..
+            },
+        ) => tool == "coordinator_status" && target.is_some() && arguments.get("path").is_some(),
+        (
+            ResultClass::CoordinationRejected
+            | ResultClass::StaleGeneration
+            | ResultClass::AuthorizationDenied,
+            StateEffect::Unchanged,
+        ) => true,
+        _ => false,
+    }
+}
+
+fn readback_matches_transition(
+    contract: PublicCallContract<'_>,
+    transition: &LifecycleMatrixCase,
+    target: Option<PathKind>,
+) -> bool {
+    let Some(target) = target else {
+        return false;
+    };
+    let target = oracle_path_from_generated(target).normalized();
+    contract.readback_only()
+        && contract.tool() == "coordinator_status"
+        && contract.expected() == ExpectedResult::Success
+        && contract.arguments().get("path").and_then(Value::as_str) == Some(target)
+        && contract.assertions().iter().any(|assertion| {
+            assertion.pointer_equals_literal("/structuredContent/scope/scope")
+                == Some(&json!(target))
+        })
+        && contract.assertions().iter().any(|assertion| {
+            assertion.pointer_equals_literal("/structuredContent/scope/lifecycle_stage")
+                == Some(&json!(
+                    transition.expected_observation().public_readback_stage()
+                ))
+        })
+        && matches!(contract.state_effect(), StateEffect::None)
+}
+
+const fn oracle_path_from_generated(path: PathKind) -> OraclePath {
+    match path {
+        PathKind::Project => OraclePath::Project,
+        PathKind::Initiative => OraclePath::Initiative,
+        PathKind::Sequence => OraclePath::Sequence,
+        PathKind::Cycle => OraclePath::Cycle,
+        PathKind::FirstTask => OraclePath::TaskOne,
+        PathKind::SecondTask => OraclePath::TaskTwo,
+    }
+}
+
 fn classify_raw_result(expected: ExpectedResult, assertions: &[Assertion]) -> Option<ResultClass> {
     match expected {
-        ExpectedResult::Success => Some(ResultClass::Success),
+        ExpectedResult::Success => assertions
+            .iter()
+            .any(|assertion| assertion.is_pointer_present("/structuredContent"))
+            .then_some(ResultClass::Success),
         ExpectedResult::ToolError => {
             let mut code = None;
             for assertion in assertions {
@@ -452,15 +1128,6 @@ fn classify_raw_result(expected: ExpectedResult, assertions: &[Assertion]) -> Op
             None
         }
     }
-}
-
-fn oracle_cell_matches(case: &LifecycleMatrixCase, capability: CapabilityCell) -> bool {
-    let Some((action, role, _oracle_path_kind)) = oracle_action(case.action()) else {
-        return false;
-    };
-    oracle_stage(case.before().observation().stage()) == stage(capability)
-        && action == action_from_values(capability.axis_values())
-        && role == role_from_values(capability.axis_values())
 }
 
 fn oracle_action(action: &OracleAction) -> Option<(LifecycleAction, Role, PathKind)> {
@@ -492,7 +1159,12 @@ fn oracle_action(action: &OracleAction) -> Option<(LifecycleAction, Role, PathKi
             oracle_path(inner.path()),
         ),
         OracleAction::Complete(inner) => fixed(
-            LifecycleAction::Complete,
+            if inner.publication_assignment() == Some(PublicationAssignment::AuthorizedPublication)
+            {
+                LifecycleAction::Publish
+            } else {
+                LifecycleAction::Complete
+            },
             oracle_role(inner.role()),
             oracle_path(inner.path()),
         ),
@@ -714,28 +1386,6 @@ const fn action(cell: CapabilityCell) -> LifecycleAction {
     action_from_values(cell.axis_values())
 }
 
-const fn role(cell: CapabilityCell) -> Role {
-    role_from_values(cell.axis_values())
-}
-
-const fn stage(cell: CapabilityCell) -> Stage {
-    let AxisValue::Stage(stage) = cell.axis_values()[2] else {
-        unreachable!()
-    };
-    stage
-}
-
-const fn path_kind(cell: CapabilityCell) -> PathKind {
-    path_from_values(cell.axis_values())
-}
-
-const fn authority_mode(cell: CapabilityCell) -> AuthorityMode {
-    let AxisValue::AuthorityMode(authority) = cell.axis_values()[4] else {
-        unreachable!()
-    };
-    authority
-}
-
 const fn action_from_values(values: [AxisValue; 6]) -> LifecycleAction {
     let AxisValue::LifecycleAction(action) = values[0] else {
         unreachable!()
@@ -743,74 +1393,13 @@ const fn action_from_values(values: [AxisValue; 6]) -> LifecycleAction {
     action
 }
 
-const fn role_from_values(values: [AxisValue; 6]) -> Role {
-    let AxisValue::Role(role) = values[1] else {
-        unreachable!()
-    };
-    role
-}
-
-const fn path_from_values(values: [AxisValue; 6]) -> PathKind {
-    let AxisValue::PathKind(path) = values[3] else {
-        unreachable!()
-    };
-    path
-}
-
 #[cfg(test)]
 impl CompatibilityInputs {
-    pub(super) fn make_stage_unreachable_for_test(&mut self, stage: Stage) {
-        for cell in self
-            .cells
-            .iter_mut()
-            .filter(|cell| cell.oracle_stage == stage)
-        {
-            cell.oracle_reachable = false;
-        }
-    }
-
-    pub(super) fn rewrite_request_action_for_test(
-        &mut self,
-        values: &[AxisValue; 6],
-        action: LifecycleAction,
-    ) {
-        let cell = self.cell_mut(values);
-        cell.request["tool"] = json!("changed-request");
-        cell.lowered_action = action;
-    }
-
-    pub(super) fn rewrite_role_for_test(&mut self, values: &[AxisValue; 6], role: Role) {
-        self.cell_mut(values).request_role = role;
-    }
-
-    pub(super) fn make_target_unavailable_for_test(&mut self, values: &[AxisValue; 6]) {
-        self.cell_mut(values).target_available = false;
-    }
-
-    pub(super) fn rewrite_authority_for_test(&mut self, values: &[AxisValue; 6]) {
-        self.cell_mut(values).authority_preserves_action = false;
-    }
-
-    pub(super) fn rewrite_result_for_test(&mut self, values: &[AxisValue; 6], result: ResultClass) {
-        self.cell_mut(values).result_class = result;
-    }
-
-    pub(super) fn remove_readback_closure_for_test(&mut self, values: &[AxisValue; 6]) {
-        self.cell_mut(values).readback_closes = false;
-    }
-
     pub(super) fn remove_axis_value_for_test(&mut self, value: AxisValue) {
         self.cells.retain(|cell| !cell.values.contains(&value));
     }
 
     pub(super) fn reverse_for_test(&mut self) {
         self.cells.reverse();
-    }
-
-    fn cell_mut(&mut self, values: &[AxisValue; 6]) -> &mut StaticCompatibilityCell {
-        self.cells
-            .iter_mut()
-            .find(|cell| &cell.values == values)
-            .expect("exact compatibility cell")
     }
 }

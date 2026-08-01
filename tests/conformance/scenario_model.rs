@@ -42,6 +42,11 @@ impl ValidatedScenario {
     pub(crate) fn import_authority(&self, repository: &str) -> Option<&ImportFixtureAuthority> {
         self.import_authorities.get(repository)
     }
+
+    #[cfg(test)]
+    pub(crate) fn document_mut_for_test(&mut self) -> &mut ScenarioDocument {
+        &mut self.document
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -96,6 +101,11 @@ impl ScenarioDocument {
 
     pub(crate) fn steps(&self) -> &[Step] {
         &self.steps
+    }
+
+    #[cfg(test)]
+    pub(crate) fn steps_mut_for_test(&mut self) -> &mut [Step] {
+        &mut self.steps
     }
 }
 
@@ -367,7 +377,7 @@ impl Step {
         }
     }
 
-    pub(crate) fn mcp_call_contract(&self) -> Option<McpCallContract<'_>> {
+    pub(crate) fn public_call_contract(&self) -> Option<PublicCallContract<'_>> {
         match self {
             Self::McpCall {
                 client,
@@ -375,13 +385,37 @@ impl Step {
                 arguments,
                 expected,
                 assertions,
+                captures,
+                state_effect,
                 ..
-            } => Some(McpCallContract {
+            } => Some(PublicCallContract {
                 client,
                 tool,
                 arguments,
                 expected: *expected,
                 assertions,
+                captures,
+                state_effect,
+                readback_only: false,
+            }),
+            Self::Readback {
+                client,
+                tool,
+                arguments,
+                expected,
+                assertions,
+                captures,
+                state_effect,
+                ..
+            } => Some(PublicCallContract {
+                client,
+                tool,
+                arguments,
+                expected: *expected,
+                assertions,
+                captures,
+                state_effect,
+                readback_only: true,
             }),
             Self::GitCommit { .. }
             | Self::GitDirty { .. }
@@ -389,22 +423,66 @@ impl Step {
             | Self::ServerRestart { .. }
             | Self::LeaderKill { .. }
             | Self::Parallel { .. }
-            | Self::Barrier { .. }
-            | Self::Readback { .. } => None,
+            | Self::Barrier { .. } => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn public_call_parts_mut_for_test(
+        &mut self,
+    ) -> Option<PublicCallPartsMutForTest<'_>> {
+        match self {
+            Self::McpCall {
+                tool,
+                arguments,
+                assertions,
+                state_effect,
+                ..
+            }
+            | Self::Readback {
+                tool,
+                arguments,
+                assertions,
+                state_effect,
+                ..
+            } => Some(PublicCallPartsMutForTest {
+                tool,
+                arguments,
+                assertions,
+                state_effect,
+            }),
+            Self::GitCommit { .. }
+            | Self::GitDirty { .. }
+            | Self::GitClean { .. }
+            | Self::ServerRestart { .. }
+            | Self::LeaderKill { .. }
+            | Self::Parallel { .. }
+            | Self::Barrier { .. } => None,
         }
     }
 }
 
+#[cfg(test)]
+pub(crate) struct PublicCallPartsMutForTest<'a> {
+    pub(crate) tool: &'a mut String,
+    pub(crate) arguments: &'a mut Map<String, Value>,
+    pub(crate) assertions: &'a mut Vec<Assertion>,
+    pub(crate) state_effect: &'a mut StateEffect,
+}
+
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct McpCallContract<'a> {
+pub(crate) struct PublicCallContract<'a> {
     client: &'a str,
     tool: &'a str,
     arguments: &'a Map<String, Value>,
     expected: ExpectedResult,
     assertions: &'a [Assertion],
+    captures: &'a [Capture],
+    state_effect: &'a StateEffect,
+    readback_only: bool,
 }
 
-impl<'a> McpCallContract<'a> {
+impl<'a> PublicCallContract<'a> {
     pub(crate) const fn client(&self) -> &'a str {
         self.client
     }
@@ -423,6 +501,18 @@ impl<'a> McpCallContract<'a> {
 
     pub(crate) const fn assertions(&self) -> &'a [Assertion] {
         self.assertions
+    }
+
+    pub(crate) const fn captures(&self) -> &'a [Capture] {
+        self.captures
+    }
+
+    pub(crate) const fn state_effect(&self) -> &'a StateEffect {
+        self.state_effect
+    }
+
+    pub(crate) const fn readback_only(&self) -> bool {
+        self.readback_only
     }
 }
 
@@ -633,6 +723,43 @@ impl Assertion {
         match self {
             Self::ToolError { code, .. } => Some(code),
             _ => None,
+        }
+    }
+
+    pub(crate) fn pointer_equals_literal(&self, expected_pointer: &str) -> Option<&Value> {
+        match self {
+            Self::PointerEquals {
+                pointer,
+                value: Some(value),
+                capture: None,
+            } if pointer == expected_pointer => Some(value),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_pointer_present(&self, expected_pointer: &str) -> bool {
+        matches!(
+            self,
+            Self::PointerPresent { pointer } if pointer == expected_pointer
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_pointer_equals_value_for_test(
+        &mut self,
+        expected_pointer: &str,
+        replacement: Value,
+    ) -> bool {
+        match self {
+            Self::PointerEquals {
+                pointer,
+                value: Some(value),
+                capture: None,
+            } if pointer == expected_pointer => {
+                *value = replacement;
+                true
+            }
+            _ => false,
         }
     }
 }
