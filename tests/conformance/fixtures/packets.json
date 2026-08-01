@@ -3,7 +3,14 @@
   "packets": [
     {
       "id": "canonical",
-      "path": "repositories/canonical"
+      "path": "repositories/canonical",
+      "import_authority": {
+        "project_folder": "plans/P01-imported-fixture",
+        "project_path": "P01",
+        "packet_digest": "sha256:edd79aea2079c121357708bddfb8f2db1096a90dfffef1287d5402d787eb3e20",
+        "document_count": 1,
+        "retired_allocation_count": 0
+      }
     }
   ]
 }

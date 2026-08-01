@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt, fs,
     io::Read,
     path::{Path, PathBuf},
@@ -7,7 +7,10 @@ use std::{
 
 use serde::Deserialize;
 
-use super::scenario_model::{ScenarioDocument, ValidatedScenario, validate_scenario};
+use super::{
+    lifecycle_oracle::ImportFixtureAuthority,
+    scenario_model::{ScenarioDocument, ValidatedScenario, validate_scenario},
+};
 
 pub(crate) const MAX_SCENARIO_BYTES: usize = 1024 * 1024;
 
@@ -52,6 +55,18 @@ struct FixturePacketDeclarations {
 struct FixturePacketDeclaration {
     id: String,
     path: String,
+    #[serde(default)]
+    import_authority: Option<ImportFixtureAuthorityDeclaration>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportFixtureAuthorityDeclaration {
+    project_folder: String,
+    project_path: String,
+    packet_digest: String,
+    document_count: u32,
+    retired_allocation_count: u32,
 }
 
 pub(crate) fn parse_scenario_bytes(
@@ -126,7 +141,9 @@ pub(crate) fn discover_scenario_files(root: &Path) -> Result<Vec<PathBuf>, Scena
     Ok(files)
 }
 
-fn fixture_packets(source: &Path) -> Result<BTreeSet<String>, ScenarioLoadError> {
+fn fixture_packets(
+    source: &Path,
+) -> Result<BTreeMap<String, Option<ImportFixtureAuthority>>, ScenarioLoadError> {
     let declaration_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/fixtures/packets.json");
     let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/conformance/fixtures");
@@ -155,6 +172,7 @@ fn fixture_packets(source: &Path) -> Result<BTreeSet<String>, ScenarioLoadError>
     })?;
     let mut ids = BTreeSet::new();
     let mut paths = BTreeSet::new();
+    let mut packets = BTreeMap::new();
     for (index, packet) in declarations.packets.iter().enumerate() {
         if packet.id.is_empty()
             || !packet
@@ -189,8 +207,29 @@ fn fixture_packets(source: &Path) -> Result<BTreeSet<String>, ScenarioLoadError>
                 "duplicate fixture packet path",
             ));
         }
+        let import_authority = packet
+            .import_authority
+            .as_ref()
+            .map(|authority| {
+                ImportFixtureAuthority::new(
+                    authority.project_folder.clone(),
+                    &authority.project_path,
+                    authority.packet_digest.clone(),
+                    authority.document_count,
+                    authority.retired_allocation_count,
+                )
+                .map_err(|detail| {
+                    ScenarioLoadError::new(
+                        &declaration_path,
+                        format!("$.packets[{index}].import_authority"),
+                        detail,
+                    )
+                })
+            })
+            .transpose()?;
+        packets.insert(packet.path.clone(), import_authority);
     }
-    Ok(paths)
+    Ok(packets)
 }
 
 fn validate_fixture_packet_path(

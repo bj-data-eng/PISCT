@@ -173,7 +173,7 @@ pub(crate) struct ImportEffect {
     project_path: Path,
     expected_cursor: u64,
     resulting_cursor: u64,
-    packet_digest: &'static str,
+    packet_digest: String,
     document_count: u32,
     retired_allocation_count: u32,
 }
@@ -191,8 +191,8 @@ impl ImportEffect {
         self.resulting_cursor
     }
 
-    pub(crate) const fn packet_digest(&self) -> &'static str {
-        self.packet_digest
+    pub(crate) fn packet_digest(&self) -> &str {
+        &self.packet_digest
     }
 
     pub(crate) const fn document_count(&self) -> u32 {
@@ -201,6 +201,64 @@ impl ImportEffect {
 
     pub(crate) const fn retired_allocation_count(&self) -> u32 {
         self.retired_allocation_count
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImportFixtureAuthority {
+    project_folder: String,
+    project_path: Path,
+    packet_digest: String,
+    document_count: u32,
+    retired_allocation_count: u32,
+}
+
+impl ImportFixtureAuthority {
+    pub(crate) fn new(
+        project_folder: impl Into<String>,
+        project_path: &str,
+        packet_digest: impl Into<String>,
+        document_count: u32,
+        retired_allocation_count: u32,
+    ) -> Result<Self, String> {
+        let project_folder = project_folder.into();
+        if !project_folder.starts_with("plans/P")
+            || project_folder.contains("..")
+            || project_folder.starts_with('/')
+        {
+            return Err(format!(
+                "fixture import project folder is not normalized: {project_folder:?}"
+            ));
+        }
+        let project_path = Path::normalize(project_path)
+            .filter(|path| *path == Path::Project)
+            .ok_or_else(|| {
+                format!("fixture import project path is not canonical: {project_path:?}")
+            })?;
+        let packet_digest = packet_digest.into();
+        let digest = packet_digest
+            .strip_prefix("sha256:")
+            .filter(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            })
+            .ok_or_else(|| {
+                format!("fixture import packet digest is not canonical: {packet_digest:?}")
+            })?;
+        debug_assert_eq!(digest.len(), 64);
+        Ok(Self {
+            project_folder,
+            project_path,
+            packet_digest,
+            document_count,
+            retired_allocation_count,
+        })
+    }
+
+    pub(crate) fn project_folder(&self) -> &str {
+        &self.project_folder
     }
 }
 
@@ -1681,38 +1739,23 @@ fn lower_import(
     let Some(resulting_cursor) = expected_cursor.checked_add(1) else {
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     };
-    let Some((packet_digest, document_count, retired_allocation_count)) =
-        fixture_import_receipt(project_folder)
-    else {
+    let Some(authority) = before.import_authority.as_ref() else {
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     };
+    if authority.project_folder != *project_folder || authority.project_path != *project_path {
+        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+    }
     mutate_intent(
         branch,
         MutationEffect::Import(ImportEffect {
             project_path: *project_path,
             expected_cursor: *expected_cursor,
             resulting_cursor,
-            packet_digest,
-            document_count,
-            retired_allocation_count,
+            packet_digest: authority.packet_digest.clone(),
+            document_count: authority.document_count,
+            retired_allocation_count: authority.retired_allocation_count,
         }),
     )
-}
-
-fn fixture_import_receipt(project_folder: &str) -> Option<(&'static str, u32, u32)> {
-    match project_folder {
-        "plans/P01-fixture" => Some((
-            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            1,
-            0,
-        )),
-        "plans/P01-imported-fixture" => Some((
-            "sha256:edd79aea2079c121357708bddfb8f2db1096a90dfffef1287d5402d787eb3e20",
-            1,
-            0,
-        )),
-        _ => None,
-    }
 }
 
 fn lower_purge(
@@ -2119,8 +2162,58 @@ impl PublicObservation {
         self.lifecycle_revision
     }
 
+    pub(crate) fn public_readback_stage(&self) -> &'static str {
+        match self.stage {
+            OracleStage::NotStarted => "not_started",
+            OracleStage::AuthoredPlanning => "authored_planning",
+            OracleStage::PlanningReview => "planning_review",
+            OracleStage::Implementation | OracleStage::TaskReview => "implementation",
+            OracleStage::HolisticReview => "holistic_cycle_review",
+            OracleStage::PublicationEligible => match self
+                .eligible_action
+                .as_ref()
+                .and_then(EligibleAction::publication_assignment)
+            {
+                Some(PublicationAssignment::InitiativeSprawlReview) => "initiative_sprawl_review",
+                Some(PublicationAssignment::SemverClassification) => "semver_classification",
+                Some(PublicationAssignment::GeneratedPlanningSnapshot) => {
+                    "generated_planning_snapshot"
+                }
+                Some(PublicationAssignment::AuthorizedPublication) => "authorized_publication",
+                None => "publication_eligible",
+            },
+            OracleStage::Published => "complete",
+        }
+    }
+
     pub(crate) fn eligible_action(&self) -> Option<&EligibleAction> {
         self.eligible_action.as_ref()
+    }
+
+    pub(crate) fn eligible_dependencies(&self) -> &'static [Path] {
+        match self.eligible_action.as_ref().map(|action| {
+            (
+                action.path(),
+                action.kind(),
+                action.publication_assignment(),
+            )
+        }) {
+            Some((Path::TaskTwo, ActionKind::Implement | ActionKind::Correct, _)) => {
+                &[Path::TaskOne]
+            }
+            Some((Path::Cycle, ActionKind::HolisticReview, _)) => &[Path::TaskOne, Path::TaskTwo],
+            Some((Path::Initiative, ActionKind::HolisticReview, _)) => &[Path::Cycle],
+            Some((Path::Initiative, ActionKind::Author, _)) => &[Path::Initiative],
+            Some((
+                Path::Project,
+                ActionKind::Author,
+                Some(
+                    PublicationAssignment::GeneratedPlanningSnapshot
+                    | PublicationAssignment::AuthorizedPublication,
+                ),
+            )) => &[Path::TaskOne, Path::TaskTwo],
+            _ => &[],
+        }
     }
 
     pub(crate) fn task_one(&self) -> TaskObservation {
@@ -2354,6 +2447,7 @@ impl LifecycleMatrixCase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LifecycleOracle {
     workspace: FixtureWorkspace,
+    import_authority: Option<ImportFixtureAuthority>,
     allocation_cursor: Option<u64>,
     allocated_paths: BTreeSet<Path>,
     project_origin: Option<ProjectOrigin>,
@@ -2370,12 +2464,32 @@ pub(crate) struct LifecycleOracle {
 
 impl LifecycleOracle {
     pub(crate) fn initial() -> Self {
-        Self::initial_for_fixture("fixture-workspace/default")
+        Self::initial_for_fixture_authority(
+            "fixture-workspace/default",
+            Some(
+                ImportFixtureAuthority::new(
+                    "plans/P01-fixture",
+                    "P01",
+                    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    1,
+                    0,
+                )
+                .expect("synthetic fixture import authority is canonical"),
+            ),
+        )
     }
 
     pub(crate) fn initial_for_fixture(workspace: impl Into<String>) -> Self {
+        Self::initial_for_fixture_authority(workspace, None)
+    }
+
+    pub(crate) fn initial_for_fixture_authority(
+        workspace: impl Into<String>,
+        import_authority: Option<ImportFixtureAuthority>,
+    ) -> Self {
         Self {
             workspace: FixtureWorkspace::new(workspace),
+            import_authority,
             allocation_cursor: None,
             allocated_paths: BTreeSet::new(),
             project_origin: None,
@@ -2432,7 +2546,11 @@ impl LifecycleOracle {
             MutationEffect::Purge(PurgeEffect::Preview { .. }) => Some(self),
             MutationEffect::Purge(PurgeEffect::Execute { .. }) => {
                 let workspace = self.workspace.0.clone();
-                Some(Self::initial_for_fixture(workspace))
+                let import_authority = self.import_authority.clone();
+                Some(Self::initial_for_fixture_authority(
+                    workspace,
+                    import_authority,
+                ))
             }
         }
     }
@@ -3070,6 +3188,7 @@ impl LifecycleOracle {
     ) -> Self {
         Self {
             workspace: FixtureWorkspace::new("fixture-workspace/matrix"),
+            import_authority: None,
             allocation_cursor: Some(6),
             allocated_paths: Path::ALL.into_iter().collect(),
             project_origin: Some(ProjectOrigin::Created),

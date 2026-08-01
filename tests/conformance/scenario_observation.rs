@@ -3,10 +3,10 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::lifecycle_oracle::{
-    ActionKind, CreateEffect, ImportEffect, IntentBranch, IntentLowering, LifecycleAction,
-    LifecycleOracle, McpSemanticAction, MutationEffect, OracleStage, Path, PublicObservation,
-    PublicResult, PublicationAssignment, PurgeEffect, ReservationState, Role, StableErrorCode,
-    StableRejection, TaskReadiness, WorkState, lower_mcp_intent,
+    ActionKind, CreateEffect, ImportEffect, ImportFixtureAuthority, IntentBranch, IntentLowering,
+    LifecycleAction, LifecycleOracle, McpSemanticAction, MutationEffect, OracleStage, Path,
+    PublicObservation, PublicResult, PublicationAssignment, PurgeEffect, ReservationState, Role,
+    StableErrorCode, StableRejection, TaskReadiness, WorkState, lower_mcp_intent,
 };
 use super::scenario_model::{ScenarioDocument, StateEffect, Step};
 
@@ -24,7 +24,6 @@ pub(crate) struct LifecycleObservationAdapter {
     receipts: BTreeSet<String>,
     prepared: Option<PreparedLifecycleIntent>,
     last_public_state: Option<Value>,
-    last_selection_context: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -34,21 +33,71 @@ struct PreparedLifecycleIntent {
     arguments: Value,
     before: LifecycleOracle,
     lowered: Option<IntentLowering>,
+    successor: Option<PreparedOracleSuccessor>,
+}
+
+#[derive(Debug, Clone)]
+struct PreparedOracleSuccessor {
+    oracle: LifecycleOracle,
+    transition_result: Option<PublicResult>,
+    readback: PublicObservation,
+}
+
+fn prepare_oracle_successor(
+    before: &LifecycleOracle,
+    action: &McpSemanticAction,
+    arguments: &Value,
+) -> PreparedOracleSuccessor {
+    let mut readback = None;
+    let (oracle, transition_result) = match action.mutation_effect() {
+        Some(MutationEffect::Lifecycle(action)) => {
+            if let LifecycleAction::Complete(completed) = action
+                && matches!(
+                    completed.kind(),
+                    ActionKind::Implement | ActionKind::Correct
+                )
+                && arguments.get("outcome").and_then(Value::as_str) == Some("completed")
+            {
+                readback = Some(before.pending_completion_observation(completed));
+            }
+            let transition = before.clone().transition(action.clone());
+            let transition_result = transition.result();
+            (
+                transition.expect_accepted("normalized admitted action has an oracle successor"),
+                transition_result,
+            )
+        }
+        Some(effect) => (
+            before
+                .clone()
+                .apply_mutation_effect(effect)
+                .expect("normalized administrative action has an oracle successor"),
+            None,
+        ),
+        None => (before.clone(), None),
+    };
+    let readback = readback.unwrap_or_else(|| oracle.observation());
+    PreparedOracleSuccessor {
+        oracle,
+        transition_result,
+        readback,
+    }
 }
 
 impl LifecycleObservationAdapter {
     pub(crate) fn for_scenario(
         scenario: &ScenarioDocument,
         fixture_workspace: &std::path::Path,
+        import_authority: Option<ImportFixtureAuthority>,
     ) -> Option<Self> {
         scenario_supports_lifecycle_oracle(scenario).then(|| Self {
-            oracle: LifecycleOracle::initial_for_fixture(
+            oracle: LifecycleOracle::initial_for_fixture_authority(
                 fixture_workspace.to_string_lossy().into_owned(),
+                import_authority,
             ),
             receipts: BTreeSet::new(),
             prepared: None,
             last_public_state: None,
-            last_selection_context: None,
         })
     }
 
@@ -75,12 +124,21 @@ impl LifecycleObservationAdapter {
         let normalized_arguments = arguments.clone();
         let lowered = oracle_intent_call(tool)
             .then(|| lower_mcp_intent(tool, &normalized_arguments, &before));
+        let successor = lowered.as_ref().and_then(|lowered| match lowered {
+            IntentLowering::Action(action) => Some(prepare_oracle_successor(
+                &before,
+                action,
+                &normalized_arguments,
+            )),
+            IntentLowering::Rejected(_) => None,
+        });
         self.prepared = Some(PreparedLifecycleIntent {
             step: step.to_owned(),
             tool: tool.to_owned(),
             arguments: normalized_arguments,
             before,
             lowered,
+            successor,
         });
         Ok(())
     }
@@ -188,7 +246,6 @@ impl LifecycleObservationAdapter {
                     self.last_public_state.as_ref(),
                     public_state,
                     assignment_workspace,
-                    self.last_selection_context.as_deref(),
                 )
                 .map_err(|(expected, observed, detail)| OracleMismatch {
                     prior: oracle_value(&prior),
@@ -217,31 +274,15 @@ impl LifecycleObservationAdapter {
             }
             None => None,
         };
-        let mut expected_oracle = prepared.before;
-        let mut completion_readback = None;
-        let mut transition_result = None;
-        if let Some(McpSemanticAction::Mutate { effect, .. }) = semantic.as_ref() {
-            if let MutationEffect::Lifecycle(action) = effect {
-                if let LifecycleAction::Complete(completed) = action
-                    && matches!(
-                        completed.kind(),
-                        ActionKind::Implement | ActionKind::Correct
-                    )
-                    && arguments.get("outcome").and_then(Value::as_str) == Some("completed")
-                {
-                    completion_readback =
-                        Some(expected_oracle.pending_completion_observation(completed));
-                }
-                let transition = expected_oracle.transition(action.clone());
-                transition_result = transition.result();
-                expected_oracle = transition
-                    .expect_accepted("prepared canonical transition must remain admitted");
-            } else {
-                expected_oracle = expected_oracle
-                    .apply_mutation_effect(effect)
-                    .expect("prepared administrative effect must remain admitted");
-            }
-        }
+        let prepared_successor = prepared
+            .successor
+            .unwrap_or_else(|| PreparedOracleSuccessor {
+                oracle: prepared.before,
+                transition_result: None,
+                readback: prior.clone(),
+            });
+        let expected_oracle = prepared_successor.oracle;
+        let transition_result = prepared_successor.transition_result;
 
         if tool == "coordinator_next" {
             let action = self.current_action(&expected_oracle.observation(), step)?;
@@ -293,7 +334,6 @@ impl LifecycleObservationAdapter {
                 self.last_public_state.as_ref(),
                 public_state,
                 assignment_workspace,
-                self.last_selection_context.as_deref(),
             )
             .map_err(|(expected, observed, detail)| OracleMismatch {
                 prior: oracle_value(&prior),
@@ -346,14 +386,13 @@ impl LifecycleObservationAdapter {
                 detail: format!("lifecycle expectation at {step} has no public readback"),
             });
         };
-        let expected = completion_readback.unwrap_or_else(|| expected_oracle.observation());
+        let expected = prepared_successor.readback;
         let comparison = compare_public_observation_in_workspace(
             &expected,
             result,
             self.last_public_state.as_ref(),
             public_state,
             assignment_workspace,
-            self.last_selection_context.as_deref(),
         );
         comparison.map_err(|(expected, observed, detail)| OracleMismatch {
             prior: oracle_value(&prior),
@@ -363,17 +402,6 @@ impl LifecycleObservationAdapter {
         })?;
         self.oracle = expected_oracle;
         self.last_public_state = Some(public_state.clone());
-        self.last_selection_context = if result
-            .pointer("/structuredContent/detail")
-            .and_then(Value::as_str)
-            == Some("Accepted")
-        {
-            None
-        } else {
-            observed_selection_context(result)
-                .map(str::to_owned)
-                .or_else(|| self.last_selection_context.clone())
-        };
         if let Some(lowered) = semantic
             .as_ref()
             .map(|action| IntentLowering::Action(action.clone()))
@@ -656,8 +684,7 @@ pub(crate) fn compare_public_observation(
     raw_status: &Value,
 ) -> Result<(), (Value, Value, String)> {
     let expected_value = oracle_value(expected);
-    let observed =
-        parse_public_observation(expected.eligible_action(), result, prior_status, raw_status);
+    let observed = parse_public_observation(&expected_value, result, prior_status, raw_status);
     compare_observation_values(expected_value, observed)
 }
 
@@ -667,15 +694,14 @@ fn compare_public_observation_in_workspace(
     prior_status: Option<&Value>,
     raw_status: &Value,
     assignment_workspace: Option<&str>,
-    selection_context: Option<&str>,
 ) -> Result<(), (Value, Value, String)> {
     let expected_value = oracle_value_in_workspace(expected, assignment_workspace);
     let observed = parse_public_observation_in_workspace(
+        &expected_value,
         result,
         prior_status,
         raw_status,
         assignment_workspace.is_some(),
-        selection_context,
     );
     compare_observation_values(expected_value, observed)
 }
@@ -687,7 +713,6 @@ fn compare_public_observation_value_in_workspace(
     prior_status: Option<&Value>,
     raw_status: &Value,
     assignment_workspace: Option<&str>,
-    selection_context: Option<&str>,
 ) -> Result<(), (Value, Value, String)> {
     if assignment_workspace.is_some() {
         expected_value["assignment_workspace"] = expected_action
@@ -695,14 +720,14 @@ fn compare_public_observation_value_in_workspace(
             .and(assignment_workspace)
             .map_or(Value::Null, |workspace| json!(workspace));
     }
-    let observed = parse_public_observation(expected_action, result, prior_status, raw_status);
+    let observed = parse_public_observation(&expected_value, result, prior_status, raw_status);
     let observed = if assignment_workspace.is_some() {
         parse_public_observation_in_workspace(
+            &expected_value,
             result,
             prior_status,
             raw_status,
             true,
-            selection_context,
         )
     } else {
         observed
@@ -714,32 +739,33 @@ fn compare_observation_values(
     expected_value: Value,
     observed: Value,
 ) -> Result<(), (Value, Value, String)> {
-    if expected_value == observed {
+    let comparable_expected = public_readback_comparison(&expected_value);
+    if comparable_expected == observed {
         Ok(())
     } else {
         Err((
             expected_value,
             observed,
-            "expected and observed normalized public states differ".to_owned(),
+            "expected oracle fields and typed public readback differ".to_owned(),
         ))
     }
 }
 
 fn parse_public_observation(
-    _expected_action: Option<&super::lifecycle_oracle::EligibleAction>,
+    expected: &Value,
     result: &Value,
     prior_status: Option<&Value>,
     raw_status: &Value,
 ) -> Value {
-    parse_public_observation_in_workspace(result, prior_status, raw_status, false, None)
+    parse_public_observation_in_workspace(expected, result, prior_status, raw_status, false)
 }
 
 fn parse_public_observation_in_workspace(
+    expected: &Value,
     result: &Value,
     prior_status: Option<&Value>,
     raw_status: &Value,
     include_assignment_workspace: bool,
-    selection_context: Option<&str>,
 ) -> Value {
     let scope = raw_status
         .pointer("/structuredContent/scope")
@@ -749,181 +775,138 @@ fn parse_public_observation_in_workspace(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let raw_stage = scope
+    let public_readback_stage = scope
         .get("lifecycle_stage")
         .and_then(Value::as_str)
         .unwrap_or("not_started");
-    let is_current_candidate = |candidate: &&Value| {
-        let action_stage = candidate.get("stage").and_then(Value::as_str);
-        (action_stage == Some(raw_stage)
-            || (raw_stage == "implementation" && action_stage == Some("task_review")))
-            && candidate
-                .get("state")
-                .and_then(Value::as_str)
-                .is_some_and(|state| !matches!(state, "accepted" | "blocked"))
-            && normalized_action_value(candidate)["kind"] != json!("unknown")
-    };
-    let terminal_acceptance = result
-        .pointer("/structuredContent/detail")
-        .and_then(Value::as_str)
-        == Some("Accepted");
-    let result_context = (!terminal_acceptance)
-        .then(|| observed_selection_context(result).or(selection_context))
-        .flatten();
-    let context_candidate = result_context.and_then(|context| {
-        actions.iter().rev().find(|candidate| {
-            candidate
-                .pointer("/assignment/context_digest")
-                .and_then(Value::as_str)
-                == Some(context)
-        })
-    });
-    let status_action = context_candidate.or_else(|| {
-        actions
-            .iter()
-            .enumerate()
-            .filter(|(_, candidate)| {
-                is_current_candidate(candidate) && action_dependencies_ready(actions, candidate)
-            })
-            .max_by_key(|(index, candidate)| {
-                (
-                    candidate
-                        .get("generation")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default(),
-                    active_state_rank(candidate),
-                    *index,
-                )
-            })
-            .map(|(_, candidate)| candidate)
-    });
-    let observed_action = status_action;
-    let task_state = |task: &str, action: &str| {
-        actions.iter().rev().find(|candidate| {
-            candidate.get("path").and_then(Value::as_str) == Some(task)
-                && candidate.get("action").and_then(Value::as_str) == Some(action)
-        })
-    };
-    let accepted = |candidate: Option<&Value>| {
-        candidate
-            .and_then(|value| value.get("state"))
-            .and_then(Value::as_str)
-            == Some("accepted")
-    };
-    let task_one_review_action = task_state("P01/I01/S01/C01/T01", "review");
-    let task_two_review_action = task_state("P01/I01/S01/C01/T02", "review");
-    let task_one_implementation = task_one_review_action.is_some()
-        || accepted(task_state("P01/I01/S01/C01/T01", "implement"));
-    let task_one_review = accepted(task_one_review_action);
-    let task_two_implementation = task_two_review_action.is_some()
-        || accepted(task_state("P01/I01/S01/C01/T02", "implement"));
-    let task_two_review = accepted(task_two_review_action);
-    let normalized_action = observed_action.map(normalized_action_value);
-    let stage = if observed_action
-        .and_then(|action| action.get("stage"))
-        .and_then(Value::as_str)
-        == Some("task_review")
-    {
-        "task_review"
-    } else {
-        normalize_stage(raw_stage)
-    };
-    let task_two_action = actions.iter().rev().find(|candidate| {
-        candidate
-            .get("path")
-            .and_then(Value::as_str)
-            .is_some_and(|path| path.ends_with("/T02"))
-            && matches!(
-                candidate.get("action").and_then(Value::as_str),
-                Some("implement" | "review")
-            )
-    });
-    let task_two_readiness = if task_two_review {
-        "accepted"
-    } else {
-        task_two_action.map_or("blocked", |task_two| {
-            let dependencies_ready = task_two
-                .get("dependencies")
-                .and_then(Value::as_array)
-                .is_some_and(|dependencies| {
-                    dependencies.iter().all(|dependency| {
-                        dependency
-                            .as_str()
-                            .is_some_and(|path| accepted_review(actions, path))
-                    })
-                });
-            if dependencies_ready
-                && task_two.get("state").and_then(Value::as_str) != Some("blocked")
-            {
-                "ready"
-            } else {
-                "blocked"
-            }
-        })
-    };
+    let expected_action = expected.get("eligible_action").unwrap_or(&Value::Null);
+    let observed_action = observed_action_for_expected(actions, expected_action);
     let mut observation = json!({
-        "stage": stage,
-        "lifecycle_revision": normalized_lifecycle_revision(stage, actions),
-        "eligible_action": normalized_action,
-        "task_one": {
-            "implementation_accepted": task_one_implementation,
-            "review_accepted": task_one_review
-        },
-        "task_two": {
-            "implementation_accepted": task_two_implementation,
-            "review_accepted": task_two_review
-        },
-        "task_two_readiness": task_two_readiness,
-        "reservation": observed_action.map_or("none", reservation_label),
+        "public_readback_stage": public_readback_stage,
+        "eligible_action": observed_action,
+        "eligible_dependencies": observed_dependencies(actions, expected_action),
+        "reservation": observed_reservation(actions, expected_action),
         "invalidated_paths": invalidated_paths(result),
         "cursor_effect": cursor_effect(result, prior_status, raw_status),
         "last_error": normalized_last_error(result)
     });
     if include_assignment_workspace {
-        observation["assignment_workspace"] = observed_action
-            .and_then(|action| action.pointer("/assignment/repository/repository_root"))
-            .cloned()
-            .unwrap_or(Value::Null);
+        observation["assignment_workspace"] =
+            observed_assignment_workspace(actions, expected_action);
     }
     observation
 }
 
-fn observed_selection_context(result: &Value) -> Option<&str> {
-    result
-        .pointer("/structuredContent/context_digest")
-        .or_else(|| result.pointer("/structuredContent/prompt/context_digest"))
-        .and_then(Value::as_str)
+fn public_readback_comparison(expected: &Value) -> Value {
+    let mut comparable = json!({
+        "public_readback_stage": expected
+            .get("public_readback_stage")
+            .cloned()
+            .unwrap_or(Value::Null),
+        "eligible_action": expected
+            .get("eligible_action")
+            .cloned()
+            .unwrap_or(Value::Null),
+        "eligible_dependencies": expected
+            .get("eligible_dependencies")
+            .cloned()
+            .unwrap_or(Value::Null),
+        "reservation": expected
+            .get("reservation")
+            .cloned()
+            .unwrap_or(Value::Null),
+        "invalidated_paths": expected
+            .get("invalidated_paths")
+            .cloned()
+            .unwrap_or(Value::Null),
+        "cursor_effect": expected
+            .get("cursor_effect")
+            .cloned()
+            .unwrap_or(Value::Null),
+        "last_error": expected.get("last_error").cloned().unwrap_or(Value::Null)
+    });
+    if expected.get("assignment_workspace").is_some() {
+        comparable["assignment_workspace"] = expected["assignment_workspace"].clone();
+    }
+    comparable
 }
 
-fn active_state_rank(action: &Value) -> u8 {
-    match action.get("state").and_then(Value::as_str) {
-        Some("returned") => 4,
-        Some("checked_out") => 3,
-        Some("completed") => 2,
-        Some("pending") => 1,
-        _ => 0,
+fn observed_action_for_expected(actions: &[Value], expected: &Value) -> Value {
+    if expected.is_null() {
+        let unexpected = actions
+            .iter()
+            .filter(|action| raw_action_is_active(action))
+            .map(normalized_action_value)
+            .collect::<Vec<_>>();
+        return if unexpected.is_empty() {
+            Value::Null
+        } else {
+            Value::Array(unexpected)
+        };
+    }
+    observed_action_row(actions, expected)
+        .map(normalized_action_value)
+        .unwrap_or(Value::Null)
+}
+
+fn observed_reservation(actions: &[Value], expected: &Value) -> Value {
+    if expected.is_null() {
+        return if actions.iter().any(raw_action_is_active) {
+            json!("unexpected_active_action")
+        } else {
+            json!("none")
+        };
+    }
+    observed_action_row(actions, expected)
+        .map(reservation_label)
+        .map_or(Value::Null, Value::from)
+}
+
+fn observed_assignment_workspace(actions: &[Value], expected: &Value) -> Value {
+    observed_action_row(actions, expected)
+        .and_then(|action| action.pointer("/assignment/repository/repository_root"))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn observed_dependencies(actions: &[Value], expected: &Value) -> Value {
+    let mut dependencies = observed_action_row(actions, expected)
+        .and_then(|action| action.get("dependencies"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(normalize_path)
+        .collect::<Vec<_>>();
+    dependencies.sort_unstable();
+    json!(dependencies)
+}
+
+fn observed_action_row<'a>(actions: &'a [Value], expected: &Value) -> Option<&'a Value> {
+    let identity_matches = |candidate: &&Value| {
+        let normalized = normalized_action_value(candidate);
+        ["role", "kind", "path"]
+            .into_iter()
+            .all(|field| normalized[field] == expected[field])
+    };
+    let candidates = actions.iter().filter(identity_matches).collect::<Vec<_>>();
+    let generation = expected.get("generation");
+    let exact_generation = candidates
+        .iter()
+        .copied()
+        .filter(|candidate| candidate.get("generation") == generation)
+        .collect::<Vec<_>>();
+    match (exact_generation.as_slice(), candidates.as_slice()) {
+        ([candidate], _) | ([], [candidate]) => Some(*candidate),
+        _ => None,
     }
 }
 
-fn accepted_review(actions: &[Value], path: &str) -> bool {
-    actions.iter().any(|action| {
-        action.get("path").and_then(Value::as_str) == Some(path)
-            && action.get("action").and_then(Value::as_str) == Some("review")
-            && action.get("state").and_then(Value::as_str) == Some("accepted")
-    })
-}
-
-fn action_dependencies_ready(actions: &[Value], action: &Value) -> bool {
-    action
-        .get("dependencies")
-        .and_then(Value::as_array)
-        .is_some_and(|dependencies| {
-            dependencies.iter().all(|dependency| {
-                dependency
-                    .as_str()
-                    .is_some_and(|path| accepted_review(actions, path))
-            })
-        })
+fn raw_action_is_active(action: &Value) -> bool {
+    matches!(
+        action.get("state").and_then(Value::as_str),
+        Some("pending" | "checked_out" | "completed" | "returned")
+    ) && normalized_action_value(action)["kind"] != json!("unknown")
 }
 
 fn compare_stable_rejection(
@@ -1250,7 +1233,6 @@ fn compare_administrative_readback(
     prior_status: Option<&Value>,
     public_state: &Value,
     assignment_workspace: Option<&str>,
-    selection_context: Option<&str>,
 ) -> Result<(), (Value, Value, String)> {
     let structured = result.get("structuredContent").unwrap_or(&Value::Null);
     let workspace = public_state
@@ -1267,25 +1249,24 @@ fn compare_administrative_readback(
     let workspace_matches = raw_workspace
         .and_then(Value::as_str)
         .is_some_and(|raw| observed_workspace == Some(raw) && canonical_workspace_key(raw));
+    let expected_lifecycle =
+        oracle_value_in_workspace(&expected_oracle.observation(), assignment_workspace);
     let observed_lifecycle = parse_public_observation_in_workspace(
+        &expected_lifecycle,
         result,
         prior_status,
         public_state,
         assignment_workspace.is_some(),
-        selection_context,
     );
     let observed = json!({
         "registered": workspace.get("registered").cloned().unwrap_or(Value::Null),
         "cursor": workspace.get("cursor").cloned().unwrap_or(Value::Null),
         "workspace_key": if workspace_matches { json!("<raw-readback-canonical-workspace>") } else { workspace.get("workspace_key").cloned().unwrap_or(Value::Null) },
         "project_paths": workspace.get("project_paths").cloned().unwrap_or(Value::Null),
-        "lifecycle_stage": observed_lifecycle["stage"],
-        "lifecycle_revision": observed_lifecycle["lifecycle_revision"],
+        "lifecycle_stage": observed_lifecycle["public_readback_stage"],
         "eligible_action": observed_lifecycle["eligible_action"],
         "assignment_workspace": observed_lifecycle.get("assignment_workspace").cloned().unwrap_or(Value::Null)
     });
-    let expected_lifecycle =
-        oracle_value_in_workspace(&expected_oracle.observation(), assignment_workspace);
     let expected = match effect {
         MutationEffect::Create(_)
         | MutationEffect::Import(_)
@@ -1295,8 +1276,7 @@ fn compare_administrative_readback(
             "cursor": expected_oracle.allocation_cursor(),
             "workspace_key": "<raw-readback-canonical-workspace>",
             "project_paths": expected_oracle.project_paths().iter().map(|path| path.normalized()).collect::<Vec<_>>(),
-            "lifecycle_stage": expected_lifecycle["stage"],
-            "lifecycle_revision": expected_lifecycle["lifecycle_revision"],
+            "lifecycle_stage": expected_lifecycle["public_readback_stage"],
             "eligible_action": expected_lifecycle["eligible_action"],
             "assignment_workspace": expected_lifecycle.get("assignment_workspace").cloned().unwrap_or(Value::Null)
         }),
@@ -1445,47 +1425,6 @@ fn oracle_observation_call(tool: &str) -> bool {
     )
 }
 
-fn normalized_lifecycle_revision(stage: &str, actions: &[Value]) -> u64 {
-    if stage == "not_started" {
-        return 0;
-    }
-    let accepted = |wanted_stage: &str, path_suffix: Option<&str>| {
-        actions.iter().any(|action| {
-            action.get("stage").and_then(Value::as_str) == Some(wanted_stage)
-                && path_suffix.is_none_or(|suffix| {
-                    action
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .is_some_and(|path| path.ends_with(suffix))
-                })
-                && action.get("state").and_then(Value::as_str) == Some("accepted")
-        })
-    };
-    let present = |wanted_stage: &str, path_suffix: &str| {
-        actions.iter().any(|action| {
-            action.get("stage").and_then(Value::as_str) == Some(wanted_stage)
-                && action
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .is_some_and(|path| path.ends_with(path_suffix))
-        })
-    };
-    let mut generation = 1;
-    generation += u64::from(accepted("authored_planning", None));
-    generation += u64::from(accepted("planning_review", None));
-    generation +=
-        u64::from(accepted("implementation", Some("/T01")) || present("task_review", "/T01"));
-    generation += u64::from(accepted("task_review", Some("/T01")));
-    generation +=
-        u64::from(accepted("implementation", Some("/T02")) || present("task_review", "/T02"));
-    generation += u64::from(accepted("task_review", Some("/T02")));
-    generation += u64::from(accepted("holistic_cycle_review", None));
-    generation += u64::from(accepted("initiative_sprawl_review", None));
-    generation += u64::from(accepted("semver_classification", None));
-    generation += u64::from(accepted("generated_planning_snapshot", None));
-    generation + u64::from(accepted("authorized_publication", None))
-}
-
 fn public_cursor(status: &Value) -> Option<u64> {
     status
         .pointer("/structuredContent/workspace/cursor")
@@ -1557,8 +1496,14 @@ fn expected_assignment_value(
 fn oracle_value(observation: &PublicObservation) -> Value {
     json!({
         "stage": stage_label(observation.stage()),
+        "public_readback_stage": observation.public_readback_stage(),
         "lifecycle_revision": observation.lifecycle_revision(),
         "eligible_action": observation.eligible_action().map(action_value),
+        "eligible_dependencies": observation
+            .eligible_dependencies()
+            .iter()
+            .map(|path| path.normalized())
+            .collect::<Vec<_>>(),
         "task_one": {
             "implementation_accepted": observation.task_one().implementation_accepted(),
             "review_accepted": observation.task_one().review_accepted()
@@ -1680,22 +1625,6 @@ const fn cursor_effect_label(state: super::lifecycle_oracle::CursorEffect) -> &'
     }
 }
 
-fn normalize_stage(stage: &str) -> &'static str {
-    match stage {
-        "authored_planning" => "authored_planning",
-        "planning_review" => "planning_review",
-        "implementation" => "implementation",
-        "task_review" => "task_review",
-        "holistic_cycle_review" => "holistic_review",
-        "initiative_sprawl_review"
-        | "semver_classification"
-        | "generated_planning_snapshot"
-        | "authorized_publication" => "publication_eligible",
-        "complete" => "published",
-        _ => "not_started",
-    }
-}
-
 fn normalize_action_kind(role: &str, action: &str, stage: &str) -> &'static str {
     match (role, action, stage) {
         ("coordinator", "author", _) => "author",
@@ -1720,7 +1649,10 @@ fn normalize_work_state(state: &str) -> &'static str {
     match state {
         "checked_out" | "completed" => "reserved",
         "returned" => "returned",
-        _ => "eligible",
+        "pending" => "eligible",
+        "accepted" => "accepted",
+        "blocked" => "blocked",
+        _ => "unknown",
     }
 }
 
@@ -1783,13 +1715,30 @@ fn composed_observation_for_mutation_test(
     prior_status: Option<&Value>,
     raw_status: &Value,
 ) -> Value {
-    parse_public_observation(expected.eligible_action(), result, prior_status, raw_status)
+    parse_public_observation(&oracle_value(expected), result, prior_status, raw_status)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::conformance::lifecycle_oracle::FixtureMutation;
+
+    #[test]
+    fn p04_c03_t01_public_readback_parser_has_no_lifecycle_reducer() {
+        let source = include_str!("scenario_observation.rs");
+
+        for forbidden in [
+            "fn normalized_lifecycle_revision",
+            "fn action_dependencies_ready",
+            "fn active_state_rank",
+        ] {
+            assert_eq!(
+                source.matches(forbidden).count(),
+                1,
+                "public readback still reconstructs oracle semantics through {forbidden}"
+            );
+        }
+    }
 
     fn reserved_author() -> PublicObservation {
         let started = LifecycleOracle::initial()
@@ -1860,7 +1809,6 @@ mod tests {
             receipts: BTreeSet::new(),
             prepared: None,
             last_public_state: None,
-            last_selection_context: None,
         }
     }
 
@@ -2053,7 +2001,7 @@ mod tests {
             None,
             &raw,
         );
-        assert_eq!(ordinary["lifecycle_revision"], json!(2));
+        assert!(ordinary.get("lifecycle_revision").is_none());
         assert_eq!(ordinary, substituted_generation);
         let mut changed_generation = raw.clone();
         changed_generation["structuredContent"]["scope"]["actions"][0]["state"] = json!("pending");
@@ -2063,7 +2011,7 @@ mod tests {
             None,
             &changed_generation,
         );
-        assert_eq!(changed_generation["lifecycle_revision"], json!(1));
+        assert_eq!(ordinary, changed_generation);
 
         let substituted = composed_observation_for_mutation_test(
             &planning.mutated(FixtureMutation::Action),
@@ -2071,24 +2019,43 @@ mod tests {
             None,
             &raw,
         );
-        assert_eq!(ordinary, substituted);
+        assert_ne!(ordinary, substituted);
         assert_eq!(
             ordinary["eligible_action"]["kind"],
             json!("planning_review")
         );
+        assert_eq!(substituted["eligible_action"]["kind"], json!("author"));
     }
 
     #[test]
     fn p04_c03_t02_raw_dependency_and_reservation_axes_reject_mutations() {
-        let expected = reserved_author();
+        let oracle = LifecycleOracle::fixtures_for_each_stage()
+            .into_iter()
+            .find(|candidate| {
+                let observation = candidate.observation();
+                observation.reservation() == ReservationState::Reserved
+                    && observation.eligible_action().is_some_and(|action| {
+                        action.path() == Path::TaskTwo
+                            && matches!(action.kind(), ActionKind::Implement | ActionKind::Correct)
+                    })
+            })
+            .expect("reserved task-two fixture");
+        let expected = oracle.observation();
+        let expected_action = expected.eligible_action().expect("task two action");
         let mut ready = action(
             "P01/I01/S01/C01/T02",
-            3,
-            "worker",
-            "implement",
+            expected_action.generation(),
+            role_label(expected_action.role()),
+            match expected_action.kind() {
+                ActionKind::Implement => "implement",
+                ActionKind::Correct => "correct",
+                ActionKind::TaskReview => "review",
+                other => panic!("unexpected task-two action {other:?}"),
+            },
             "implementation",
-            "pending",
+            "checked_out",
         );
+        ready["dependencies"] = json!(["P01/I01/S01/C01/T01"]);
         ready["reservation"] = json!({"active": true, "worktree_root": "/tmp/worktree"});
         let raw = status("implementation", 5, json!([ready]));
         let parsed = composed_observation_for_mutation_test(
@@ -2097,7 +2064,10 @@ mod tests {
             None,
             &raw,
         );
-        assert_eq!(parsed["task_two_readiness"], json!("ready"));
+        assert_eq!(
+            parsed["eligible_dependencies"],
+            json!(["P01/I01/S01/C01/T01"])
+        );
         assert_eq!(parsed["reservation"], json!("reserved"));
     }
 
@@ -2131,10 +2101,22 @@ mod tests {
     }
 
     #[test]
-    fn p04_c03_t02_raw_stage_and_task_progress_mutations_change_observation() {
-        let expected = reserved_author();
+    fn p04_c03_t02_raw_stage_and_current_assignment_mutations_change_observation() {
+        let oracle = LifecycleOracle::fixtures_for_each_stage()
+            .into_iter()
+            .find(|candidate| {
+                candidate
+                    .observation()
+                    .eligible_action()
+                    .is_some_and(|action| {
+                        action.path() == Path::TaskTwo && action.kind() == ActionKind::TaskReview
+                    })
+            })
+            .expect("task-two review fixture");
+        let expected = oracle.observation();
+        let current = expected.eligible_action().expect("task-two review");
         let base = status(
-            "task_review",
+            expected.public_readback_stage(),
             5,
             json!([
                 action(
@@ -2179,7 +2161,7 @@ mod tests {
                 ),
                 action(
                     "P01/I01/S01/C01/T02",
-                    6,
+                    current.generation(),
                     "reviewer",
                     "review",
                     "task_review",
@@ -2193,29 +2175,54 @@ mod tests {
             None,
             &base,
         );
-        let mut mutations = Vec::new();
+        let mut compared_mutations = Vec::new();
         let mut stage = base.clone();
         stage["structuredContent"]["scope"]["lifecycle_stage"] = json!("complete");
-        mutations.push(("stage", stage));
+        compared_mutations.push(("stage", stage));
         let mut task_one_implementation = base.clone();
         task_one_implementation["structuredContent"]["scope"]["actions"][2]["state"] =
             json!("pending");
         task_one_implementation["structuredContent"]["scope"]["actions"][3]["action"] =
             json!("unknown");
-        mutations.push(("task_one_implementation", task_one_implementation));
+        assert_eq!(
+            parsed,
+            composed_observation_for_mutation_test(
+                &expected,
+                &json!({"isError": false}),
+                None,
+                &task_one_implementation,
+            ),
+            "historical implementation rows must not reconstruct oracle state"
+        );
         let mut task_one_review = base.clone();
         task_one_review["structuredContent"]["scope"]["actions"][3]["state"] = json!("pending");
-        mutations.push(("task_one_review", task_one_review));
+        assert_eq!(
+            parsed,
+            composed_observation_for_mutation_test(
+                &expected,
+                &json!({"isError": false}),
+                None,
+                &task_one_review,
+            ),
+            "historical review rows must not reconstruct oracle state"
+        );
         let mut task_two_implementation = base.clone();
         task_two_implementation["structuredContent"]["scope"]["actions"][4]["state"] =
             json!("pending");
-        task_two_implementation["structuredContent"]["scope"]["actions"][5]["action"] =
-            json!("unknown");
-        mutations.push(("task_two_implementation", task_two_implementation));
+        assert_eq!(
+            parsed,
+            composed_observation_for_mutation_test(
+                &expected,
+                &json!({"isError": false}),
+                None,
+                &task_two_implementation,
+            ),
+            "historical task-two implementation must not select the current expectation"
+        );
         let mut task_two_review = base.clone();
         task_two_review["structuredContent"]["scope"]["actions"][5]["state"] = json!("accepted");
-        mutations.push(("task_two_review", task_two_review));
-        for (axis, mutated) in mutations {
+        compared_mutations.push(("current_task_two_review", task_two_review));
+        for (axis, mutated) in compared_mutations {
             let observed = composed_observation_for_mutation_test(
                 &expected,
                 &json!({"isError": false}),
@@ -2337,10 +2344,13 @@ mod tests {
             None,
             &complete,
         );
-        assert_eq!(eligible["stage"], json!("publication_eligible"));
-        assert_eq!(eligible["lifecycle_revision"], json!(8));
-        assert_eq!(complete["stage"], json!("published"));
-        assert_eq!(complete["lifecycle_revision"], json!(12));
+        assert_eq!(
+            eligible["public_readback_stage"],
+            json!("initiative_sprawl_review")
+        );
+        assert_eq!(complete["public_readback_stage"], json!("complete"));
+        assert!(eligible.get("lifecycle_revision").is_none());
+        assert!(complete.get("lifecycle_revision").is_none());
         assert_ne!(eligible, complete);
     }
 
@@ -2774,6 +2784,21 @@ mod tests {
             }
         });
         let review = action("P01", 1, "reviewer", "review", "planning_review", "pending");
+        let revision_noise = status(
+            "planning_review",
+            1,
+            json!([
+                action(
+                    "P01",
+                    1,
+                    "coordinator",
+                    "author",
+                    "authored_planning",
+                    "accepted"
+                ),
+                review.clone()
+            ]),
+        );
         let wrong_readbacks = [
             (
                 "wrong-imported-stage",
@@ -2788,24 +2813,6 @@ mod tests {
                         "authored_planning",
                         "pending"
                     )]),
-                ),
-            ),
-            (
-                "wrong-imported-lifecycle-revision",
-                status(
-                    "planning_review",
-                    1,
-                    json!([
-                        action(
-                            "P01",
-                            1,
-                            "coordinator",
-                            "author",
-                            "authored_planning",
-                            "accepted"
-                        ),
-                        review.clone()
-                    ]),
                 ),
             ),
             (
@@ -2848,6 +2855,31 @@ mod tests {
                 .expect_err("wrong imported planning-review seed must not commit");
             assert_eq!(adapter.oracle, imported, "{label} committed the start");
         }
+
+        let mut revision_authority = adapter_with_oracle(LifecycleOracle::initial());
+        revision_authority
+            .observe_prepared_for_test(
+                "import",
+                "admin_import",
+                &import_request,
+                &import_raw,
+                Some(&import_readback),
+            )
+            .expect("import fixture");
+        revision_authority
+            .observe_prepared_for_test(
+                "history-cannot-supply-revision",
+                "coordinator_start",
+                &start_request,
+                &start_raw,
+                Some(&revision_noise),
+            )
+            .expect("typed current readback closes without replaying history");
+        assert_eq!(
+            revision_authority.oracle.observation().lifecycle_revision(),
+            1,
+            "only the prepared oracle successor owns lifecycle revision"
+        );
     }
 
     #[test]
@@ -2920,7 +2952,6 @@ mod tests {
         for (label, readback) in [
             ("preview-cursor", wrong_cursor),
             ("preview-residual", residual_after_execute),
-            ("preview-lifecycle-revision", wrong_revision),
             ("preview-action", status("planning_review", 1, json!([]))),
         ] {
             let mut adapter = adapter_with_oracle(reserved.clone());
@@ -2930,6 +2961,19 @@ mod tests {
                 .expect_err("purge preview mutation must not commit");
             assert_eq!(adapter.oracle, reserved, "{label} changed the oracle");
         }
+
+        let mut revision_authority = adapter_with_oracle(reserved.clone());
+        revision_authority.last_public_state = Some(correct);
+        revision_authority
+            .observe_prepared_for_test(
+                "preview-history-cannot-supply-revision",
+                "admin_purge",
+                &request,
+                &raw,
+                Some(&wrong_revision),
+            )
+            .expect("purge preview compares typed current fields without replaying history");
+        assert_eq!(revision_authority.oracle, reserved);
     }
 
     #[test]
@@ -3138,6 +3182,7 @@ mod tests {
             LifecycleObservationAdapter::for_scenario(
                 validated.document(),
                 std::path::Path::new("fixture-workspace/renamed"),
+                None,
             )
             .is_some()
         );
@@ -3150,6 +3195,7 @@ mod tests {
             LifecycleObservationAdapter::for_scenario(
                 unrelated.document(),
                 std::path::Path::new("fixture-workspace/unrelated"),
+                None,
             )
             .is_none(),
             "unrelated fixtures must not acquire lifecycle semantics"
@@ -3168,6 +3214,7 @@ mod tests {
             LifecycleObservationAdapter::for_scenario(
                 administrative.document(),
                 std::path::Path::new("fixture-workspace/administrative"),
+                administrative.import_authority("main").cloned(),
             )
             .is_some(),
             "administrative stdio/readback capabilities must activate the oracle"
@@ -3389,7 +3436,7 @@ mod tests {
 
                 let readback = status(stage, 1, json!([raw]));
                 let observed = parse_public_observation(
-                    Some(&expected),
+                    &oracle_value(&prior),
                     &json!({"isError": false}),
                     None,
                     &readback,
@@ -3457,7 +3504,7 @@ mod tests {
     }
 
     #[test]
-    fn p04_c03_t02_public_readback_selection_is_independent_of_the_expected_action() {
+    fn p04_c03_t02_public_readback_is_compared_by_the_prepared_action_key() {
         let expected = reserved_author();
         let expected_action = expected
             .eligible_action()
@@ -3492,10 +3539,10 @@ mod tests {
             &raw,
         );
 
-        assert_ne!(
+        assert_eq!(
             observed["eligible_action"],
             action_value(expected_action),
-            "the oracle expectation selected a matching historical action from public state"
+            "the prepared key must compare its exact raw row without replaying lifecycle selection"
         );
     }
 
@@ -3630,20 +3677,22 @@ mod tests {
         let ordinary = status("authored_planning", 5, json!([selected.clone()]));
         selected["assignment"]["repository"]["repository_root"] = json!("/fixture/repository-two");
         let corrupted = status("authored_planning", 5, json!([selected]));
+        let expected =
+            oracle_value_in_workspace(&reserved_author(), Some("/fixture/repository-one"));
 
         let ordinary = parse_public_observation_in_workspace(
+            &expected,
             &json!({"isError": false}),
             None,
             &ordinary,
             true,
-            None,
         );
         let corrupted = parse_public_observation_in_workspace(
+            &expected,
             &json!({"isError": false}),
             None,
             &corrupted,
             true,
-            None,
         );
 
         assert_ne!(

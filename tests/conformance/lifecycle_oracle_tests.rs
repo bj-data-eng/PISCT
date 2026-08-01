@@ -1,10 +1,59 @@
 use super::lifecycle_oracle::{
-    ActionKind, CursorEffect, EligibleAction, FixtureMutation, IntentBranch, IntentRejectionCode,
-    LifecycleAction, LifecycleOracle, McpSemanticAction, MutationEffect, OracleStage, Path,
-    PublicResult, PublicationAssignment, ReservationState, Role, StableErrorCode, TaskReadiness,
-    WorkState, intent_branch_inventory, lower_mcp_intent,
+    ActionKind, CursorEffect, EligibleAction, FixtureMutation, ImportFixtureAuthority,
+    IntentBranch, IntentRejectionCode, LifecycleAction, LifecycleOracle, McpSemanticAction,
+    MutationEffect, OracleStage, Path, PublicResult, PublicationAssignment, ReservationState, Role,
+    StableErrorCode, TaskReadiness, WorkState, intent_branch_inventory, lower_mcp_intent,
 };
 use serde_json::json;
+
+#[test]
+fn p04_c03_t01_import_expectation_has_no_project_folder_selector() {
+    let source = include_str!("lifecycle_oracle.rs");
+
+    assert!(
+        !source.contains("fn fixture_import_receipt"),
+        "import expectation still comes from a project-folder selector"
+    );
+    assert!(
+        !source.contains("fixture_import_receipt(project_folder)"),
+        "normalized import lowering still selects authority from the request path"
+    );
+}
+
+#[test]
+fn p04_c03_t01_renamed_import_uses_typed_fixture_authority() {
+    let authority = ImportFixtureAuthority::new(
+        "plans/P01-renamed-equivalent",
+        "P01",
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        3,
+        2,
+    )
+    .expect("typed fixture authority");
+    assert_eq!(authority.project_folder(), "plans/P01-renamed-equivalent");
+    let oracle = LifecycleOracle::initial_for_fixture_authority(
+        "fixture-workspace/renamed-import",
+        Some(authority),
+    );
+    let action = lower_mcp_intent(
+        "admin_import",
+        &json!({
+            "project_folder": "plans/P01-renamed-equivalent",
+            "expected_workspace_cursor": 0
+        }),
+        &oracle,
+    )
+    .expect_action("renamed equivalent fixture remains admitted by typed authority");
+    let MutationEffect::Import(effect) = action.mutation_effect().expect("import effect") else {
+        panic!("typed fixture authority must produce an import effect")
+    };
+    assert_eq!(
+        effect.packet_digest(),
+        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    );
+    assert_eq!(effect.document_count(), 3);
+    assert_eq!(effect.retired_allocation_count(), 2);
+}
 
 fn assignment_envelope(action: &LifecycleAction) -> Option<&EligibleAction> {
     match action {

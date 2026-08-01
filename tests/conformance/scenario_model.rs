@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 use super::{
     coverage_registry::{ToolId, validate_scenario_key},
+    lifecycle_oracle::ImportFixtureAuthority,
     scenario_capture::{BarrierResultId, ReadbackResultId, fixture_capture_ids},
 };
 
@@ -26,6 +27,7 @@ const MAX_PATH_BYTES: usize = 4096;
 pub(crate) struct ValidatedScenario {
     source: PathBuf,
     document: ScenarioDocument,
+    import_authorities: BTreeMap<String, ImportFixtureAuthority>,
 }
 
 impl ValidatedScenario {
@@ -35,6 +37,10 @@ impl ValidatedScenario {
 
     pub(crate) fn document(&self) -> &ScenarioDocument {
         &self.document
+    }
+
+    pub(crate) fn import_authority(&self, repository: &str) -> Option<&ImportFixtureAuthority> {
+        self.import_authorities.get(repository)
     }
 }
 
@@ -662,7 +668,7 @@ impl<'a> ValidationState<'a> {
 pub(crate) fn validate_scenario(
     source: &Path,
     document: ScenarioDocument,
-    fixture_packets: &BTreeSet<String>,
+    fixture_packets: &BTreeMap<String, Option<ImportFixtureAuthority>>,
 ) -> Result<ValidatedScenario, ModelError> {
     if document.schema != 1 {
         return Err(ModelError::at(
@@ -710,7 +716,8 @@ pub(crate) fn validate_scenario(
 
     validate_coverage(&document.coverage)?;
     let mut state = ValidationState::new();
-    validate_repositories(&document.repositories, fixture_packets, &mut state)?;
+    let fixture_paths = fixture_packets.keys().cloned().collect();
+    validate_repositories(&document.repositories, &fixture_paths, &mut state)?;
     validate_clients(&document.clients, &mut state)?;
     validate_steps(&document.steps, &mut state)?;
     if state.execution_step_count > MAX_STEPS {
@@ -728,9 +735,21 @@ pub(crate) fn validate_scenario(
             ),
         ));
     }
+    let import_authorities = document
+        .repositories
+        .iter()
+        .filter_map(|repository| {
+            fixture_packets
+                .get(&repository.fixture)
+                .and_then(Option::as_ref)
+                .cloned()
+                .map(|authority| (repository.id.clone(), authority))
+        })
+        .collect();
     Ok(ValidatedScenario {
         source: source.to_owned(),
         document,
+        import_authorities,
     })
 }
 
