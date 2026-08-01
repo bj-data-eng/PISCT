@@ -59,13 +59,25 @@ begins with the failing black-box case, preserves the public 23-tool/one-resourc
 inventory and schema-v1 language, and receives fresh worker and task review. No
 test hook or oracle type enters production Rust or MCP output.
 
+The oracle must enumerate the complete closed lifecycle action alphabet now so
+later cycles consume one expectation authority instead of inventing domain-local
+reducers. T01 proves that alphabet and its transitions at the test-model level.
+T02 links only the named canonical lifecycle, its public role paths, and the
+listed critical divergence mutations to production stdio. Modeling an edit,
+import, purge, correction, generation, attestation, or publication action in T01
+does not claim the exhaustive operation variants, path kinds, authority modes,
+rejections, or cross-domain matrices assigned to later cycles. Executing one of
+those actions as part of the T02 canonical lifecycle establishes only that named
+transition and readback closure.
+
 This cycle does not:
 
-- claim generated lifecycle compatibility, covering, receipt, or minimization
-  evidence assigned to C04;
-- claim dependency topology, replanning, document, generation, workspace,
-  administration, Git, verification, publication-matrix, recovery, concurrency,
-  or consolidation outcomes assigned to C05-C15;
+- claim exhaustive generated lifecycle compatibility, covering, receipt, or
+  minimization evidence assigned to C04;
+- claim exhaustive dependency topology, replanning, document/revision,
+  generation/drift, workspace/target, administration/import/purge, Git,
+  verification, publication/attestation, catalog-closure, recovery, concurrency,
+  or consolidation matrices assigned to C05-C15;
 - add a production operation, alias, dependency, script, generator binary, CI
   rule, hook, cloud/auth surface, or plugin-runtime requirement;
 - remove overlapping imperative or Node evidence;
