@@ -99,6 +99,14 @@ impl CapabilityCell {
         self.prefix_len
     }
 
+    pub(super) fn assignment_source(self) -> Option<&'static str> {
+        match self.call_id {
+            "cross-wrong-key-call" => Some("cross-authorized-call"),
+            "published-initiative-call" | "published-sequence-call" => Some("publication-reserve"),
+            _ => None,
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn set_role_for_test(&mut self, role: Role) {
         self.role = role;
@@ -837,6 +845,25 @@ fn capability_readback(id: &str, client: &str, path: &str, lifecycle_stage: &str
         "kind": "pointer_equals",
         "pointer": "/structuredContent/scope/lifecycle_stage",
         "value": lifecycle_stage
+    }));
+    assertions.push(json!({
+        "kind": "object_keys",
+        "pointer": "/structuredContent",
+        "keys": ["scope", "workspace"]
+    }));
+    assertions.push(json!({
+        "kind": "object_keys",
+        "pointer": "/structuredContent/scope",
+        "keys": [
+            "actions",
+            "findings",
+            "generated_operation",
+            "git_evidence",
+            "lifecycle_stage",
+            "planning",
+            "publication",
+            "scope"
+        ]
     }));
     for pointer in [
         "/structuredContent/workspace",

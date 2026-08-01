@@ -39,6 +39,19 @@ fn fresh_tuple() -> super::generated_lifecycle_model::AuthoredLifecycleTuple {
         .expect("closed tuple")
 }
 
+fn returned_assignment_tuple() -> super::generated_lifecycle_model::AuthoredLifecycleTuple {
+    axes()
+        .author([
+            AxisValue::LifecycleAction(LifecycleAction::ReturnAssignment),
+            AxisValue::Role(Role::Coordinator),
+            AxisValue::Stage(Stage::AuthoredPlanning),
+            AxisValue::PathKind(PathKind::Project),
+            AxisValue::AuthorityMode(AuthorityMode::Authorized),
+            AxisValue::ResultClass(ResultClass::Success),
+        ])
+        .expect("closed tuple")
+}
+
 fn public_step_mut<'a>(
     templates: &'a mut GeneratedTemplates,
     family: TemplateFamily,
@@ -118,6 +131,57 @@ fn p04_c04_t03_captured_authority_relation_mutation_fails_authority_predicate() 
     assert_eq!(
         evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
         Err(Incompatibility::AuthorityUnconstructible)
+    );
+}
+
+#[test]
+fn p04_c04_t03_synthetic_context_digest_cannot_certify_authorized_assignment() {
+    let mut templates = generated_templates().expect("generated templates");
+    let parts = public_step_mut(
+        &mut templates,
+        TemplateFamily::ReservationAndReturn,
+        "return-call",
+        "return-call",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public call");
+    parts.arguments.insert(
+        "context_digest".to_owned(),
+        json!("sha256:2535265d31cc2535265d31cc2535265d31cc2535265d31cc2535265d31cc2535"),
+    );
+
+    let mut inputs = inputs_from_templates(templates);
+    inputs.retain_family_for_test(TemplateFamily::ReservationAndReturn);
+    assert_eq!(
+        evaluate_authored_tuple(&returned_assignment_tuple(), &inputs),
+        Err(Incompatibility::AuthorityUnconstructible),
+        "a value fabricated from the coordinator_next step ID is not an actual captured digest"
+    );
+}
+
+#[test]
+fn p04_c04_t03_missing_assignment_context_capture_cannot_use_ledger_fallback() {
+    let mut templates = generated_templates().expect("generated templates");
+    let step = public_step_mut(
+        &mut templates,
+        TemplateFamily::CrossWorkspaceAuthority,
+        "cross-wrong-key-call",
+        "cross-authorized-call",
+    );
+    assert!(step.remove_capture_for_test("cross-authorized-call-context"));
+
+    assert!(
+        matches!(
+            compatibility_inputs_from_sources_for_test(
+                templates,
+                &LifecycleOracle::closed_action_matrix(),
+            ),
+            Err(CompatibilityBuildError::OracleCellMissing {
+                family: TemplateFamily::CrossWorkspaceAuthority,
+                ..
+            })
+        ),
+        "an incomplete captured assignment key must fail instead of selecting by path or last entry"
     );
 }
 
@@ -291,6 +355,56 @@ fn p04_c04_t03_oracle_expected_result_and_prestate_mutations_fail_their_predicat
 }
 
 #[test]
+fn p04_c04_t03_lifecycle_revision_relaxation_cannot_select_matrix_prestate() {
+    let mut matrix = LifecycleOracle::closed_action_matrix();
+    for case in matrix.iter_mut().filter(|case| {
+        matches!(case.action(), OracleAction::StartFresh)
+            && case.before().observation().stage() == OracleStage::NotStarted
+            && case.expected_result().is_some()
+    }) {
+        case.mutate_before_lifecycle_revision_for_test();
+    }
+
+    assert_eq!(
+        evaluate_authored_tuple(
+            &fresh_tuple(),
+            &compatibility_inputs_from_sources_for_test(
+                generated_templates().expect("generated templates"),
+                &matrix,
+            )
+            .expect("compatibility inputs"),
+        ),
+        Err(Incompatibility::ActionMismatch),
+        "lifecycle revision is part of the exact replayed prestate"
+    );
+}
+
+#[test]
+fn p04_c04_t03_assignment_generation_replacement_cannot_select_matrix_prestate() {
+    let mut matrix = LifecycleOracle::closed_action_matrix();
+    for case in matrix.iter_mut().filter(|case| {
+        matches!(case.action(), OracleAction::ReturnAssignment(_))
+            && case.before().observation().stage() == OracleStage::AuthoredPlanning
+            && case.expected_result().is_some()
+    }) {
+        case.mutate_before_assignment_generation_for_test();
+    }
+
+    assert_eq!(
+        evaluate_authored_tuple(
+            &returned_assignment_tuple(),
+            &compatibility_inputs_from_sources_for_test(
+                generated_templates().expect("generated templates"),
+                &matrix,
+            )
+            .expect("compatibility inputs"),
+        ),
+        Err(Incompatibility::ActionMismatch),
+        "assignment generation is part of the exact replayed prestate"
+    );
+}
+
+#[test]
 fn p04_c04_t03_oracle_assignment_role_mutation_fails_role_predicate() {
     let authored = axes()
         .author([
@@ -423,6 +537,31 @@ fn p04_c04_t03_wrong_complete_normalized_readback_value_fails_closure_predicate(
         evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
         Err(Incompatibility::MissingReadbackClosure),
         "field presence cannot override a divergent normalized readback value"
+    );
+}
+
+#[test]
+fn p04_c04_t03_nested_normalized_readback_divergence_fails_closure_predicate() {
+    let authored = fresh_tuple();
+    let mut templates = generated_templates().expect("generated templates");
+    let parts = public_step_mut(
+        &mut templates,
+        TemplateFamily::FreshLifecycle,
+        "fresh-start-call",
+        "fresh-start-readback",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public readback");
+    parts.assertions.push(Assertion::PointerEquals {
+        pointer: "/structuredContent/scope/planning/candidate".to_owned(),
+        value: Some(json!({"revision": "divergent"})),
+        capture: None,
+    });
+
+    assert_eq!(
+        evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
+        Err(Incompatibility::MissingReadbackClosure),
+        "complete normalized readback values cannot be replaced by presence assertions"
     );
 }
 

@@ -460,6 +460,23 @@ impl Step {
             | Self::Barrier { .. } => None,
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn remove_capture_for_test(&mut self, capture_id: &str) -> bool {
+        let captures = match self {
+            Self::McpCall { captures, .. } | Self::Readback { captures, .. } => captures,
+            Self::GitCommit { .. }
+            | Self::GitDirty { .. }
+            | Self::GitClean { .. }
+            | Self::ServerRestart { .. }
+            | Self::LeaderKill { .. }
+            | Self::Parallel { .. }
+            | Self::Barrier { .. } => return false,
+        };
+        let original_len = captures.len();
+        captures.retain(|capture| capture.id() != capture_id);
+        captures.len() != original_len
+    }
 }
 
 #[cfg(test)]

@@ -3444,6 +3444,18 @@ impl LifecycleMatrixCase {
         };
         assignment.role = role;
     }
+
+    #[cfg(test)]
+    pub(crate) fn mutate_before_lifecycle_revision_for_test(&mut self) {
+        self.before.lifecycle_revision = self.before.lifecycle_revision.saturating_add(1);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mutate_before_assignment_generation_for_test(&mut self) {
+        for generation in self.before.assignment_ledger.allocations.values_mut() {
+            *generation = generation.saturating_add(1);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3924,6 +3936,13 @@ impl LifecycleOracle {
                     .map(move |action| before.matrix_case(action))
             })
             .collect()
+    }
+
+    pub(crate) fn exact_matrix_case_for_compatibility(
+        &self,
+        action: LifecycleAction,
+    ) -> LifecycleMatrixCase {
+        self.matrix_case(action)
     }
 
     pub(crate) fn fixtures_for_each_stage() -> Vec<Self> {
