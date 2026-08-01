@@ -1368,6 +1368,137 @@ membership. A stress-only scenario cannot satisfy a required fast or
 comprehensive catalog row. Scenario discovery, registry reports, and tier
 membership are sorted and deterministic.
 
+### 13.8 Generated Lifecycle Case Model
+
+Generated lifecycle cases supplement named canonical and negative scenarios;
+they do not replace them or define production semantics. The test-owned
+`LifecycleOracle` remains the sole expected-state authority. A generator may
+enumerate, order, and minimize already-modeled compatible cases, but it may not
+invent an expected result, reinterpret an observed result, or certify its own
+authored labels as executed evidence.
+
+The generated lifecycle model excludes dependency-topology shapes. Dependency
+add/remove behavior, no-dependency, chain, fan-in, fan-out, independent branch,
+duplicate, self, cycle, unknown-target, and ordering cases form a separate
+replanning and dependency matrix whose expected behavior is observed through
+real topology edits and readiness readbacks. A dependency-shape label is never
+an axis on an otherwise unrelated lifecycle call.
+
+The fixture model has three distinct phases:
+
+| Phase | Test-owned representation | Required property |
+| --- | --- | --- |
+| authored | `GeneratedLifecycleAxes` | contains only closed symbolic axis values and one frozen seed |
+| compatible | `CompatibleLifecycleCase` | names one reachable oracle pre-state, one admitted or rejected action, and the exact public template that can execute it |
+| executed | `ExecutedLifecycleReceipt` | is constructed only after the real stdio result, required public readback, and oracle closure all complete |
+
+No phase aliases another. Conversion from authored axes to a compatible case is
+fallible and returns a typed incompatibility; conversion never substitutes a
+canonical template, drops a missing step, or changes an axis value. An executed
+receipt cannot be constructed from a generated document, scenario ID, coverage
+row, step ID, or expected fingerprint.
+
+The closed generated lifecycle axes are:
+
+| Axis | Values | Applicability owner |
+| --- | --- | --- |
+| lifecycle action | fresh start, imported-candidate start, reserve, reseed, record completion, complete, accept review, request correction, return assignment, invalidate, attest publication, publish | `LifecycleAction` and its reachable oracle transition table |
+| role | coordinator, worker, reviewer | the normalized public request that triggers the action |
+| stage | not started, authored planning, planning review, implementation, task review, holistic review, publication eligible, published | the reachable oracle pre-state |
+| path kind | project, initiative, sequence, cycle, first task, second task | the exact normalized request and readback key |
+| authority mode | authorized, stale generation, wrong workspace, wrong assignment key | request metadata plus the oracle-owned assignment ledger |
+| result class | success, coordination rejected, stale generation, authorization denied | the exact raw result and public no-effect/effect readback |
+
+Protocol errors, process exit, timeout, restart, interruption, and contention are
+not generated-lifecycle result values. They remain in the scenario-language,
+recovery, and concurrency cycles that own those semantics. Document operations,
+dependency shapes, Git evidence, verification providers, import, purge, and
+administrative correction inventories likewise remain in their owning matrices;
+their presence in the public catalog does not make them generated lifecycle
+axes.
+
+One axis tuple is compatible only when all of these predicates hold:
+
+1. the oracle pre-state is reachable from one named public setup template;
+2. lowering the exact unmodified request and that pre-state selects the named
+   action or stable rejection before execution;
+3. the selected role owns that public request in the named stage;
+4. the target path exists in the template or the expected rejection is exactly
+   the path/authority failure represented by the tuple;
+5. the authority mode can be constructed without rewriting the selected action;
+6. the expected result class equals the oracle result for that exact request and
+   pre-state; and
+7. the template provides an explicit public readback that closes the expected
+   post-state or proves no effect.
+
+The compatible tuple inventory is derived exhaustively from the closed oracle's
+reachable pre-state/action cells and the fixed template families below. It is
+not the unconstrained Cartesian product of the axes. A pair is required exactly
+when two axis values coexist in at least one compatible tuple. A pair that
+coexists in no compatible tuple is excluded with the first failed predicate
+number and stable incompatibility category. Meta-tests prove that every authored
+value appears in at least one compatible tuple, every required pair has at least
+one compatible witness, every excluded pair has no compatible witness, and no
+pair is both required and excluded.
+
+The fixed public template families are:
+
+| Family | Constructed pre-state | Executed behavior and closure |
+| --- | --- | --- |
+| fresh lifecycle | fresh canonical repository and exact-v5 store | authoring through ordinary task review and holistic closure using actual coordinator, worker, and reviewer calls |
+| imported candidate | strict manifest-v2 import followed by public start | imported-candidate start and its planning-review seed, closed by workspace status |
+| reservation and return | one exact eligible or checked-out assignment | reserve, same-key retry, return, and reseed with exact workspace/path/action/generation readback |
+| correction and invalidation | accepted work plus one review finding or changed ancestor | request correction, return, and invalidate with exact dependency/readiness and assignment readback |
+| post-holistic publication | clean holistic result and the four publication assignments | generation, attestation, and ordinary publication through their exact public results and final status |
+| cross-workspace authority | two repositories or workspaces with controlled equal-path keys | authorized, stale-generation, wrong-workspace, and wrong-key results without display-label authority |
+
+Every compatible case names one family and one exact ordered prefix within that
+family. Missing family support or a missing required operation is a generation
+error before any process starts. There is no fallback family, `filter_map`,
+summary-only witness, narrative probe, or canonical-template substitution.
+
+Coverage generation uses a deterministic greedy covering array over only the
+required compatible pairs. Candidate tuples are ordered by their normalized
+axis tuple. Each iteration selects the tuple covering the most still-uncovered
+pairs; ties select the lexicographically first tuple. The case-count upper bound
+is the compatible-tuple cardinality, the step bound is that count multiplied by
+the validated maximum template length, and the minimization-evaluation bound is
+the generated case count. Meta-tests derive and assert all three bounds from the
+closed inventories; a literal copied from current output is not authority.
+
+The runner records an `ExecutedLifecycleReceipt` only after transport
+classification, raw-result comparison, explicit public readback, oracle
+comparison, assertion evaluation, and capture completion. The receipt contains:
+
+- frozen seed and generated case ordinal for reproduction only;
+- actual tool name, normalized request arguments, client workspace, and target;
+- normalized public pre-state and oracle revision before execution;
+- exact raw success fields or stable error fields;
+- normalized public post-state or no-effect readback;
+- oracle transition result and confirmation that no pending expectation remains;
+  and
+- actual completed step identity and the template family that executed it.
+
+Required-pair and transition coverage is computed from these post-execution
+fields. The authored tuple and case ID may be compared to the receipt for
+diagnostics, but neither contributes to the evidence digest or establishes an
+axis value. Mutating an authored summary or label therefore changes no semantic
+receipt, while mutating the actual request, pre-state, result, readback, or oracle
+closure must invalidate it.
+
+Failure minimization re-executes fresh ordered prefixes through the same stdio
+runner with the same seed. It chooses the shortest failing prefix and proves its
+immediate predecessor passes, or that the first case fails. The exact rerun
+command carries both a validated frozen seed and positive in-bound prefix length;
+unknown, partial, zero, malformed, and over-bound filters reject before process
+startup. Candidate-prefix execution does not recursively invoke minimization.
+
+Rejected alternatives are deliberate: an unconstrained Cartesian inventory is
+invalid because many lifecycle combinations are unreachable; independent
+observations elsewhere in one scenario do not prove a pair; generator-authored
+fingerprints are circular evidence; and dependency shapes cannot be represented
+by prose or a dependency-free edit.
+
 ## 14. Coverage Matrix
 
 The operation and coverage catalogs account for:
@@ -1376,10 +1507,11 @@ The operation and coverage catalogs account for:
    protocol, transport bounds, and shutdown;
 2. every tool success, applicable rejection, request discriminator, format,
    path kind, state-dependent branch, and stable error family;
-3. initial authoring, bootstrap import, immediate task review, dependencies,
-   correction loops, holistic closure, versioning, generation, and publication;
-4. active replanning proposal, review, acceptance, rejection, invalidation,
-   seeding, interruption, and resumption;
+3. initial authoring, bootstrap import, immediate task review, correction loops,
+   holistic closure, versioning, generation, and publication, including the
+   constrained generated lifecycle model in Section 13.8;
+4. dependency topology plus active replanning proposal, review, acceptance,
+   rejection, invalidation, seeding, interruption, and resumption;
 5. documents, ISO numbering, revisions, search, paging, snapshots, generation,
    drift, and orphan prevention;
 6. direct and recursive Git evidence, topology, attribution, timestamps, stale
@@ -1503,6 +1635,13 @@ Focused Rust tests must prove:
 - strict scenario-root parsing, every step/control/assertion variant, static
   rejection families, reference typing, deterministic diagnostics, and tier
   membership;
+- generated-lifecycle authored/compatible/executed phase separation, exhaustive
+  compatibility classification, required-versus-excluded pair symmetry,
+  deterministic covering and bounds, actual-receipt authority, exact filtered
+  reproduction, and production-prefix minimization;
+- mutation of every generated lifecycle axis through its real request, pre-state,
+  result, and readback owner, plus proof that summaries, labels, and authored
+  fingerprints cannot satisfy semantic evidence;
 - initial project authoring and imported-candidate planning-review seeding;
 - candidate ineligibility, selective invalidation, rejection, and restart;
 - final router, help, schema, annotation, compact, and JSON parity; and
