@@ -494,6 +494,10 @@
       ],
       "captures": [
         {
+          "id": "author-assignment-envelope",
+          "pointer": "/structuredContent"
+        },
+        {
           "id": "author-path",
           "pointer": "/structuredContent/path"
         },
@@ -514,6 +518,75 @@
           "format": "json"
         },
         "assertions": []
+      }
+    },
+    {
+      "id": "retry-checked-out-coordinator-next",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent",
+          "capture": "author-assignment-envelope"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        },
+        "assertions": []
+      }
+    },
+    {
+      "id": "observe-same-path-generation-one",
+      "kind": "readback",
+      "client": "primary",
+      "tool": "coordinator_status",
+      "arguments": {
+        "path": "P01",
+        "format": "json"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/scope/actions/0/path",
+          "value": "P01"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/scope/actions/0/action",
+          "value": "author"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/scope/actions/0/generation",
+          "value": 1
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/scope/actions/0/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "none"
       }
     },
     {

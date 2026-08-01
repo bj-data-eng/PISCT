@@ -40,7 +40,7 @@
     {
       "key": "assignment:checked_out",
       "scenario_id": "canonical-lifecycle-oracle",
-      "step_id": "setup-next-task-review-one",
+      "step_id": "retry-checked-out-coordinator-next",
       "predicate": {
         "kind": "call",
         "expected": "success",

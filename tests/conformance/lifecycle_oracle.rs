@@ -2764,7 +2764,11 @@ fn expected_stable_rejection(
     }
 }
 
-fn semantic_receipts(lowered: &IntentLowering, successful: bool) -> Vec<&'static str> {
+fn semantic_receipts(
+    before: &LifecycleOracle,
+    lowered: &IntentLowering,
+    successful: bool,
+) -> Vec<&'static str> {
     let mut receipts = Vec::new();
     match (lowered, successful) {
         (IntentLowering::Action(action), true) => {
@@ -2818,6 +2822,29 @@ fn semantic_receipts(lowered: &IntentLowering, successful: bool) -> Vec<&'static
                             && review.publication_assignment().is_none() =>
                     {
                         receipts.push("holistic-and-publication-gates");
+                    }
+                    LifecycleAction::Reserve(reserved) => {
+                        if reserved.state() == WorkState::Reserved {
+                            receipts.push("checked-out-same-key-retry-retained");
+                        }
+                        if before.lifecycle_revision == 2 && reserved.generation() == 1 {
+                            receipts.push("generation-divergence-2-vs-1");
+                        }
+                        if before.lifecycle_revision == 7 && reserved.generation() == 1 {
+                            receipts.push("generation-divergence-7-vs-1");
+                        }
+                        if reserved.state() == WorkState::Eligible
+                            && reserved.path() == Path::Project
+                            && reserved.kind() == ActionKind::Author
+                            && reserved.generation() == 1
+                        {
+                            receipts.push("same-path-generation-one");
+                        }
+                    }
+                    LifecycleAction::Reseed(returned)
+                        if returned.state() == WorkState::Returned =>
+                    {
+                        receipts.push("returned-reseed-generation-advanced");
                     }
                     _ => {}
                 }
@@ -3551,7 +3578,11 @@ impl LifecycleOracle {
                         expectation: expected_stable_rejection(stable, normalized_arguments, self),
                         readback,
                         readback_source,
-                        receipts: semantic_receipts(&IntentLowering::Rejected(rejection), false),
+                        receipts: semantic_receipts(
+                            self,
+                            &IntentLowering::Rejected(rejection),
+                            false,
+                        ),
                     },
                 }
             }
@@ -3621,7 +3652,7 @@ impl LifecycleOracle {
                         readback: Box::new(readback),
                         readback_requirement,
                         readback_source,
-                        receipts: semantic_receipts(&IntentLowering::Action(action), true),
+                        receipts: semantic_receipts(self, &IntentLowering::Action(action), true),
                     },
                 }
             }

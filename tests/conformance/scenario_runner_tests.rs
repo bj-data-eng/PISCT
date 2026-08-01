@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, path::Path, sync::OnceLock};
+use std::{path::Path, sync::OnceLock};
 
 use serde_json::json;
 
@@ -53,6 +53,11 @@ fn p04_c03_t01_renamed_scenario_and_steps_preserve_black_box_oracle_behavior() {
         "holistic-and-publication-gates",
         "generation-eligible",
         "publication-eligible",
+        "checked-out-same-key-retry-retained",
+        "generation-divergence-2-vs-1",
+        "generation-divergence-7-vs-1",
+        "returned-reseed-generation-advanced",
+        "same-path-generation-one",
     ] {
         assert!(
             report.oracle_receipts().contains(receipt),
@@ -80,18 +85,16 @@ fn p04_c03_t01_administrative_stdio_closes_oracle_import_seed_and_purge_receipts
     }
 }
 
-fn p04_c03_t02_black_box_oracle_receipts() -> &'static Result<BTreeSet<String>, String> {
-    static RECEIPTS: OnceLock<Result<BTreeSet<String>, String>> = OnceLock::new();
-    RECEIPTS.get_or_init(|| {
-        run_checked_in_scenario_by_id("canonical-lifecycle-oracle")
-            .map(|report| report.oracle_receipts().clone())
-    })
+fn p04_c03_t02_black_box_oracle_report() -> &'static Result<super::ScenarioRunReport, String> {
+    static REPORT: OnceLock<Result<super::ScenarioRunReport, String>> = OnceLock::new();
+    REPORT.get_or_init(|| run_checked_in_scenario_by_id("canonical-lifecycle-oracle"))
 }
 
 fn require_p04_c03_t02_receipt(receipt: &str) {
-    let receipts = p04_c03_t02_black_box_oracle_receipts()
+    let report = p04_c03_t02_black_box_oracle_report()
         .as_ref()
         .unwrap_or_else(|error| panic!("production-boundary lifecycle scenario failed: {error}"));
+    let receipts = report.oracle_receipts();
     assert!(
         receipts.contains(receipt),
         "missing oracle-backed production receipt {receipt:?}; observed={receipts:?}"
@@ -146,6 +149,66 @@ fn p04_c03_t02_all_public_role_prompt_and_verify_paths_are_observed() {
 fn p04_c03_t02_post_holistic_generation_and_publication_are_eligible() {
     require_p04_c03_t02_receipt("generation-eligible");
     require_p04_c03_t02_receipt("publication-eligible");
+}
+
+#[test]
+fn p04_c03_t02_checked_out_same_key_retry_retains_the_exact_assignment_envelope() {
+    require_p04_c03_t02_receipt("checked-out-same-key-retry-retained");
+}
+
+#[test]
+fn p04_c03_t02_same_path_action_in_distinct_stdio_workspaces_each_allocates_generation_one() {
+    let first = p04_c03_t02_black_box_oracle_report()
+        .as_ref()
+        .unwrap_or_else(|error| {
+            panic!("first production-boundary lifecycle scenario failed: {error}")
+        });
+    assert!(first.oracle_receipts().contains("same-path-generation-one"));
+    let first = first
+        .retained_readback("observe-same-path-generation-one")
+        .expect("first workspace must retain its exact public generation-one readback");
+    let second = run_checked_in_scenario_by_id("canonical-lifecycle-oracle")
+        .expect("second production-boundary lifecycle scenario");
+    assert!(
+        second
+            .oracle_receipts()
+            .contains("same-path-generation-one")
+    );
+    let second = second
+        .retained_readback("observe-same-path-generation-one")
+        .expect("second workspace must retain its exact public generation-one readback");
+    let first = first.value();
+    let second = second.value();
+    assert_ne!(
+        first.pointer("/structuredContent/workspace/workspace_key"),
+        second.pointer("/structuredContent/workspace/workspace_key"),
+        "independent stdio fixtures must resolve distinct canonical workspaces"
+    );
+    for observed in [first, second] {
+        assert_eq!(
+            observed.pointer("/structuredContent/scope/actions/0/path"),
+            Some(&json!("P01"))
+        );
+        assert_eq!(
+            observed.pointer("/structuredContent/scope/actions/0/action"),
+            Some(&json!("author"))
+        );
+        assert_eq!(
+            observed.pointer("/structuredContent/scope/actions/0/generation"),
+            Some(&json!(1))
+        );
+    }
+}
+
+#[test]
+fn p04_c03_t02_stdio_receipts_close_generation_divergence_and_reseed_advancement() {
+    for receipt in [
+        "generation-divergence-2-vs-1",
+        "generation-divergence-7-vs-1",
+        "returned-reseed-generation-advanced",
+    ] {
+        require_p04_c03_t02_receipt(receipt);
+    }
 }
 
 #[test]
