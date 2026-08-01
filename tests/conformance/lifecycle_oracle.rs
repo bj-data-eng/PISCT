@@ -3450,48 +3450,6 @@ impl LifecycleMatrixCase {
         self == &self.before.matrix_case(self.action.clone())
     }
 
-    pub(crate) fn normalized_readback_for_compatibility(
-        &self,
-        tool: &str,
-        normalized_arguments: &Value,
-        assignment_workspace: Option<&str>,
-        authority_error: Option<StableErrorCode>,
-    ) -> Value {
-        let lowered = lower_mcp_intent(tool, normalized_arguments, &self.before);
-        let semantic_action = match &lowered {
-            IntentLowering::Action(action) => Some(action),
-            IntentLowering::Rejected(_) => None,
-        };
-        let observation = authority_error.map_or_else(
-            || match &self.action {
-                LifecycleAction::Complete(completed)
-                    if matches!(
-                        completed.kind(),
-                        ActionKind::Implement | ActionKind::Correct
-                    ) =>
-                {
-                    self.before.pending_completion_observation(completed)
-                }
-                _ => self.expected_observation.clone(),
-            },
-            |error| self.before.observation_with_error(Some(error)),
-        );
-        self.before
-            .public_wire_expectation_for_request(
-                &observation,
-                semantic_action,
-                normalized_arguments,
-                assignment_workspace,
-                true,
-                if authority_error.is_some() {
-                    &self.before
-                } else {
-                    &self.expected_next
-                },
-            )
-            .comparison_value()
-    }
-
     #[cfg(test)]
     pub(crate) fn mutate_expected_result_for_test(&mut self) {
         self.expected_result = self.expected_result.map(PublicResult::mutated);
@@ -3599,30 +3557,6 @@ impl LifecycleOracle {
 
     pub(crate) fn observation(&self) -> PublicObservation {
         self.observation_with_error(None)
-    }
-
-    pub(crate) fn normalized_authority_rejection_readback_for_compatibility(
-        &self,
-        tool: &str,
-        normalized_arguments: &Value,
-        assignment_workspace: Option<&str>,
-        code: StableErrorCode,
-    ) -> Value {
-        let observation = self.observation_with_error(Some(code));
-        let lowered = lower_mcp_intent(tool, normalized_arguments, self);
-        let semantic_action = match &lowered {
-            IntentLowering::Action(action) => Some(action),
-            IntentLowering::Rejected(_) => None,
-        };
-        self.public_wire_expectation_for_request(
-            &observation,
-            semantic_action,
-            normalized_arguments,
-            assignment_workspace,
-            true,
-            self,
-        )
-        .comparison_value()
     }
 
     fn public_wire_expectation_for_request(

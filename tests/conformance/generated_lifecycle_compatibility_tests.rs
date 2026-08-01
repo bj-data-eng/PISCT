@@ -6,8 +6,7 @@ use super::{
     generated_lifecycle_compatibility::{
         CompatibilityBuildError, compatibility_inputs_for_test,
         compatibility_inputs_from_templates_for_test, completion_evaluations_for_test,
-        derive_authority_mode_for_test, derive_pair_inventories, derive_pair_inventories_from,
-        evaluate_authored_tuple,
+        derive_pair_inventories, derive_pair_inventories_from, evaluate_authored_tuple,
     },
     generated_lifecycle_model::{
         AuthorityMode, Axis, AxisValue, FrozenSeed, GeneratedLifecycleAxes, Incompatibility,
@@ -152,7 +151,7 @@ fn p04_c04_t03_synthetic_context_digest_cannot_certify_authorized_assignment() {
     assert_eq!(
         evaluate_authored_tuple(&returned_assignment_tuple(), &inputs),
         Err(Incompatibility::AuthorityUnconstructible),
-        "a value fabricated from the coordinator_next step ID is not an actual captured digest"
+        "a literal digest cannot replace the declared assignment-context reference"
     );
 }
 
@@ -209,7 +208,7 @@ fn p04_c04_t03_exact_target_mutation_fails_target_predicate() {
 }
 
 #[test]
-fn p04_c04_t03_raw_success_assertion_mutation_fails_result_predicate() {
+fn p04_c04_t03_success_contract_mutation_fails_result_predicate() {
     let authored = fresh_tuple();
     let mut templates = generated_templates().expect("generated templates");
     let parts = public_step_mut(
@@ -229,7 +228,7 @@ fn p04_c04_t03_raw_success_assertion_mutation_fails_result_predicate() {
 }
 
 #[test]
-fn p04_c04_t03_raw_error_assertion_mutation_fails_result_predicate() {
+fn p04_c04_t03_error_contract_mutation_fails_result_predicate() {
     let authored = axes()
         .author([
             AxisValue::LifecycleAction(LifecycleAction::RecordCompletion),
@@ -341,7 +340,7 @@ fn p04_c04_t03_lifecycle_revision_relaxation_cannot_select_matrix_prestate() {
     assert_eq!(
         evaluate_authored_tuple(&fresh_tuple(), &inputs),
         Err(Incompatibility::ActionMismatch),
-        "lifecycle revision is part of the exact replayed prestate"
+        "lifecycle revision is part of the exact oracle pre-state"
     );
 }
 
@@ -364,7 +363,7 @@ fn p04_c04_t03_matrix_prestate_requires_exact_workspace_identity() {
     assert_eq!(
         evaluate_authored_tuple(&fresh_tuple(), &inputs),
         Err(Incompatibility::ActionMismatch),
-        "a behaviorally similar matrix row from another workspace is not the replayed prestate"
+        "a behaviorally similar matrix row from another workspace is not the exact oracle pre-state"
     );
 }
 
@@ -383,7 +382,7 @@ fn p04_c04_t03_assignment_generation_replacement_cannot_select_matrix_prestate()
     assert_eq!(
         evaluate_authored_tuple(&returned_assignment_tuple(), &inputs),
         Err(Incompatibility::ActionMismatch),
-        "assignment generation is part of the exact replayed prestate"
+        "assignment generation is part of the exact oracle pre-state"
     );
 }
 
@@ -415,23 +414,57 @@ fn p04_c04_t03_oracle_assignment_role_mutation_fails_role_predicate() {
 }
 
 #[test]
-fn p04_c04_t03_authority_uses_client_workspace_and_ledger_not_readback_client() {
-    let arguments = json!({
-        "path": {"$ref": "assignment-path"},
-        "generation": {"$ref": "assignment-generation"},
-        "context_digest": {"$ref": "assignment-context"},
-        "outcome": "completed"
-    });
-    let arguments = arguments.as_object().expect("request arguments");
-    assert_eq!(
-        derive_authority_mode_for_test(arguments, "executor", "executor", "owner"),
-        Some(AuthorityMode::WrongWorkspace),
-        "a matching readback client cannot override the ledger workspace"
+fn p04_c04_t03_authority_precedence_uses_static_reference_ledger() {
+    let wrong_workspace = axes()
+        .author([
+            AxisValue::LifecycleAction(LifecycleAction::RecordCompletion),
+            AxisValue::Role(Role::Coordinator),
+            AxisValue::Stage(Stage::AuthoredPlanning),
+            AxisValue::PathKind(PathKind::Project),
+            AxisValue::AuthorityMode(AuthorityMode::WrongWorkspace),
+            AxisValue::ResultClass(ResultClass::AuthorizationDenied),
+        ])
+        .expect("closed tuple");
+    let mut templates = generated_templates().expect("generated templates");
+    public_step_mut(
+        &mut templates,
+        TemplateFamily::CrossWorkspaceAuthority,
+        "cross-wrong-workspace-call",
+        "cross-wrong-workspace-call",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public call")
+    .arguments
+    .insert("context_digest".to_owned(), json!("not-an-assignment-key"));
+    assert!(
+        evaluate_authored_tuple(&wrong_workspace, &inputs_from_templates(templates)).is_ok(),
+        "wrong workspace must take precedence over a malformed assignment-key relation"
     );
-    assert_eq!(
-        derive_authority_mode_for_test(arguments, "executor", "owner", "executor"),
-        Some(AuthorityMode::Authorized),
-        "a different readback client is not workspace authority"
+
+    let wrong_key = axes()
+        .author([
+            AxisValue::LifecycleAction(LifecycleAction::RecordCompletion),
+            AxisValue::Role(Role::Coordinator),
+            AxisValue::Stage(Stage::AuthoredPlanning),
+            AxisValue::PathKind(PathKind::Project),
+            AxisValue::AuthorityMode(AuthorityMode::WrongAssignmentKey),
+            AxisValue::ResultClass(ResultClass::CoordinationRejected),
+        ])
+        .expect("closed tuple");
+    let mut templates = generated_templates().expect("generated templates");
+    public_step_mut(
+        &mut templates,
+        TemplateFamily::CrossWorkspaceAuthority,
+        "cross-wrong-key-call",
+        "cross-wrong-key-call",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public call")
+    .arguments
+    .insert("generation".to_owned(), json!(0));
+    assert!(
+        evaluate_authored_tuple(&wrong_key, &inputs_from_templates(templates)).is_ok(),
+        "wrong assignment key must take precedence over a stale generation"
     );
 }
 
@@ -456,7 +489,7 @@ fn p04_c04_t03_omitted_full_readback_fields_fail_closure_predicate() {
 }
 
 #[test]
-fn p04_c04_t03_wrong_complete_normalized_readback_value_fails_closure_predicate() {
+fn p04_c04_t03_contradictory_readback_contract_fails_closure_predicate() {
     let authored = fresh_tuple();
     let mut templates = generated_templates().expect("generated templates");
     let parts = public_step_mut(
@@ -505,23 +538,6 @@ fn p04_c04_t03_nested_normalized_readback_divergence_fails_closure_predicate() {
 }
 
 #[test]
-fn p04_c04_t03_actual_materialized_readback_divergence_fails_closure_predicate() {
-    let mut inputs = compatibility_inputs_for_test().expect("compatibility inputs");
-    assert_eq!(
-        inputs.mutate_materialized_readback_for_test(
-            TemplateFamily::FreshLifecycle,
-            LifecycleAction::FreshStart,
-        ),
-        1
-    );
-    assert_eq!(
-        evaluate_authored_tuple(&fresh_tuple(), &inputs),
-        Err(Incompatibility::MissingReadbackClosure),
-        "actual normalized readback must equal the independent matrix expectation"
-    );
-}
-
-#[test]
 fn p04_c04_t03_compact_readback_cannot_certify_full_normalized_json() {
     let authored = fresh_tuple();
     let mut templates = generated_templates().expect("generated templates");
@@ -540,12 +556,12 @@ fn p04_c04_t03_compact_readback_cannot_certify_full_normalized_json() {
     assert_eq!(
         evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
         Err(Incompatibility::MissingReadbackClosure),
-        "a compact response cannot stand in for the actual full normalized JSON readback"
+        "a compact response cannot satisfy the explicit full JSON readback contract"
     );
 }
 
 #[test]
-fn p04_c04_t03_literal_stale_generation_uses_replayed_assignment_ledger() {
+fn p04_c04_t03_literal_stale_generation_uses_static_assignment_ledger() {
     let authored = axes()
         .author([
             AxisValue::LifecycleAction(LifecycleAction::RecordCompletion),
@@ -568,12 +584,12 @@ fn p04_c04_t03_literal_stale_generation_uses_replayed_assignment_ledger() {
     parts.arguments.insert("generation".to_owned(), json!(1));
     assert!(
         evaluate_authored_tuple(&authored, &inputs_from_templates(templates)).is_ok(),
-        "the actual literal generation must be compared with the replayed ledger generation"
+        "the literal generation must be compared with the oracle assignment-ledger generation"
     );
 }
 
 #[test]
-fn p04_c04_t03_request_correction_has_no_fixture_specific_replay_reset() {
+fn p04_c04_t03_request_correction_has_no_fixture_specific_oracle_reset() {
     let source = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/conformance/generated_lifecycle_compatibility.rs"
@@ -800,7 +816,36 @@ fn p04_c04_t03_static_evaluator_starts_no_process_and_copies_no_cardinality() {
 }
 
 #[test]
-fn p04_c04_t03_replay_has_no_synthetic_assignment_or_manual_action_sources() {
+fn p04_c04_t03_static_compatibility_contains_no_fabricated_execution_evidence() {
+    let source = include_str!("generated_lifecycle_compatibility.rs");
+    for forbidden in [
+        "MaterializedReplayRecord",
+        "MaterializedAssignmentRecord",
+        "materialized_assignment_record",
+        "publish_materialized_captures",
+        "materialized_call_outcome",
+        "materialized_context_digest",
+        "authoritative_record_is_closed",
+        "actual_normalized_readback",
+        "ExecutedLifecycleReceipt",
+        "ObservedLifecycleTuple",
+        "ReceiptMismatch",
+    ] {
+        assert!(
+            !source.contains(forbidden),
+            "static T03 compatibility must not construct or claim execution evidence through {forbidden}"
+        );
+    }
+    assert!(
+        source
+            .lines()
+            .all(|line| !line.trim_start().starts_with("type ")),
+        "T03 static compatibility must not alias a later executed or observed phase"
+    );
+}
+
+#[test]
+fn p04_c04_t03_static_evaluator_has_no_synthetic_assignment_or_manual_action_sources() {
     let compatibility = include_str!("generated_lifecycle_compatibility.rs");
     let templates = include_str!("generated_lifecycle_templates.rs");
     for forbidden in [
@@ -812,7 +857,7 @@ fn p04_c04_t03_replay_has_no_synthetic_assignment_or_manual_action_sources() {
     ] {
         assert!(
             !compatibility.contains(forbidden),
-            "compatibility replay must not retain synthetic source {forbidden}"
+            "static compatibility must not retain synthetic source {forbidden}"
         );
     }
     assert!(
