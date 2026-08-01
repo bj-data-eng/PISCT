@@ -3523,6 +3523,144 @@ impl LifecycleMatrixCase {
     }
 }
 
+pub(crate) fn diagnostic_transition_matches_model(transition: &Value) -> bool {
+    let Some(transition) = transition.as_object() else {
+        return false;
+    };
+    let (Some(before), Some(after), Some(selected), Some(outcome)) = (
+        transition.get("before"),
+        transition.get("after"),
+        transition.get("selected").and_then(Value::as_object),
+        transition.get("outcome").and_then(Value::as_str),
+    ) else {
+        return false;
+    };
+    let (Some(selected_action), Some(selected_role), Some(selected_target)) = (
+        selected.get("action").and_then(Value::as_str),
+        selected.get("role").and_then(Value::as_str),
+        selected.get("target").and_then(Value::as_str),
+    ) else {
+        return false;
+    };
+
+    LifecycleOracle::closed_action_matrix()
+        .into_iter()
+        .filter(|case| {
+            diagnostic_observation_content_matches(
+                before,
+                &case.before().observation().diagnostic_value(),
+            ) && diagnostic_action_identity(case.action())
+                == Some((selected_action, selected_role, selected_target))
+        })
+        .any(|case| match outcome {
+            "accepted" => {
+                case.expected_result().is_some()
+                    && diagnostic_observation_content_matches(
+                        after,
+                        &case.expected_next().observation().diagnostic_value(),
+                    )
+                    && diagnostic_revision_transition_matches(
+                        before,
+                        after,
+                        &case.before().observation().diagnostic_value(),
+                        &case.expected_next().observation().diagnostic_value(),
+                    )
+            }
+            "rejected" => after == before,
+            _ => false,
+        })
+}
+
+fn diagnostic_observation_content_matches(actual: &Value, expected: &Value) -> bool {
+    let mut actual = actual.clone();
+    let mut expected = expected.clone();
+    actual
+        .as_object_mut()
+        .map(|observation| observation.remove("lifecycle_revision"));
+    expected
+        .as_object_mut()
+        .map(|observation| observation.remove("lifecycle_revision"));
+    if actual == expected {
+        return true;
+    }
+    let mut public_state_equivalent = expected;
+    let Some(state) = public_state_equivalent
+        .pointer_mut("/eligible_action/state")
+        .and_then(|state| state.as_str().map(str::to_owned))
+    else {
+        return false;
+    };
+    let public_state = match state.as_str() {
+        "eligible" => "pending",
+        "reserved" => "checked_out",
+        "returned" => "returned",
+        _ => return false,
+    };
+    public_state_equivalent["eligible_action"]["state"] = json!(public_state);
+    actual == public_state_equivalent
+}
+
+fn diagnostic_revision_transition_matches(
+    actual_before: &Value,
+    actual_after: &Value,
+    model_before: &Value,
+    model_after: &Value,
+) -> bool {
+    let revisions = |before: &Value, after: &Value| {
+        Some((
+            before.get("lifecycle_revision")?.as_u64()?,
+            after.get("lifecycle_revision")?.as_u64()?,
+        ))
+    };
+    let (Some((actual_before, actual_after)), Some((model_before, model_after))) = (
+        revisions(actual_before, actual_after),
+        revisions(model_before, model_after),
+    ) else {
+        return false;
+    };
+    if model_after == model_before {
+        actual_after == actual_before
+    } else if model_before.checked_add(1) == Some(model_after) {
+        actual_before.checked_add(1) == Some(actual_after)
+    } else {
+        false
+    }
+}
+
+fn diagnostic_action_identity(action: &LifecycleAction) -> Option<(&str, &str, &str)> {
+    let assignment = |label, action: &EligibleAction| {
+        Some((
+            label,
+            role_wire_label(action.role()),
+            action.path().normalized(),
+        ))
+    };
+    match action {
+        LifecycleAction::StartFresh => Some(("fresh_start", "coordinator", "P01")),
+        LifecycleAction::StartImportedCandidate => {
+            Some(("imported_candidate_start", "coordinator", "P01"))
+        }
+        LifecycleAction::Reserve(action) => assignment("reserve", action),
+        LifecycleAction::Reseed(action) => assignment("reseed", action),
+        LifecycleAction::RecordCompletion(action) => assignment("record_completion", action),
+        LifecycleAction::Complete(action)
+            if action.publication_assignment()
+                == Some(PublicationAssignment::AuthorizedPublication) =>
+        {
+            assignment("publish", action)
+        }
+        LifecycleAction::Complete(action) => assignment("complete", action),
+        LifecycleAction::AcceptReview(action) => assignment("accept_review", action),
+        LifecycleAction::RequestCorrection(action) => assignment("request_correction", action),
+        LifecycleAction::ReturnAssignment(action) => assignment("return_assignment", action),
+        LifecycleAction::InvalidateFrom(path) => {
+            Some(("invalidate", "coordinator", path.normalized()))
+        }
+        LifecycleAction::AttestPublication => Some(("attest_publication", "coordinator", "P01")),
+        LifecycleAction::Publish => Some(("publish", "coordinator", "P01")),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LifecycleOracle {
     workspace: FixtureWorkspace,

@@ -263,6 +263,16 @@ fn p04_c04_t06_task_position_comes_only_from_normalized_public_order() {
         "/oracle_transition/normalized_public_before/task_order",
         json!(["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]),
     );
+    let reordered = mutate(
+        &reordered,
+        "/normalized_public_post_state/task_order",
+        json!(["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]),
+    );
+    let reordered = mutate(
+        &reordered,
+        "/oracle_transition/normalized_public_after/task_order",
+        json!(["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]),
+    );
     let mut values = expected_values();
     values[3] = AxisValue::PathKind(PathKind::SecondTask);
     let expected = compatible_case(values);
@@ -647,6 +657,87 @@ fn p04_c04_t06_ledger_result_envelope_and_full_readback_closure_fail_closed() {
             "full transition/readback closure mutation {pointer}"
         );
     }
+}
+
+#[test]
+fn p04_c04_t06_joint_post_no_effect_and_max_revision_mutations_fail_closed() {
+    let expected = expected_case();
+
+    let jointly_reordered = mutate(
+        &mutate(
+            &receipt(),
+            "/normalized_public_post_state/task_order",
+            json!(["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]),
+        ),
+        "/oracle_transition/normalized_public_after/task_order",
+        json!(["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]),
+    );
+    assert_eq!(
+        ObservedLifecycleTuple::try_from(audit(&jointly_reordered, &expected)),
+        Err(ReceiptMismatch::Closure),
+        "duplicated post-readback copies are not an independent oracle"
+    );
+
+    let mut rejected_with_changed_readback = semantic_fixture();
+    rejected_with_changed_readback["raw_result"] =
+        json!({"isError":true,"structuredContent":{"code":"coordination_rejected"}});
+    rejected_with_changed_readback["oracle_transition"]["outcome"] = json!("rejected");
+    rejected_with_changed_readback["oracle_transition"]["after"] =
+        rejected_with_changed_readback["oracle_transition"]["before"].clone();
+    let changed_no_effect = json!({
+        "lifecycle_revision": 7,
+        "stage": "implementation",
+        "task_order": ["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]
+    });
+    rejected_with_changed_readback["normalized_public_post_state"] = changed_no_effect.clone();
+    rejected_with_changed_readback["oracle_transition"]["normalized_public_after"] =
+        changed_no_effect;
+    assert_eq!(
+        ObservedLifecycleTuple::try_from(audit(
+            &receipt_from_semantic(rejected_with_changed_readback),
+            &synthetic_case([
+                AxisValue::LifecycleAction(LifecycleAction::Complete),
+                AxisValue::Role(Role::Worker),
+                AxisValue::Stage(Stage::Implementation),
+                AxisValue::PathKind(PathKind::FirstTask),
+                AxisValue::AuthorityMode(AuthorityMode::Authorized),
+                AxisValue::ResultClass(ResultClass::CoordinationRejected),
+            ]),
+        )),
+        Err(ReceiptMismatch::Closure),
+        "a rejected transition must preserve the complete public projection"
+    );
+
+    let mut max_revision = semantic_fixture();
+    for pointer in [
+        "/oracle_revision_before",
+        "/normalized_public_pre_state/lifecycle_revision",
+        "/normalized_public_post_state/lifecycle_revision",
+        "/oracle_transition/before/lifecycle_revision",
+        "/oracle_transition/after/lifecycle_revision",
+        "/oracle_transition/normalized_public_before/lifecycle_revision",
+        "/oracle_transition/normalized_public_after/lifecycle_revision",
+    ] {
+        *max_revision
+            .pointer_mut(pointer)
+            .expect("revision fixture pointer") = json!(u64::MAX);
+    }
+    assert_eq!(
+        ObservedLifecycleTuple::try_from(audit(&receipt_from_semantic(max_revision), &expected)),
+        Err(ReceiptMismatch::Closure),
+        "revision overflow cannot masquerade as exact advancement"
+    );
+
+    let mutated_oracle_after = mutate(
+        &receipt(),
+        "/oracle_transition/after/task_one/review_accepted",
+        json!(true),
+    );
+    assert_eq!(
+        ObservedLifecycleTuple::try_from(audit(&mutated_oracle_after, &expected)),
+        Err(ReceiptMismatch::Closure),
+        "the complete oracle successor must come from the authoritative transition model"
+    );
 }
 
 #[test]

@@ -8,7 +8,7 @@ use super::{
         ObservedLifecycleTuple, PathKind, ResultClass, Role, Stage,
     },
     generated_lifecycle_receipt::ExecutedLifecycleReceipt,
-    lifecycle_oracle::Path as OraclePath,
+    lifecycle_oracle::{Path as OraclePath, diagnostic_transition_matches_model},
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -715,8 +715,10 @@ fn validate_closure(semantic: &Value) -> Result<(), ReceiptMismatch> {
     let after_revision = after["lifecycle_revision"]
         .as_u64()
         .ok_or(ReceiptMismatch::Closure)?;
+    let advanced_revision = before_revision.checked_add(1);
     match outcome {
-        "accepted" if after_revision == before_revision.saturating_add(1) => {}
+        "accepted"
+            if advanced_revision == Some(after_revision) || after_revision == before_revision => {}
         "rejected" if after == before => {}
         _ => return Err(ReceiptMismatch::Closure),
     }
@@ -731,6 +733,21 @@ fn validate_closure(semantic: &Value) -> Result<(), ReceiptMismatch> {
     {
         return Err(ReceiptMismatch::Closure);
     }
+    if outcome == "rejected" && post != pre {
+        return Err(ReceiptMismatch::Closure);
+    }
+    if pre.get("task_order").is_some() && pre.get("task_order") != post.get("task_order") {
+        return Err(ReceiptMismatch::Closure);
+    }
+    if !diagnostic_transition_matches_model(&Value::Object(transition.clone())) {
+        return Err(ReceiptMismatch::Closure);
+    }
+    let target = semantic
+        .get("target")
+        .and_then(Value::as_str)
+        .ok_or(ReceiptMismatch::Closure)?;
+    validate_public_projection(pre, before, target)?;
+    validate_public_projection(post, after, target)?;
     let transition_stage = after
         .get("stage")
         .and_then(Value::as_str)
@@ -745,6 +762,193 @@ fn validate_closure(semantic: &Value) -> Result<(), ReceiptMismatch> {
         .and_then(Value::as_u64)
         .is_some_and(|revision| revision != after_revision)
     {
+        return Err(ReceiptMismatch::Closure);
+    }
+    Ok(())
+}
+
+fn validate_public_projection(
+    projection: &Value,
+    oracle: &serde_json::Map<String, Value>,
+    target: &str,
+) -> Result<(), ReceiptMismatch> {
+    let projection = object(projection, ReceiptMismatch::Closure)?;
+    let oracle_revision = oracle
+        .get("lifecycle_revision")
+        .and_then(Value::as_u64)
+        .ok_or(ReceiptMismatch::Closure)?;
+    let oracle_public_stage = oracle
+        .get("public_readback_stage")
+        .and_then(Value::as_str)
+        .ok_or(ReceiptMismatch::Closure)?;
+
+    if projection.contains_key("stage") {
+        if !exact_keys(
+            projection,
+            &["stage", "lifecycle_revision", "task_order"],
+            &[],
+        ) || projection.get("stage").and_then(Value::as_str) != Some(oracle_public_stage)
+            || projection.get("lifecycle_revision").and_then(Value::as_u64) != Some(oracle_revision)
+            || projection
+                .get("task_order")
+                .and_then(Value::as_array)
+                .is_none_or(|order| {
+                    let normalized = order
+                        .iter()
+                        .filter_map(|path| path.as_str().and_then(OraclePath::normalize))
+                        .collect::<Vec<_>>();
+                    normalized.len() != 2
+                        || !normalized.contains(&OraclePath::TaskOne)
+                        || !normalized.contains(&OraclePath::TaskTwo)
+                })
+        {
+            return Err(ReceiptMismatch::Closure);
+        }
+        return Ok(());
+    }
+
+    if !exact_keys(
+        projection,
+        &["content", "isError", "structuredContent"],
+        &[],
+    ) || projection
+        .get("content")
+        .and_then(Value::as_array)
+        .is_none()
+        || projection.get("isError").and_then(Value::as_bool) != Some(false)
+    {
+        return Err(ReceiptMismatch::Closure);
+    }
+    let structured = projection
+        .get("structuredContent")
+        .and_then(Value::as_object)
+        .ok_or(ReceiptMismatch::Closure)?;
+    if !exact_keys(structured, &["scope", "workspace"], &[]) {
+        return Err(ReceiptMismatch::Closure);
+    }
+    validate_public_workspace(structured.get("workspace"))?;
+    match structured.get("scope") {
+        Some(Value::Null) if oracle_public_stage == "not_started" => Ok(()),
+        Some(scope) => validate_public_scope(scope, oracle, target),
+        None => Err(ReceiptMismatch::Closure),
+    }
+}
+
+fn validate_public_workspace(workspace: Option<&Value>) -> Result<(), ReceiptMismatch> {
+    let workspace = object(
+        workspace.ok_or(ReceiptMismatch::Closure)?,
+        ReceiptMismatch::Closure,
+    )?;
+    if !exact_keys(
+        workspace,
+        &["cursor", "project_paths", "registered", "workspace_key"],
+        &[],
+    ) || workspace.get("cursor").and_then(Value::as_u64).is_none()
+        || workspace
+            .get("project_paths")
+            .and_then(Value::as_array)
+            .is_none_or(|paths| paths.iter().any(|path| path.as_str().is_none()))
+        || workspace
+            .get("registered")
+            .and_then(Value::as_bool)
+            .is_none()
+        || workspace
+            .get("workspace_key")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+    {
+        return Err(ReceiptMismatch::Closure);
+    }
+    Ok(())
+}
+
+fn validate_public_scope(
+    scope: &Value,
+    oracle: &serde_json::Map<String, Value>,
+    target: &str,
+) -> Result<(), ReceiptMismatch> {
+    let scope = object(scope, ReceiptMismatch::Closure)?;
+    if !exact_keys(
+        scope,
+        &[
+            "actions",
+            "findings",
+            "generated_operation",
+            "git_evidence",
+            "lifecycle_stage",
+            "planning",
+            "publication",
+            "scope",
+        ],
+        &[],
+    ) || scope.get("lifecycle_stage") != oracle.get("public_readback_stage")
+        || scope.get("scope").and_then(Value::as_str) != Some(target)
+        || scope.get("findings").and_then(Value::as_array).is_none()
+        || scope
+            .get("git_evidence")
+            .and_then(Value::as_object)
+            .is_none()
+        || scope.get("planning").and_then(Value::as_object).is_none()
+    {
+        return Err(ReceiptMismatch::Closure);
+    }
+    validate_public_actions(
+        scope.get("actions"),
+        oracle.get("eligible_action"),
+        oracle.get("eligible_dependencies"),
+    )
+}
+
+fn validate_public_actions(
+    actions: Option<&Value>,
+    expected: Option<&Value>,
+    expected_dependencies: Option<&Value>,
+) -> Result<(), ReceiptMismatch> {
+    let actions = actions
+        .and_then(Value::as_array)
+        .ok_or(ReceiptMismatch::Closure)?;
+    let Some(expected) = expected.filter(|expected| !expected.is_null()) else {
+        return actions
+            .is_empty()
+            .then_some(())
+            .ok_or(ReceiptMismatch::Closure);
+    };
+    let expected = object(expected, ReceiptMismatch::Closure)?;
+    if actions.len() != 1 {
+        return Err(ReceiptMismatch::Closure);
+    }
+    let action = object(&actions[0], ReceiptMismatch::Closure)?;
+    if !exact_keys(
+        action,
+        &[
+            "action",
+            "assignment",
+            "dependencies",
+            "generation",
+            "path",
+            "persisted_gate",
+            "reservation",
+            "role",
+            "selected_snapshot",
+            "stage",
+            "state",
+        ],
+        &[],
+    ) || action.get("generation") != expected.get("generation")
+        || action.get("path") != expected.get("path")
+        || action.get("role") != expected.get("role")
+        || action.get("dependencies") != expected_dependencies
+    {
+        return Err(ReceiptMismatch::Closure);
+    }
+    let expected_state = match expected.get("state").and_then(Value::as_str) {
+        Some("eligible" | "pending") => "pending",
+        Some("reserved" | "checked_out") => "checked_out",
+        Some("returned") => "returned",
+        Some("completed") => "completed",
+        _ => return Err(ReceiptMismatch::Closure),
+    };
+    if action.get("state").and_then(Value::as_str) != Some(expected_state) {
         return Err(ReceiptMismatch::Closure);
     }
     Ok(())
