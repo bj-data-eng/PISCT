@@ -6,6 +6,9 @@ mod fixture;
 mod generated_lifecycle_model;
 #[cfg(test)]
 mod generated_lifecycle_model_tests;
+mod generated_lifecycle_templates;
+#[cfg(test)]
+mod generated_lifecycle_templates_tests;
 mod lifecycle;
 mod lifecycle_oracle;
 #[cfg(test)]
