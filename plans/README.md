@@ -10,11 +10,11 @@ The standalone P04 packet is the only active planning authority.
 | `plans/sequences/p04-server-owned-hierarchy.md` | reviewed | `eb5c089bb15a583bc3ca713f7a512a8ddf249b3ab3f2211ca7a7365197348805` | `c5e8883f3887164cf1f8ec1eae44a7cd96636e0c` |
 | `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | complete | `1fc37bce7280e5cc27ba27b4763ddf35a2ad7763e409a5c7cd208ed51a42bf2a` | `624f4a8f8bd89914a84dea5c63b78d411b3ac0e1` |
 | `plans/cycles/p04-server-owned-hierarchy-c02-declarative-harness-foundation.md` | complete | `0f00faac02fba94f693edfffbf5388524b0c0ca2caa1289e734e39d6caf99e7e` | `5f70414b33c713830cfa83eb2d2e1152423b6671` |
-| `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | in progress | `9001ee145bc93636c1600470cd02f19bd3c111e77401982823cf544b9f3f1b14` | `8d588fff59d6c72c4adebd821d2c616cc5f92a54` |
+| `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | complete | `9001ee145bc93636c1600470cd02f19bd3c111e77401982823cf544b9f3f1b14` | `8d588fff59d6c72c4adebd821d2c616cc5f92a54` |
 
 The current cycle is `C03 Independent Oracle And Canonical Lifecycle`, its
-recorded cycle base is `5f70414b33c713830cfa83eb2d2e1152423b6671`, and its next action is renewed T01
-command evidence and task review before final cycle closure.
+recorded cycle base is `5f70414b33c713830cfa83eb2d2e1152423b6671`, and its next action is final cycle
+checks and holistic review before landing and publication.
 
 ## 2. Historical Evidence
 
