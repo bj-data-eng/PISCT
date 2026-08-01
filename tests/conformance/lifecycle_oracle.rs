@@ -2147,13 +2147,177 @@ pub(crate) struct PublicObservation {
     task_two: TaskObservation,
     task_two_readiness: TaskReadiness,
     reservation: ReservationState,
+    wire_reservation_active: Option<bool>,
     invalidation: Invalidation,
     cursor_effect: CursorEffect,
     last_error: Option<StableErrorCode>,
     publication_attested: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PublicActionWireKey {
+    role: &'static str,
+    action: &'static str,
+    stage: &'static str,
+    path: &'static str,
+    generation: u64,
+}
+
+impl PublicActionWireKey {
+    pub(crate) const fn role(&self) -> &'static str {
+        self.role
+    }
+
+    pub(crate) const fn action(&self) -> &'static str {
+        self.action
+    }
+
+    pub(crate) const fn stage(&self) -> &'static str {
+        self.stage
+    }
+
+    pub(crate) const fn path(&self) -> &'static str {
+        self.path
+    }
+
+    pub(crate) const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(crate) fn value(&self) -> Value {
+        json!({
+            "role": self.role,
+            "action": self.action,
+            "stage": self.stage,
+            "path": self.path,
+            "generation": self.generation,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PublicActionWireExpectation {
+    key: PublicActionWireKey,
+    state: &'static str,
+    dependencies: Vec<&'static str>,
+    reservation_active: Option<bool>,
+    assignment_workspace: Option<String>,
+}
+
+impl PublicActionWireExpectation {
+    pub(crate) const fn key(&self) -> &PublicActionWireKey {
+        &self.key
+    }
+
+    pub(crate) fn value(&self) -> Value {
+        let mut value = self.key.value();
+        value["state"] = json!(self.state);
+        value["dependencies"] = json!(self.dependencies);
+        value["reservation_active"] = self.reservation_active.map_or(Value::Null, Value::from);
+        if let Some(workspace) = self.assignment_workspace.as_ref() {
+            value["assignment_workspace"] = json!(workspace);
+        }
+        value
+    }
+
+    pub(crate) const fn state(&self) -> &'static str {
+        self.state
+    }
+
+    pub(crate) fn dependencies(&self) -> &[&'static str] {
+        &self.dependencies
+    }
+
+    pub(crate) const fn reservation_active(&self) -> Option<bool> {
+        self.reservation_active
+    }
+
+    pub(crate) fn assignment_workspace(&self) -> Option<&str> {
+        self.assignment_workspace.as_deref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PublicReadbackWireExpectation {
+    lifecycle_stage: Option<&'static str>,
+    action: Option<PublicActionWireExpectation>,
+    selectable_action_states: &'static [&'static str],
+    last_error: Option<&'static str>,
+}
+
+impl PublicReadbackWireExpectation {
+    pub(crate) const fn lifecycle_stage(&self) -> Option<&'static str> {
+        self.lifecycle_stage
+    }
+
+    pub(crate) const fn action(&self) -> Option<&PublicActionWireExpectation> {
+        self.action.as_ref()
+    }
+
+    pub(crate) const fn last_error(&self) -> Option<&'static str> {
+        self.last_error
+    }
+
+    pub(crate) fn action_row_is_selectable(&self, raw_state: Option<&str>) -> bool {
+        raw_state.is_some_and(|state| self.selectable_action_states.contains(&state))
+    }
+
+    pub(crate) fn with_last_error(mut self, error: StableErrorCode) -> Self {
+        self.last_error = Some(error.public_code());
+        self
+    }
+
+    pub(crate) fn value(&self) -> Value {
+        json!({
+            "lifecycle_stage": self.lifecycle_stage,
+            "selected_action": self.action.as_ref().map(PublicActionWireExpectation::value),
+            "last_error": self.last_error,
+        })
+    }
+
+    pub(crate) const fn unscoped() -> Self {
+        Self {
+            lifecycle_stage: None,
+            action: None,
+            selectable_action_states: &[],
+            last_error: None,
+        }
+    }
+}
+
 impl PublicObservation {
+    pub(crate) fn diagnostic_value(&self) -> Value {
+        json!({
+            "stage": oracle_stage_label(self.stage),
+            "public_readback_stage": self.public_readback_stage(),
+            "lifecycle_revision": self.lifecycle_revision,
+            "eligible_action": self.eligible_action.as_ref().map(eligible_action_diagnostic),
+            "eligible_dependencies": self
+                .eligible_dependencies()
+                .iter()
+                .map(|path| path.normalized())
+                .collect::<Vec<_>>(),
+            "task_one": {
+                "implementation_accepted": self.task_one.implementation_accepted,
+                "review_accepted": self.task_one.review_accepted,
+            },
+            "task_two": {
+                "implementation_accepted": self.task_two.implementation_accepted,
+                "review_accepted": self.task_two.review_accepted,
+            },
+            "task_two_readiness": task_readiness_label(self.task_two_readiness),
+            "reservation": reservation_state_label(self.reservation),
+            "invalidated_paths": self
+                .invalidation
+                .paths()
+                .iter()
+                .map(|path| path.normalized())
+                .collect::<Vec<_>>(),
+            "cursor_effect": cursor_effect_label(self.cursor_effect),
+            "last_error": self.last_error.map(|error| format!("{error:?}")),
+        })
+    }
+
     pub(crate) fn stage(&self) -> OracleStage {
         self.stage
     }
@@ -2183,6 +2347,76 @@ impl PublicObservation {
                 None => "publication_eligible",
             },
             OracleStage::Published => "complete",
+        }
+    }
+
+    pub(crate) fn public_wire_expectation(
+        &self,
+        assignment_workspace: Option<&str>,
+        completed_assignment: bool,
+    ) -> PublicReadbackWireExpectation {
+        self.public_wire_expectation_with_reservation(
+            assignment_workspace,
+            completed_assignment,
+            None,
+        )
+    }
+
+    fn public_wire_expectation_with_reservation(
+        &self,
+        assignment_workspace: Option<&str>,
+        completed_assignment: bool,
+        reservation_active_override: Option<bool>,
+    ) -> PublicReadbackWireExpectation {
+        let action = self.eligible_action.as_ref().map(|action| {
+            let (wire_action, wire_stage) = action_wire_identity(action);
+            let state = if completed_assignment {
+                "completed"
+            } else {
+                match action.state {
+                    WorkState::Eligible => "pending",
+                    WorkState::Reserved => "checked_out",
+                    WorkState::Returned => "returned",
+                }
+            };
+            let reservation_active = reservation_active_override.or_else(|| {
+                if completed_assignment {
+                    Some(false)
+                } else {
+                    self.wire_reservation_active.or(match action.state {
+                        WorkState::Eligible => None,
+                        WorkState::Reserved => Some(true),
+                        WorkState::Returned => Some(false),
+                    })
+                }
+            });
+            let assignment_workspace =
+                matches!(action.state, WorkState::Reserved | WorkState::Returned)
+                    .then(|| assignment_workspace.map(str::to_owned))
+                    .flatten();
+            PublicActionWireExpectation {
+                key: PublicActionWireKey {
+                    role: role_wire_label(action.role),
+                    action: wire_action,
+                    stage: wire_stage,
+                    path: action.path.normalized(),
+                    generation: action.generation,
+                },
+                state,
+                dependencies: self
+                    .eligible_dependencies()
+                    .iter()
+                    .map(|path| path.normalized())
+                    .collect(),
+                reservation_active,
+                assignment_workspace,
+            }
+        });
+        PublicReadbackWireExpectation {
+            lifecycle_stage: Some(self.public_readback_stage()),
+            action,
+            selectable_action_states: &["pending", "checked_out", "completed", "returned"],
+            last_error: self.last_error.map(StableErrorCode::public_code),
         }
     }
 
@@ -2326,6 +2560,114 @@ impl PublicObservation {
     }
 }
 
+const fn role_wire_label(role: Role) -> &'static str {
+    match role {
+        Role::Coordinator => "coordinator",
+        Role::Worker => "worker",
+        Role::Reviewer => "reviewer",
+    }
+}
+
+fn eligible_action_diagnostic(action: &EligibleAction) -> Value {
+    json!({
+        "role": role_wire_label(action.role),
+        "kind": action.publication_assignment.map_or_else(
+            || action_kind_diagnostic_label(action.kind),
+            publication_assignment_diagnostic_label,
+        ),
+        "path": action.path.normalized(),
+        "generation": action.generation,
+        "state": work_state_diagnostic_label(action.state),
+    })
+}
+
+const fn action_kind_diagnostic_label(kind: ActionKind) -> &'static str {
+    match kind {
+        ActionKind::Author => "author",
+        ActionKind::PlanningReview => "planning_review",
+        ActionKind::Implement => "implement",
+        ActionKind::TaskReview => "task_review",
+        ActionKind::Correct => "correct",
+        ActionKind::HolisticReview => "holistic_review",
+    }
+}
+
+const fn publication_assignment_diagnostic_label(
+    assignment: PublicationAssignment,
+) -> &'static str {
+    match assignment {
+        PublicationAssignment::InitiativeSprawlReview => "initiative_sprawl_review",
+        PublicationAssignment::SemverClassification => "semver_classification",
+        PublicationAssignment::GeneratedPlanningSnapshot => "generated_planning_snapshot",
+        PublicationAssignment::AuthorizedPublication => "authorized_publication",
+    }
+}
+
+const fn oracle_stage_label(stage: OracleStage) -> &'static str {
+    match stage {
+        OracleStage::NotStarted => "not_started",
+        OracleStage::AuthoredPlanning => "authored_planning",
+        OracleStage::PlanningReview => "planning_review",
+        OracleStage::Implementation => "implementation",
+        OracleStage::TaskReview => "task_review",
+        OracleStage::HolisticReview => "holistic_review",
+        OracleStage::PublicationEligible => "publication_eligible",
+        OracleStage::Published => "published",
+    }
+}
+
+const fn work_state_diagnostic_label(state: WorkState) -> &'static str {
+    match state {
+        WorkState::Eligible => "eligible",
+        WorkState::Reserved => "reserved",
+        WorkState::Returned => "returned",
+    }
+}
+
+const fn reservation_state_label(state: ReservationState) -> &'static str {
+    match state {
+        ReservationState::None => "none",
+        ReservationState::Available => "available",
+        ReservationState::Reserved => "reserved",
+        ReservationState::Returned => "returned",
+    }
+}
+
+const fn task_readiness_label(state: TaskReadiness) -> &'static str {
+    match state {
+        TaskReadiness::Blocked => "blocked",
+        TaskReadiness::Ready => "ready",
+        TaskReadiness::Accepted => "accepted",
+    }
+}
+
+const fn cursor_effect_label(state: CursorEffect) -> &'static str {
+    match state {
+        CursorEffect::Unchanged => "unchanged",
+        CursorEffect::AdvancedOnce => "advanced_once",
+    }
+}
+
+const fn action_wire_identity(action: &EligibleAction) -> (&'static str, &'static str) {
+    match action.publication_assignment {
+        Some(PublicationAssignment::InitiativeSprawlReview) => {
+            ("review", "initiative_sprawl_review")
+        }
+        Some(PublicationAssignment::SemverClassification) => ("verify", "semver_classification"),
+        Some(PublicationAssignment::GeneratedPlanningSnapshot) => {
+            ("generate", "generated_planning_snapshot")
+        }
+        Some(PublicationAssignment::AuthorizedPublication) => ("publish", "authorized_publication"),
+        None => match action.kind {
+            ActionKind::Author => ("author", "authored_planning"),
+            ActionKind::PlanningReview => ("review", "planning_review"),
+            ActionKind::Implement | ActionKind::Correct => ("implement", "implementation"),
+            ActionKind::TaskReview => ("review", "task_review"),
+            ActionKind::HolisticReview => ("review", "holistic_cycle_review"),
+        },
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StableRejection {
     code: StableErrorCode,
@@ -2455,6 +2797,7 @@ pub(crate) struct LifecycleOracle {
     lifecycle_revision: u64,
     assignment_ledger: AssignmentLedger,
     reservation: ReservationState,
+    wire_reservation_active: Option<bool>,
     assignment_completed: bool,
     task_one: TaskProgress,
     task_two: TaskProgress,
@@ -2497,6 +2840,7 @@ impl LifecycleOracle {
             lifecycle_revision: 0,
             assignment_ledger: AssignmentLedger::default(),
             reservation: ReservationState::None,
+            wire_reservation_active: None,
             assignment_completed: false,
             task_one: TaskProgress::Pending,
             task_two: TaskProgress::Pending,
@@ -2507,6 +2851,29 @@ impl LifecycleOracle {
 
     pub(crate) fn observation(&self) -> PublicObservation {
         self.observation_with_error(None)
+    }
+
+    pub(crate) fn public_wire_expectation_for_request(
+        &self,
+        readback: &PublicObservation,
+        action: Option<&McpSemanticAction>,
+        normalized_arguments: &Value,
+        assignment_workspace: Option<&str>,
+        public_readback_scoped: bool,
+    ) -> PublicReadbackWireExpectation {
+        if !public_readback_scoped {
+            return PublicReadbackWireExpectation::unscoped();
+        }
+        let completed_assignment =
+            normalized_arguments.get("outcome").and_then(Value::as_str) == Some("completed");
+        let reservation_active_override = action
+            .filter(|action| action.branch() == IntentBranch::CoordinatorGenerateApply)
+            .map(|_| false);
+        readback.public_wire_expectation_with_reservation(
+            assignment_workspace,
+            completed_assignment,
+            reservation_active_override,
+        )
     }
 
     pub(crate) fn assignment_ledger_len(&self) -> usize {
@@ -2553,6 +2920,14 @@ impl LifecycleOracle {
                 ))
             }
         }
+    }
+
+    pub(crate) fn apply_request_effect(self, action: &McpSemanticAction) -> Option<Self> {
+        let mut next = self.apply_mutation_effect(action.mutation_effect()?)?;
+        if action.branch() == IntentBranch::CoordinatorGenerateApply {
+            next.wire_reservation_active = Some(false);
+        }
+        Some(next)
     }
 
     fn apply_create_effect(mut self, effect: &CreateEffect) -> Option<Self> {
@@ -2907,6 +3282,7 @@ impl LifecycleOracle {
                     ReservationState::Available | ReservationState::Returned => {
                         let mut next = self.clone();
                         next.reservation = ReservationState::Reserved;
+                        next.wire_reservation_active = Some(true);
                         self.expected_matrix_accept(next, PublicResult::AssignmentReserved)
                     }
                     ReservationState::None => {
@@ -2924,6 +3300,7 @@ impl LifecycleOracle {
                 let mut next = self.clone();
                 next.allocate_assignment_for_state(next.state);
                 next.reservation = ReservationState::Reserved;
+                next.wire_reservation_active = Some(true);
                 self.expected_matrix_accept(next, PublicResult::AssignmentReserved)
             }
             LifecycleAction::RecordCompletion(supplied) => {
@@ -2937,6 +3314,7 @@ impl LifecycleOracle {
                 }
                 let mut next = self.clone();
                 next.assignment_completed = true;
+                next.wire_reservation_active = Some(false);
                 self.expected_matrix_accept(next, PublicResult::SubmissionAccepted)
             }
             LifecycleAction::Complete(supplied) => {
@@ -3063,6 +3441,7 @@ impl LifecycleOracle {
                 }
                 let mut next = self.clone();
                 next.reservation = ReservationState::Returned;
+                next.wire_reservation_active = Some(false);
                 self.expected_matrix_accept(next, PublicResult::AssignmentReturned)
             }
             LifecycleAction::AttestPublication if self.publication_is_authorized() => {
@@ -3147,6 +3526,7 @@ impl LifecycleOracle {
         } else {
             ReservationState::None
         };
+        next.wire_reservation_active = None;
         self.expected_matrix_accept(next, result)
     }
 
@@ -3196,6 +3576,11 @@ impl LifecycleOracle {
             lifecycle_revision: 7,
             assignment_ledger: Self::fixture_assignment_ledger(state),
             reservation,
+            wire_reservation_active: match reservation {
+                ReservationState::Reserved => Some(true),
+                ReservationState::Returned => Some(false),
+                ReservationState::None | ReservationState::Available => None,
+            },
             assignment_completed: false,
             task_one,
             task_two,
@@ -3219,6 +3604,7 @@ impl LifecycleOracle {
             ReservationState::Available | ReservationState::Returned
         ) {
             self.reservation = ReservationState::Reserved;
+            self.wire_reservation_active = Some(true);
             return self.accept(PublicResult::AssignmentReserved);
         }
         self.reject(StableErrorCode::CoordinationRejected)
@@ -3233,6 +3619,7 @@ impl LifecycleOracle {
         }
         self.allocate_assignment_for_state(self.state);
         self.reservation = ReservationState::Reserved;
+        self.wire_reservation_active = Some(true);
         self.assignment_completed = false;
         self.accept(PublicResult::AssignmentReserved)
     }
@@ -3247,6 +3634,7 @@ impl LifecycleOracle {
             return self.reject(StableErrorCode::CoordinationRejected);
         }
         self.assignment_completed = true;
+        self.wire_reservation_active = Some(false);
         self.accept(PublicResult::SubmissionAccepted)
     }
 
@@ -3365,6 +3753,7 @@ impl LifecycleOracle {
             return self.reject(error);
         }
         self.reservation = ReservationState::Returned;
+        self.wire_reservation_active = Some(false);
         self.accept(PublicResult::AssignmentReturned)
     }
 
@@ -3440,6 +3829,7 @@ impl LifecycleOracle {
         } else {
             ReservationState::None
         };
+        self.wire_reservation_active = None;
         self.accept(result)
     }
 
@@ -3466,6 +3856,7 @@ impl LifecycleOracle {
             task_two: self.task_two.observation(),
             task_two_readiness: self.task_two_readiness(),
             reservation: self.reservation,
+            wire_reservation_active: self.wire_reservation_active,
             invalidation: self.invalidation,
             cursor_effect: CursorEffect::Unchanged,
             last_error,

@@ -156,10 +156,13 @@ fn p04_c03_t02_test_only_oracle_expectation_mismatch_is_diagnostic() {
                 "lifecycle_stage": "authored_planning",
                 "actions": [{
                     "path": "P01",
+                    "generation": 1,
                     "role": "coordinator",
                     "action": "author",
                     "stage": "authored_planning",
-                    "state": "checked_out"
+                    "state": "checked_out",
+                    "dependencies": [],
+                    "reservation": {"active": true}
                 }]
             }
         }
@@ -170,7 +173,7 @@ fn p04_c03_t02_test_only_oracle_expectation_mismatch_is_diagnostic() {
         "oracle_state",
         "expected",
         "observed",
-        "expected oracle fields and typed public readback differ",
+        "expected oracle-owned wire fields and typed raw public readback differ",
         "injected-oracle-mismatch",
         "SURGEIST_CONFORMANCE_SCENARIO=canonical-lifecycle-oracle",
     ] {

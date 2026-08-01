@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 use super::lifecycle_oracle::{
     ActionKind, CreateEffect, ImportEffect, ImportFixtureAuthority, IntentBranch, IntentLowering,
     LifecycleAction, LifecycleOracle, McpSemanticAction, MutationEffect, OracleStage, Path,
-    PublicObservation, PublicResult, PublicationAssignment, PurgeEffect, ReservationState, Role,
-    StableErrorCode, StableRejection, TaskReadiness, WorkState, lower_mcp_intent,
+    PublicActionWireExpectation, PublicActionWireKey, PublicObservation,
+    PublicReadbackWireExpectation, PublicResult, PublicationAssignment, PurgeEffect,
+    ReservationState, Role, StableErrorCode, StableRejection, lower_mcp_intent,
 };
 use super::scenario_model::{ScenarioDocument, StateEffect, Step};
 
@@ -33,6 +34,7 @@ struct PreparedLifecycleIntent {
     arguments: Value,
     before: LifecycleOracle,
     lowered: Option<IntentLowering>,
+    readback_before: PublicReadbackWireExpectation,
     successor: Option<PreparedOracleSuccessor>,
 }
 
@@ -41,12 +43,15 @@ struct PreparedOracleSuccessor {
     oracle: LifecycleOracle,
     transition_result: Option<PublicResult>,
     readback: PublicObservation,
+    wire_readback: PublicReadbackWireExpectation,
 }
 
 fn prepare_oracle_successor(
     before: &LifecycleOracle,
     action: &McpSemanticAction,
     arguments: &Value,
+    assignment_workspace: Option<&str>,
+    public_readback_scoped: bool,
 ) -> PreparedOracleSuccessor {
     let mut readback = None;
     let (oracle, transition_result) = match action.mutation_effect() {
@@ -67,20 +72,28 @@ fn prepare_oracle_successor(
                 transition_result,
             )
         }
-        Some(effect) => (
+        Some(_effect) => (
             before
                 .clone()
-                .apply_mutation_effect(effect)
+                .apply_request_effect(action)
                 .expect("normalized administrative action has an oracle successor"),
             None,
         ),
         None => (before.clone(), None),
     };
     let readback = readback.unwrap_or_else(|| oracle.observation());
+    let wire_readback = before.public_wire_expectation_for_request(
+        &readback,
+        Some(action),
+        arguments,
+        assignment_workspace,
+        public_readback_scoped,
+    );
     PreparedOracleSuccessor {
         oracle,
         transition_result,
         readback,
+        wire_readback,
     }
 }
 
@@ -111,6 +124,17 @@ impl LifecycleObservationAdapter {
         tool: &str,
         arguments: &Value,
     ) -> Result<(), OracleMismatch> {
+        self.prepare_in_workspace(step, tool, arguments, None, true)
+    }
+
+    pub(crate) fn prepare_in_workspace(
+        &mut self,
+        step: &str,
+        tool: &str,
+        arguments: &Value,
+        assignment_workspace: Option<&str>,
+        public_readback_scoped: bool,
+    ) -> Result<(), OracleMismatch> {
         if self.prepared.is_some() {
             return Err(OracleMismatch {
                 prior: oracle_value(&self.oracle.observation()),
@@ -121,6 +145,13 @@ impl LifecycleObservationAdapter {
             });
         }
         let before = self.oracle.clone();
+        let readback_before = before.public_wire_expectation_for_request(
+            &before.observation(),
+            None,
+            arguments,
+            assignment_workspace,
+            public_readback_scoped,
+        );
         let normalized_arguments = arguments.clone();
         let lowered = oracle_intent_call(tool)
             .then(|| lower_mcp_intent(tool, &normalized_arguments, &before));
@@ -129,6 +160,8 @@ impl LifecycleObservationAdapter {
                 &before,
                 action,
                 &normalized_arguments,
+                assignment_workspace,
+                public_readback_scoped,
             )),
             IntentLowering::Rejected(_) => None,
         });
@@ -138,6 +171,7 @@ impl LifecycleObservationAdapter {
             arguments: normalized_arguments,
             before,
             lowered,
+            readback_before,
             successor,
         });
         Ok(())
@@ -151,17 +185,16 @@ impl LifecycleObservationAdapter {
         result: &Value,
         public_state: Option<&Value>,
     ) -> Result<(), OracleMismatch> {
-        self.observe_in_workspace(step, tool, arguments, result, public_state, None)
+        self.observe_prepared(step, tool, arguments, result, public_state)
     }
 
-    pub(crate) fn observe_in_workspace(
+    pub(crate) fn observe_prepared(
         &mut self,
         step: &str,
         tool: &str,
         arguments: &Value,
         result: &Value,
         public_state: Option<&Value>,
-        assignment_workspace: Option<&str>,
     ) -> Result<(), OracleMismatch> {
         let Some(prepared) = self.prepared.clone() else {
             return Err(OracleMismatch {
@@ -187,6 +220,7 @@ impl LifecycleObservationAdapter {
             });
         }
         let prior = prepared.before.observation();
+        let readback_before = prepared.readback_before.clone();
         let successful = result.get("isError").and_then(Value::as_bool) != Some(true);
         let normalized_arguments = prepared.arguments;
         let lowered = prepared.lowered;
@@ -239,13 +273,15 @@ impl LifecycleObservationAdapter {
             if let Some(public_state) = public_state {
                 let mut expected = oracle_value(&prior);
                 expected["last_error"] = json!(stable_rejection.code().oracle_label());
+                let expected_wire = readback_before
+                    .clone()
+                    .with_last_error(stable_rejection.code());
                 compare_public_observation_value_in_workspace(
                     expected,
-                    prior.eligible_action(),
+                    &expected_wire,
                     result,
                     self.last_public_state.as_ref(),
                     public_state,
-                    assignment_workspace,
                 )
                 .map_err(|(expected, observed, detail)| OracleMismatch {
                     prior: oracle_value(&prior),
@@ -280,19 +316,20 @@ impl LifecycleObservationAdapter {
                 oracle: prepared.before,
                 transition_result: None,
                 readback: prior.clone(),
+                wire_readback: readback_before,
             });
+        let wire_readback = prepared_successor.wire_readback.clone();
         let expected_oracle = prepared_successor.oracle;
         let transition_result = prepared_successor.transition_result;
 
         if tool == "coordinator_next" {
-            let action = self.current_action(&expected_oracle.observation(), step)?;
-            self.assert_assignment_result_in_workspace(
-                step,
-                &action,
-                result,
-                &prior,
-                assignment_workspace,
-            )?;
+            let action = wire_readback.action().ok_or_else(|| OracleMismatch {
+                prior: oracle_value(&prior),
+                expected: wire_readback.value(),
+                observed: Value::Null,
+                detail: format!("oracle has no raw assignment selection key at {step}"),
+            })?;
+            self.assert_assignment_result_in_workspace(step, action, result, &prior)?;
         }
         if let Some(action) = semantic.as_ref() {
             compare_raw_success(action, transition_result, &prior, arguments, result).map_err(
@@ -330,10 +367,10 @@ impl LifecycleObservationAdapter {
             compare_administrative_readback(
                 effect,
                 &expected_oracle,
+                &wire_readback,
                 result,
                 self.last_public_state.as_ref(),
                 public_state,
-                assignment_workspace,
             )
             .map_err(|(expected, observed, detail)| OracleMismatch {
                 prior: oracle_value(&prior),
@@ -387,12 +424,12 @@ impl LifecycleObservationAdapter {
             });
         };
         let expected = prepared_successor.readback;
-        let comparison = compare_public_observation_in_workspace(
-            &expected,
+        let comparison = compare_public_observation_value_in_workspace(
+            oracle_value(&expected),
+            &wire_readback,
             result,
             self.last_public_state.as_ref(),
             public_state,
-            assignment_workspace,
         );
         comparison.map_err(|(expected, observed, detail)| OracleMismatch {
             prior: oracle_value(&prior),
@@ -439,43 +476,57 @@ impl LifecycleObservationAdapter {
         self.observe(step, tool, arguments, result, public_state)
     }
 
-    fn current_action(
-        &self,
-        observation: &PublicObservation,
+    #[cfg(test)]
+    fn observe_prepared_for_test_with_scope(
+        &mut self,
         step: &str,
-    ) -> Result<super::lifecycle_oracle::EligibleAction, OracleMismatch> {
-        observation
-            .eligible_action()
-            .cloned()
-            .ok_or_else(|| OracleMismatch {
-                prior: oracle_value(observation),
-                expected: json!({"eligible_action":"present"}),
-                observed: Value::Null,
-                detail: format!("oracle has no eligible action at {step}"),
-            })
+        tool: &str,
+        arguments: &Value,
+        result: &Value,
+        public_state: Option<&Value>,
+        public_readback_scoped: bool,
+    ) -> Result<(), OracleMismatch> {
+        self.prepare_in_workspace(step, tool, arguments, None, public_readback_scoped)?;
+        self.observe(step, tool, arguments, result, public_state)
     }
 
+    #[cfg(test)]
     fn assert_assignment_result(
         &self,
         step: &str,
-        expected: &super::lifecycle_oracle::EligibleAction,
+        _expected: &super::lifecycle_oracle::EligibleAction,
         result: &Value,
         prior: &PublicObservation,
     ) -> Result<(), OracleMismatch> {
-        self.assert_assignment_result_in_workspace(step, expected, result, prior, None)
+        let wire = prior.public_wire_expectation(None, false);
+        let expected = wire.action().ok_or_else(|| OracleMismatch {
+            prior: oracle_value(prior),
+            expected: wire.value(),
+            observed: Value::Null,
+            detail: format!("oracle has no raw assignment selection key at {step}"),
+        })?;
+        self.assert_assignment_result_in_workspace(step, expected, result, prior)
     }
 
     fn assert_assignment_result_in_workspace(
         &self,
         step: &str,
-        expected: &super::lifecycle_oracle::EligibleAction,
+        expected: &PublicActionWireExpectation,
         result: &Value,
         prior: &PublicObservation,
-        assignment_workspace: Option<&str>,
     ) -> Result<(), OracleMismatch> {
         let structured = result.get("structuredContent").unwrap_or(&Value::Null);
-        let observed = assignment_value(structured, assignment_workspace.is_some());
-        let expected_value = expected_assignment_value(expected, assignment_workspace);
+        let observed_action = RawPublicAction::parse(structured);
+        let mut observed = observed_action.selected_value();
+        let mut expected_value = expected.key().value();
+        expected_value["state"] = json!(expected.state());
+        if let Some(workspace) = expected.assignment_workspace() {
+            observed["assignment_workspace"] = structured
+                .pointer("/repository/repository_root")
+                .cloned()
+                .unwrap_or(Value::Null);
+            expected_value["assignment_workspace"] = json!(workspace);
+        }
         if observed == expected_value {
             Ok(())
         } else {
@@ -684,137 +735,186 @@ pub(crate) fn compare_public_observation(
     raw_status: &Value,
 ) -> Result<(), (Value, Value, String)> {
     let expected_value = oracle_value(expected);
-    let observed = parse_public_observation(&expected_value, result, prior_status, raw_status);
-    compare_observation_values(expected_value, observed)
-}
-
-fn compare_public_observation_in_workspace(
-    expected: &PublicObservation,
-    result: &Value,
-    prior_status: Option<&Value>,
-    raw_status: &Value,
-    assignment_workspace: Option<&str>,
-) -> Result<(), (Value, Value, String)> {
-    let expected_value = oracle_value_in_workspace(expected, assignment_workspace);
-    let observed = parse_public_observation_in_workspace(
-        &expected_value,
-        result,
-        prior_status,
-        raw_status,
-        assignment_workspace.is_some(),
-    );
-    compare_observation_values(expected_value, observed)
+    let wire = expected.public_wire_expectation(None, false);
+    compare_public_wire_observation(&expected_value, &wire, result, prior_status, raw_status)
 }
 
 fn compare_public_observation_value_in_workspace(
-    mut expected_value: Value,
-    expected_action: Option<&super::lifecycle_oracle::EligibleAction>,
+    expected_value: Value,
+    wire: &PublicReadbackWireExpectation,
     result: &Value,
     prior_status: Option<&Value>,
     raw_status: &Value,
-    assignment_workspace: Option<&str>,
 ) -> Result<(), (Value, Value, String)> {
-    if assignment_workspace.is_some() {
-        expected_value["assignment_workspace"] = expected_action
-            .filter(|action| matches!(action.state(), WorkState::Reserved | WorkState::Returned))
-            .and(assignment_workspace)
-            .map_or(Value::Null, |workspace| json!(workspace));
-    }
-    let observed = parse_public_observation(&expected_value, result, prior_status, raw_status);
-    let observed = if assignment_workspace.is_some() {
-        parse_public_observation_in_workspace(
-            &expected_value,
-            result,
-            prior_status,
-            raw_status,
-            true,
-        )
-    } else {
-        observed
-    };
-    compare_observation_values(expected_value, observed)
+    compare_public_wire_observation(&expected_value, wire, result, prior_status, raw_status)
 }
 
-fn compare_observation_values(
-    expected_value: Value,
-    observed: Value,
+fn compare_public_wire_observation(
+    expected_value: &Value,
+    wire: &PublicReadbackWireExpectation,
+    result: &Value,
+    prior_status: Option<&Value>,
+    raw_status: &Value,
 ) -> Result<(), (Value, Value, String)> {
-    let comparable_expected = public_readback_comparison(&expected_value);
-    if comparable_expected == observed {
+    let expected = public_readback_comparison(expected_value, wire);
+    let observed = parse_public_observation(wire, result, prior_status, raw_status);
+    if expected == observed.value {
         Ok(())
     } else {
         Err((
-            expected_value,
-            observed,
-            "expected oracle fields and typed public readback differ".to_owned(),
+            json!({
+                "oracle": expected_value,
+                "wire": expected,
+            }),
+            observed.value,
+            observed.selection_issue.unwrap_or_else(|| {
+                "expected oracle-owned wire fields and typed raw public readback differ".to_owned()
+            }),
         ))
     }
 }
 
 fn parse_public_observation(
-    expected: &Value,
+    expected: &PublicReadbackWireExpectation,
     result: &Value,
     prior_status: Option<&Value>,
     raw_status: &Value,
-) -> Value {
-    parse_public_observation_in_workspace(expected, result, prior_status, raw_status, false)
+) -> ParsedPublicObservation {
+    parse_public_observation_in_workspace(expected, result, prior_status, raw_status)
+}
+
+#[derive(Debug)]
+struct ParsedPublicObservation {
+    value: Value,
+    selection_issue: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RawPublicAction<'a> {
+    source: &'a Value,
+    role: Option<&'a str>,
+    action: Option<&'a str>,
+    stage: Option<&'a str>,
+    path: Option<&'a str>,
+    generation: Option<u64>,
+    state: Option<&'a str>,
+}
+
+impl<'a> RawPublicAction<'a> {
+    fn parse(source: &'a Value) -> Self {
+        Self {
+            source,
+            role: source.get("role").and_then(Value::as_str),
+            action: source.get("action").and_then(Value::as_str),
+            stage: source.get("stage").and_then(Value::as_str),
+            path: source.get("path").and_then(Value::as_str),
+            generation: source.get("generation").and_then(Value::as_u64),
+            state: source.get("state").and_then(Value::as_str),
+        }
+    }
+
+    fn has_key(self, expected: &PublicActionWireKey) -> bool {
+        self.role == Some(expected.role())
+            && self.action == Some(expected.action())
+            && self.stage == Some(expected.stage())
+            && self.path == Some(expected.path())
+            && self.generation == Some(expected.generation())
+    }
+
+    fn key_value(self) -> Value {
+        json!({
+            "role": self.role,
+            "action": self.action,
+            "stage": self.stage,
+            "path": self.path,
+            "generation": self.generation,
+        })
+    }
+
+    fn selected_value(self) -> Value {
+        let mut value = self.key_value();
+        value["state"] = self.state.map_or(Value::Null, Value::from);
+        value
+    }
+
+    fn dependencies(self) -> Value {
+        self.source
+            .get("dependencies")
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    fn reservation_active(self) -> Value {
+        self.source
+            .pointer("/reservation/active")
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    fn assignment_workspace(self) -> Value {
+        self.source
+            .pointer("/assignment/repository/repository_root")
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
 }
 
 fn parse_public_observation_in_workspace(
-    expected: &Value,
+    expected: &PublicReadbackWireExpectation,
     result: &Value,
     prior_status: Option<&Value>,
     raw_status: &Value,
-    include_assignment_workspace: bool,
-) -> Value {
+) -> ParsedPublicObservation {
     let scope = raw_status
         .pointer("/structuredContent/scope")
         .unwrap_or(&Value::Null);
     let actions = scope
         .get("actions")
         .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let public_readback_stage = scope
-        .get("lifecycle_stage")
-        .and_then(Value::as_str)
-        .unwrap_or("not_started");
-    let expected_action = expected.get("eligible_action").unwrap_or(&Value::Null);
-    let observed_action = observed_action_for_expected(actions, expected_action);
+        .into_iter()
+        .flatten()
+        .map(RawPublicAction::parse)
+        .collect::<Vec<_>>();
+    let selection = select_raw_public_action(&actions, expected.action(), expected);
+    let (selected, selection_issue) = match selection {
+        Ok(selected) => (selected, None),
+        Err(issue) => (None, Some(issue)),
+    };
     let mut observation = json!({
-        "public_readback_stage": public_readback_stage,
-        "eligible_action": observed_action,
-        "eligible_dependencies": observed_dependencies(actions, expected_action),
-        "reservation": observed_reservation(actions, expected_action),
+        "public_readback_stage": scope.get("lifecycle_stage").cloned().unwrap_or(Value::Null),
+        "eligible_action": selected.map_or(Value::Null, RawPublicAction::selected_value),
+        "eligible_dependencies": selected.map_or_else(|| json!([]), RawPublicAction::dependencies),
+        "reservation": selected.map_or(Value::Null, RawPublicAction::reservation_active),
         "invalidated_paths": invalidated_paths(result),
         "cursor_effect": cursor_effect(result, prior_status, raw_status),
-        "last_error": normalized_last_error(result)
+        "last_error": raw_last_error(result)
     });
-    if include_assignment_workspace {
+    if expected
+        .action()
+        .and_then(PublicActionWireExpectation::assignment_workspace)
+        .is_some()
+    {
         observation["assignment_workspace"] =
-            observed_assignment_workspace(actions, expected_action);
+            selected.map_or(Value::Null, RawPublicAction::assignment_workspace);
     }
-    observation
+    ParsedPublicObservation {
+        value: observation,
+        selection_issue,
+    }
 }
 
-fn public_readback_comparison(expected: &Value) -> Value {
+fn public_readback_comparison(expected: &Value, wire: &PublicReadbackWireExpectation) -> Value {
+    let expected_action = wire.action();
+    let expected_selected = expected_action.map(|action| {
+        let mut value = action.key().value();
+        value["state"] = json!(action.state());
+        value
+    });
     let mut comparable = json!({
-        "public_readback_stage": expected
-            .get("public_readback_stage")
-            .cloned()
-            .unwrap_or(Value::Null),
-        "eligible_action": expected
-            .get("eligible_action")
-            .cloned()
-            .unwrap_or(Value::Null),
-        "eligible_dependencies": expected
-            .get("eligible_dependencies")
-            .cloned()
-            .unwrap_or(Value::Null),
-        "reservation": expected
-            .get("reservation")
-            .cloned()
-            .unwrap_or(Value::Null),
+        "public_readback_stage": wire.lifecycle_stage(),
+        "eligible_action": expected_selected,
+        "eligible_dependencies": expected_action.map_or_else(|| json!([]), |action| json!(action.dependencies())),
+        "reservation": expected_action.and_then(PublicActionWireExpectation::reservation_active),
         "invalidated_paths": expected
             .get("invalidated_paths")
             .cloned()
@@ -823,90 +923,59 @@ fn public_readback_comparison(expected: &Value) -> Value {
             .get("cursor_effect")
             .cloned()
             .unwrap_or(Value::Null),
-        "last_error": expected.get("last_error").cloned().unwrap_or(Value::Null)
+        "last_error": wire.last_error()
     });
-    if expected.get("assignment_workspace").is_some() {
-        comparable["assignment_workspace"] = expected["assignment_workspace"].clone();
+    if let Some(workspace) =
+        expected_action.and_then(PublicActionWireExpectation::assignment_workspace)
+    {
+        comparable["assignment_workspace"] = json!(workspace);
     }
     comparable
 }
 
-fn observed_action_for_expected(actions: &[Value], expected: &Value) -> Value {
-    if expected.is_null() {
+fn select_raw_public_action<'a>(
+    actions: &'a [RawPublicAction<'a>],
+    expected: Option<&PublicActionWireExpectation>,
+    readback: &PublicReadbackWireExpectation,
+) -> Result<Option<RawPublicAction<'a>>, String> {
+    let Some(expected) = expected else {
         let unexpected = actions
             .iter()
-            .filter(|action| raw_action_is_active(action))
-            .map(normalized_action_value)
+            .copied()
+            .filter(|action| readback.action_row_is_selectable(action.state))
             .collect::<Vec<_>>();
         return if unexpected.is_empty() {
-            Value::Null
+            Ok(None)
         } else {
-            Value::Array(unexpected)
+            Err(format!(
+                "oracle-owned raw action selection has extra rows: observed={}",
+                Value::Array(
+                    unexpected
+                        .iter()
+                        .map(|action| action.selected_value())
+                        .collect()
+                )
+            ))
         };
-    }
-    observed_action_row(actions, expected)
-        .map(normalized_action_value)
-        .unwrap_or(Value::Null)
-}
-
-fn observed_reservation(actions: &[Value], expected: &Value) -> Value {
-    if expected.is_null() {
-        return if actions.iter().any(raw_action_is_active) {
-            json!("unexpected_active_action")
-        } else {
-            json!("none")
-        };
-    }
-    observed_action_row(actions, expected)
-        .map(reservation_label)
-        .map_or(Value::Null, Value::from)
-}
-
-fn observed_assignment_workspace(actions: &[Value], expected: &Value) -> Value {
-    observed_action_row(actions, expected)
-        .and_then(|action| action.pointer("/assignment/repository/repository_root"))
-        .cloned()
-        .unwrap_or(Value::Null)
-}
-
-fn observed_dependencies(actions: &[Value], expected: &Value) -> Value {
-    let mut dependencies = observed_action_row(actions, expected)
-        .and_then(|action| action.get("dependencies"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(normalize_path)
-        .collect::<Vec<_>>();
-    dependencies.sort_unstable();
-    json!(dependencies)
-}
-
-fn observed_action_row<'a>(actions: &'a [Value], expected: &Value) -> Option<&'a Value> {
-    let identity_matches = |candidate: &&Value| {
-        let normalized = normalized_action_value(candidate);
-        ["role", "kind", "path"]
-            .into_iter()
-            .all(|field| normalized[field] == expected[field])
     };
-    let candidates = actions.iter().filter(identity_matches).collect::<Vec<_>>();
-    let generation = expected.get("generation");
-    let exact_generation = candidates
+    let matching = actions
         .iter()
         .copied()
-        .filter(|candidate| candidate.get("generation") == generation)
+        .filter(|action| action.has_key(expected.key()))
         .collect::<Vec<_>>();
-    match (exact_generation.as_slice(), candidates.as_slice()) {
-        ([candidate], _) | ([], [candidate]) => Some(*candidate),
-        _ => None,
+    match matching.as_slice() {
+        [selected] => Ok(Some(*selected)),
+        [] => Err(format!(
+            "oracle-owned raw action key is missing: expected={} observed_keys={}",
+            expected.key().value(),
+            Value::Array(actions.iter().map(|action| action.key_value()).collect())
+        )),
+        _ => Err(format!(
+            "oracle-owned raw action key is ambiguous: expected={} matching_rows={}",
+            expected.key().value(),
+            matching.len()
+        )),
     }
-}
-
-fn raw_action_is_active(action: &Value) -> bool {
-    matches!(
-        action.get("state").and_then(Value::as_str),
-        Some("pending" | "checked_out" | "completed" | "returned")
-    ) && normalized_action_value(action)["kind"] != json!("unknown")
 }
 
 fn compare_stable_rejection(
@@ -1049,7 +1118,12 @@ fn expected_raw_success(
         branch,
         IntentBranch::CoordinatorPrompt | IntentBranch::WorkerPrompt | IntentBranch::ReviewerPrompt
     )
-    .then(|| prior.eligible_action().map(action_value))
+    .then(|| {
+        prior
+            .public_wire_expectation(None, false)
+            .action()
+            .map(|action| action.key().value())
+    })
     .flatten()
     .unwrap_or(Value::Null);
     json!({
@@ -1086,19 +1160,15 @@ fn observed_raw_success(
         Value::Null
     } else {
         json!({
-            "role": prompt.get("role").and_then(Value::as_str).unwrap_or(""),
-            "kind": normalize_prompt_kind(
-                prompt.get("role").and_then(Value::as_str).unwrap_or(""),
-                prompt.get("action").and_then(Value::as_str).unwrap_or(""),
-                prompt.get("stage").and_then(Value::as_str).unwrap_or("")
-            ),
-            "path": normalize_path(prompt.get("path").and_then(Value::as_str).unwrap_or("")),
+            "role": prompt.get("role").cloned().unwrap_or(Value::Null),
+            "action": prompt.get("action").cloned().unwrap_or(Value::Null),
+            "stage": prompt.get("stage").cloned().unwrap_or(Value::Null),
+            "path": prompt.get("path").cloned().unwrap_or(Value::Null),
             "generation": prompt
                 .pointer("/return_contract/exact_generation")
                 .or_else(|| prompt.get("generation"))
                 .cloned()
-                .unwrap_or(Value::Null),
-            "state": "reserved"
+                .unwrap_or(Value::Null)
         })
     };
     json!({
@@ -1229,10 +1299,10 @@ fn canonical_workspace_key(value: &str) -> bool {
 fn compare_administrative_readback(
     effect: &MutationEffect,
     expected_oracle: &LifecycleOracle,
+    expected_wire: &PublicReadbackWireExpectation,
     result: &Value,
     prior_status: Option<&Value>,
     public_state: &Value,
-    assignment_workspace: Option<&str>,
 ) -> Result<(), (Value, Value, String)> {
     let structured = result.get("structuredContent").unwrap_or(&Value::Null);
     let workspace = public_state
@@ -1249,15 +1319,9 @@ fn compare_administrative_readback(
     let workspace_matches = raw_workspace
         .and_then(Value::as_str)
         .is_some_and(|raw| observed_workspace == Some(raw) && canonical_workspace_key(raw));
-    let expected_lifecycle =
-        oracle_value_in_workspace(&expected_oracle.observation(), assignment_workspace);
-    let observed_lifecycle = parse_public_observation_in_workspace(
-        &expected_lifecycle,
-        result,
-        prior_status,
-        public_state,
-        assignment_workspace.is_some(),
-    );
+    let observed_lifecycle =
+        parse_public_observation_in_workspace(expected_wire, result, prior_status, public_state);
+    let observed_lifecycle = observed_lifecycle.value;
     let observed = json!({
         "registered": workspace.get("registered").cloned().unwrap_or(Value::Null),
         "cursor": workspace.get("cursor").cloned().unwrap_or(Value::Null),
@@ -1276,9 +1340,13 @@ fn compare_administrative_readback(
             "cursor": expected_oracle.allocation_cursor(),
             "workspace_key": "<raw-readback-canonical-workspace>",
             "project_paths": expected_oracle.project_paths().iter().map(|path| path.normalized()).collect::<Vec<_>>(),
-            "lifecycle_stage": expected_lifecycle["public_readback_stage"],
-            "eligible_action": expected_lifecycle["eligible_action"],
-            "assignment_workspace": expected_lifecycle.get("assignment_workspace").cloned().unwrap_or(Value::Null)
+            "lifecycle_stage": expected_wire.lifecycle_stage(),
+            "eligible_action": expected_wire.action().map(|action| {
+                let mut value = action.key().value();
+                value["state"] = json!(action.state());
+                value
+            }),
+            "assignment_workspace": expected_wire.action().and_then(PublicActionWireExpectation::assignment_workspace)
         }),
         MutationEffect::None | MutationEffect::Lifecycle(_) => {
             return Ok(());
@@ -1367,21 +1435,11 @@ const fn public_result_label(result: PublicResult) -> &'static str {
     }
 }
 
-fn normalize_prompt_kind(role: &str, action: &str, stage: &str) -> &'static str {
-    normalize_action_kind(role, action, stage)
-}
-
-fn normalized_last_error(result: &Value) -> Value {
-    match result
+fn raw_last_error(result: &Value) -> Value {
+    result
         .pointer("/structuredContent/code")
-        .and_then(Value::as_str)
-    {
-        Some("coordination_rejected") => json!("CoordinationRejected"),
-        Some("stale_generation") => json!("StaleGeneration"),
-        Some("authorization_denied") => json!("AuthorizationDenied"),
-        Some(code) => json!(code),
-        None => Value::Null,
-    }
+        .cloned()
+        .unwrap_or(Value::Null)
 }
 
 fn oracle_intent_call(tool: &str) -> bool {
@@ -1444,232 +1502,15 @@ fn cursor_effect(result: &Value, prior_status: Option<&Value>, raw_status: &Valu
     }
 }
 
-fn invalidated_paths(result: &Value) -> Vec<&'static str> {
+fn invalidated_paths(result: &Value) -> Value {
     result
         .pointer("/structuredContent/invalidated_paths")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(normalize_path)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
-
-fn normalized_action_value(value: &Value) -> Value {
-    let path = value.get("path").and_then(Value::as_str).unwrap_or("");
-    let role = value.get("role").and_then(Value::as_str).unwrap_or("");
-    let action = value.get("action").and_then(Value::as_str).unwrap_or("");
-    let stage = value.get("stage").and_then(Value::as_str).unwrap_or("");
-    json!({
-        "role": role,
-        "kind": normalize_action_kind(role, action, stage),
-        "path": normalize_path(path),
-        "generation": value.get("generation").cloned().unwrap_or(Value::Null),
-        "state": normalize_work_state(value.get("state").and_then(Value::as_str).unwrap_or("pending"))
-    })
-}
-
-fn assignment_value(value: &Value, include_workspace: bool) -> Value {
-    let mut assignment = normalized_action_value(value);
-    if include_workspace {
-        assignment["workspace"] = value
-            .pointer("/repository/repository_root")
-            .cloned()
-            .unwrap_or(Value::Null);
-    }
-    assignment
-}
-
-fn expected_assignment_value(
-    action: &super::lifecycle_oracle::EligibleAction,
-    workspace: Option<&str>,
-) -> Value {
-    let mut assignment = action_value(action);
-    if let Some(workspace) = workspace {
-        assignment["workspace"] = json!(workspace);
-    }
-    assignment
+        .cloned()
+        .unwrap_or_else(|| json!([]))
 }
 
 fn oracle_value(observation: &PublicObservation) -> Value {
-    json!({
-        "stage": stage_label(observation.stage()),
-        "public_readback_stage": observation.public_readback_stage(),
-        "lifecycle_revision": observation.lifecycle_revision(),
-        "eligible_action": observation.eligible_action().map(action_value),
-        "eligible_dependencies": observation
-            .eligible_dependencies()
-            .iter()
-            .map(|path| path.normalized())
-            .collect::<Vec<_>>(),
-        "task_one": {
-            "implementation_accepted": observation.task_one().implementation_accepted(),
-            "review_accepted": observation.task_one().review_accepted()
-        },
-        "task_two": {
-            "implementation_accepted": observation.task_two().implementation_accepted(),
-            "review_accepted": observation.task_two().review_accepted()
-        },
-        "task_two_readiness": readiness_label(observation.task_two_readiness()),
-        "reservation": reservation_state_label(observation.reservation()),
-        "invalidated_paths": observation.invalidated_paths().iter().map(|path| path_label(*path)).collect::<Vec<_>>(),
-        "cursor_effect": cursor_effect_label(observation.cursor_effect()),
-        "last_error": observation.last_error().map(|error| format!("{error:?}"))
-    })
-}
-
-fn oracle_value_in_workspace(
-    observation: &PublicObservation,
-    assignment_workspace: Option<&str>,
-) -> Value {
-    let mut value = oracle_value(observation);
-    let Some(assignment_workspace) = assignment_workspace else {
-        return value;
-    };
-    value["assignment_workspace"] = observation
-        .eligible_action()
-        .filter(|action| matches!(action.state(), WorkState::Reserved | WorkState::Returned))
-        .map_or(Value::Null, |_| json!(assignment_workspace));
-    value
-}
-
-fn action_value(action: &super::lifecycle_oracle::EligibleAction) -> Value {
-    json!({
-        "role": role_label(action.role()),
-        "kind": action.publication_assignment().map_or_else(
-            || action_kind_label(action.kind()),
-            publication_assignment_label,
-        ),
-        "path": path_label(action.path()),
-        "generation": action.generation(),
-        "state": work_state_label(action.state())
-    })
-}
-
-const fn role_label(role: Role) -> &'static str {
-    match role {
-        Role::Coordinator => "coordinator",
-        Role::Worker => "worker",
-        Role::Reviewer => "reviewer",
-    }
-}
-
-const fn action_kind_label(kind: ActionKind) -> &'static str {
-    match kind {
-        ActionKind::Author => "author",
-        ActionKind::PlanningReview => "planning_review",
-        ActionKind::Implement => "implement",
-        ActionKind::TaskReview => "task_review",
-        ActionKind::Correct => "correct",
-        ActionKind::HolisticReview => "holistic_review",
-    }
-}
-
-const fn publication_assignment_label(assignment: PublicationAssignment) -> &'static str {
-    match assignment {
-        PublicationAssignment::InitiativeSprawlReview => "initiative_sprawl_review",
-        PublicationAssignment::SemverClassification => "semver_classification",
-        PublicationAssignment::GeneratedPlanningSnapshot => "generated_planning_snapshot",
-        PublicationAssignment::AuthorizedPublication => "authorized_publication",
-    }
-}
-
-const fn path_label(path: Path) -> &'static str {
-    path.normalized()
-}
-
-const fn stage_label(stage: OracleStage) -> &'static str {
-    match stage {
-        OracleStage::NotStarted => "not_started",
-        OracleStage::AuthoredPlanning => "authored_planning",
-        OracleStage::PlanningReview => "planning_review",
-        OracleStage::Implementation => "implementation",
-        OracleStage::TaskReview => "task_review",
-        OracleStage::HolisticReview => "holistic_review",
-        OracleStage::PublicationEligible => "publication_eligible",
-        OracleStage::Published => "published",
-    }
-}
-
-const fn work_state_label(state: WorkState) -> &'static str {
-    match state {
-        WorkState::Eligible => "eligible",
-        WorkState::Reserved => "reserved",
-        WorkState::Returned => "returned",
-    }
-}
-
-const fn reservation_state_label(state: ReservationState) -> &'static str {
-    match state {
-        ReservationState::None => "none",
-        ReservationState::Available => "available",
-        ReservationState::Reserved => "reserved",
-        ReservationState::Returned => "returned",
-    }
-}
-
-const fn readiness_label(state: TaskReadiness) -> &'static str {
-    match state {
-        TaskReadiness::Blocked => "blocked",
-        TaskReadiness::Ready => "ready",
-        TaskReadiness::Accepted => "accepted",
-    }
-}
-
-const fn cursor_effect_label(state: super::lifecycle_oracle::CursorEffect) -> &'static str {
-    match state {
-        super::lifecycle_oracle::CursorEffect::Unchanged => "unchanged",
-        super::lifecycle_oracle::CursorEffect::AdvancedOnce => "advanced_once",
-    }
-}
-
-fn normalize_action_kind(role: &str, action: &str, stage: &str) -> &'static str {
-    match (role, action, stage) {
-        ("coordinator", "author", _) => "author",
-        ("reviewer", "review", "planning_review") => "planning_review",
-        ("worker", "implement", _) => "implement",
-        ("reviewer", "review", "task_review") => "task_review",
-        ("worker", "correct", _) => "correct",
-        ("reviewer", "review", "holistic_cycle_review") => "holistic_review",
-        ("reviewer", "review", "initiative_sprawl_review") => "initiative_sprawl_review",
-        ("coordinator", "verify", "semver_classification") => "semver_classification",
-        ("coordinator", "generate", "generated_planning_snapshot") => "generated_planning_snapshot",
-        ("coordinator", "publish", "authorized_publication") => "authorized_publication",
-        _ => "unknown",
-    }
-}
-
-fn normalize_path(path: &str) -> &'static str {
-    Path::normalize(path).map_or("unknown", Path::normalized)
-}
-
-fn normalize_work_state(state: &str) -> &'static str {
-    match state {
-        "checked_out" | "completed" => "reserved",
-        "returned" => "returned",
-        "pending" => "eligible",
-        "accepted" => "accepted",
-        "blocked" => "blocked",
-        _ => "unknown",
-    }
-}
-
-fn reservation_label(action: &Value) -> &'static str {
-    if action
-        .pointer("/reservation/active")
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
-        return "reserved";
-    }
-    match action.get("state").and_then(Value::as_str) {
-        Some("checked_out" | "completed") => "reserved",
-        Some("returned") => "returned",
-        Some(_) => "available",
-        None => "none",
-    }
+    observation.diagnostic_value()
 }
 
 #[cfg(test)]
@@ -1715,7 +1556,13 @@ fn composed_observation_for_mutation_test(
     prior_status: Option<&Value>,
     raw_status: &Value,
 ) -> Value {
-    parse_public_observation(&oracle_value(expected), result, prior_status, raw_status)
+    parse_public_observation(
+        &expected.public_wire_expectation(None, false),
+        result,
+        prior_status,
+        raw_status,
+    )
+    .value
 }
 
 #[cfg(test)]
@@ -1724,20 +1571,173 @@ mod tests {
     use crate::conformance::lifecycle_oracle::FixtureMutation;
 
     #[test]
-    fn p04_c03_t01_public_readback_parser_has_no_lifecycle_reducer() {
+    fn p04_c03_t01_raw_observation_boundary_cannot_own_lifecycle_vocabulary() {
         let source = include_str!("scenario_observation.rs");
+        let boundary = source
+            .split_once("struct ParsedPublicObservation")
+            .expect("typed raw observation boundary")
+            .1
+            .split_once("fn compare_stable_rejection")
+            .expect("stable rejection boundary")
+            .0;
 
-        for forbidden in [
-            "fn normalized_lifecycle_revision",
-            "fn action_dependencies_ready",
-            "fn active_state_rank",
+        for required in [
+            "RawPublicAction",
+            "PublicReadbackWireExpectation",
+            "PublicActionWireKey",
+            "expected.role()",
+            "expected.action()",
+            "expected.stage()",
+            "expected.path()",
+            "expected.generation()",
         ] {
-            assert_eq!(
-                source.matches(forbidden).count(),
-                1,
-                "public readback still reconstructs oracle semantics through {forbidden}"
+            assert!(
+                boundary.contains(required),
+                "raw observation boundary lost exact oracle-key comparison: {required}"
             );
         }
+        for forbidden in [
+            "ActionKind",
+            "OracleStage",
+            "Path::normalize",
+            "PublicationAssignment",
+            "ReservationState",
+            "TaskReadiness",
+            "WorkState",
+            "normalize_",
+            "raw_action_is_active",
+            "unexpected_active_action",
+            "\"pending\"",
+            "\"checked_out\"",
+            "\"completed\"",
+            "\"returned\"",
+            "\"eligible\"",
+            "\"reserved\"",
+        ] {
+            assert!(
+                !boundary.contains(forbidden),
+                "raw observation boundary retained lifecycle interpretation: {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn p04_c03_t01_public_readback_compares_exact_raw_assignment_state() {
+        let expected = reserved_author();
+        let expected_action = expected
+            .eligible_action()
+            .expect("reserved author assignment");
+        let mut checked_out_action = action(
+            "P01",
+            expected_action.generation(),
+            "coordinator",
+            "author",
+            "authored_planning",
+            "checked_out",
+        );
+        checked_out_action["reservation"] = json!({"active": true});
+        let checked_out = status("authored_planning", 5, json!([checked_out_action]));
+        compare_public_observation(
+            &expected,
+            &json!({"isError": false}),
+            Some(&checked_out),
+            &checked_out,
+        )
+        .expect("the exact checked-out wire state matches the oracle expectation");
+
+        let mut completed_action = action(
+            "P01",
+            expected_action.generation(),
+            "coordinator",
+            "author",
+            "authored_planning",
+            "completed",
+        );
+        completed_action["reservation"] = json!({"active": true});
+        let completed = status("authored_planning", 5, json!([completed_action]));
+        compare_public_observation(
+            &expected,
+            &json!({"isError": false}),
+            Some(&checked_out),
+            &completed,
+        )
+        .expect_err("a semantic-equivalent but raw-different assignment state must diverge");
+    }
+
+    #[test]
+    fn p04_c03_t01_oracle_raw_key_fails_precisely_for_missing_ambiguous_and_extra_rows() {
+        let expected = reserved_author();
+        let expected_action = expected
+            .eligible_action()
+            .expect("reserved author assignment");
+        let mut selected = action(
+            "P01",
+            expected_action.generation(),
+            "coordinator",
+            "author",
+            "authored_planning",
+            "checked_out",
+        );
+        selected["reservation"] = json!({"active": true});
+        let wire = expected.public_wire_expectation(None, false);
+
+        let missing = parse_public_observation(
+            &wire,
+            &json!({"isError": false}),
+            None,
+            &status("authored_planning", 5, json!([])),
+        );
+        assert!(
+            missing
+                .selection_issue
+                .as_deref()
+                .is_some_and(|issue| issue.contains("raw action key is missing")),
+            "missing keyed row was not diagnosed exactly: {:?}",
+            missing.selection_issue
+        );
+
+        let duplicate = parse_public_observation(
+            &wire,
+            &json!({"isError": false}),
+            None,
+            &status("authored_planning", 5, json!([selected.clone(), selected])),
+        );
+        assert!(
+            duplicate
+                .selection_issue
+                .as_deref()
+                .is_some_and(|issue| issue.contains("raw action key is ambiguous")),
+            "duplicate keyed rows were not diagnosed exactly: {:?}",
+            duplicate.selection_issue
+        );
+
+        let no_action = LifecycleOracle::initial().observation();
+        let no_action_wire = no_action.public_wire_expectation(None, false);
+        let extra = parse_public_observation(
+            &no_action_wire,
+            &json!({"isError": false}),
+            None,
+            &status(
+                "not_started",
+                0,
+                json!([action(
+                    "P01",
+                    1,
+                    "coordinator",
+                    "author",
+                    "authored_planning",
+                    "pending"
+                )]),
+            ),
+        );
+        assert!(
+            extra
+                .selection_issue
+                .as_deref()
+                .is_some_and(|issue| issue.contains("action selection has extra rows")),
+            "extra selectable row was not diagnosed exactly: {:?}",
+            extra.selection_issue
+        );
     }
 
     fn reserved_author() -> PublicObservation {
@@ -1801,6 +1801,14 @@ mod tests {
             "dependencies": [],
             "reservation": null
         })
+    }
+
+    fn expected_selected_wire(observation: &PublicObservation) -> Value {
+        let wire = observation.public_wire_expectation(None, false);
+        let action = wire.action().expect("selected wire action");
+        let mut value = action.key().value();
+        value["state"] = json!(action.state());
+        value
     }
 
     fn adapter_with_oracle(oracle: LifecycleOracle) -> LifecycleObservationAdapter {
@@ -1891,6 +1899,12 @@ mod tests {
         let arguments = return_planning_review_arguments();
         let result = json!({"isError": false, "structuredContent": {}});
         let planning_actions = |state| {
+            let mut review = action("P01", 1, "reviewer", "review", "planning_review", state);
+            review["reservation"] = match state {
+                "checked_out" => json!({"active": true}),
+                "returned" => json!({"active": false}),
+                _ => Value::Null,
+            };
             json!([
                 action(
                     "P01",
@@ -1900,7 +1914,7 @@ mod tests {
                     "authored_planning",
                     "accepted"
                 ),
-                action("P01", 1, "reviewer", "review", "planning_review", state)
+                review
             ])
         };
         let checked_out = status("planning_review", 5, planning_actions("checked_out"));
@@ -1986,7 +2000,7 @@ mod tests {
                     "authored_planning",
                     "accepted"
                 ),
-                action("P01", 2, "reviewer", "review", "planning_review", "pending")
+                action("P01", 1, "reviewer", "review", "planning_review", "pending")
             ]),
         );
         let ordinary = composed_observation_for_mutation_test(
@@ -2020,11 +2034,12 @@ mod tests {
             &raw,
         );
         assert_ne!(ordinary, substituted);
+        assert_eq!(ordinary["eligible_action"]["action"], json!("review"));
         assert_eq!(
-            ordinary["eligible_action"]["kind"],
+            ordinary["eligible_action"]["stage"],
             json!("planning_review")
         );
-        assert_eq!(substituted["eligible_action"]["kind"], json!("author"));
+        assert_eq!(substituted["eligible_action"], Value::Null);
     }
 
     #[test]
@@ -2042,17 +2057,14 @@ mod tests {
             .expect("reserved task-two fixture");
         let expected = oracle.observation();
         let expected_action = expected.eligible_action().expect("task two action");
+        let wire = expected.public_wire_expectation(None, false);
+        let key = wire.action().expect("task two wire action").key();
         let mut ready = action(
             "P01/I01/S01/C01/T02",
             expected_action.generation(),
-            role_label(expected_action.role()),
-            match expected_action.kind() {
-                ActionKind::Implement => "implement",
-                ActionKind::Correct => "correct",
-                ActionKind::TaskReview => "review",
-                other => panic!("unexpected task-two action {other:?}"),
-            },
-            "implementation",
+            key.role(),
+            key.action(),
+            key.stage(),
             "checked_out",
         );
         ready["dependencies"] = json!(["P01/I01/S01/C01/T01"]);
@@ -2068,7 +2080,7 @@ mod tests {
             parsed["eligible_dependencies"],
             json!(["P01/I01/S01/C01/T01"])
         );
-        assert_eq!(parsed["reservation"], json!("reserved"));
+        assert_eq!(parsed["reservation"], json!(true));
     }
 
     #[test]
@@ -2097,7 +2109,7 @@ mod tests {
             composed_observation_for_mutation_test(&expected, &rejected, Some(&prior), &after);
         assert_eq!(parsed["invalidated_paths"], json!(["P01/I01/S01/C01/T02"]));
         assert_eq!(parsed["cursor_effect"], json!("advanced_once"));
-        assert_eq!(parsed["last_error"], json!("CoordinationRejected"));
+        assert_eq!(parsed["last_error"], json!("coordination_rejected"));
     }
 
     #[test]
@@ -2415,7 +2427,7 @@ mod tests {
 
             assert_eq!(
                 observed["eligible_action"],
-                action_value(expected.eligible_action().expect("eligible assignment")),
+                expected_selected_wire(&expected),
                 "adapter filtered oracle-owned assignment {assignment:?}"
             );
         }
@@ -2676,7 +2688,14 @@ mod tests {
         let readback = unscoped_status(Some(1), json!(["P01"]));
         let mut adapter = adapter_with_oracle(LifecycleOracle::initial());
         adapter
-            .observe_prepared_for_test("import", "admin_import", &request, &raw, Some(&readback))
+            .observe_prepared_for_test_with_scope(
+                "import",
+                "admin_import",
+                &request,
+                &raw,
+                Some(&readback),
+                false,
+            )
             .expect("exact import raw/readback closes");
         assert!(adapter.oracle.is_imported_candidate());
         assert_eq!(adapter.oracle.observation().lifecycle_revision(), 0);
@@ -2835,12 +2854,13 @@ mod tests {
         for (label, wrong_readback) in wrong_readbacks {
             let mut adapter = adapter_with_oracle(LifecycleOracle::initial());
             adapter
-                .observe_prepared_for_test(
+                .observe_prepared_for_test_with_scope(
                     "import",
                     "admin_import",
                     &import_request,
                     &import_raw,
                     Some(&import_readback),
+                    false,
                 )
                 .expect("import fixture");
             let imported = adapter.oracle.clone();
@@ -2858,12 +2878,13 @@ mod tests {
 
         let mut revision_authority = adapter_with_oracle(LifecycleOracle::initial());
         revision_authority
-            .observe_prepared_for_test(
+            .observe_prepared_for_test_with_scope(
                 "import",
                 "admin_import",
                 &import_request,
                 &import_raw,
                 Some(&import_readback),
+                false,
             )
             .expect("import fixture");
         revision_authority
@@ -3056,7 +3077,14 @@ mod tests {
         let mut adapter = adapter_with_oracle(oracle);
 
         adapter
-            .observe_prepared_for_test("purge", "admin_purge", &request, &raw, Some(&removed))
+            .observe_prepared_for_test_with_scope(
+                "purge",
+                "admin_purge",
+                &request,
+                &raw,
+                Some(&removed),
+                false,
+            )
             .expect("confirmed purge closes only after exact unregistered readback");
         assert_eq!(adapter.oracle, LifecycleOracle::initial());
     }
@@ -3331,7 +3359,7 @@ mod tests {
     }
 
     #[test]
-    fn p04_c03_t01_selected_assignment_normalization_distinguishes_every_target_path() {
+    fn p04_c03_t01_raw_selection_key_distinguishes_every_target_path() {
         let paths = [
             "P01",
             "P01/I01",
@@ -3340,8 +3368,8 @@ mod tests {
             "P01/I01/S01/C01/T01",
             "P01/I01/S01/C01/T02",
         ];
-        let normalized = paths.map(|path| {
-            normalized_action_value(&action(
+        let raw_keys = paths.map(|path| {
+            RawPublicAction::parse(&action(
                 path,
                 1,
                 "coordinator",
@@ -3349,12 +3377,13 @@ mod tests {
                 "authored_planning",
                 "checked_out",
             ))
+            .key_value()
         });
 
         for left in 0..paths.len() {
             for right in (left + 1)..paths.len() {
                 assert_ne!(
-                    normalized[left], normalized[right],
+                    raw_keys[left], raw_keys[right],
                     "selected assignment paths {} and {} aliased",
                     paths[left], paths[right]
                 );
@@ -3435,15 +3464,11 @@ mod tests {
                     .expect_err("selected assignment path substitution must fail");
 
                 let readback = status(stage, 1, json!([raw]));
-                let observed = parse_public_observation(
-                    &oracle_value(&prior),
-                    &json!({"isError": false}),
-                    None,
-                    &readback,
-                );
-                assert_ne!(
-                    observed["eligible_action"],
-                    action_value(&expected),
+                let wire = prior.public_wire_expectation(None, false);
+                let observed =
+                    parse_public_observation(&wire, &json!({"isError": false}), None, &readback);
+                assert!(
+                    observed.selection_issue.is_some(),
                     "readback substituted {substituted:?} for {target:?}"
                 );
             }
@@ -3541,8 +3566,15 @@ mod tests {
 
         assert_eq!(
             observed["eligible_action"],
-            action_value(expected_action),
-            "the prepared key must compare its exact raw row without replaying lifecycle selection"
+            json!({
+                "role": "coordinator",
+                "action": "author",
+                "stage": "authored_planning",
+                "path": "P01",
+                "generation": expected_action.generation(),
+                "state": "completed"
+            }),
+            "the prepared key must select its exact raw row without replaying lifecycle state"
         );
     }
 
@@ -3590,6 +3622,15 @@ mod tests {
             "context_digest": "sha256:fixture-context",
             "outcome": "completed"
         });
+        let mut completed_implementation = action(
+            completed.path().normalized(),
+            completed.generation(),
+            "worker",
+            "implement",
+            "implementation",
+            "completed",
+        );
+        completed_implementation["reservation"] = json!({"active": false});
         let mut raw_actions = vec![
             action(
                 "P01",
@@ -3607,14 +3648,7 @@ mod tests {
                 "planning_review",
                 "accepted",
             ),
-            action(
-                completed.path().normalized(),
-                completed.generation(),
-                "worker",
-                "implement",
-                "implementation",
-                "completed",
-            ),
+            completed_implementation,
         ];
         raw_actions.push(action(
             completed.path().normalized(),
@@ -3678,22 +3712,22 @@ mod tests {
         selected["assignment"]["repository"]["repository_root"] = json!("/fixture/repository-two");
         let corrupted = status("authored_planning", 5, json!([selected]));
         let expected =
-            oracle_value_in_workspace(&reserved_author(), Some("/fixture/repository-one"));
+            reserved_author().public_wire_expectation(Some("/fixture/repository-one"), false);
 
         let ordinary = parse_public_observation_in_workspace(
             &expected,
             &json!({"isError": false}),
             None,
             &ordinary,
-            true,
-        );
+        )
+        .value;
         let corrupted = parse_public_observation_in_workspace(
             &expected,
             &json!({"isError": false}),
             None,
             &corrupted,
-            true,
-        );
+        )
+        .value;
 
         assert_ne!(
             ordinary, corrupted,

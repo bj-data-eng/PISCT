@@ -171,6 +171,21 @@ impl RuntimeCall {
     }
 }
 
+fn oracle_public_readback_is_scoped(call: &RuntimeCall, arguments: &Value) -> bool {
+    if call.tool == "coordinator_status" {
+        return arguments.get("path").is_some_and(|path| !path.is_null());
+    }
+    matches!(
+        &call.state_effect,
+        StateEffect::Readback {
+            tool,
+            arguments,
+            ..
+        } if tool == "coordinator_status"
+            && arguments.get("path").is_some_and(|path| !path.is_null())
+    )
+}
+
 #[derive(Debug)]
 struct PendingRuntimeCall {
     call: RuntimeCall,
@@ -599,17 +614,28 @@ impl<'a> ScenarioRuntime<'a> {
             })?;
         let before = self.capture_before_state(&call)?;
         let (client, metadata, repository) = self.client_context(&call.client)?;
+        let assignment_workspace = self
+            .repositories
+            .get(&repository)
+            .map(|repository| repository.assignment_workspace.as_str())
+            .ok_or_else(|| format!("runtime repository {repository:?} is missing"))?;
         let request = json!({
             "method":"tools/call",
             "name":call.tool,
             "arguments":arguments,
             "_meta":metadata
         });
+        let public_readback_scoped = oracle_public_readback_is_scoped(
+            &call,
+            request.get("arguments").unwrap_or(&Value::Null),
+        );
         let oracle_prepare = self.oracle_adapter.as_mut().map(|adapter| {
-            adapter.prepare(
+            adapter.prepare_in_workspace(
                 &call.id,
                 &call.tool,
                 request.get("arguments").unwrap_or(&Value::Null),
+                Some(assignment_workspace),
+                public_readback_scoped,
             )
         });
         if let Some(Err(mismatch)) = oracle_prepare {
@@ -659,18 +685,29 @@ impl<'a> ScenarioRuntime<'a> {
                     )
                 })?;
             let before = self.capture_before_state(&call)?;
-            let (client, metadata, _) = self.client_context(&call.client)?;
+            let (client, metadata, repository) = self.client_context(&call.client)?;
+            let assignment_workspace = self
+                .repositories
+                .get(&repository)
+                .map(|repository| repository.assignment_workspace.as_str())
+                .ok_or_else(|| format!("runtime repository {repository:?} is missing"))?;
             let request = json!({
                 "method":"tools/call",
                 "name":call.tool,
                 "arguments":arguments,
                 "_meta":metadata
             });
+            let public_readback_scoped = oracle_public_readback_is_scoped(
+                &call,
+                request.get("arguments").unwrap_or(&Value::Null),
+            );
             let oracle_prepare = self.oracle_adapter.as_mut().map(|adapter| {
-                adapter.prepare(
+                adapter.prepare_in_workspace(
                     &call.id,
                     &call.tool,
                     request.get("arguments").unwrap_or(&Value::Null),
+                    Some(assignment_workspace),
+                    public_readback_scoped,
                 )
             });
             if let Some(Err(mismatch)) = oracle_prepare {
@@ -832,19 +869,13 @@ impl<'a> ScenarioRuntime<'a> {
                             .is_some())
                 })
         };
-        let assignment_workspace = self
-            .repositories
-            .get(&repository)
-            .map(|repository| repository.assignment_workspace.clone())
-            .ok_or_else(|| format!("runtime repository {repository:?} is missing"))?;
         let oracle_result = self.oracle_adapter.as_mut().map(|adapter| {
-            adapter.observe_in_workspace(
+            adapter.observe_prepared(
                 &call.id,
                 &call.tool,
                 request.get("arguments").unwrap_or(&Value::Null),
                 &observed,
                 oracle_public_state,
-                Some(&assignment_workspace),
             )
         });
         if let Some(Err(mismatch)) = oracle_result {
