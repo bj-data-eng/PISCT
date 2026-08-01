@@ -82,7 +82,17 @@ fn semantic_fixture() -> Value {
             "task_order": ["P01/I01/S01/C01/T01", "P01/I01/S01/C01/T02"]
         },
         "oracle_revision_before": 7,
-        "raw_result": {"isError": false, "structuredContent": {"path": "P01/I01/S01/C01/T01"}},
+        "raw_result": {
+            "content": [],
+            "isError": false,
+            "structuredContent": {
+                "context_digest": "sha256:assignment-key",
+                "detail": "Completed",
+                "operation": "coordinator_submit",
+                "path": "P01/I01/S01/C01/T01",
+                "workspace_cursor": 1
+            }
+        },
         "normalized_public_post_state": {
             "lifecycle_revision": 8,
             "stage": "implementation",
@@ -185,6 +195,98 @@ fn mutate(
         .expect("valid receipt-shaped mutation")
 }
 
+fn remove(receipt: &ExecutedLifecycleReceipt, pointer: &str) -> ExecutedLifecycleReceipt {
+    let mut semantic = receipt.semantic_value();
+    let (parent, key) = pointer.rsplit_once('/').expect("JSON pointer has a parent");
+    semantic
+        .pointer_mut(parent)
+        .and_then(Value::as_object_mut)
+        .and_then(|object| object.remove(key))
+        .expect("receipt fixture field exists");
+    receipt_from_semantic(semantic)
+}
+
+fn complete_public_status(action: Value) -> Value {
+    json!({
+        "content": [],
+        "isError": false,
+        "structuredContent": {
+            "scope": {
+                "actions": [action],
+                "findings": [],
+                "generated_operation": null,
+                "git_evidence": {
+                    "direct": {"aggregation":"direct","commits":[],"spans":[]},
+                    "path": "P01/I01/S01/C01/T01",
+                    "recursive": {"aggregation":"recursive","commits":[],"spans":[]}
+                },
+                "lifecycle_stage": "implementation",
+                "planning": {
+                    "accepted": null,
+                    "candidate": {"snapshot_digest":"sha256:candidate","snapshot_id":"candidate"},
+                    "interrupted_stage": null
+                },
+                "publication": null,
+                "scope": "P01/I01/S01/C01/T01"
+            },
+            "workspace": {
+                "cursor": 1,
+                "project_paths": ["P01"],
+                "registered": true,
+                "workspace_key": "repo-sha256:worker"
+            }
+        }
+    })
+}
+
+fn complete_action(kind: &str, role: &str, stage: &str, state: &str) -> Value {
+    json!({
+        "action": kind,
+        "assignment": null,
+        "dependencies": [],
+        "generation": 1,
+        "path": "P01/I01/S01/C01/T01",
+        "persisted_gate": null,
+        "reservation": null,
+        "role": role,
+        "selected_snapshot": {"snapshot_digest":"sha256:candidate","snapshot_id":"candidate"},
+        "stage": stage,
+        "state": state
+    })
+}
+
+fn complete_projection_receipt() -> ExecutedLifecycleReceipt {
+    let mut semantic = semantic_fixture();
+    let before = complete_public_status(complete_action(
+        "implement",
+        "worker",
+        "implementation",
+        "checked_out",
+    ));
+    let after = complete_public_status(complete_action(
+        "review",
+        "reviewer",
+        "task_review",
+        "pending",
+    ));
+    semantic["normalized_public_pre_state"] = before.clone();
+    semantic["oracle_transition"]["normalized_public_before"] = before;
+    semantic["normalized_public_post_state"] = after.clone();
+    semantic["oracle_transition"]["normalized_public_after"] = after;
+    semantic["raw_result"] = json!({
+        "content": [],
+        "isError": false,
+        "structuredContent": {
+            "context_digest": "sha256:assignment-key",
+            "detail": "Completed",
+            "operation": "coordinator_submit",
+            "path": "P01/I01/S01/C01/T01",
+            "workspace_cursor": 1
+        }
+    });
+    receipt_from_semantic(semantic)
+}
+
 #[test]
 fn p04_c04_t06_sha256_matches_empty_and_abc_known_vectors() {
     assert_eq!(
@@ -212,11 +314,11 @@ fn p04_c04_t06_derives_all_axes_pairs_transition_and_digest_from_authoritative_r
     assert!(coverage.semantic_digest().starts_with("sha256:"));
     assert_eq!(coverage.semantic_digest().len(), 71);
     let canonical = canonical_semantic_json_for_test(&receipt, &observed);
-    const CANONICAL_RECEIPT: &str = r#"{"normalized_actual_request":{"arguments":{"context_digest":"sha256:assignment-key","generation":1,"outcome":"completed","path":"P01/I01/S01/C01/T01"},"tool":"coordinator_submit"},"client_workspace":"repo-sha256:worker","target":"P01/I01/S01/C01/T01","normalized_public_pre_state":{"lifecycle_revision":7,"stage":"implementation","task_order":["P01/I01/S01/C01/T01","P01/I01/S01/C01/T02"]},"oracle_revision_before":7,"oracle_transition":{"after":{"cursor_effect":"unchanged","eligible_action":{"generation":1,"kind":"task_review","path":"P01/I01/S01/C01/T01","role":"reviewer","state":"pending"},"eligible_dependencies":[],"invalidated_paths":[],"last_error":null,"lifecycle_revision":8,"public_readback_stage":"implementation","reservation":"available","stage":"task_review","task_one":{"implementation_accepted":true,"review_accepted":false},"task_two":{"implementation_accepted":false,"review_accepted":false},"task_two_readiness":"blocked"},"before":{"cursor_effect":"unchanged","eligible_action":{"generation":1,"kind":"implement","path":"P01/I01/S01/C01/T01","role":"worker","state":"reserved"},"eligible_dependencies":[],"invalidated_paths":[],"last_error":null,"lifecycle_revision":7,"public_readback_stage":"implementation","reservation":"reserved","stage":"implementation","task_one":{"implementation_accepted":false,"review_accepted":false},"task_two":{"implementation_accepted":false,"review_accepted":false},"task_two_readiness":"blocked"},"normalized_public_after":{"lifecycle_revision":8,"stage":"implementation","task_order":["P01/I01/S01/C01/T01","P01/I01/S01/C01/T02"]},"normalized_public_before":{"lifecycle_revision":7,"stage":"implementation","task_order":["P01/I01/S01/C01/T01","P01/I01/S01/C01/T02"]},"outcome":"accepted","selected":{"action":"complete","role":"worker","target":"P01/I01/S01/C01/T01"},"selection_basis":{"imported_candidate":false}},"raw_result":{"isError":false,"structuredContent":{"path":"P01/I01/S01/C01/T01"}},"normalized_public_post_state":{"lifecycle_revision":8,"stage":"implementation","task_order":["P01/I01/S01/C01/T01","P01/I01/S01/C01/T02"]},"closed_assignment_ledger":[{"action":"implement","assignment_key":"sha256:assignment-key","generation":1,"path":"P01/I01/S01/C01/T01","workspace":"repo-sha256:worker"}],"observed_lifecycle_tuple":{"authority_mode":"authorized","lifecycle_action":"complete","path_kind":"first task","result_class":"success","role":"worker","stage":"implementation"}}"#;
+    const CANONICAL_RECEIPT: &str = r#"{"normalized_actual_request":{"arguments":{"context_digest":"sha256:assignment-key","generation":1,"outcome":"completed","path":"P01/I01/S01/C01/T01"},"tool":"coordinator_submit"},"client_workspace":"repo-sha256:worker","target":"P01/I01/S01/C01/T01","normalized_public_pre_state":{"lifecycle_revision":7,"stage":"implementation","task_order":["P01/I01/S01/C01/T01","P01/I01/S01/C01/T02"]},"oracle_revision_before":7,"oracle_transition":{"after":{"cursor_effect":"unchanged","eligible_action":{"generation":1,"kind":"task_review","path":"P01/I01/S01/C01/T01","role":"reviewer","state":"pending"},"eligible_dependencies":[],"invalidated_paths":[],"last_error":null,"lifecycle_revision":8,"public_readback_stage":"implementation","reservation":"available","stage":"task_review","task_one":{"implementation_accepted":true,"review_accepted":false},"task_two":{"implementation_accepted":false,"review_accepted":false},"task_two_readiness":"blocked"},"before":{"cursor_effect":"unchanged","eligible_action":{"generation":1,"kind":"implement","path":"P01/I01/S01/C01/T01","role":"worker","state":"reserved"},"eligible_dependencies":[],"invalidated_paths":[],"last_error":null,"lifecycle_revision":7,"public_readback_stage":"implementation","reservation":"reserved","stage":"implementation","task_one":{"implementation_accepted":false,"review_accepted":false},"task_two":{"implementation_accepted":false,"review_accepted":false},"task_two_readiness":"blocked"},"normalized_public_after":{"lifecycle_revision":8,"stage":"implementation","task_order":["P01/I01/S01/C01/T01","P01/I01/S01/C01/T02"]},"normalized_public_before":{"lifecycle_revision":7,"stage":"implementation","task_order":["P01/I01/S01/C01/T01","P01/I01/S01/C01/T02"]},"outcome":"accepted","selected":{"action":"complete","role":"worker","target":"P01/I01/S01/C01/T01"},"selection_basis":{"imported_candidate":false}},"raw_result":{"content":[],"isError":false,"structuredContent":{"context_digest":"sha256:assignment-key","detail":"Completed","operation":"coordinator_submit","path":"P01/I01/S01/C01/T01","workspace_cursor":1}},"normalized_public_post_state":{"lifecycle_revision":8,"stage":"implementation","task_order":["P01/I01/S01/C01/T01","P01/I01/S01/C01/T02"]},"closed_assignment_ledger":[{"action":"implement","assignment_key":"sha256:assignment-key","generation":1,"path":"P01/I01/S01/C01/T01","workspace":"repo-sha256:worker"}],"observed_lifecycle_tuple":{"authority_mode":"authorized","lifecycle_action":"complete","path_kind":"first task","result_class":"success","role":"worker","stage":"implementation"}}"#;
     assert_eq!(canonical, CANONICAL_RECEIPT);
     assert_eq!(
         coverage.semantic_digest(),
-        "sha256:b93eebe477304de115c4066917f5190c3f858b38c4584d26241649ffaeb97183"
+        "sha256:bdcfd671bb1d4cd87ee7e1cb3d75fc8947707ebdd0eceb14b560533ddde0e95b"
     );
     assert!(canonical.starts_with("{\"normalized_actual_request\":"));
     assert!(canonical.ends_with('}'));
@@ -655,6 +757,107 @@ fn p04_c04_t06_ledger_result_envelope_and_full_readback_closure_fail_closed() {
             ObservedLifecycleTuple::try_from(audit(&changed, &expected)),
             Err(ReceiptMismatch::Closure),
             "full transition/readback closure mutation {pointer}"
+        );
+    }
+}
+
+#[test]
+fn p04_c04_t06_raw_success_requires_the_exact_action_specific_oracle_envelope() {
+    let expected = expected_case();
+    let exact = mutate(
+        &receipt(),
+        "/raw_result",
+        json!({
+            "content": [],
+            "isError": false,
+            "structuredContent": {
+                "context_digest": "sha256:assignment-key",
+                "detail": "Completed",
+                "operation": "coordinator_submit",
+                "path": "P01/I01/S01/C01/T01",
+                "workspace_cursor": 1
+            }
+        }),
+    );
+    ObservedLifecycleTuple::try_from(audit(&exact, &expected))
+        .expect("the oracle-owned coordinator_submit success envelope is exact");
+
+    let missing = remove(&exact, "/raw_result/structuredContent/workspace_cursor");
+    let extra = mutate(
+        &exact,
+        "/raw_result/structuredContent/unexpected",
+        json!(true),
+    );
+    let mismatched = mutate(
+        &exact,
+        "/raw_result/structuredContent/operation",
+        json!("coordinator_start"),
+    );
+    for (label, changed) in [
+        ("missing required field", missing),
+        ("extra field", extra),
+        ("mismatched field", mismatched),
+    ] {
+        assert_eq!(
+            ObservedLifecycleTuple::try_from(audit(&changed, &expected)),
+            Err(ReceiptMismatch::Result),
+            "{label} cannot classify as success"
+        );
+    }
+}
+
+#[test]
+fn p04_c04_t06_joint_nested_post_copies_cannot_self_certify_public_closure() {
+    let expected = expected_case();
+    let baseline = complete_projection_receipt();
+    ObservedLifecycleTuple::try_from(audit(&baseline, &expected))
+        .expect("complete public projection fixture closes");
+
+    let mutations = [
+        (
+            "/structuredContent/scope/actions/0/selected_snapshot/snapshot_digest",
+            json!("sha256:joint-action-copy"),
+        ),
+        (
+            "/structuredContent/scope/findings",
+            json!([{
+                "disposition":"open",
+                "finding_id":"joint-finding",
+                "kind":"implementation",
+                "path":"P01/I01/S01/C01/T01",
+                "severity":"high",
+                "summary":"joint copy"
+            }]),
+        ),
+        (
+            "/structuredContent/scope/generated_operation",
+            json!({"joint":"generated_operation"}),
+        ),
+        (
+            "/structuredContent/scope/git_evidence/path",
+            json!("P01/I01/S01/C01/T02"),
+        ),
+        (
+            "/structuredContent/scope/planning/candidate/snapshot_digest",
+            json!("sha256:joint-planning-copy"),
+        ),
+        (
+            "/structuredContent/scope/publication",
+            json!({"joint":"publication"}),
+        ),
+    ];
+    for (suffix, value) in mutations {
+        let post_pointer = format!("/normalized_public_post_state{suffix}");
+        let oracle_pointer = format!("/oracle_transition/normalized_public_after{suffix}");
+        let jointly_changed = mutate(
+            &mutate(&baseline, &post_pointer, value.clone()),
+            &oracle_pointer,
+            value,
+        );
+        assert_eq!(
+            ObservedLifecycleTuple::try_from(audit(&jointly_changed, &expected)),
+            Err(ReceiptMismatch::Closure),
+            "joint post copies at {suffix} do not independently establish closure"
         );
     }
 }

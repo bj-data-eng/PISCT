@@ -64,7 +64,7 @@ impl TryFrom<ReceiptAudit<'_>> for ObservedLifecycleTuple {
         let stage = derive_stage(&semantic)?;
         let path = derive_path(&semantic)?;
         let authority = derive_authority(&semantic)?;
-        let result = derive_result(&semantic)?;
+        let result = derive_result(&semantic, action)?;
         validate_authority_result(&semantic, authority, result)?;
         validate_closure(&semantic)?;
         let values = [
@@ -608,7 +608,10 @@ fn derive_authority(semantic: &Value) -> Result<AuthorityMode, ReceiptMismatch> 
     Ok(AuthorityMode::Authorized)
 }
 
-fn derive_result(semantic: &Value) -> Result<ResultClass, ReceiptMismatch> {
+fn derive_result(
+    semantic: &Value,
+    action: LifecycleAction,
+) -> Result<ResultClass, ReceiptMismatch> {
     let raw = semantic
         .get("raw_result")
         .and_then(Value::as_object)
@@ -621,7 +624,11 @@ fn derive_result(semantic: &Value) -> Result<ResultClass, ReceiptMismatch> {
         raw,
         &["isError", "structuredContent"],
         &["content", "_meta"],
-    ) {
+    ) || raw
+        .get("content")
+        .is_some_and(|content| !content.is_array())
+        || raw.get("_meta").is_some_and(|meta| !meta.is_object())
+    {
         return Err(ReceiptMismatch::Result);
     }
     let structured = raw
@@ -630,12 +637,244 @@ fn derive_result(semantic: &Value) -> Result<ResultClass, ReceiptMismatch> {
         .ok_or(ReceiptMismatch::Result)?;
     let code = structured.get("code").and_then(Value::as_str);
     match (is_error, code) {
-        (false, None) => Ok(ResultClass::Success),
+        (false, None) => {
+            validate_raw_success(semantic, action, structured)?;
+            Ok(ResultClass::Success)
+        }
         (true, Some("coordination_rejected")) => Ok(ResultClass::CoordinationRejected),
         (true, Some("stale_generation")) => Ok(ResultClass::StaleGeneration),
         (true, Some("authorization_denied")) => Ok(ResultClass::AuthorizationDenied),
         _ => Err(ReceiptMismatch::Result),
     }
+}
+
+fn validate_raw_success(
+    semantic: &Value,
+    action: LifecycleAction,
+    structured: &serde_json::Map<String, Value>,
+) -> Result<(), ReceiptMismatch> {
+    let tool = exact_string(semantic.get("actual_tool"), ReceiptMismatch::Result)?;
+    let arguments = object(
+        semantic
+            .get("normalized_request_arguments")
+            .ok_or(ReceiptMismatch::Result)?,
+        ReceiptMismatch::Result,
+    )?;
+    let target = exact_string(semantic.get("target"), ReceiptMismatch::Result)?;
+    match tool {
+        "coordinator_start" => {
+            if !matches!(
+                action,
+                LifecycleAction::FreshStart | LifecycleAction::ImportedCandidateStart
+            ) {
+                return Err(ReceiptMismatch::Result);
+            }
+            validate_operation_result(
+                semantic,
+                structured,
+                target,
+                "coordinator_start",
+                None,
+                Some("accepted"),
+            )
+        }
+        "coordinator_submit" => {
+            let context = exact_string(arguments.get("context_digest"), ReceiptMismatch::Result)?;
+            let detail = arguments
+                .get("summary")
+                .and_then(Value::as_str)
+                .or_else(|| match arguments.get("outcome").and_then(Value::as_str) {
+                    Some("blocked") => Some("Blocked"),
+                    Some("returned") => Some("Returned"),
+                    Some("completed") => Some("Completed"),
+                    Some("accepted") => Some("Accepted"),
+                    _ => None,
+                })
+                .ok_or(ReceiptMismatch::Result)?;
+            validate_operation_result(
+                semantic,
+                structured,
+                target,
+                "coordinator_submit",
+                Some(context),
+                Some(detail),
+            )
+        }
+        "admin_correct" => {
+            let correction = object(
+                arguments.get("correction").ok_or(ReceiptMismatch::Result)?,
+                ReceiptMismatch::Result,
+            )?;
+            let operation = exact_string(correction.get("operation"), ReceiptMismatch::Result)?;
+            let (operation, context, detail) = match operation {
+                "return_assignment" => (
+                    "coordinator_submit",
+                    correction.get("context_digest").and_then(Value::as_str),
+                    exact_string(correction.get("reason"), ReceiptMismatch::Result)?,
+                ),
+                "release_reservation" => (
+                    "coordinator_submit",
+                    structured.get("context_digest").and_then(Value::as_str),
+                    exact_string(correction.get("reason"), ReceiptMismatch::Result)?,
+                ),
+                "reopen_accepted" => ("accepted_work_reopened", None, "accepted"),
+                "resolve_finding" => ("finding_resolved", None, "accepted"),
+                _ => return Err(ReceiptMismatch::Result),
+            };
+            validate_operation_result(
+                semantic,
+                structured,
+                target,
+                operation,
+                context,
+                Some(detail),
+            )
+        }
+        "coordinator_publish" => {
+            let operation = exact_string(
+                arguments
+                    .get("command")
+                    .and_then(Value::as_object)
+                    .and_then(|command| command.get("operation")),
+                ReceiptMismatch::Result,
+            )?;
+            let (operation, detail) = match operation {
+                "publication_attestation" => ("authorized_publication", "publication recorded"),
+                _ => return Err(ReceiptMismatch::Result),
+            };
+            let context = structured
+                .get("context_digest")
+                .and_then(Value::as_str)
+                .filter(|context| !context.is_empty())
+                .ok_or(ReceiptMismatch::Result)?;
+            validate_operation_result(
+                semantic,
+                structured,
+                target,
+                operation,
+                Some(context),
+                Some(detail),
+            )
+        }
+        "coordinator_next" => validate_assignment_result(semantic, structured),
+        _ => Err(ReceiptMismatch::Result),
+    }
+}
+
+fn validate_operation_result(
+    semantic: &Value,
+    structured: &serde_json::Map<String, Value>,
+    target: &str,
+    operation: &str,
+    context_digest: Option<&str>,
+    exact_detail: Option<&str>,
+) -> Result<(), ReceiptMismatch> {
+    if !exact_keys(
+        structured,
+        &[
+            "path",
+            "operation",
+            "workspace_cursor",
+            "context_digest",
+            "detail",
+        ],
+        &[],
+    ) || structured.get("path").and_then(Value::as_str) != Some(target)
+        || structured.get("operation").and_then(Value::as_str) != Some(operation)
+        || structured
+            .get("workspace_cursor")
+            .and_then(Value::as_u64)
+            .is_none()
+        || structured.get("context_digest").and_then(Value::as_str) != context_digest
+        || structured
+            .get("detail")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+        || exact_detail
+            .is_some_and(|detail| structured.get("detail").and_then(Value::as_str) != Some(detail))
+    {
+        return Err(ReceiptMismatch::Result);
+    }
+    if let Some(cursor) = semantic
+        .pointer("/normalized_public_post_state/structuredContent/workspace/cursor")
+        .and_then(Value::as_u64)
+        && structured.get("workspace_cursor").and_then(Value::as_u64) != Some(cursor)
+    {
+        return Err(ReceiptMismatch::Result);
+    }
+    Ok(())
+}
+
+fn validate_assignment_result(
+    semantic: &Value,
+    structured: &serde_json::Map<String, Value>,
+) -> Result<(), ReceiptMismatch> {
+    if !exact_keys(
+        structured,
+        &[
+            "path",
+            "generation",
+            "role",
+            "action",
+            "stage",
+            "state",
+            "context_digest",
+            "planning_snapshot_digest",
+            "check_policy_blob",
+            "check_policy_digest",
+            "repository",
+        ],
+        &[],
+    ) {
+        return Err(ReceiptMismatch::Result);
+    }
+    let expected = before_action(semantic)?;
+    let (public_action, public_stage) = public_action_and_stage(expected)?;
+    if structured.get("path") != expected.get("path")
+        || structured.get("generation") != expected.get("generation")
+        || structured.get("role") != expected.get("role")
+        || structured.get("action").and_then(Value::as_str) != Some(public_action)
+        || structured.get("stage").and_then(Value::as_str) != Some(public_stage)
+        || structured.get("state").and_then(Value::as_str) != Some("checked_out")
+        || [
+            "context_digest",
+            "planning_snapshot_digest",
+            "check_policy_blob",
+            "check_policy_digest",
+        ]
+        .into_iter()
+        .any(|key| {
+            structured
+                .get(key)
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+        })
+        || structured
+            .get("repository")
+            .and_then(Value::as_object)
+            .is_none()
+    {
+        return Err(ReceiptMismatch::Result);
+    }
+    Ok(())
+}
+
+fn public_action_and_stage(
+    action: &serde_json::Map<String, Value>,
+) -> Result<(&'static str, &'static str), ReceiptMismatch> {
+    let kind = exact_string(action.get("kind"), ReceiptMismatch::Result)?;
+    Ok(match kind {
+        "author" => ("author", "authored_planning"),
+        "planning_review" => ("review", "planning_review"),
+        "implement" | "correct" => ("implement", "implementation"),
+        "task_review" => ("review", "task_review"),
+        "holistic_review" => ("review", "holistic_cycle_review"),
+        "initiative_sprawl_review" => ("review", "initiative_sprawl_review"),
+        "semver_classification" => ("author", "semver_classification"),
+        "generated_planning_snapshot" => ("generate", "generated_planning_snapshot"),
+        "authorized_publication" => ("publish", "authorized_publication"),
+        _ => return Err(ReceiptMismatch::Result),
+    })
 }
 
 fn validate_authority_result(
@@ -728,9 +967,7 @@ fn validate_closure(semantic: &Value) -> Result<(), ReceiptMismatch> {
     let post = semantic
         .get("normalized_public_post_state")
         .ok_or(ReceiptMismatch::Closure)?;
-    if transition.get("normalized_public_before") != Some(pre)
-        || transition.get("normalized_public_after") != Some(post)
-    {
+    if transition.get("normalized_public_before") != Some(pre) {
         return Err(ReceiptMismatch::Closure);
     }
     if outcome == "rejected" && post != pre {
@@ -746,6 +983,21 @@ fn validate_closure(semantic: &Value) -> Result<(), ReceiptMismatch> {
         .get("target")
         .and_then(Value::as_str)
         .ok_or(ReceiptMismatch::Closure)?;
+    let expected_post = derive_expected_public_post(pre, after, target, outcome)?;
+    let normalize_snapshots = pre
+        .pointer("/structuredContent/scope")
+        .is_some_and(Value::is_null);
+    let expected_post = normalize_oracle_public_projection(&expected_post, normalize_snapshots)?;
+    if normalize_oracle_public_projection(post, normalize_snapshots)? != expected_post
+        || transition
+            .get("normalized_public_after")
+            .map(|value| normalize_oracle_public_projection(value, normalize_snapshots))
+            .transpose()?
+            .as_ref()
+            != Some(&expected_post)
+    {
+        return Err(ReceiptMismatch::Closure);
+    }
     validate_public_projection(pre, before, target)?;
     validate_public_projection(post, after, target)?;
     let transition_stage = after
@@ -765,6 +1017,230 @@ fn validate_closure(semantic: &Value) -> Result<(), ReceiptMismatch> {
         return Err(ReceiptMismatch::Closure);
     }
     Ok(())
+}
+
+fn derive_expected_public_post(
+    pre: &Value,
+    after: &serde_json::Map<String, Value>,
+    target: &str,
+    outcome: &str,
+) -> Result<Value, ReceiptMismatch> {
+    if outcome == "rejected" {
+        return Ok(pre.clone());
+    }
+    let pre_object = object(pre, ReceiptMismatch::Closure)?;
+    if pre_object.contains_key("stage") {
+        let task_order = pre_object
+            .get("task_order")
+            .cloned()
+            .ok_or(ReceiptMismatch::Closure)?;
+        return Ok(serde_json::json!({
+            "lifecycle_revision": after.get("lifecycle_revision").cloned().ok_or(ReceiptMismatch::Closure)?,
+            "stage": after.get("public_readback_stage").cloned().ok_or(ReceiptMismatch::Closure)?,
+            "task_order": task_order,
+        }));
+    }
+
+    let structured = object(
+        pre_object
+            .get("structuredContent")
+            .ok_or(ReceiptMismatch::Closure)?,
+        ReceiptMismatch::Closure,
+    )?;
+    let workspace = structured
+        .get("workspace")
+        .cloned()
+        .ok_or(ReceiptMismatch::Closure)?;
+    let prior_scope = structured.get("scope").ok_or(ReceiptMismatch::Closure)?;
+    let scope = if prior_scope.is_null() {
+        fresh_expected_scope(after, target)?
+    } else {
+        transitioned_expected_scope(prior_scope, after, target)?
+    };
+    Ok(serde_json::json!({
+        "content": [],
+        "isError": false,
+        "structuredContent": {"scope": scope, "workspace": workspace},
+    }))
+}
+
+fn fresh_expected_scope(
+    after: &serde_json::Map<String, Value>,
+    target: &str,
+) -> Result<Value, ReceiptMismatch> {
+    let action = expected_public_action(after, None)?;
+    Ok(serde_json::json!({
+        "actions": action.into_iter().collect::<Vec<_>>(),
+        "findings": [],
+        "generated_operation": null,
+        "git_evidence": {
+            "direct": {"aggregation":"direct","commits":[],"spans":[]},
+            "path": target,
+            "recursive": {"aggregation":"recursive","commits":[],"spans":[]},
+        },
+        "lifecycle_stage": after.get("public_readback_stage").cloned().ok_or(ReceiptMismatch::Closure)?,
+        "planning": {"accepted":null,"candidate":null,"interrupted_stage":null},
+        "publication": null,
+        "scope": target,
+    }))
+}
+
+fn transitioned_expected_scope(
+    prior_scope: &Value,
+    after: &serde_json::Map<String, Value>,
+    target: &str,
+) -> Result<Value, ReceiptMismatch> {
+    let mut expected = object(prior_scope, ReceiptMismatch::Closure)?.clone();
+    if !exact_keys(
+        &expected,
+        &[
+            "actions",
+            "findings",
+            "generated_operation",
+            "git_evidence",
+            "lifecycle_stage",
+            "planning",
+            "publication",
+            "scope",
+        ],
+        &[],
+    ) || expected.get("scope").and_then(Value::as_str) != Some(target)
+    {
+        return Err(ReceiptMismatch::Closure);
+    }
+    let selected_snapshot = expected
+        .get("actions")
+        .and_then(Value::as_array)
+        .and_then(|actions| actions.first())
+        .and_then(|action| action.get("selected_snapshot"))
+        .filter(|snapshot| !snapshot.is_null())
+        .cloned()
+        .or_else(|| {
+            expected
+                .get("planning")
+                .and_then(Value::as_object)
+                .and_then(|planning| {
+                    planning
+                        .get("candidate")
+                        .or_else(|| planning.get("accepted"))
+                })
+                .filter(|snapshot| !snapshot.is_null())
+                .cloned()
+        });
+    let action = expected_public_action(after, selected_snapshot)?;
+    expected.insert(
+        "actions".to_owned(),
+        Value::Array(action.into_iter().collect()),
+    );
+    expected.insert(
+        "lifecycle_stage".to_owned(),
+        after
+            .get("public_readback_stage")
+            .cloned()
+            .ok_or(ReceiptMismatch::Closure)?,
+    );
+    Ok(Value::Object(expected))
+}
+
+fn expected_public_action(
+    after: &serde_json::Map<String, Value>,
+    selected_snapshot: Option<Value>,
+) -> Result<Option<Value>, ReceiptMismatch> {
+    let Some(action) = after
+        .get("eligible_action")
+        .filter(|action| !action.is_null())
+    else {
+        return Ok(None);
+    };
+    let action = object(action, ReceiptMismatch::Closure)?;
+    let kind = exact_string(action.get("kind"), ReceiptMismatch::Closure)?;
+    let oracle_stage = exact_string(after.get("stage"), ReceiptMismatch::Closure)?;
+    let public_action = match kind {
+        "author" => "author",
+        "implement" | "correct" => "implement",
+        "planning_review" | "task_review" | "holistic_review" | "initiative_sprawl_review" => {
+            "review"
+        }
+        "semver_classification" => "author",
+        "generated_planning_snapshot" => "generate",
+        "authorized_publication" => "publish",
+        _ => return Err(ReceiptMismatch::Closure),
+    };
+    let stage = match (oracle_stage, kind) {
+        ("not_started", _) => return Err(ReceiptMismatch::Closure),
+        ("authored_planning", _) => "authored_planning",
+        ("planning_review", _) => "planning_review",
+        ("implementation", _) => "implementation",
+        ("task_review", _) => "task_review",
+        ("holistic_review", _) => "holistic_cycle_review",
+        ("publication_eligible", "initiative_sprawl_review") => "initiative_sprawl_review",
+        ("publication_eligible", "semver_classification") => "semver_classification",
+        ("publication_eligible", "generated_planning_snapshot") => "generated_planning_snapshot",
+        ("publication_eligible", "authorized_publication") => "authorized_publication",
+        _ => return Err(ReceiptMismatch::Closure),
+    };
+    let state = match exact_string(action.get("state"), ReceiptMismatch::Closure)? {
+        "eligible" | "pending" => "pending",
+        "checked_out" | "reserved" => "checked_out",
+        "returned" => "returned",
+        "completed" => "completed",
+        _ => return Err(ReceiptMismatch::Closure),
+    };
+    let selected_snapshot = selected_snapshot.unwrap_or_else(|| {
+        serde_json::json!({
+            "snapshot_digest": "<oracle-snapshot-digest>",
+            "snapshot_id": "<oracle-snapshot-id>",
+        })
+    });
+    Ok(Some(serde_json::json!({
+        "action": public_action,
+        "assignment": null,
+        "dependencies": after.get("eligible_dependencies").cloned().ok_or(ReceiptMismatch::Closure)?,
+        "generation": action.get("generation").cloned().ok_or(ReceiptMismatch::Closure)?,
+        "path": action.get("path").cloned().ok_or(ReceiptMismatch::Closure)?,
+        "persisted_gate": null,
+        "reservation": null,
+        "role": action.get("role").cloned().ok_or(ReceiptMismatch::Closure)?,
+        "selected_snapshot": selected_snapshot,
+        "stage": stage,
+        "state": state,
+    })))
+}
+
+fn normalize_oracle_public_projection(
+    value: &Value,
+    normalize_snapshots: bool,
+) -> Result<Value, ReceiptMismatch> {
+    match value {
+        Value::Object(object) => {
+            let mut normalized = serde_json::Map::new();
+            for (key, value) in object {
+                let value = if normalize_snapshots
+                    && matches!(key.as_str(), "snapshot_id" | "snapshot_digest")
+                {
+                    let value = value.as_str().ok_or(ReceiptMismatch::Closure)?;
+                    if value.is_empty() {
+                        return Err(ReceiptMismatch::Closure);
+                    }
+                    Value::String(if key == "snapshot_id" {
+                        "<oracle-snapshot-id>".to_owned()
+                    } else {
+                        "<oracle-snapshot-digest>".to_owned()
+                    })
+                } else {
+                    normalize_oracle_public_projection(value, normalize_snapshots)?
+                };
+                normalized.insert(key.clone(), value);
+            }
+            Ok(Value::Object(normalized))
+        }
+        Value::Array(values) => values
+            .iter()
+            .map(|value| normalize_oracle_public_projection(value, normalize_snapshots))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        _ => Ok(value.clone()),
+    }
 }
 
 fn validate_public_projection(
