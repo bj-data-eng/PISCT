@@ -3,6 +3,9 @@ mod contract;
 mod coverage_registry;
 mod error;
 mod fixture;
+mod generated_lifecycle_compatibility;
+#[cfg(test)]
+mod generated_lifecycle_compatibility_tests;
 mod generated_lifecycle_model;
 #[cfg(test)]
 mod generated_lifecycle_model_tests;

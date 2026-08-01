@@ -366,6 +366,64 @@ impl Step {
             | Self::Readback { id, .. } => id,
         }
     }
+
+    pub(crate) fn mcp_call_contract(&self) -> Option<McpCallContract<'_>> {
+        match self {
+            Self::McpCall {
+                client,
+                tool,
+                arguments,
+                expected,
+                assertions,
+                ..
+            } => Some(McpCallContract {
+                client,
+                tool,
+                arguments,
+                expected: *expected,
+                assertions,
+            }),
+            Self::GitCommit { .. }
+            | Self::GitDirty { .. }
+            | Self::GitClean { .. }
+            | Self::ServerRestart { .. }
+            | Self::LeaderKill { .. }
+            | Self::Parallel { .. }
+            | Self::Barrier { .. }
+            | Self::Readback { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct McpCallContract<'a> {
+    client: &'a str,
+    tool: &'a str,
+    arguments: &'a Map<String, Value>,
+    expected: ExpectedResult,
+    assertions: &'a [Assertion],
+}
+
+impl<'a> McpCallContract<'a> {
+    pub(crate) const fn client(&self) -> &'a str {
+        self.client
+    }
+
+    pub(crate) const fn tool(&self) -> &'a str {
+        self.tool
+    }
+
+    pub(crate) const fn arguments(&self) -> &'a Map<String, Value> {
+        self.arguments
+    }
+
+    pub(crate) const fn expected(&self) -> ExpectedResult {
+        self.expected
+    }
+
+    pub(crate) const fn assertions(&self) -> &'a [Assertion] {
+        self.assertions
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -568,6 +626,15 @@ pub(crate) enum Assertion {
         captures: Vec<String>,
         result: Value,
     },
+}
+
+impl Assertion {
+    pub(crate) fn tool_error_code(&self) -> Option<&str> {
+        match self {
+            Self::ToolError { code, .. } => Some(code),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -296,11 +296,15 @@ impl AxisValue {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct FrozenSeed;
 
 impl FrozenSeed {
     const VALUE: &'static str = "5040342d47454e31";
+
+    pub(super) const fn from_compatibility() -> Self {
+        Self
+    }
 
     pub(super) const fn as_str(self) -> &'static str {
         Self::VALUE
@@ -379,7 +383,7 @@ impl AuthoredTupleError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct AuthoredLifecycleTuple {
     seed: FrozenSeed,
     values: [AxisValue; 6],
@@ -527,17 +531,64 @@ impl Incompatibility {
 }
 
 mod private {
-    pub(super) enum CompatibleCaseSeal {}
     pub(super) enum ExecutedReceiptSeal {}
     pub(super) enum ObservedTupleSeal {}
 }
 
-#[expect(
-    dead_code,
-    reason = "T01 freezes this private phase boundary before T03 constructs compatible cases"
-)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TemplatePrefix {
+    family: TemplateFamily,
+    ordinal: usize,
+    id: String,
+}
+
+impl TemplatePrefix {
+    pub(super) fn from_compatibility(
+        family: TemplateFamily,
+        ordinal: usize,
+        id: impl Into<String>,
+    ) -> Self {
+        Self {
+            family,
+            ordinal,
+            id: id.into(),
+        }
+    }
+
+    pub(super) const fn family(&self) -> TemplateFamily {
+        self.family
+    }
+
+    pub(super) const fn ordinal(&self) -> usize {
+        self.ordinal
+    }
+
+    pub(super) fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CompatibleLifecycleCase {
-    seal: private::CompatibleCaseSeal,
+    authored: AuthoredLifecycleTuple,
+    prefix: TemplatePrefix,
+}
+
+impl CompatibleLifecycleCase {
+    pub(super) fn from_compatibility(
+        authored: AuthoredLifecycleTuple,
+        prefix: TemplatePrefix,
+    ) -> Self {
+        Self { authored, prefix }
+    }
+
+    pub(super) const fn authored(&self) -> &AuthoredLifecycleTuple {
+        &self.authored
+    }
+
+    pub(super) const fn prefix(&self) -> &TemplatePrefix {
+        &self.prefix
+    }
 }
 
 pub(super) type CompatibilityResult = Result<CompatibleLifecycleCase, Incompatibility>;
