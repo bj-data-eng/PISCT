@@ -2201,6 +2201,37 @@ impl AssignmentLedger {
     fn len(&self) -> usize {
         self.allocations.len()
     }
+
+    fn diagnostic_value(&self) -> Value {
+        Value::Array(
+            self.allocations
+                .iter()
+                .map(|(key, generation)| {
+                    json!({
+                        "workspace": key.workspace.0,
+                        "path": key.path.normalized(),
+                        "action": normalized_assignment_kind_label(key.action),
+                        "generation": generation,
+                    })
+                })
+                .collect(),
+        )
+    }
+}
+
+const fn normalized_assignment_kind_label(kind: NormalizedAssignmentKind) -> &'static str {
+    match kind {
+        NormalizedAssignmentKind::Author => "author",
+        NormalizedAssignmentKind::PlanningReview => "planning_review",
+        NormalizedAssignmentKind::Implement => "implement",
+        NormalizedAssignmentKind::Correct => "correct",
+        NormalizedAssignmentKind::TaskReview => "task_review",
+        NormalizedAssignmentKind::HolisticReview => "holistic_review",
+        NormalizedAssignmentKind::InitiativeSprawlReview => "initiative_sprawl_review",
+        NormalizedAssignmentKind::SemverClassification => "semver_classification",
+        NormalizedAssignmentKind::GeneratedPlanningSnapshot => "generated_planning_snapshot",
+        NormalizedAssignmentKind::AuthorizedPublication => "authorized_publication",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3772,6 +3803,10 @@ impl LifecycleOracle {
 
     pub(crate) fn assignment_ledger_len(&self) -> usize {
         self.assignment_ledger.len()
+    }
+
+    pub(crate) fn assignment_ledger_value(&self) -> Value {
+        self.assignment_ledger.diagnostic_value()
     }
 
     pub(crate) const fn allocation_cursor(&self) -> Option<u64> {

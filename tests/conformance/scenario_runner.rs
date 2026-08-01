@@ -14,6 +14,10 @@ use super::{
     client::{McpClient, PendingToolCall},
     error::{FailureClass, HarnessError},
     fixture::ScenarioFixture,
+    generated_lifecycle_model::ExecutedLifecycleReceipt,
+    generated_lifecycle_receipt::{
+        GeneratedReceiptCapture, GeneratedReceiptSelection, request_target,
+    },
     metrics::ScenarioMetrics,
     process::McpProcess,
     scenario_assertion::{AssertionContext, StateObservation, apply_assertion},
@@ -98,6 +102,7 @@ pub(crate) struct ScenarioRunReport {
     retained_readbacks: BTreeMap<String, NormalizedReadbackResult>,
     ordered_barrier_results: BTreeMap<String, OrderedBarrierResult>,
     oracle_receipts: BTreeSet<String>,
+    generated_lifecycle_receipts: Vec<ExecutedLifecycleReceipt>,
 }
 
 impl ScenarioRunReport {
@@ -129,6 +134,10 @@ impl ScenarioRunReport {
 
     pub(crate) fn oracle_receipts(&self) -> &BTreeSet<String> {
         &self.oracle_receipts
+    }
+
+    pub(crate) fn generated_lifecycle_receipts(&self) -> &[ExecutedLifecycleReceipt] {
+        &self.generated_lifecycle_receipts
     }
 }
 
@@ -230,6 +239,7 @@ struct ScenarioRuntime<'a> {
     metrics: ScenarioMetrics,
     parallel_finish_order: ParallelFinishOrder,
     oracle_adapter: Option<LifecycleObservationAdapter>,
+    generated_receipt_capture: Option<GeneratedReceiptCapture>,
     generated_planning_finding: Option<GeneratedPlanningFinding>,
 }
 
@@ -291,6 +301,21 @@ pub(super) fn run_validated_scenario_for_generated_test(
     validated: &ValidatedScenario,
 ) -> Result<ScenarioRunReport, String> {
     run_validated_scenario(validated, ParallelFinishOrder::Declared)
+}
+
+#[cfg(test)]
+pub(super) fn run_validated_scenario_for_generated_receipt_test(
+    validated: &ValidatedScenario,
+    selection: GeneratedReceiptSelection,
+) -> Result<ScenarioRunReport, String> {
+    let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
+    runtime.generated_receipt_capture = Some(GeneratedReceiptCapture::new(selection));
+    if let Err(error) = runtime.execute() {
+        runtime.fixture.retain_on_failure();
+        let _ = runtime.stop_gracefully();
+        return Err(error);
+    }
+    runtime.finish()
 }
 
 #[cfg(test)]
@@ -482,6 +507,7 @@ impl<'a> ScenarioRuntime<'a> {
             metrics,
             parallel_finish_order,
             oracle_adapter,
+            generated_receipt_capture: None,
             generated_planning_finding: None,
         })
     }
@@ -748,6 +774,37 @@ impl<'a> ScenarioRuntime<'a> {
         if let Some(Err(mismatch)) = oracle_prepare {
             return Err(self.oracle_failure(index, &call, request, mismatch));
         }
+        let prepared_receipt_intent = self.oracle_adapter.as_ref().and_then(|adapter| {
+            adapter.prepared_receipt_intent(
+                &call.id,
+                &call.tool,
+                request.get("arguments").unwrap_or(&Value::Null),
+            )
+        });
+        if let Some(capture) = &mut self.generated_receipt_capture
+            && capture.is_target_step(&call.id)
+        {
+            let client_workspace =
+                before
+                    .as_ref()
+                    .and_then(public_workspace_key)
+                    .ok_or_else(|| {
+                        "generated receipt target has no public client workspace provenance"
+                            .to_owned()
+                    })?;
+            capture
+                .prepare_target(
+                    &call.id,
+                    &call.client,
+                    &call.tool,
+                    request.get("arguments").unwrap_or(&Value::Null),
+                    client_workspace,
+                    &request_target(request.get("arguments").unwrap_or(&Value::Null)),
+                    before.as_ref().unwrap_or(&Value::Null),
+                    prepared_receipt_intent,
+                )
+                .map_err(|error| format!("generated receipt preparation failed: {error:?}"))?;
+        }
         let result = if matches!(call.tool.as_str(), "resources/list" | "resources/read") {
             client.request(&call.tool, arguments)
         } else {
@@ -972,9 +1029,13 @@ impl<'a> ScenarioRuntime<'a> {
                 oracle_public_state,
             )
         });
-        if let Some(Err(mismatch)) = oracle_result {
-            return Err(self.oracle_failure(index, &call, request.clone(), mismatch));
-        }
+        let oracle_closure = match oracle_result {
+            Some(Ok(closed)) => Some(closed),
+            Some(Err(mismatch)) => {
+                return Err(self.oracle_failure(index, &call, request.clone(), mismatch));
+            }
+            None => None,
+        };
         let context = AssertionContext {
             observed: &observed,
             error: result.as_ref().err(),
@@ -1039,6 +1100,14 @@ impl<'a> ScenarioRuntime<'a> {
                         )
                     })?;
             }
+        }
+        if let Some(capture) = &mut self.generated_receipt_capture {
+            capture
+                .close_target(&call.id, &observed, captured_public_state, oracle_closure)
+                .map_err(|error| format!("generated receipt call closure failed: {error:?}"))?;
+            capture
+                .close_explicit_readback(&call.id, &observed)
+                .map_err(|error| format!("generated receipt readback closure failed: {error:?}"))?;
         }
         let _repository = repository;
         Ok(CompletedRuntimeCall {
@@ -1235,6 +1304,13 @@ impl<'a> ScenarioRuntime<'a> {
             .as_ref()
             .map(|adapter| adapter.receipts().clone())
             .unwrap_or_default();
+        let generated_lifecycle_receipts = self
+            .generated_receipt_capture
+            .take()
+            .map(GeneratedReceiptCapture::finish)
+            .transpose()
+            .map_err(|error| format!("generated receipt completion failed: {error:?}"))?
+            .unwrap_or_default();
         let root = self.fixture.cleanup()?;
         let process_live_after_cleanup = self.metrics.snapshot().process_live;
         Ok(ScenarioRunReport {
@@ -1245,6 +1321,7 @@ impl<'a> ScenarioRuntime<'a> {
             retained_readbacks,
             ordered_barrier_results,
             oracle_receipts,
+            generated_lifecycle_receipts,
         })
     }
 
@@ -1913,6 +1990,12 @@ fn public_cursor(value: &Value) -> Option<u64> {
         .pointer("/structuredContent/workspace/cursor")
         .or_else(|| value.pointer("/structuredContent/workspace_cursor"))
         .and_then(Value::as_u64)
+}
+
+fn public_workspace_key(value: &Value) -> Option<&str> {
+    value
+        .pointer("/structuredContent/workspace/workspace_key")
+        .and_then(Value::as_str)
 }
 
 #[cfg(test)]

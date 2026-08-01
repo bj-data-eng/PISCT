@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
+use super::scenario_normalization::normalize_public_value;
+
 use super::lifecycle_oracle::{
     FixtureRequestAuthority, ImportFixtureAuthority, LifecycleOracle, LifecycleRequestExpectation,
     LifecycleRequestOutcome, PublicActionWireExpectation, PublicActionWireKey, PublicObservation,
@@ -31,6 +33,88 @@ struct PreparedLifecycleIntent {
     tool: String,
     arguments: Value,
     expectation: LifecycleRequestExpectation,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct PreparedLifecycleReceiptIntent {
+    step: String,
+    tool: String,
+    arguments: Value,
+    oracle_revision_before: u64,
+}
+
+impl PreparedLifecycleReceiptIntent {
+    pub(super) fn step(&self) -> &str {
+        &self.step
+    }
+
+    pub(super) fn tool(&self) -> &str {
+        &self.tool
+    }
+
+    pub(super) fn arguments(&self) -> &Value {
+        &self.arguments
+    }
+
+    pub(super) const fn oracle_revision_before(&self) -> u64 {
+        self.oracle_revision_before
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(
+        step: &str,
+        tool: &str,
+        arguments: Value,
+        oracle_revision_before: u64,
+    ) -> Self {
+        Self {
+            step: step.to_owned(),
+            tool: tool.to_owned(),
+            arguments,
+            oracle_revision_before,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ClosedLifecycleObservation {
+    transition: Value,
+    closed_assignment_ledger: Value,
+    raw_result_compared: bool,
+    pending_expectation_closed: bool,
+}
+
+impl ClosedLifecycleObservation {
+    pub(super) fn transition(&self) -> &Value {
+        &self.transition
+    }
+
+    pub(super) fn closed_assignment_ledger(&self) -> &Value {
+        &self.closed_assignment_ledger
+    }
+
+    pub(super) const fn raw_result_compared(&self) -> bool {
+        self.raw_result_compared
+    }
+
+    pub(super) const fn pending_expectation_closed(&self) -> bool {
+        self.pending_expectation_closed
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(
+        transition: Value,
+        closed_assignment_ledger: Value,
+        raw_result_compared: bool,
+        pending_expectation_closed: bool,
+    ) -> Self {
+        Self {
+            transition,
+            closed_assignment_ledger,
+            raw_result_compared,
+            pending_expectation_closed,
+        }
+    }
 }
 
 impl LifecycleObservationAdapter {
@@ -128,6 +212,25 @@ impl LifecycleObservationAdapter {
         Ok(())
     }
 
+    pub(super) fn prepared_receipt_intent(
+        &self,
+        step: &str,
+        tool: &str,
+        arguments: &Value,
+    ) -> Option<PreparedLifecycleReceiptIntent> {
+        let prepared = self.prepared.as_ref()?;
+        if prepared.step != step || prepared.tool != tool || prepared.arguments != *arguments {
+            return None;
+        }
+        let before = prepared.expectation.before().observation();
+        Some(PreparedLifecycleReceiptIntent {
+            step: prepared.step.clone(),
+            tool: prepared.tool.clone(),
+            arguments: normalize_public_value(&prepared.arguments),
+            oracle_revision_before: before.lifecycle_revision(),
+        })
+    }
+
     pub(crate) fn observe(
         &mut self,
         step: &str,
@@ -135,7 +238,7 @@ impl LifecycleObservationAdapter {
         arguments: &Value,
         result: &Value,
         public_state: Option<&Value>,
-    ) -> Result<(), OracleMismatch> {
+    ) -> Result<ClosedLifecycleObservation, OracleMismatch> {
         self.observe_prepared(step, tool, arguments, result, public_state)
     }
 
@@ -146,7 +249,7 @@ impl LifecycleObservationAdapter {
         arguments: &Value,
         result: &Value,
         public_state: Option<&Value>,
-    ) -> Result<(), OracleMismatch> {
+    ) -> Result<ClosedLifecycleObservation, OracleMismatch> {
         let Some(prepared) = self.prepared.clone() else {
             return Err(OracleMismatch {
                 prior: oracle_value(&self.oracle.observation()),
@@ -172,6 +275,11 @@ impl LifecycleObservationAdapter {
         }
         let prior = prepared.expectation.before().observation();
         let successful = result.get("isError").and_then(Value::as_bool) != Some(true);
+        let outcome = match prepared.expectation.outcome() {
+            LifecycleRequestOutcome::Untracked => "untracked",
+            LifecycleRequestOutcome::Rejected { .. } => "rejected",
+            LifecycleRequestOutcome::Accepted { .. } => "accepted",
+        };
         match prepared.expectation.outcome() {
             LifecycleRequestOutcome::Untracked => {
                 if let Some(public_state) = public_state {
@@ -316,7 +424,17 @@ impl LifecycleObservationAdapter {
             }
         }
         self.prepared = None;
-        Ok(())
+        let successor = self.oracle.observation();
+        Ok(ClosedLifecycleObservation {
+            transition: json!({
+                "outcome": outcome,
+                "before": oracle_value(&prior),
+                "after": oracle_value(&successor),
+            }),
+            closed_assignment_ledger: self.oracle.assignment_ledger_value(),
+            raw_result_compared: outcome != "untracked",
+            pending_expectation_closed: true,
+        })
     }
 
     pub(crate) fn ensure_closed(&self) -> Result<(), OracleMismatch> {
@@ -344,6 +462,7 @@ impl LifecycleObservationAdapter {
     ) -> Result<(), OracleMismatch> {
         self.prepare(step, tool, arguments)?;
         self.observe(step, tool, arguments, result, public_state)
+            .map(|_| ())
     }
 
     #[cfg(test)]
@@ -358,6 +477,7 @@ impl LifecycleObservationAdapter {
     ) -> Result<(), OracleMismatch> {
         self.prepare_in_workspace(step, tool, arguments, FixtureRequestAuthority::TestOwned)?;
         self.observe(step, tool, arguments, result, public_state)
+            .map(|_| ())
     }
 
     #[cfg(test)]

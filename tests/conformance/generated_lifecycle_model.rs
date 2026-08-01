@@ -531,7 +531,6 @@ impl Incompatibility {
 }
 
 mod private {
-    pub(super) enum ExecutedReceiptSeal {}
     pub(super) enum ObservedTupleSeal {}
 }
 
@@ -593,13 +592,7 @@ impl CompatibleLifecycleCase {
 
 pub(super) type CompatibilityResult = Result<CompatibleLifecycleCase, Incompatibility>;
 
-#[expect(
-    dead_code,
-    reason = "T01 freezes this private phase boundary before T05 constructs executed receipts"
-)]
-pub(super) struct ExecutedLifecycleReceipt {
-    seal: private::ExecutedReceiptSeal,
-}
+pub(super) use super::generated_lifecycle_receipt::ExecutedLifecycleReceipt;
 
 #[expect(
     dead_code,
