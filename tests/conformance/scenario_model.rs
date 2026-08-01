@@ -515,6 +515,10 @@ pub(crate) enum Assertion {
         path: Option<String>,
         #[serde(default)]
         generation: Option<u64>,
+        #[serde(default)]
+        expected_generation: Option<u64>,
+        #[serde(default)]
+        observed_generation: Option<u64>,
     },
     CompactLines {
         lines: Vec<String>,
@@ -1327,9 +1331,17 @@ fn validate_assertion(
             retryable,
             path,
             generation,
+            expected_generation,
+            observed_generation,
         } => {
             validate_token(&format!("{location}.code"), code)?;
-            let _expected_fields = (retryable, path, generation);
+            let _expected_fields = (
+                retryable,
+                path,
+                generation,
+                expected_generation,
+                observed_generation,
+            );
             Ok(())
         }
         Assertion::CompactLines { lines } => {

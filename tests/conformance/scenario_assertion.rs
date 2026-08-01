@@ -192,6 +192,8 @@ pub(crate) fn apply_assertion(
             retryable,
             path,
             generation,
+            expected_generation,
+            observed_generation,
         } => {
             let error = context
                 .error
@@ -227,6 +229,20 @@ pub(crate) fn apply_assertion(
                          {observed:?}"
                     )));
                 }
+            }
+            if let Some(expected_generation) = expected_generation {
+                require_equal(
+                    "tool-error expected generation",
+                    &failure["expected_generation"],
+                    &Value::from(*expected_generation),
+                )?;
+            }
+            if let Some(observed_generation) = observed_generation {
+                require_equal(
+                    "tool-error observed generation",
+                    &failure["observed_generation"],
+                    &Value::from(*observed_generation),
+                )?;
             }
             Ok(())
         }

@@ -437,25 +437,33 @@ fn assignment_authority_matches(step: &Value, cell: &CapabilityCell) -> bool {
     } else {
         &step["arguments"]
     };
+    if cell.authority_mode == AuthorityMode::WrongAssignmentKey {
+        return operation_path_matches(step, cell.path)
+            && (arguments["generation"].as_u64().is_some()
+                || capture_reference(&arguments["generation"]).is_some())
+            && arguments["context_digest"]
+                .as_str()
+                .is_some_and(is_canonical_digest);
+    }
     let Some(path_capture) = capture_reference(&arguments["path"]) else {
         return false;
     };
     let Some(source) = path_capture.strip_suffix("-path") else {
         return false;
     };
-    if capture_reference(&arguments["generation"]) != Some(format!("{source}-generation").as_str())
-    {
-        return false;
-    }
     match cell.authority_mode {
-        AuthorityMode::WrongAssignmentKey => arguments["context_digest"]
-            .as_str()
-            .is_some_and(is_canonical_digest),
-        AuthorityMode::Authorized
-        | AuthorityMode::StaleGeneration
-        | AuthorityMode::WrongWorkspace => {
+        AuthorityMode::WrongAssignmentKey => unreachable!("handled before capture validation"),
+        AuthorityMode::Authorized | AuthorityMode::WrongWorkspace => {
+            capture_reference(&arguments["generation"])
+                == Some(format!("{source}-generation").as_str())
+                && capture_reference(&arguments["context_digest"])
+                    == Some(format!("{source}-context").as_str())
+        }
+        AuthorityMode::StaleGeneration => {
             capture_reference(&arguments["context_digest"])
                 == Some(format!("{source}-context").as_str())
+                && capture_reference(&arguments["generation"])
+                    .is_some_and(|generation| generation != format!("{source}-generation"))
         }
     }
 }
@@ -523,28 +531,41 @@ fn has_pointer_equals(step: &Value, pointer: &str, value: &Value) -> bool {
     })
 }
 
-const fn expected_post_stage(cell: &CapabilityCell) -> &'static str {
+fn expected_post_stage(cell: &CapabilityCell) -> &'static str {
     if matches!(
         cell.result_class,
         ResultClass::CoordinationRejected
             | ResultClass::StaleGeneration
             | ResultClass::AuthorizationDenied
     ) {
-        return "authored_planning";
+        return public_stage(cell.stage);
     }
     match cell.action {
+        LifecycleAction::FreshStart if cell.stage == Stage::Published => public_stage(cell.stage),
         LifecycleAction::FreshStart => "authored_planning",
         LifecycleAction::ImportedCandidateStart => "planning_review",
-        LifecycleAction::Reserve | LifecycleAction::Reseed | LifecycleAction::ReturnAssignment => {
-            "authored_planning"
-        }
+        LifecycleAction::Reserve
+        | LifecycleAction::Reseed
+        | LifecycleAction::RecordCompletion
+        | LifecycleAction::Complete => public_stage(cell.stage),
+        LifecycleAction::ReturnAssignment => "authored_planning",
         LifecycleAction::RequestCorrection => "authored_planning",
         LifecycleAction::Invalidate => "implementation",
-        LifecycleAction::RecordCompletion => "implementation",
-        LifecycleAction::Complete => "holistic_cycle_review",
         LifecycleAction::AcceptReview => "initiative_sprawl_review",
         LifecycleAction::AttestPublication => "authorized_publication",
         LifecycleAction::Publish => "complete",
+    }
+}
+
+const fn public_stage(stage: Stage) -> &'static str {
+    match stage {
+        Stage::NotStarted => "not_started",
+        Stage::AuthoredPlanning => "authored_planning",
+        Stage::PlanningReview => "planning_review",
+        Stage::Implementation | Stage::TaskReview => "implementation",
+        Stage::HolisticReview => "holistic_cycle_review",
+        Stage::PublicationEligible => "authorized_publication",
+        Stage::Published => "complete",
     }
 }
 
@@ -1335,7 +1356,12 @@ fn authored_publication() -> AuthoredTemplate {
         (
             "publication-create-t01",
             "P01/I01/S01/C01",
-            "Publication Task",
+            "Publication Task One",
+        ),
+        (
+            "publication-create-t02",
+            "P01/I01/S01/C01",
+            "Publication Task Two",
         ),
     ] {
         steps.push(creation_prompt(id, "primary", "publication-author"));
@@ -1347,6 +1373,7 @@ fn authored_publication() -> AuthoredTemplate {
         ("publication-edit-s01", "P01/I01/S01"),
         ("publication-edit-c01", "P01/I01/S01/C01"),
         ("publication-edit-t01", "P01/I01/S01/C01/T01"),
+        ("publication-edit-t02", "P01/I01/S01/C01/T02"),
     ] {
         steps.push(edit_objective(id, "primary", path));
     }
@@ -1356,6 +1383,7 @@ fn authored_publication() -> AuthoredTemplate {
         ("publication-revision-s01", "P01/I01/S01"),
         ("publication-revision-c01", "P01/I01/S01/C01"),
         ("publication-revision-t01", "P01/I01/S01/C01/T01"),
+        ("publication-revision-t02", "P01/I01/S01/C01/T02"),
     ] {
         steps.push(publish_revision(id, "primary", path));
     }
@@ -1369,6 +1397,7 @@ fn authored_publication() -> AuthoredTemplate {
                 "P01/I01/S01/V01",
                 "P01/I01/S01/C01/V01",
                 "P01/I01/S01/C01/T01/V01",
+                "P01/I01/S01/C01/T02/V01",
             ],
         ),
         assignment_read(
@@ -1495,6 +1524,85 @@ fn authored_publication() -> AuthoredTemplate {
             "publication-task-review-accept",
             "primary",
             "publication-task-review",
+            "accepted",
+        ),
+        reserve_step("publication-task-two-worker", "primary"),
+        readback("publication-task-two-worker-readback", "primary", "P01"),
+        assignment_prompt(
+            "publication-task-two-worker-prompt",
+            "primary",
+            "worker_prompt",
+            "publication-task-two-worker",
+        ),
+        git_commit_step(
+            "publication-task-two-worker-commit",
+            "main",
+            "tests/publication-task-two-work.txt",
+        ),
+        assignment_read(
+            "publication-task-two-worker-role-verify",
+            "primary",
+            "worker_verify",
+            "publication-task-two-worker",
+            json!({"kind": "none"}),
+        ),
+        assignment_read(
+            "publication-task-two-worker-verify",
+            "primary",
+            "coordinator_verify",
+            "publication-task-two-worker",
+            effect("P01"),
+        ),
+        submit_step(
+            "task-two-record-completion-call",
+            "primary",
+            "publication-task-two-worker",
+            "completed",
+        ),
+        capability_readback(
+            "task-two-record-completion-readback",
+            "primary",
+            "P01/I01/S01/C01/T02",
+            "implementation",
+        ),
+        reserve_step("publication-task-two-review", "primary"),
+        readback("publication-task-two-review-readback", "primary", "P01"),
+        assignment_prompt(
+            "publication-task-two-review-prompt",
+            "primary",
+            "reviewer_prompt",
+            "publication-task-two-review",
+        ),
+        assignment_read(
+            "publication-task-two-review-role-verify",
+            "primary",
+            "reviewer_verify",
+            "publication-task-two-review",
+            json!({"kind": "none"}),
+        ),
+        assignment_read(
+            "publication-task-two-review-verify",
+            "primary",
+            "coordinator_verify",
+            "publication-task-two-review",
+            effect("P01"),
+        ),
+        submit_step(
+            "task-two-review-complete-call",
+            "primary",
+            "publication-task-two-review",
+            "completed",
+        ),
+        capability_readback(
+            "task-two-review-complete-readback",
+            "primary",
+            "P01/I01/S01/C01/T02",
+            "implementation",
+        ),
+        submit_step(
+            "publication-task-two-review-accept",
+            "primary",
+            "publication-task-two-review",
             "accepted",
         ),
         reserve_step("publication-holistic", "primary"),
@@ -1695,6 +1803,52 @@ fn authored_publication() -> AuthoredTemplate {
         ),
         submit_step("publish-call", "primary", "publication-reserve", "accepted"),
         capability_readback("publish-readback", "primary", "P01", "complete"),
+        call(
+            "published-project-call",
+            "primary",
+            "coordinator_start",
+            json!({"path": "P01"}),
+            effect("P01"),
+        ),
+        capability_readback("published-project-readback", "primary", "P01", "complete"),
+        rejected_call(
+            "published-initiative-call",
+            "primary",
+            "admin_correct",
+            json!({"correction": {
+                "operation": "reopen_accepted",
+                "path": "P01/I01",
+                "generation": 1,
+                "context_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "reason": "prove published initiative rejection"
+            }}),
+            "coordination_rejected",
+        ),
+        capability_readback(
+            "published-initiative-readback",
+            "primary",
+            "P01/I01",
+            "complete",
+        ),
+        rejected_call(
+            "published-sequence-call",
+            "primary",
+            "admin_correct",
+            json!({"correction": {
+                "operation": "reopen_accepted",
+                "path": "P01/I01/S01",
+                "generation": 1,
+                "context_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+                "reason": "prove published sequence rejection"
+            }}),
+            "coordination_rejected",
+        ),
+        capability_readback(
+            "published-sequence-readback",
+            "primary",
+            "P01/I01/S01",
+            "complete",
+        ),
     ]);
     let mut document = scenario(
         family_id(TemplateFamily::PostHolisticPublication),
@@ -1734,6 +1888,20 @@ fn authored_cross_workspace() -> AuthoredTemplate {
     owner_create["id"] = json!("cross-owner-create");
     let mut second_owner_create = create_step("second-owner");
     second_owner_create["id"] = json!("cross-second-owner-create");
+    let mut stale_generation = rejected_call(
+        "cross-stale-call",
+        "executor",
+        "coordinator_submit",
+        json!({
+            "path": captured("cross-reseed-current-path"),
+            "generation": captured("cross-authorized-call-generation"),
+            "context_digest": captured("cross-reseed-current-context"),
+            "outcome": "completed"
+        }),
+        "stale_generation",
+    );
+    stale_generation["assertions"][0]["expected_generation"] = json!(2);
+    stale_generation["assertions"][0]["observed_generation"] = json!(1);
     let steps = vec![
         executor_create,
         owner_create,
@@ -1772,13 +1940,7 @@ fn authored_cross_workspace() -> AuthoredTemplate {
         readback("cross-return-current-readback", "executor", "P01"),
         reserve_step("cross-reseed-current", "executor"),
         readback("cross-reseed-current-readback", "executor", "P01"),
-        rejected_call(
-            "cross-stale-call",
-            "executor",
-            "coordinator_submit",
-            json!({"path": captured("cross-authorized-call-path"), "generation": captured("cross-authorized-call-generation"), "context_digest": captured("cross-authorized-call-context"), "outcome": "completed"}),
-            "coordination_rejected",
-        ),
+        stale_generation,
         capability_readback(
             "cross-stale-readback",
             "executor",
@@ -1954,9 +2116,9 @@ const CORRECTION_CAPABILITIES: [CapabilityCell; 3] = [
     },
 ];
 
-const PUBLICATION_CAPABILITIES: [CapabilityCell; 5] = [
+const PUBLICATION_CAPABILITIES: [CapabilityCell; 10] = [
     CapabilityCell {
-        action: LifecycleAction::RecordCompletion,
+        action: LifecycleAction::Complete,
         role: Role::Worker,
         stage: Stage::Implementation,
         path_kind: PathKind::FirstTask,
@@ -1967,10 +2129,38 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 5] = [
         path: "P01/I01/S01/C01/T01",
         call_id: "record-completion-call",
         readback_id: "record-completion-readback",
-        prefix_len: 42,
+        prefix_len: 46,
     },
     CapabilityCell {
         action: LifecycleAction::Complete,
+        role: Role::Worker,
+        stage: Stage::Implementation,
+        path_kind: PathKind::SecondTask,
+        authority_mode: AuthorityMode::Authorized,
+        result_class: ResultClass::Success,
+        operation: PublicOperation::CoordinatorSubmit,
+        client: ClientSlot::Primary,
+        path: "P01/I01/S01/C01/T02",
+        call_id: "task-two-record-completion-call",
+        readback_id: "task-two-record-completion-readback",
+        prefix_len: 61,
+    },
+    CapabilityCell {
+        action: LifecycleAction::RecordCompletion,
+        role: Role::Reviewer,
+        stage: Stage::TaskReview,
+        path_kind: PathKind::SecondTask,
+        authority_mode: AuthorityMode::Authorized,
+        result_class: ResultClass::Success,
+        operation: PublicOperation::CoordinatorSubmit,
+        client: ClientSlot::Primary,
+        path: "P01/I01/S01/C01/T02",
+        call_id: "task-two-review-complete-call",
+        readback_id: "task-two-review-complete-readback",
+        prefix_len: 68,
+    },
+    CapabilityCell {
+        action: LifecycleAction::RecordCompletion,
         role: Role::Reviewer,
         stage: Stage::HolisticReview,
         path_kind: PathKind::Cycle,
@@ -1981,7 +2171,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 5] = [
         path: "P01/I01/S01/C01",
         call_id: "complete-call",
         readback_id: "complete-readback",
-        prefix_len: 56,
+        prefix_len: 76,
     },
     CapabilityCell {
         action: LifecycleAction::AcceptReview,
@@ -1995,7 +2185,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 5] = [
         path: "P01/I01/S01/C01",
         call_id: "accept-review-call",
         readback_id: "accept-review-readback",
-        prefix_len: 58,
+        prefix_len: 78,
     },
     CapabilityCell {
         action: LifecycleAction::AttestPublication,
@@ -2009,7 +2199,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 5] = [
         path: "P01",
         call_id: "publication-attest-call",
         readback_id: "publication-attest-readback",
-        prefix_len: 85,
+        prefix_len: 105,
     },
     CapabilityCell {
         action: LifecycleAction::Publish,
@@ -2023,7 +2213,49 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 5] = [
         path: "P01",
         call_id: "publish-call",
         readback_id: "publish-readback",
-        prefix_len: 89,
+        prefix_len: 109,
+    },
+    CapabilityCell {
+        action: LifecycleAction::FreshStart,
+        role: Role::Coordinator,
+        stage: Stage::Published,
+        path_kind: PathKind::Project,
+        authority_mode: AuthorityMode::Authorized,
+        result_class: ResultClass::Success,
+        operation: PublicOperation::CoordinatorStart,
+        client: ClientSlot::Primary,
+        path: "P01",
+        call_id: "published-project-call",
+        readback_id: "published-project-readback",
+        prefix_len: 111,
+    },
+    CapabilityCell {
+        action: LifecycleAction::Invalidate,
+        role: Role::Coordinator,
+        stage: Stage::Published,
+        path_kind: PathKind::Initiative,
+        authority_mode: AuthorityMode::WrongAssignmentKey,
+        result_class: ResultClass::CoordinationRejected,
+        operation: PublicOperation::AdminCorrect,
+        client: ClientSlot::Primary,
+        path: "P01/I01",
+        call_id: "published-initiative-call",
+        readback_id: "published-initiative-readback",
+        prefix_len: 113,
+    },
+    CapabilityCell {
+        action: LifecycleAction::Invalidate,
+        role: Role::Coordinator,
+        stage: Stage::Published,
+        path_kind: PathKind::Sequence,
+        authority_mode: AuthorityMode::WrongAssignmentKey,
+        result_class: ResultClass::CoordinationRejected,
+        operation: PublicOperation::AdminCorrect,
+        client: ClientSlot::Primary,
+        path: "P01/I01/S01",
+        call_id: "published-sequence-call",
+        readback_id: "published-sequence-readback",
+        prefix_len: 115,
     },
 ];
 
@@ -2062,7 +2294,7 @@ const CROSS_WORKSPACE_CAPABILITIES: [CapabilityCell; 4] = [
         stage: Stage::AuthoredPlanning,
         path_kind: PathKind::Project,
         authority_mode: AuthorityMode::StaleGeneration,
-        result_class: ResultClass::CoordinationRejected,
+        result_class: ResultClass::StaleGeneration,
         operation: PublicOperation::CoordinatorSubmit,
         client: ClientSlot::Executor,
         path: "P01",

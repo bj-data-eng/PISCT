@@ -557,6 +557,8 @@ fn p04_c02_t03_every_assertion_variant_uses_closed_observations() {
             retryable: true,
             path: Some("P01".to_owned()),
             generation: Some(2),
+            expected_generation: Some(1),
+            observed_generation: Some(2),
         },
         Assertion::CompactLines {
             lines: vec!["first line".to_owned(), "second line".to_owned()],

@@ -1556,6 +1556,70 @@ async fn prove_returned_retried(point: InterruptionPoint) -> ReplayEquivalence {
     state_preserving_retry_replay(point)
 }
 
+#[tokio::test]
+async fn p04_c04_t02_current_context_with_stale_generation_is_typed_and_preserves_state() {
+    let (store, workspace_id, project, repository) = lifecycle_store().await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let original = store
+        .next_action(&workspace_id, &project)
+        .await
+        .expect("implementation action");
+    let original_context =
+        checkout_lifecycle_action(&store, &repository, original.clone(), 97).await;
+    let returned = store
+        .transition_assignment(
+            &workspace_id,
+            &original.target_path,
+            original.generation,
+            &original_context,
+            SubmissionOutcome::Returned,
+        )
+        .await
+        .expect("return original assignment")
+        .0;
+    let retry = store
+        .retry_returned(&returned)
+        .await
+        .expect("reseed returned assignment");
+    let current_context = checkout_lifecycle_action(&store, &repository, retry.clone(), 98).await;
+    let before = store
+        .assignment_projection_bytes()
+        .await
+        .expect("assignment projection before stale submission");
+
+    assert!(matches!(
+        store
+            .transition_assignment(
+                &workspace_id,
+                &retry.target_path,
+                original.generation,
+                &current_context,
+                SubmissionOutcome::Completed,
+            )
+            .await,
+        Err(LifecycleError::StaleGeneration { expected, observed })
+            if expected == retry.generation && observed == original.generation
+    ));
+    assert_eq!(
+        store
+            .assignment_projection_bytes()
+            .await
+            .expect("assignment projection after stale submission"),
+        before
+    );
+    let (current, frozen) = store
+        .current_action_for_request(
+            &workspace_id,
+            &retry.target_path,
+            retry.generation,
+            &current_context,
+        )
+        .await
+        .expect("current assignment remains available");
+    assert_eq!(current.action_id, retry.action_id);
+    assert_eq!(frozen.context_digest, current_context);
+}
+
 async fn prove_dependencies_edited(point: InterruptionPoint) -> ReplayEquivalence {
     let (store, workspace_id, project, repository) = lifecycle_store().await;
     accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;

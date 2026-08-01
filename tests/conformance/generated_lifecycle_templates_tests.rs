@@ -1,7 +1,10 @@
 use serde_json::Value;
 
 use super::{
-    generated_lifecycle_model::{Axis, LifecycleAction, Role, TemplateFamily},
+    generated_lifecycle_model::{
+        AuthorityMode, Axis, AxisValue, LifecycleAction, PathKind, ResultClass, Role, Stage,
+        TemplateFamily,
+    },
     generated_lifecycle_templates::{
         GenerationError, authored_templates_for_test, build_templates, generated_templates,
     },
@@ -89,6 +92,58 @@ fn p04_c04_t02_all_six_family_programs_execute_through_ordinary_stdio_runner() {
             });
         }
     }
+}
+
+#[test]
+fn p04_c04_t02_closed_stage_path_and_result_values_have_executable_prefixes() {
+    let templates = generated_templates().expect("all generated templates must validate");
+    let cells = templates
+        .families()
+        .iter()
+        .flat_map(|template| {
+            template
+                .capabilities()
+                .iter()
+                .copied()
+                .zip(template.prefixes())
+        })
+        .collect::<Vec<_>>();
+
+    for stage in Stage::ALL {
+        assert!(
+            cells
+                .iter()
+                .any(|(cell, _)| cell.axis_values().contains(&AxisValue::Stage(stage))),
+            "missing executable stage capability {stage:?}"
+        );
+    }
+    for path_kind in PathKind::ALL {
+        assert!(
+            cells
+                .iter()
+                .any(|(cell, _)| cell.axis_values().contains(&AxisValue::PathKind(path_kind))),
+            "missing executable path-kind capability {path_kind:?}"
+        );
+    }
+    for result_class in ResultClass::ALL {
+        assert!(
+            cells.iter().any(|(cell, _)| cell
+                .axis_values()
+                .contains(&AxisValue::ResultClass(result_class))),
+            "missing executable result-class capability {result_class:?}"
+        );
+    }
+
+    let (_, stale_prefix) = cells
+        .iter()
+        .find(|(cell, _)| {
+            let values = cell.axis_values();
+            values.contains(&AxisValue::AuthorityMode(AuthorityMode::StaleGeneration))
+                && values.contains(&AxisValue::ResultClass(ResultClass::StaleGeneration))
+        })
+        .expect("stale authority must execute as stale_generation");
+    run_validated_scenario_for_generated_test(stale_prefix)
+        .expect("stale-generation prefix must pass through ordinary stdio");
 }
 
 #[test]

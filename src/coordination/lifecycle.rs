@@ -5696,7 +5696,7 @@ async fn action_for_request(
              JOIN coordination_role_assignment_context context
                ON context.assignment_id = action.assignment_id
              WHERE action.workspace_id = ? AND action.target_path = ?
-               AND action.generation = ? AND context.context_digest = ?
+               AND context.context_digest = ?
                AND action.invalidated_sequence IS NULL
                AND action.state IN ('checked_out', 'blocked', 'completed')
              ORDER BY action.precedence, action.action_id
@@ -5704,13 +5704,14 @@ async fn action_for_request(
             vec![
                 Value::Text(workspace_id.to_string()),
                 Value::Text(path.to_string()),
-                Value::Integer(to_i64(generation)?),
                 Value::Text(context_digest.as_str().to_owned()),
             ],
         )
         .await?;
     let row = rows.next().await?.ok_or(LifecycleError::StaleContext)?;
-    read_action(connection, &row.get::<String>(0)?).await
+    let action = read_action(connection, &row.get::<String>(0)?).await?;
+    validate_assignment_identity(connection, &action, generation, context_digest).await?;
+    Ok(action)
 }
 
 async fn action_for_request_unscoped(

@@ -67,7 +67,8 @@ use super::{
     store::{CoordinationStore, CoordinationStoreError},
     tool_registry::{ToolHelpRequest, ToolHelpView, ToolName},
     verification::{
-        VerificationBoundary, VerificationDecision, validate_frozen_assignment, verify_assignment,
+        VerificationBoundary, VerificationDecision, VerificationError, validate_frozen_assignment,
+        verify_assignment,
     },
 };
 
@@ -2360,7 +2361,7 @@ impl CoordinationService {
             &context,
         )
         .await
-        .map_err(tool_error)?;
+        .map_err(|error| assignment_validation_error(error, &path))?;
         require_same_worktree(&validated.frozen, caller)?;
         let action = validated.action;
         self.store
@@ -3495,6 +3496,23 @@ pub(super) fn tool_error(error: impl ToString) -> ToolError {
         expected_generation: None,
         observed_generation: None,
     })
+}
+
+fn assignment_validation_error(error: VerificationError, path: &HierarchyPath) -> ToolError {
+    match error {
+        VerificationError::Lifecycle(
+            error @ LifecycleError::StaleGeneration { expected, observed },
+        ) => create_failure(
+            "stale_generation",
+            error,
+            true,
+            Some(path),
+            Some(expected),
+            Some(observed),
+            (None, None),
+        ),
+        error => tool_error(error),
+    }
 }
 
 pub(super) fn caller_workspace_error(error: CallerWorkspaceError) -> ToolError {
