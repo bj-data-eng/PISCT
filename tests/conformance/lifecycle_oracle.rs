@@ -1643,6 +1643,13 @@ fn lower_parsed_intent(intent: ParsedIntent, before: &LifecycleOracle) -> Intent
             };
             if before.state == LifecycleState::NotStarted && intent.path == Some(Path::Project) {
                 mutate_intent(branch, MutationEffect::Lifecycle(lifecycle))
+            } else if before.state == LifecycleState::Published
+                && intent.path == Some(Path::Project)
+            {
+                mutate_intent(
+                    branch,
+                    MutationEffect::Lifecycle(LifecycleAction::start_fresh()),
+                )
             } else if intent.path == Some(Path::Project) {
                 rejected_lifecycle_intent(IntentRejectionCode::CoordinationRejected, lifecycle)
             } else {
@@ -1923,20 +1930,47 @@ fn lower_submit(
     let Some(current) = before.current_action() else {
         return rejected_intent(IntentRejectionCode::CoordinationRejected);
     };
+    let requested_lifecycle = match branch {
+        IntentBranch::CoordinatorSubmitReturned => {
+            Some(LifecycleAction::return_assignment(current.clone()))
+        }
+        IntentBranch::CoordinatorSubmitCompleted => Some(
+            if matches!(current.kind, ActionKind::Implement | ActionKind::Correct) {
+                LifecycleAction::complete(current.clone())
+            } else {
+                LifecycleAction::record_completion(current.clone())
+            },
+        ),
+        IntentBranch::CoordinatorSubmitAccepted => match current.kind {
+            ActionKind::Author => Some(LifecycleAction::complete(current.clone())),
+            ActionKind::PlanningReview | ActionKind::TaskReview | ActionKind::HolisticReview => {
+                Some(LifecycleAction::accept_review(current.clone()))
+            }
+            ActionKind::Implement | ActionKind::Correct => None,
+        },
+        IntentBranch::CoordinatorSubmitBlocked => None,
+        _ => unreachable!("submit lowerer only receives submit branches"),
+    };
+    let reject = |code| {
+        requested_lifecycle.clone().map_or_else(
+            || rejected_intent(code),
+            |action| rejected_lifecycle_intent(code, action),
+        )
+    };
     if generation != Some(current.generation) {
-        return rejected_intent(IntentRejectionCode::StaleGeneration);
+        return reject(IntentRejectionCode::StaleGeneration);
     }
     if Some(current.path) != path {
-        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+        return reject(IntentRejectionCode::CoordinationRejected);
     }
     if before.reservation != ReservationState::Reserved {
-        return rejected_intent(IntentRejectionCode::AuthorizationDenied);
+        return reject(IntentRejectionCode::AuthorizationDenied);
     }
     if branch == IntentBranch::CoordinatorSubmitAccepted
         && current.publication_assignment == Some(PublicationAssignment::AuthorizedPublication)
         && !before.publication_attested
     {
-        return rejected_intent(IntentRejectionCode::CoordinationRejected);
+        return reject(IntentRejectionCode::CoordinationRejected);
     }
     match branch {
         IntentBranch::CoordinatorSubmitBlocked => mutate_intent(branch, MutationEffect::None),
@@ -3416,6 +3450,48 @@ impl LifecycleMatrixCase {
         self == &self.before.matrix_case(self.action.clone())
     }
 
+    pub(crate) fn normalized_readback_for_compatibility(
+        &self,
+        tool: &str,
+        normalized_arguments: &Value,
+        assignment_workspace: Option<&str>,
+        authority_error: Option<StableErrorCode>,
+    ) -> Value {
+        let lowered = lower_mcp_intent(tool, normalized_arguments, &self.before);
+        let semantic_action = match &lowered {
+            IntentLowering::Action(action) => Some(action),
+            IntentLowering::Rejected(_) => None,
+        };
+        let observation = authority_error.map_or_else(
+            || match &self.action {
+                LifecycleAction::Complete(completed)
+                    if matches!(
+                        completed.kind(),
+                        ActionKind::Implement | ActionKind::Correct
+                    ) =>
+                {
+                    self.before.pending_completion_observation(completed)
+                }
+                _ => self.expected_observation.clone(),
+            },
+            |error| self.before.observation_with_error(Some(error)),
+        );
+        self.before
+            .public_wire_expectation_for_request(
+                &observation,
+                semantic_action,
+                normalized_arguments,
+                assignment_workspace,
+                true,
+                if authority_error.is_some() {
+                    &self.before
+                } else {
+                    &self.expected_next
+                },
+            )
+            .comparison_value()
+    }
+
     #[cfg(test)]
     pub(crate) fn mutate_expected_result_for_test(&mut self) {
         self.expected_result = self.expected_result.map(PublicResult::mutated);
@@ -3525,15 +3601,28 @@ impl LifecycleOracle {
         self.observation_with_error(None)
     }
 
-    pub(crate) fn normalized_rejection_readback(
+    pub(crate) fn normalized_authority_rejection_readback_for_compatibility(
         &self,
-        code: StableErrorCode,
+        tool: &str,
+        normalized_arguments: &Value,
         assignment_workspace: Option<&str>,
-        completed_assignment: bool,
+        code: StableErrorCode,
     ) -> Value {
-        self.observation_with_error(Some(code))
-            .public_wire_expectation(assignment_workspace, completed_assignment)
-            .comparison_value()
+        let observation = self.observation_with_error(Some(code));
+        let lowered = lower_mcp_intent(tool, normalized_arguments, self);
+        let semantic_action = match &lowered {
+            IntentLowering::Action(action) => Some(action),
+            IntentLowering::Rejected(_) => None,
+        };
+        self.public_wire_expectation_for_request(
+            &observation,
+            semantic_action,
+            normalized_arguments,
+            assignment_workspace,
+            true,
+            self,
+        )
+        .comparison_value()
     }
 
     fn public_wire_expectation_for_request(

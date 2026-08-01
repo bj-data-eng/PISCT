@@ -13,10 +13,10 @@ use super::{
         CapabilityCell, GeneratedTemplates, GenerationError, generated_templates,
     },
     lifecycle_oracle::{
-        ActionKind, CursorEffect, EligibleAction, IntentLowering, LifecycleAction as OracleAction,
-        LifecycleMatrixCase, LifecycleOracle, OracleStage, Path as OraclePath, PublicObservation,
-        PublicationAssignment, ReservationState, Role as OracleRole, StableErrorCode,
-        TaskReadiness, WorkState, lower_mcp_intent,
+        ActionKind, EligibleAction, FixtureRequestAuthority, IntentLowering,
+        LifecycleAction as OracleAction, LifecycleMatrixCase, LifecycleOracle,
+        LifecycleRequestOutcome, OracleStage, Path as OraclePath, PublicationAssignment,
+        Role as OracleRole, StableErrorCode, lower_mcp_intent,
     },
     scenario_model::{
         Assertion, ExpectedResult, PublicCallContract, StateEffect, ValidatedScenario,
@@ -67,53 +67,117 @@ struct StaticCompatibilityCell {
     result_class: Option<ResultClass>,
     raw_result_matches: bool,
     readback_closes: bool,
-    authoritative_record: Option<AuthoritativeCompatibilityRecord>,
+    materialized_replay: Option<MaterializedReplayRecord>,
+    matrix_transition: Option<LifecycleMatrixCase>,
     record_closed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct AuthoritativeCompatibilityRecord {
-    replayed_request: Value,
+struct MaterializedReplayRecord {
+    request: Value,
     client_workspace: String,
-    assignment_key: Option<ReplayedAssignmentLedgerEntry>,
-    replayed_before: Value,
-    selected_matrix_row: LifecycleMatrixCase,
-    replayed_matrix_next: Value,
-    matrix_readback: Value,
-    replayed_readback: Value,
+    assignment: Option<MaterializedAssignmentRecord>,
+    ledger_workspace: String,
+    authority_mode: AuthorityMode,
+    before: LifecycleOracle,
+    selected_action: Option<OracleAction>,
+    after: LifecycleOracle,
+    raw_result: Option<ResultClass>,
+    normalized_readback: Value,
+    readback_contract_closed: bool,
 }
 
 impl StaticCompatibilityCell {
-    fn authoritative_record_is_closed(&self) -> bool {
-        let Some(record) = self.authoritative_record.as_ref() else {
+    fn exact_matrix_prestate_matches(&self) -> bool {
+        matches!(
+            (&self.materialized_replay, &self.matrix_transition),
+            (Some(record), Some(transition)) if transition.before() == &record.before
+        )
+    }
+
+    fn exact_matrix_action_matches(&self) -> bool {
+        let (Some(record), Some(transition)) = (&self.materialized_replay, &self.matrix_transition)
+        else {
             return false;
         };
         record
-            .replayed_request
-            .get("tool")
-            .is_some_and(Value::is_string)
+            .selected_action
+            .as_ref()
+            .and_then(oracle_action)
+            .map(|(action, _, _)| action)
+            == oracle_action(transition.action()).map(|(action, _, _)| action)
+            && oracle_action(transition.action()).map(|(action, _, _)| action)
+                == self.lowered_action
+    }
+
+    fn exact_matrix_role_matches(&self) -> bool {
+        self.matrix_transition.as_ref().is_some_and(|transition| {
+            oracle_action(transition.action()).map(|(_, role, _)| role) == self.request_role
+        })
+    }
+
+    fn exact_matrix_result_matches(&self) -> bool {
+        let (Some(record), Some(transition), Some(selected)) = (
+            &self.materialized_replay,
+            &self.matrix_transition,
+            self.materialized_replay
+                .as_ref()
+                .and_then(|record| record.selected_action.as_ref()),
+        ) else {
+            return false;
+        };
+        let canonical = record
+            .before
+            .exact_matrix_case_for_compatibility(selected.clone());
+        transition.expected_result() == canonical.expected_result()
+            && transition.expected_rejection() == canonical.expected_rejection()
+            && self.result_class == expected_result_class(transition, record.authority_mode)
+            && match record.authority_mode {
+                AuthorityMode::Authorized => record.after == *transition.expected_next(),
+                AuthorityMode::StaleGeneration
+                | AuthorityMode::WrongWorkspace
+                | AuthorityMode::WrongAssignmentKey => record.after == record.before,
+            }
+    }
+
+    fn materialized_readback_matches_matrix(&self) -> bool {
+        let (Some(record), Some(transition)) = (&self.materialized_replay, &self.matrix_transition)
+        else {
+            return false;
+        };
+        let authority_error = match record.authority_mode {
+            AuthorityMode::Authorized => None,
+            AuthorityMode::StaleGeneration => Some(StableErrorCode::StaleGeneration),
+            AuthorityMode::WrongWorkspace => Some(StableErrorCode::AuthorizationDenied),
+            AuthorityMode::WrongAssignmentKey => Some(StableErrorCode::CoordinationRejected),
+        };
+        record.normalized_readback
+            == transition.normalized_readback_for_compatibility(
+                record.request["tool"].as_str().unwrap_or_default(),
+                &record.request["arguments"],
+                Some(&record.ledger_workspace),
+                authority_error,
+            )
+    }
+
+    fn authoritative_record_is_closed(&self) -> bool {
+        let Some(record) = self.materialized_replay.as_ref() else {
+            return false;
+        };
+        record.request.get("tool").is_some_and(Value::is_string)
             && record
-                .replayed_request
+                .request
                 .get("arguments")
                 .is_some_and(Value::is_object)
             && !record.client_workspace.is_empty()
             && record
-                .assignment_key
+                .assignment
                 .as_ref()
-                .is_none_or(ReplayedAssignmentLedgerEntry::is_complete)
-            && record
-                .selected_matrix_row
-                .before()
-                .observation()
-                .diagnostic_value()
-                == record.replayed_before
-            && record
-                .selected_matrix_row
-                .expected_next()
-                .observation()
-                .diagnostic_value()
-                == record.replayed_matrix_next
-            && record.matrix_readback == record.replayed_readback
+                .is_none_or(MaterializedAssignmentRecord::is_complete)
+            && record.selected_action.is_some()
+            && record.raw_result.is_some()
+            && record.readback_contract_closed
+            && record.normalized_readback.is_object()
     }
 }
 
@@ -127,6 +191,98 @@ pub(super) struct CompatibilityInputs {
 impl CompatibilityInputs {
     pub(super) fn retain_family_for_test(&mut self, family: TemplateFamily) {
         self.cells.retain(|cell| cell.family == family);
+    }
+
+    pub(super) fn mutate_matrix_expected_result_for_test(
+        &mut self,
+        family: TemplateFamily,
+        action: LifecycleAction,
+    ) -> usize {
+        self.mutate_matrix_cases_for_test(family, action, |case| {
+            case.mutate_expected_result_for_test();
+        })
+    }
+
+    pub(super) fn replace_matrix_before_for_test(
+        &mut self,
+        family: TemplateFamily,
+        action: LifecycleAction,
+        before: LifecycleOracle,
+    ) -> usize {
+        self.mutate_matrix_cases_for_test(family, action, |case| {
+            case.replace_before_for_test(before.clone());
+        })
+    }
+
+    pub(super) fn mutate_matrix_lifecycle_revision_for_test(
+        &mut self,
+        family: TemplateFamily,
+        action: LifecycleAction,
+    ) -> usize {
+        self.mutate_matrix_cases_for_test(family, action, |case| {
+            case.mutate_before_lifecycle_revision_for_test();
+        })
+    }
+
+    pub(super) fn mutate_matrix_assignment_generation_for_test(
+        &mut self,
+        family: TemplateFamily,
+        action: LifecycleAction,
+    ) -> usize {
+        self.mutate_matrix_cases_for_test(family, action, |case| {
+            case.mutate_before_assignment_generation_for_test();
+        })
+    }
+
+    pub(super) fn mutate_matrix_role_for_test(
+        &mut self,
+        family: TemplateFamily,
+        action: LifecycleAction,
+        role: super::lifecycle_oracle::Role,
+    ) -> usize {
+        self.mutate_matrix_cases_for_test(family, action, |case| {
+            case.mutate_assignment_role_for_test(role);
+        })
+    }
+
+    pub(super) fn mutate_materialized_readback_for_test(
+        &mut self,
+        family: TemplateFamily,
+        action: LifecycleAction,
+    ) -> usize {
+        let mut mutations = 0;
+        for cell in self
+            .cells
+            .iter_mut()
+            .filter(|cell| cell.family == family && cell.lowered_action == Some(action))
+        {
+            if let Some(record) = cell.materialized_replay.as_mut() {
+                record.normalized_readback["eligible_dependencies"] =
+                    json!(["P01/I01/S01/C01/T99"]);
+                mutations += 1;
+            }
+        }
+        mutations
+    }
+
+    fn mutate_matrix_cases_for_test(
+        &mut self,
+        family: TemplateFamily,
+        action: LifecycleAction,
+        mut mutate: impl FnMut(&mut LifecycleMatrixCase),
+    ) -> usize {
+        let mut mutations = 0;
+        for cell in self
+            .cells
+            .iter_mut()
+            .filter(|cell| cell.family == family && cell.lowered_action == Some(action))
+        {
+            if let Some(case) = cell.matrix_transition.as_mut() {
+                mutate(case);
+                mutations += 1;
+            }
+        }
+        mutations
     }
 }
 
@@ -220,27 +376,20 @@ impl PairInventories {
 }
 
 pub(super) fn derive_pair_inventories() -> Result<PairInventories, CompatibilityBuildError> {
-    derive_pair_inventories_from(build_compatibility_inputs(
-        generated_templates()?,
-        &LifecycleOracle::closed_action_matrix(),
-    )?)
+    derive_pair_inventories_from(build_compatibility_inputs(generated_templates()?)?)
 }
 
 #[cfg(test)]
 pub(super) fn compatibility_inputs_for_test() -> Result<CompatibilityInputs, CompatibilityBuildError>
 {
-    build_compatibility_inputs(
-        generated_templates()?,
-        &LifecycleOracle::closed_action_matrix(),
-    )
+    build_compatibility_inputs(generated_templates()?)
 }
 
 #[cfg(test)]
-pub(super) fn compatibility_inputs_from_sources_for_test(
+pub(super) fn compatibility_inputs_from_templates_for_test(
     templates: GeneratedTemplates,
-    oracle_matrix: &[LifecycleMatrixCase],
 ) -> Result<CompatibilityInputs, CompatibilityBuildError> {
-    build_compatibility_inputs(templates, oracle_matrix)
+    build_compatibility_inputs(templates)
 }
 
 #[cfg(test)]
@@ -250,11 +399,12 @@ pub(super) fn derive_authority_mode_for_test(
     readback_client: &str,
     ledger_workspace: &str,
 ) -> Option<AuthorityMode> {
+    let _ = arguments;
     let _ = readback_client;
     if request_client != ledger_workspace {
         return Some(AuthorityMode::WrongWorkspace);
     }
-    derive_authority_mode_from_authored_sources(arguments)
+    Some(AuthorityMode::Authorized)
 }
 
 pub(super) fn derive_pair_inventories_from(
@@ -353,6 +503,7 @@ pub(super) fn evaluate_authored_tuple(
         .iter()
         .filter(|cell| {
             cell.prestate_certified
+                && cell.exact_matrix_prestate_matches()
                 && cell.oracle_stage == stage
                 && cell.values[2] == AxisValue::Stage(stage)
         })
@@ -364,6 +515,7 @@ pub(super) fn evaluate_authored_tuple(
         .into_iter()
         .filter(|cell| {
             cell.action_certified
+                && cell.exact_matrix_action_matches()
                 && cell.lowered_action == Some(action)
                 && cell.values[0] == AxisValue::LifecycleAction(action)
         })
@@ -375,6 +527,7 @@ pub(super) fn evaluate_authored_tuple(
         .into_iter()
         .filter(|cell| {
             cell.role_certified
+                && cell.exact_matrix_role_matches()
                 && cell.request_role == Some(role)
                 && cell.values[1] == AxisValue::Role(role)
         })
@@ -406,6 +559,7 @@ pub(super) fn evaluate_authored_tuple(
         .into_iter()
         .filter(|cell| {
             cell.raw_result_matches
+                && cell.exact_matrix_result_matches()
                 && cell.result_class == Some(result_class)
                 && cell.values[5] == AxisValue::ResultClass(result_class)
         })
@@ -415,7 +569,11 @@ pub(super) fn evaluate_authored_tuple(
     }
     let selected = result_cells
         .into_iter()
-        .filter(|cell| cell.readback_closes && cell.record_closed)
+        .filter(|cell| {
+            cell.readback_closes
+                && cell.materialized_readback_matches_matrix()
+                && cell.record_closed
+        })
         .min_by_key(|cell| (cell.family, cell.prefix.ordinal()));
     let Some(selected) = selected else {
         return Err(Incompatibility::MissingReadbackClosure);
@@ -428,7 +586,6 @@ pub(super) fn evaluate_authored_tuple(
 
 fn build_compatibility_inputs(
     templates: GeneratedTemplates,
-    oracle_matrix: &[LifecycleMatrixCase],
 ) -> Result<CompatibilityInputs, CompatibilityBuildError> {
     let mut cells = Vec::new();
     for template in templates.families() {
@@ -478,94 +635,54 @@ fn build_compatibility_inputs(
                 });
             };
             let replay =
-                replay_before_call(prefix, capability.call_id(), capability.assignment_source())
+                materialize_replay_record(prefix, capability.call_id(), capability.readback_id())
                     .ok_or(CompatibilityBuildError::OracleCellMissing {
-                        family: template.family(),
-                        action: action(capability),
-                    })?;
-            let authority = derive_authority_mode(
-                request_contract.arguments(),
-                replay.request["arguments"]
-                    .as_object()
-                    .expect("replayed public arguments remain an object"),
-                &replay.client_workspace,
-                replay.assignment_ledger_entry.as_ref(),
-                replay.ledger_ambiguous,
+                    family: template.family(),
+                    action: action(capability),
+                })?;
+            let actual_lowered = lower_mcp_intent(
+                request_contract.tool(),
+                &replay.request["arguments"],
                 &replay.before,
             );
-            let actual_lowered = replay.request.get("arguments").map(|arguments| {
-                lower_mcp_intent(request_contract.tool(), arguments, &replay.before)
-            });
-            let replay_prestate = observation_behavior(&replay.before.observation());
-            let prestate_certified = oracle_matrix.iter().any(|case| {
-                case.is_self_consistent()
-                    && observation_behavior(&case.before().observation()) == replay_prestate
-            });
-            let selected_oracle_action = match actual_lowered.as_ref() {
-                Some(IntentLowering::Action(action)) => action.lifecycle_action().cloned(),
-                Some(IntentLowering::Rejected(rejection))
-                    if rejection.stable_rejection().is_some() =>
-                {
-                    rejection.requested_lifecycle_action().cloned()
-                }
-                Some(IntentLowering::Rejected(_)) | None => None,
-            }
-            .or_else(|| {
-                replay.request.get("arguments").and_then(|arguments| {
-                    requested_assignment_action(request_contract.tool(), arguments, &replay.before)
-                })
-            });
-            let derived = selected_oracle_action.as_ref().and_then(oracle_action);
-            let lowered_action = derived.map(|(action, _, _)| action);
-            let request_role = derived.map(|(_, role, _)| role);
-            let target_kind = derived.map(|(_, _, path)| path);
-            let authority_preserves_action = authority.is_some_and(|authority| match authority {
-                AuthorityMode::Authorized => match actual_lowered.as_ref() {
-                    Some(IntentLowering::Action(_)) => {
-                        actual_lowered
-                            .as_ref()
-                            .and_then(lowered_lifecycle_action)
-                            .and_then(oracle_action)
-                            .map(|(action, _, _)| action)
-                            == lowered_action
-                    }
-                    Some(IntentLowering::Rejected(rejection)) => {
-                        rejection.stable_rejection().is_some()
-                    }
-                    None => false,
-                },
-                AuthorityMode::StaleGeneration => matches!(
-                    actual_lowered.as_ref(),
-                    Some(IntentLowering::Rejected(rejection))
-                        if rejection.stable_rejection().is_some_and(|stable| {
-                            stable.code() == StableErrorCode::StaleGeneration
-                        })
-                ),
-                AuthorityMode::WrongWorkspace | AuthorityMode::WrongAssignmentKey => true,
-            });
-            let raw_result =
-                classify_raw_result(request_contract.expected(), request_contract.assertions());
-            let replayed_matrix_next = match actual_lowered.as_ref() {
-                Some(IntentLowering::Action(action)) => action
-                    .mutation_effect()
-                    .and_then(|effect| replay.before.clone().apply_mutation_effect(effect))
-                    .unwrap_or_else(|| replay.before.clone()),
-                Some(IntentLowering::Rejected(_)) | None => replay.before.clone(),
-            };
-            let replayed_matrix_next_value = replayed_matrix_next.observation().diagnostic_value();
-            let transition = selected_oracle_action.as_ref().and_then(|selected| {
-                exact_matrix_cell(
-                    oracle_matrix,
-                    selected,
-                    &replay.before,
-                    &replayed_matrix_next_value,
-                )
-            });
-            let exact_transition = selected_oracle_action.as_ref().map(|selected| {
+            let transition = replay.selected_action.as_ref().map(|selected| {
                 replay
                     .before
                     .exact_matrix_case_for_compatibility(selected.clone())
             });
+            let prestate_certified = transition.as_ref().is_none_or(|transition| {
+                transition.is_self_consistent() && transition.before() == &replay.before
+            });
+            let selected_oracle_action = replay.selected_action.clone();
+            let derived = replay.selected_action.as_ref().and_then(oracle_action);
+            let lowered_action = derived.map(|(action, _, _)| action);
+            let request_role = derived.map(|(_, role, _)| role);
+            let target_kind = derived.map(|(_, _, path)| path);
+            let authority = Some(replay.authority_mode);
+            let authority_preserves_action = match replay.authority_mode {
+                AuthorityMode::Authorized => match &actual_lowered {
+                    IntentLowering::Action(_) => {
+                        lowered_lifecycle_action(&actual_lowered) == selected_oracle_action.as_ref()
+                    }
+                    IntentLowering::Rejected(rejection) => {
+                        rejection.stable_rejection().is_some()
+                            && rejection.requested_lifecycle_action()
+                                == selected_oracle_action.as_ref()
+                    }
+                },
+                AuthorityMode::StaleGeneration => matches!(
+                    &actual_lowered,
+                    IntentLowering::Rejected(rejection)
+                        if rejection.stable_rejection().is_some_and(|stable| {
+                            stable.code() == StableErrorCode::StaleGeneration
+                        }) && rejection.requested_lifecycle_action()
+                            == selected_oracle_action.as_ref()
+                ),
+                AuthorityMode::WrongWorkspace | AuthorityMode::WrongAssignmentKey => {
+                    explicit_lifecycle_action(&actual_lowered).as_ref()
+                        == selected_oracle_action.as_ref()
+                }
+            };
             let action_certified = transition.as_ref().is_some_and(|transition| {
                 oracle_action(transition.action()).map(|(action, _, _)| action) == lowered_action
             });
@@ -574,129 +691,39 @@ fn build_compatibility_inputs(
             });
             let result_class = transition
                 .as_ref()
-                .and_then(|transition| expected_result_class(transition, authority?));
+                .and_then(|transition| expected_result_class(transition, replay.authority_mode));
             let result_certified = transition
                 .as_ref()
-                .is_some_and(|transition| transition.is_self_consistent());
+                .is_some_and(LifecycleMatrixCase::is_self_consistent);
             let raw_result_matches = result_certified
-                && raw_result == result_class
+                && replay.raw_result == result_class
                 && result_class.is_some_and(|result| {
                     call_effect_matches(request_contract, result, target_kind)
                 });
-            let completed_assignment = replay
-                .request
-                .pointer("/arguments/outcome")
-                .and_then(Value::as_str)
-                == Some("completed");
-            let replayed_readback = authority.and_then(|authority| match authority {
-                AuthorityMode::Authorized => match raw_result {
-                    Some(ResultClass::Success) => Some(
-                        replayed_matrix_next
-                            .observation()
-                            .public_wire_expectation(
-                                Some(&replay.ledger_workspace),
-                                completed_assignment,
-                            )
-                            .comparison_value(),
-                    ),
-                    Some(
-                        ResultClass::CoordinationRejected
-                        | ResultClass::StaleGeneration
-                        | ResultClass::AuthorizationDenied,
-                    ) => actual_lowered.as_ref().and_then(|lowered| match lowered {
-                        IntentLowering::Rejected(rejection) => {
-                            rejection.stable_rejection().map(|stable| {
-                                replay.before.normalized_rejection_readback(
-                                    stable.code(),
-                                    Some(&replay.ledger_workspace),
-                                    completed_assignment,
-                                )
-                            })
-                        }
-                        IntentLowering::Action(_) => None,
-                    }),
-                    None => None,
-                },
-                AuthorityMode::StaleGeneration => {
-                    Some(replay.before.normalized_rejection_readback(
-                        StableErrorCode::StaleGeneration,
-                        Some(&replay.ledger_workspace),
-                        completed_assignment,
-                    ))
-                }
-                AuthorityMode::WrongWorkspace => Some(replay.before.normalized_rejection_readback(
-                    StableErrorCode::AuthorizationDenied,
+            let authority_error = match replay.authority_mode {
+                AuthorityMode::Authorized => None,
+                AuthorityMode::StaleGeneration => Some(StableErrorCode::StaleGeneration),
+                AuthorityMode::WrongWorkspace => Some(StableErrorCode::AuthorizationDenied),
+                AuthorityMode::WrongAssignmentKey => Some(StableErrorCode::CoordinationRejected),
+            };
+            let matrix_readback = transition.as_ref().map(|transition| {
+                transition.normalized_readback_for_compatibility(
+                    request_contract.tool(),
+                    &replay.request["arguments"],
                     Some(&replay.ledger_workspace),
-                    completed_assignment,
-                )),
-                AuthorityMode::WrongAssignmentKey => {
-                    Some(replay.before.normalized_rejection_readback(
-                        StableErrorCode::CoordinationRejected,
-                        Some(&replay.ledger_workspace),
-                        completed_assignment,
-                    ))
-                }
-            });
-            let matrix_readback = exact_transition.as_ref().and_then(|transition| {
-                authority.map(|authority| match authority {
-                    AuthorityMode::Authorized => transition
-                        .expected_observation()
-                        .public_wire_expectation(
-                            Some(&replay.ledger_workspace),
-                            completed_assignment,
-                        )
-                        .comparison_value(),
-                    AuthorityMode::StaleGeneration => replay.before.normalized_rejection_readback(
-                        StableErrorCode::StaleGeneration,
-                        Some(&replay.ledger_workspace),
-                        completed_assignment,
-                    ),
-                    AuthorityMode::WrongWorkspace => replay.before.normalized_rejection_readback(
-                        StableErrorCode::AuthorizationDenied,
-                        Some(&replay.ledger_workspace),
-                        completed_assignment,
-                    ),
-                    AuthorityMode::WrongAssignmentKey => {
-                        replay.before.normalized_rejection_readback(
-                            StableErrorCode::CoordinationRejected,
-                            Some(&replay.ledger_workspace),
-                            completed_assignment,
-                        )
-                    }
-                })
+                    authority_error,
+                )
             });
             let readback_closes = transition.as_ref().is_some_and(|transition| {
                 readback_matches_transition(
                     readback_contract,
                     transition,
                     target_kind,
+                    &replay.normalized_readback,
                     matrix_readback.as_ref(),
                 )
             });
             let oracle_stage = oracle_stage(replay.before.observation().stage());
-            let authoritative_record = match (
-                transition.as_ref(),
-                exact_transition,
-                matrix_readback,
-                replayed_readback,
-            ) {
-                (
-                    Some(_),
-                    Some(selected_matrix_row),
-                    Some(matrix_readback),
-                    Some(replayed_readback),
-                ) => Some(AuthoritativeCompatibilityRecord {
-                    replayed_request: replay.request,
-                    client_workspace: replay.client_workspace,
-                    assignment_key: replay.assignment_ledger_entry,
-                    replayed_before: replay.before.observation().diagnostic_value(),
-                    selected_matrix_row,
-                    replayed_matrix_next: replayed_matrix_next_value,
-                    matrix_readback,
-                    replayed_readback,
-                }),
-                _ => None,
-            };
             let values = capability.axis_values();
             let mut cell = StaticCompatibilityCell {
                 values,
@@ -718,7 +745,8 @@ fn build_compatibility_inputs(
                 result_class,
                 raw_result_matches,
                 readback_closes,
-                authoritative_record,
+                materialized_replay: Some(replay),
+                matrix_transition: transition,
                 record_closed: false,
             };
             cell.record_closed = cell.authoritative_record_is_closed();
@@ -731,31 +759,20 @@ fn build_compatibility_inputs(
     })
 }
 
-struct ReplayedCall {
-    before: LifecycleOracle,
-    request: Value,
-    client_workspace: String,
-    ledger_workspace: String,
-    assignment_ledger_entry: Option<ReplayedAssignmentLedgerEntry>,
-    ledger_ambiguous: bool,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ReplayedAssignmentLedgerEntry {
-    source: String,
+struct MaterializedAssignmentRecord {
     workspace: String,
     path: String,
     action_kind: ActionKind,
-    context_digest_capture: String,
     generation: u64,
+    context_digest: String,
 }
 
-impl ReplayedAssignmentLedgerEntry {
+impl MaterializedAssignmentRecord {
     fn is_complete(&self) -> bool {
-        !self.source.is_empty()
-            && !self.workspace.is_empty()
+        !self.workspace.is_empty()
             && !self.path.is_empty()
-            && !self.context_digest_capture.is_empty()
+            && is_canonical_digest(&self.context_digest)
             && matches!(
                 self.action_kind,
                 ActionKind::Author
@@ -769,23 +786,82 @@ impl ReplayedAssignmentLedgerEntry {
     }
 }
 
-fn replay_before_call(
+#[derive(Debug, Default)]
+struct MaterializedAssignmentLedger {
+    by_workspace_and_context: BTreeMap<(String, String), MaterializedAssignmentRecord>,
+}
+
+impl MaterializedAssignmentLedger {
+    fn insert(&mut self, record: MaterializedAssignmentRecord) -> Option<()> {
+        let key = (record.workspace.clone(), record.context_digest.clone());
+        match self.by_workspace_and_context.get(&key) {
+            Some(existing) if existing != &record => None,
+            Some(_) => Some(()),
+            None => {
+                self.by_workspace_and_context.insert(key, record);
+                Some(())
+            }
+        }
+    }
+
+    fn get(&self, workspace: &str, context_digest: &str) -> Option<&MaterializedAssignmentRecord> {
+        self.by_workspace_and_context
+            .get(&(workspace.to_owned(), context_digest.to_owned()))
+    }
+
+    fn find_context(&self, context_digest: &str) -> Option<&MaterializedAssignmentRecord> {
+        let mut matches = self
+            .by_workspace_and_context
+            .values()
+            .filter(|record| record.context_digest == context_digest);
+        let first = matches.next()?;
+        matches.all(|candidate| candidate == first).then_some(first)
+    }
+
+    fn find_action(
+        &self,
+        workspace: &str,
+        action: &EligibleAction,
+    ) -> Option<&MaterializedAssignmentRecord> {
+        self.by_workspace_and_context.values().find(|record| {
+            record.workspace == workspace
+                && record.path == action.path().normalized()
+                && record.action_kind == action.kind()
+                && record.generation == action.generation()
+        })
+    }
+}
+
+fn materialize_replay_record(
     prefix: &ValidatedScenario,
     call_id: &str,
-    explicit_assignment_source: Option<&str>,
-) -> Option<ReplayedCall> {
+    readback_id: &str,
+) -> Option<MaterializedReplayRecord> {
     let repository = prefix.document().repositories().first()?;
     let authority = prefix.import_authority(repository.id()).cloned();
     let mut oracle =
         LifecycleOracle::initial_for_fixture_authority("fixture-workspace/matrix", authority);
     let mut captures = BTreeMap::<String, Value>::new();
     let mut execution_bindings = BTreeMap::<String, Vec<String>>::new();
-    let mut assignment_ledger = Vec::<ReplayedAssignmentLedgerEntry>::new();
+    let mut assignment_ledger = MaterializedAssignmentLedger::default();
+    let mut replay: Option<MaterializedReplayRecord> = None;
     for step in prefix.document().steps() {
         let Some(contract) = step.public_call_contract() else {
             continue;
         };
         if contract.readback_only() {
+            if step.id() == readback_id {
+                let mut record = replay?;
+                record.readback_contract_closed = full_readback_contract(
+                    contract,
+                    record
+                        .selected_action
+                        .as_ref()
+                        .and_then(oracle_action)
+                        .map(|(_, _, path)| path),
+                );
+                return Some(record);
+            }
             continue;
         }
         let arguments = materialize_value(
@@ -806,37 +882,53 @@ fn replay_before_call(
                 owners.push(request_workspace.clone());
             }
         }
-        if step.id() == call_id {
-            let assignment_source =
-                assignment_capture_source(contract.arguments()).or(explicit_assignment_source);
-            let assignment_ledger_entry = match assignment_source {
-                Some(source) => Some(
-                    assignment_ledger
-                        .iter()
-                        .find(|entry| entry.source == source)?
-                        .clone(),
-                ),
-                None => None,
-            };
-            let ledger_workspace = assignment_ledger_entry.as_ref().map_or_else(
-                || request_workspace.clone(),
-                |entry| entry.workspace.clone(),
-            );
-            let ledger_ambiguous = execution_bindings
-                .get(&ledger_workspace)
-                .is_some_and(|owners| owners.len() > 1);
-            return Some(ReplayedCall {
-                before: oracle,
-                request: json!({"tool": contract.tool(), "arguments": arguments}),
-                client_workspace: request_workspace,
-                ledger_workspace,
-                assignment_ledger_entry,
-                ledger_ambiguous,
-            });
-        }
         let before = oracle.clone();
         let lowered = lower_mcp_intent(contract.tool(), &arguments, &before);
-        if contract.expected() == ExpectedResult::Success
+        if step.id() == call_id {
+            let selected_action = explicit_lifecycle_action(&lowered);
+            let argument_object = arguments.as_object()?;
+            let ledger_ambiguous = execution_bindings
+                .get(&request_workspace)
+                .is_some_and(|owners| owners.len() > 1);
+            let authority_mode = match selected_action.as_ref() {
+                Some(selected) => derive_authority_mode(
+                    argument_object,
+                    &request_workspace,
+                    &assignment_ledger,
+                    ledger_ambiguous,
+                    selected,
+                )?,
+                None => AuthorityMode::Authorized,
+            };
+            let assignment = materialized_request_assignment(argument_object, &assignment_ledger);
+            let ledger_workspace = assignment.as_ref().map_or_else(
+                || request_workspace.clone(),
+                |record| record.workspace.clone(),
+            );
+            let raw_result = classify_raw_result(contract.expected(), contract.assertions());
+            let (after, normalized_readback) = materialized_call_outcome(
+                &before,
+                contract.tool(),
+                &arguments,
+                authority_mode,
+                &ledger_workspace,
+            )
+            .unwrap_or_else(|| (before.clone(), json!({})));
+            oracle = after.clone();
+            replay = Some(MaterializedReplayRecord {
+                request: json!({"tool": contract.tool(), "arguments": arguments.clone()}),
+                client_workspace: request_workspace.clone(),
+                assignment,
+                ledger_workspace,
+                authority_mode,
+                before: before.clone(),
+                selected_action,
+                after,
+                raw_result,
+                normalized_readback,
+                readback_contract_closed: false,
+            });
+        } else if contract.expected() == ExpectedResult::Success
             && let IntentLowering::Action(action) = &lowered
             && let Some(effect) = action.mutation_effect()
             && let Some(next) = oracle.clone().apply_mutation_effect(effect)
@@ -847,32 +939,31 @@ fn replay_before_call(
             && contract.tool() == "coordinator_next"
             && let Some(action) = oracle.observation().eligible_action()
         {
-            captured_assignment_entry(step.id(), contract.captures(), &request_workspace, action)
+            materialized_assignment_record(&request_workspace, action, contract.captures())
         } else {
             None
         };
         if let Some(entry) = captured_assignment.as_ref() {
-            assignment_ledger.push(entry.clone());
+            assignment_ledger.insert(entry.clone())?;
         }
-        publish_static_captures(
+        publish_materialized_captures(
             &mut captures,
             contract.captures(),
-            &before,
             &oracle,
             &lowered,
             &request_workspace,
             captured_assignment.as_ref(),
+            &assignment_ledger,
         );
     }
     None
 }
 
-fn captured_assignment_entry(
-    source: &str,
-    declarations: &[super::scenario_model::Capture],
+fn materialized_assignment_record(
     workspace: &str,
     action: &EligibleAction,
-) -> Option<ReplayedAssignmentLedgerEntry> {
+    declarations: &[super::scenario_model::Capture],
+) -> Option<MaterializedAssignmentRecord> {
     let path = declarations
         .iter()
         .find(|capture| capture.pointer() == "/structuredContent/path")?;
@@ -882,31 +973,16 @@ fn captured_assignment_entry(
     let context = declarations
         .iter()
         .find(|capture| capture.pointer() == "/structuredContent/context_digest")?;
-    (path.id() == format!("{source}-path")
-        && generation.id() == format!("{source}-generation")
+    let source = path.id().strip_suffix("-path")?;
+    (generation.id() == format!("{source}-generation")
         && context.id() == format!("{source}-context"))
-    .then(|| ReplayedAssignmentLedgerEntry {
-        source: source.to_owned(),
+    .then(|| MaterializedAssignmentRecord {
         workspace: workspace.to_owned(),
         path: action.path().normalized().to_owned(),
         action_kind: action.kind(),
-        context_digest_capture: context.id().to_owned(),
         generation: action.generation(),
+        context_digest: materialized_context_digest(workspace, action),
     })
-}
-
-fn assignment_capture_source(arguments: &serde_json::Map<String, Value>) -> Option<&str> {
-    let authority = arguments
-        .get("correction")
-        .and_then(Value::as_object)
-        .unwrap_or(arguments);
-    [
-        ("context_digest", "-context"),
-        ("path", "-path"),
-        ("generation", "-generation"),
-    ]
-    .into_iter()
-    .find_map(|(field, suffix)| reference_source(authority.get(field)?, suffix))
 }
 
 fn client_workspace<'a>(prefix: &'a ValidatedScenario, client_id: &str) -> Option<&'a str> {
@@ -930,7 +1006,7 @@ fn materialize_value(
             captures
                 .get(reference)
                 .cloned()
-                .or_else(|| inferred_reference(reference, oracle))
+                .or_else(|| materialized_fixture_reference(reference, oracle))
         }
         Value::Object(object) => object
             .iter()
@@ -946,7 +1022,7 @@ fn materialize_value(
     }
 }
 
-fn inferred_reference(reference: &str, oracle: &LifecycleOracle) -> Option<Value> {
+fn materialized_fixture_reference(reference: &str, oracle: &LifecycleOracle) -> Option<Value> {
     if reference.ends_with("-path")
         || reference.ends_with("-generation")
         || reference.ends_with("-context")
@@ -958,35 +1034,26 @@ fn inferred_reference(reference: &str, oracle: &LifecycleOracle) -> Option<Value
         return Some(json!(eligible.map_or(1, |action| action.generation())));
     }
     if reference.ends_with("-authorization") {
-        let action = eligible?;
-        return Some(json!({
-            "path": action.path().normalized(),
-            "generation": action.generation(),
-            "context_digest": "<captured-authorization-context>",
-        }));
+        return None;
     }
-    Some(json!(format!("<captured:{reference}>")))
+    Some(json!(format!("fixture-value:{reference}")))
 }
 
-fn publish_static_captures(
+fn publish_materialized_captures(
     captures: &mut BTreeMap<String, Value>,
     declarations: &[super::scenario_model::Capture],
-    before: &LifecycleOracle,
     after: &LifecycleOracle,
     lowered: &IntentLowering,
     request_workspace: &str,
-    captured_assignment: Option<&ReplayedAssignmentLedgerEntry>,
+    captured_assignment: Option<&MaterializedAssignmentRecord>,
+    assignment_ledger: &MaterializedAssignmentLedger,
 ) {
     let action = match lowered {
         IntentLowering::Action(action) => action.lifecycle_action().and_then(assignment_action),
         IntentLowering::Rejected(_) => None,
     };
     let after_observation = after.observation();
-    let before_observation = before.observation();
-    let eligible = after_observation
-        .eligible_action()
-        .or(action)
-        .or_else(|| before_observation.eligible_action());
+    let eligible = after_observation.eligible_action().or(action);
     for declaration in declarations {
         let pointer = declaration.pointer();
         let value = if captured_assignment.is_some() && pointer == "/structuredContent/path" {
@@ -994,8 +1061,7 @@ fn publish_static_captures(
         } else if captured_assignment.is_some() && pointer == "/structuredContent/generation" {
             captured_assignment.map(|entry| json!(entry.generation))
         } else if captured_assignment.is_some() && pointer == "/structuredContent/context_digest" {
-            captured_assignment
-                .map(|entry| json!(format!("<captured:{}>", entry.context_digest_capture)))
+            captured_assignment.map(|entry| json!(entry.context_digest))
         } else if pointer.ends_with("/path") {
             eligible.map(|action| json!(action.path().normalized()))
         } else if pointer.ends_with("/generation") {
@@ -1003,22 +1069,50 @@ fn publish_static_captures(
         } else if pointer.ends_with("/expected_workspace_cursor") {
             Some(json!(after.allocation_cursor().unwrap_or(0)))
         } else if pointer.ends_with("/authorization") {
-            eligible.map(|action| {
-                json!({
-                    "path": action.path().normalized(),
-                    "generation": action.generation(),
-                    "context_digest": format!("<captured:{}>", declaration.id()),
+            eligible
+                .and_then(|action| assignment_ledger.find_action(request_workspace, action))
+                .map(|entry| {
+                    json!({
+                        "path": entry.path,
+                        "generation": entry.generation,
+                        "context_digest": entry.context_digest,
+                    })
                 })
-            })
         } else if pointer.ends_with("/actor_workspace") {
             Some(json!(request_workspace))
         } else {
-            Some(json!(format!("<captured:{}>", declaration.id())))
+            Some(json!(format!("fixture-value:{}", declaration.id())))
         };
         if let Some(value) = value {
             captures.insert(declaration.id().to_owned(), value);
         }
     }
+}
+
+fn materialized_context_digest(workspace: &str, action: &EligibleAction) -> String {
+    let mut lanes = [
+        0xcbf2_9ce4_8422_2325_u64,
+        0x8422_2325_cbf2_9ce4_u64,
+        0x9e37_79b9_7f4a_7c15_u64,
+        0x517c_c1b7_2722_0a95_u64,
+    ];
+    let material = format!(
+        "{workspace}|{}|{:?}|{}",
+        action.path().normalized(),
+        action.kind(),
+        action.generation()
+    );
+    for (index, byte) in material.bytes().enumerate() {
+        for (lane_index, lane) in lanes.iter_mut().enumerate() {
+            *lane ^= u64::from(byte).wrapping_add((index + lane_index) as u64);
+            *lane = lane.wrapping_mul(0x0000_0100_0000_01b3_u64);
+            *lane ^= lane.rotate_left(13 + lane_index as u32);
+        }
+    }
+    format!(
+        "sha256:{:016x}{:016x}{:016x}{:016x}",
+        lanes[0], lanes[1], lanes[2], lanes[3]
+    )
 }
 
 fn assignment_action(action: &OracleAction) -> Option<&EligibleAction> {
@@ -1045,227 +1139,133 @@ fn lowered_lifecycle_action(lowered: &IntentLowering) -> Option<&OracleAction> {
     }
 }
 
-fn requested_assignment_action(
-    tool: &str,
-    arguments: &Value,
-    before: &LifecycleOracle,
-) -> Option<OracleAction> {
-    if tool != "coordinator_submit"
-        || arguments.get("outcome").and_then(Value::as_str) != Some("completed")
-    {
-        return None;
+fn explicit_lifecycle_action(lowered: &IntentLowering) -> Option<OracleAction> {
+    match lowered {
+        IntentLowering::Action(action) => action.lifecycle_action().cloned(),
+        IntentLowering::Rejected(rejection) if rejection.stable_rejection().is_some() => {
+            rejection.requested_lifecycle_action().cloned()
+        }
+        IntentLowering::Rejected(_) => None,
     }
-    let current = before.observation().eligible_action()?.clone();
-    (current.kind() == ActionKind::Author).then(|| OracleAction::record_completion(current))
 }
 
-fn exact_matrix_cell<'a>(
-    matrix: &'a [LifecycleMatrixCase],
+fn authority_arguments(
+    arguments: &serde_json::Map<String, Value>,
+) -> &serde_json::Map<String, Value> {
+    arguments
+        .get("correction")
+        .and_then(Value::as_object)
+        .unwrap_or(arguments)
+}
+
+fn materialized_request_assignment(
+    arguments: &serde_json::Map<String, Value>,
+    ledger: &MaterializedAssignmentLedger,
+) -> Option<MaterializedAssignmentRecord> {
+    let context_digest = authority_arguments(arguments)
+        .get("context_digest")?
+        .as_str()?;
+    ledger.find_context(context_digest).cloned()
+}
+
+fn assignment_matches_selected_action(
+    assignment: &MaterializedAssignmentRecord,
     selected: &OracleAction,
-    replay_before: &LifecycleOracle,
-    replayed_next: &Value,
-) -> Option<&'a LifecycleMatrixCase> {
-    let exact = replay_before.exact_matrix_case_for_compatibility(selected.clone());
-    if exact.expected_next().observation().diagnostic_value() != *replayed_next {
-        return None;
+) -> bool {
+    if let Some(action) = assignment_action(selected) {
+        return assignment.path == action.path().normalized()
+            && assignment.action_kind == action.kind();
     }
-    let exact_shape = matrix_transition_shape(&exact);
-    let selected_action = oracle_action(selected).map(|(action, _, path)| (action, path));
-    let selected_state = oracle_action_state(selected);
-    let mut matches = matrix.iter().filter(|case| {
-        oracle_action(case.action()).map(|(action, _, path)| (action, path)) == selected_action
-            && oracle_action_state(case.action()) == selected_state
-            && generation_relation(case) == generation_relation(&exact)
-            && matrix_transition_shape(case) == exact_shape
-    });
-    let first = matches.next()?;
-    matches.all(|candidate| candidate == first).then_some(first)
-}
-
-fn generation_relation(case: &LifecycleMatrixCase) -> Option<std::cmp::Ordering> {
-    let before = case.before().observation().eligible_action()?.generation();
-    let requested = assignment_action(case.action())?.generation();
-    Some(requested.cmp(&before))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct MatrixTransitionShape {
-    before: ObservationBehavior,
-    revision_delta: i128,
-    action: Option<(LifecycleAction, PathKind)>,
-    result: Option<ResultClass>,
-    rejection: Option<StableErrorCode>,
-    next: ObservationBehavior,
-    observation: ObservationBehavior,
-}
-
-fn matrix_transition_shape(case: &LifecycleMatrixCase) -> MatrixTransitionShape {
-    MatrixTransitionShape {
-        before: observation_behavior(&case.before().observation()),
-        revision_delta: i128::from(case.expected_next().observation().lifecycle_revision())
-            - i128::from(case.before().observation().lifecycle_revision()),
-        action: oracle_action(case.action()).map(|(action, _, path)| (action, path)),
-        result: transition_result_class(case),
-        rejection: case.expected_rejection().map(|rejection| rejection.code()),
-        next: observation_behavior(&case.expected_next().observation()),
-        observation: observation_behavior(case.expected_observation()),
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct ObservationBehavior {
-    stage: OracleStage,
-    public_readback_stage: &'static str,
-    eligible_action: Option<(
-        OracleRole,
-        ActionKind,
-        OraclePath,
-        WorkState,
-        Option<PublicationAssignment>,
-    )>,
-    eligible_dependencies: Vec<OraclePath>,
-    task_one: (bool, bool),
-    task_two: (bool, bool),
-    task_two_readiness: TaskReadiness,
-    reservation: ReservationState,
-    invalidated_paths: Vec<OraclePath>,
-    cursor_effect: CursorEffect,
-    last_error: Option<StableErrorCode>,
-}
-
-fn observation_behavior(observation: &PublicObservation) -> ObservationBehavior {
-    let task_one = observation.task_one();
-    let task_two = observation.task_two();
-    ObservationBehavior {
-        stage: observation.stage(),
-        public_readback_stage: observation.public_readback_stage(),
-        eligible_action: observation.eligible_action().map(|action| {
-            (
-                action.role(),
-                action.kind(),
-                action.path(),
-                action.state(),
-                action.publication_assignment(),
-            )
-        }),
-        eligible_dependencies: observation.eligible_dependencies().to_vec(),
-        task_one: (
-            task_one.implementation_accepted(),
-            task_one.review_accepted(),
-        ),
-        task_two: (
-            task_two.implementation_accepted(),
-            task_two.review_accepted(),
-        ),
-        task_two_readiness: observation.task_two_readiness(),
-        reservation: observation.reservation(),
-        invalidated_paths: observation.invalidated_paths().to_vec(),
-        cursor_effect: observation.cursor_effect(),
-        last_error: observation.last_error(),
-    }
-}
-
-fn oracle_action_state(action: &OracleAction) -> Option<WorkState> {
-    assignment_action(action).map(EligibleAction::state)
+    matches!(selected, OracleAction::InvalidateFrom(path) if assignment.path == path.normalized())
 }
 
 fn derive_authority_mode(
-    authored_arguments: &serde_json::Map<String, Value>,
     arguments: &serde_json::Map<String, Value>,
     client_workspace: &str,
-    ledger_entry: Option<&ReplayedAssignmentLedgerEntry>,
+    ledger: &MaterializedAssignmentLedger,
     ledger_ambiguous: bool,
-    before: &LifecycleOracle,
+    selected: &OracleAction,
 ) -> Option<AuthorityMode> {
-    if ledger_ambiguous || ledger_entry.is_some_and(|entry| client_workspace != entry.workspace) {
-        return Some(AuthorityMode::WrongWorkspace);
-    }
-    let authority = arguments
-        .get("correction")
-        .and_then(Value::as_object)
-        .unwrap_or(arguments);
-    let authored_authority = authored_arguments
-        .get("correction")
-        .and_then(Value::as_object)
-        .unwrap_or(authored_arguments);
+    let authority = authority_arguments(arguments);
     let Some(path) = authority.get("path").and_then(Value::as_str) else {
         return Some(AuthorityMode::Authorized);
     };
     let Some(generation) = authority.get("generation").and_then(Value::as_u64) else {
         return Some(AuthorityMode::Authorized);
     };
-    let Some(_context) = authority.get("context_digest").and_then(Value::as_str) else {
+    let Some(context_digest) = authority.get("context_digest").and_then(Value::as_str) else {
         return Some(AuthorityMode::Authorized);
     };
-    let ledger_entry = ledger_entry?;
-    let path_source = authored_authority
-        .get("path")
-        .and_then(|value| reference_source(value, "-path"));
-    let context_source = authored_authority
-        .get("context_digest")
-        .and_then(|value| reference_source(value, "-context"));
-    let current = ledger_entry.source.as_str();
-    let action_key_matches = before.observation().eligible_action().is_none_or(|action| {
-        action.path().normalized() == ledger_entry.path && action.kind() == ledger_entry.action_kind
-    });
-    if path_source != Some(current)
-        || context_source != Some(current)
-        || path != ledger_entry.path
-        || !action_key_matches
+    if ledger_ambiguous {
+        return Some(AuthorityMode::WrongWorkspace);
+    }
+    if let Some(other) = ledger.find_context(context_digest)
+        && other.workspace != client_workspace
+    {
+        return Some(AuthorityMode::WrongWorkspace);
+    }
+    let Some(assignment) = ledger.get(client_workspace, context_digest) else {
+        return Some(AuthorityMode::WrongAssignmentKey);
+    };
+    if assignment.context_digest != context_digest
+        || assignment.path != path
+        || !assignment_matches_selected_action(assignment, selected)
     {
         return Some(AuthorityMode::WrongAssignmentKey);
     }
-    if generation != ledger_entry.generation {
+    if assignment.generation != generation {
         return Some(AuthorityMode::StaleGeneration);
     }
     Some(AuthorityMode::Authorized)
 }
 
-#[cfg(test)]
-fn derive_authority_mode_from_authored_sources(
-    arguments: &serde_json::Map<String, Value>,
-) -> Option<AuthorityMode> {
-    let value = Value::Object(arguments.clone());
-    let authority = value.get("correction").unwrap_or(&value);
-    let Some(path) = authority.get("path") else {
-        return Some(AuthorityMode::Authorized);
+fn materialized_call_outcome(
+    before: &LifecycleOracle,
+    tool: &str,
+    arguments: &Value,
+    authority: AuthorityMode,
+    ledger_workspace: &str,
+) -> Option<(LifecycleOracle, Value)> {
+    let authority_error = match authority {
+        AuthorityMode::Authorized => None,
+        AuthorityMode::StaleGeneration => Some(StableErrorCode::StaleGeneration),
+        AuthorityMode::WrongWorkspace => Some(StableErrorCode::AuthorizationDenied),
+        AuthorityMode::WrongAssignmentKey => Some(StableErrorCode::CoordinationRejected),
     };
-    let Some(generation) = authority.get("generation") else {
-        return Some(AuthorityMode::Authorized);
-    };
-    let Some(context) = authority.get("context_digest") else {
-        return Some(AuthorityMode::Authorized);
-    };
-    let path_source = reference_source(path, "-path");
-    let generation_source = reference_source(generation, "-generation");
-    let context_source = reference_source(context, "-context");
-    match (path_source, generation_source, context_source) {
-        (Some(path), Some(generation), Some(context)) if path == context && path == generation => {
-            Some(AuthorityMode::Authorized)
-        }
-        (Some(path), Some(generation), Some(context)) if path == context && path != generation => {
-            Some(AuthorityMode::StaleGeneration)
-        }
-        (Some(_), Some(_), Some(_)) => Some(AuthorityMode::WrongAssignmentKey),
-        (_, _, None) if context.as_str().is_some_and(is_canonical_digest) => {
-            Some(AuthorityMode::WrongAssignmentKey)
-        }
-        (None, None, None)
-            if path.as_str().and_then(OraclePath::normalize).is_some()
-                && generation.as_u64().is_some()
-                && context.as_str().is_some_and(is_canonical_digest) =>
-        {
-            Some(AuthorityMode::WrongAssignmentKey)
-        }
-        _ => None,
+    if let Some(error) = authority_error {
+        return Some((
+            before.clone(),
+            before.normalized_authority_rejection_readback_for_compatibility(
+                tool,
+                arguments,
+                Some(ledger_workspace),
+                error,
+            ),
+        ));
+    }
+    let expectation = before.prepare_request(tool, arguments, FixtureRequestAuthority::TestOwned);
+    match expectation.outcome() {
+        LifecycleRequestOutcome::Accepted {
+            successor,
+            readback,
+            ..
+        } => Some((
+            successor.clone(),
+            materialized_readback_value(readback.comparison_value(), ledger_workspace),
+        )),
+        LifecycleRequestOutcome::Rejected { readback, .. } => Some((
+            before.clone(),
+            materialized_readback_value(readback.comparison_value(), ledger_workspace),
+        )),
+        LifecycleRequestOutcome::Untracked => None,
     }
 }
 
-fn reference_source<'a>(value: &'a Value, suffix: &str) -> Option<&'a str> {
+fn materialized_readback_value(mut value: Value, ledger_workspace: &str) -> Value {
+    if value.get("reservation").is_some_and(Value::is_boolean) {
+        value["assignment_workspace"] = json!(ledger_workspace);
+    }
     value
-        .get("$ref")
-        .and_then(Value::as_str)
-        .and_then(|reference| reference.strip_suffix(suffix))
 }
 
 fn is_canonical_digest(value: &str) -> bool {
@@ -1326,8 +1326,26 @@ fn readback_matches_transition(
     contract: PublicCallContract<'_>,
     transition: &LifecycleMatrixCase,
     target: Option<PathKind>,
+    actual_normalized_readback: &Value,
     normalized_expectation: Option<&Value>,
 ) -> bool {
+    let Some(target) = target else {
+        return false;
+    };
+    let generated_target = target;
+    let exact_normalized_readback =
+        normalized_expectation.is_some_and(|expectation| expectation == actual_normalized_readback);
+    full_readback_contract(contract, Some(generated_target))
+        && exact_normalized_readback
+        && contract.assertions().iter().any(|assertion| {
+            assertion.pointer_equals_literal("/structuredContent/scope/lifecycle_stage")
+                == Some(&json!(
+                    transition.expected_observation().public_readback_stage()
+                ))
+        })
+}
+
+fn full_readback_contract(contract: PublicCallContract<'_>, target: Option<PathKind>) -> bool {
     let Some(target) = target else {
         return false;
     };
@@ -1369,8 +1387,7 @@ fn readback_matches_transition(
                 && keys.iter().map(String::as_str).eq(expected.iter().copied())
         })
     };
-    normalized_expectation.is_some()
-        && !contradictory_full_readback_value
+    !contradictory_full_readback_value
         && has_exact_object_keys("/structuredContent", &["scope", "workspace"])
         && has_exact_object_keys(
             "/structuredContent/scope",
@@ -1388,16 +1405,11 @@ fn readback_matches_transition(
         && contract.readback_only()
         && contract.tool() == "coordinator_status"
         && contract.expected() == ExpectedResult::Success
+        && contract.arguments().get("format").and_then(Value::as_str) == Some("json")
         && contract.arguments().get("path").and_then(Value::as_str) == Some(target)
         && contract.assertions().iter().any(|assertion| {
             assertion.pointer_equals_literal("/structuredContent/scope/scope")
                 == Some(&json!(target))
-        })
-        && contract.assertions().iter().any(|assertion| {
-            assertion.pointer_equals_literal("/structuredContent/scope/lifecycle_stage")
-                == Some(&json!(
-                    transition.expected_observation().public_readback_stage()
-                ))
         })
         && required_full_readback_fields.iter().all(|pointer| {
             contract

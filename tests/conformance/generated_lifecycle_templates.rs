@@ -99,14 +99,6 @@ impl CapabilityCell {
         self.prefix_len
     }
 
-    pub(super) fn assignment_source(self) -> Option<&'static str> {
-        match self.call_id {
-            "cross-wrong-key-call" => Some("cross-authorized-call"),
-            "published-initiative-call" | "published-sequence-call" => Some("publication-reserve"),
-            _ => None,
-        }
-    }
-
     #[cfg(test)]
     pub(super) fn set_role_for_test(&mut self, role: Role) {
         self.role = role;
