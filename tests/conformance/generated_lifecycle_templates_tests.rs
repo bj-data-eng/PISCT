@@ -6,6 +6,7 @@ use super::{
         GenerationError, authored_templates_for_test, build_templates, generated_templates,
     },
     scenario_model::MAX_STEPS,
+    scenario_runner::run_validated_scenario_for_generated_test,
 };
 
 fn remove_step(document: &mut Value, id: &str) {
@@ -71,6 +72,23 @@ fn p04_c04_t02_all_six_families_validate_through_schema_v1_parser() {
             .expect("six templates")
     );
     assert!(templates.validated_max_steps() <= MAX_STEPS);
+}
+
+#[test]
+fn p04_c04_t02_all_six_family_programs_execute_through_ordinary_stdio_runner() {
+    let templates = generated_templates().expect("all generated templates must validate");
+    for template in templates.families() {
+        assert_eq!(template.prefixes().len(), template.capabilities().len());
+        for (prefix, capability) in template.prefixes().iter().zip(template.capabilities()) {
+            run_validated_scenario_for_generated_test(prefix).unwrap_or_else(|error| {
+                panic!(
+                    "generated {:?} {:?} prefix failed ordinary execution: {error}",
+                    template.family(),
+                    capability.axis_values()
+                )
+            });
+        }
+    }
 }
 
 #[test]
@@ -172,6 +190,24 @@ fn p04_c04_t02_wrong_role_client_or_path_rejects_before_startup() {
         Err(GenerationError::CapabilityMismatch {
             family: TemplateFamily::FreshLifecycle,
             action: LifecycleAction::FreshStart
+        })
+    ));
+}
+
+#[test]
+fn p04_c04_t02_downstream_assignment_authority_must_use_exact_captures() {
+    let mut authored = authored_templates_for_test();
+    step_mut(
+        authored
+            .template_mut(TemplateFamily::ReservationAndReturn)
+            .document_mut(),
+        "return-call",
+    )["arguments"]["generation"] = serde_json::json!(1);
+    assert!(matches!(
+        build_templates(authored),
+        Err(GenerationError::CapabilityMismatch {
+            family: TemplateFamily::ReservationAndReturn,
+            action: LifecycleAction::ReturnAssignment
         })
     ));
 }

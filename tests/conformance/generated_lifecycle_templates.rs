@@ -35,7 +35,6 @@ impl PublicOperation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ClientSlot {
     Primary,
-    Owner,
     Executor,
 }
 
@@ -43,7 +42,6 @@ impl ClientSlot {
     pub(super) const fn id(self) -> &'static str {
         match self {
             Self::Primary => "primary",
-            Self::Owner => "owner",
             Self::Executor => "executor",
         }
     }
@@ -162,6 +160,7 @@ impl AuthoredTemplates {
 pub(super) struct GeneratedTemplate {
     family: TemplateFamily,
     scenario: ValidatedScenario,
+    prefixes: Vec<ValidatedScenario>,
     capabilities: Vec<CapabilityCell>,
     max_steps: usize,
 }
@@ -173,6 +172,10 @@ impl GeneratedTemplate {
 
     pub(super) const fn scenario(&self) -> &ValidatedScenario {
         &self.scenario
+    }
+
+    pub(super) fn prefixes(&self) -> &[ValidatedScenario] {
+        &self.prefixes
     }
 
     pub(super) fn capabilities(&self) -> &[CapabilityCell] {
@@ -272,6 +275,11 @@ pub(super) fn build_templates(
             &authored_template.capabilities,
         )?;
         validate_family_setup(family, &authored_template.document)?;
+        let prefixes = validated_prefixes(
+            family,
+            &authored_template.document,
+            &authored_template.capabilities,
+        )?;
         let bytes = serde_json::to_vec(&authored_template.document)
             .map_err(|_| GenerationError::ScenarioRejected { family })?;
         let source =
@@ -289,6 +297,7 @@ pub(super) fn build_templates(
         families.push(GeneratedTemplate {
             family,
             scenario,
+            prefixes,
             capabilities: authored_template.capabilities,
             max_steps,
         });
@@ -297,6 +306,34 @@ pub(super) fn build_templates(
         families,
         validated_max_steps,
     })
+}
+
+fn validated_prefixes(
+    family: TemplateFamily,
+    document: &Value,
+    capabilities: &[CapabilityCell],
+) -> Result<Vec<ValidatedScenario>, GenerationError> {
+    let mut prefixes = Vec::with_capacity(capabilities.len());
+    for (ordinal, capability) in capabilities.iter().enumerate() {
+        let mut prefix = document.clone();
+        prefix["id"] = json!(format!("{}-prefix-{:02}", family_id(family), ordinal + 1));
+        prefix["steps"]
+            .as_array_mut()
+            .ok_or(GenerationError::ScenarioRejected { family })?
+            .truncate(capability.prefix_len);
+        let bytes = serde_json::to_vec(&prefix)
+            .map_err(|_| GenerationError::ScenarioRejected { family })?;
+        let source = Path::new("tests/conformance/generated").join(format!(
+            "{}-prefix-{:02}.json",
+            family_id(family),
+            ordinal + 1
+        ));
+        prefixes.push(
+            parse_scenario_bytes(&source, &bytes)
+                .map_err(|_| GenerationError::ScenarioRejected { family })?,
+        );
+    }
+    Ok(prefixes)
 }
 
 fn validate_family_inventory(templates: &[AuthoredTemplate]) -> Result<(), GenerationError> {
@@ -376,6 +413,7 @@ fn validate_capabilities(
             return Err(GenerationError::PrefixOrder { family });
         }
         if !call_matches(&steps[call_index], cell)
+            || !assignment_authority_matches(&steps[call_index], cell)
             || !readback_matches(&steps[readback_index], cell)
         {
             return Err(GenerationError::CapabilityMismatch {
@@ -387,6 +425,54 @@ fn validate_capabilities(
     Ok(())
 }
 
+fn assignment_authority_matches(step: &Value, cell: &CapabilityCell) -> bool {
+    if !matches!(
+        cell.operation,
+        PublicOperation::CoordinatorSubmit | PublicOperation::AdminCorrect
+    ) {
+        return true;
+    }
+    let arguments = if cell.operation == PublicOperation::AdminCorrect {
+        &step["arguments"]["correction"]
+    } else {
+        &step["arguments"]
+    };
+    let Some(path_capture) = capture_reference(&arguments["path"]) else {
+        return false;
+    };
+    let Some(source) = path_capture.strip_suffix("-path") else {
+        return false;
+    };
+    if capture_reference(&arguments["generation"]) != Some(format!("{source}-generation").as_str())
+    {
+        return false;
+    }
+    match cell.authority_mode {
+        AuthorityMode::WrongAssignmentKey => arguments["context_digest"]
+            .as_str()
+            .is_some_and(is_canonical_digest),
+        AuthorityMode::Authorized
+        | AuthorityMode::StaleGeneration
+        | AuthorityMode::WrongWorkspace => {
+            capture_reference(&arguments["context_digest"])
+                == Some(format!("{source}-context").as_str())
+        }
+    }
+}
+
+fn capture_reference(value: &Value) -> Option<&str> {
+    value.get("$ref").and_then(Value::as_str)
+}
+
+fn is_canonical_digest(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
 fn step_index(steps: &[Value], id: &str) -> Option<usize> {
     steps.iter().position(|step| step["id"] == id)
 }
@@ -395,7 +481,7 @@ fn call_matches(step: &Value, cell: &CapabilityCell) -> bool {
     if step["kind"] != "mcp_call"
         || step["tool"] != cell.operation.tool()
         || step["client"] != cell.client.id()
-        || operation_path(step) != Some(cell.path)
+        || !operation_path_matches(step, cell.path)
     {
         return false;
     }
@@ -409,30 +495,81 @@ fn call_matches(step: &Value, cell: &CapabilityCell) -> bool {
 }
 
 fn readback_matches(step: &Value, cell: &CapabilityCell) -> bool {
+    let expected_client = if cell.authority_mode == AuthorityMode::WrongWorkspace {
+        "owner"
+    } else {
+        cell.client.id()
+    };
     step["kind"] == "readback"
         && step["tool"] == "coordinator_status"
-        && step["client"] == cell.client.id()
+        && step["client"] == expected_client
         && step["arguments"]["path"] == cell.path
+        && has_pointer_equals(step, "/structuredContent/scope/scope", &json!(cell.path))
+        && has_pointer_equals(
+            step,
+            "/structuredContent/scope/lifecycle_stage",
+            &json!(expected_post_stage(cell)),
+        )
         && step["state_effect"]["kind"] == "none"
 }
 
-fn operation_path(step: &Value) -> Option<&str> {
-    step.get("arguments")
-        .and_then(|arguments| {
-            arguments
-                .get("path")
-                .or_else(|| {
-                    arguments
-                        .get("command")
-                        .and_then(|command| command.get("path"))
-                })
-                .or_else(|| {
-                    arguments
-                        .get("correction")
-                        .and_then(|correction| correction.get("path"))
-                })
+fn has_pointer_equals(step: &Value, pointer: &str, value: &Value) -> bool {
+    step["assertions"].as_array().is_some_and(|assertions| {
+        assertions.iter().any(|assertion| {
+            assertion["kind"] == "pointer_equals"
+                && assertion["pointer"] == pointer
+                && assertion["value"] == *value
         })
-        .and_then(Value::as_str)
+    })
+}
+
+const fn expected_post_stage(cell: &CapabilityCell) -> &'static str {
+    if matches!(
+        cell.result_class,
+        ResultClass::CoordinationRejected
+            | ResultClass::StaleGeneration
+            | ResultClass::AuthorizationDenied
+    ) {
+        return "authored_planning";
+    }
+    match cell.action {
+        LifecycleAction::FreshStart => "authored_planning",
+        LifecycleAction::ImportedCandidateStart => "planning_review",
+        LifecycleAction::Reserve | LifecycleAction::Reseed | LifecycleAction::ReturnAssignment => {
+            "authored_planning"
+        }
+        LifecycleAction::RequestCorrection => "authored_planning",
+        LifecycleAction::Invalidate => "implementation",
+        LifecycleAction::RecordCompletion => "implementation",
+        LifecycleAction::Complete => "holistic_cycle_review",
+        LifecycleAction::AcceptReview => "initiative_sprawl_review",
+        LifecycleAction::AttestPublication => "authorized_publication",
+        LifecycleAction::Publish => "complete",
+    }
+}
+
+fn operation_path_matches(step: &Value, expected: &str) -> bool {
+    let Some(path) = step.get("arguments").and_then(|arguments| {
+        arguments
+            .get("path")
+            .or_else(|| {
+                arguments
+                    .get("command")
+                    .and_then(|command| command.get("path"))
+            })
+            .or_else(|| {
+                arguments
+                    .get("correction")
+                    .and_then(|correction| correction.get("path"))
+            })
+    }) else {
+        return false;
+    };
+    path.as_str() == Some(expected)
+        || path
+            .get("$ref")
+            .and_then(Value::as_str)
+            .is_some_and(|capture| capture.ends_with("-path"))
 }
 
 fn validate_family_setup(family: TemplateFamily, document: &Value) -> Result<(), GenerationError> {
@@ -467,7 +604,7 @@ fn validate_family_setup(family: TemplateFamily, document: &Value) -> Result<(),
         ),
         TemplateFamily::CorrectionAndInvalidation => ordered_tools(
             &tools,
-            &["coordinator_submit", "admin_correct", "admin_correct"],
+            &["admin_correct", "coordinator_submit", "admin_correct"],
         ),
         TemplateFamily::PostHolisticPublication => ordered_tools(
             &tools,
@@ -481,10 +618,10 @@ fn validate_family_setup(family: TemplateFamily, document: &Value) -> Result<(),
         TemplateFamily::CrossWorkspaceAuthority => {
             document["repositories"]
                 .as_array()
-                .is_some_and(|items| items.len() == 2)
+                .is_some_and(|items| items.len() >= 2)
                 && document["clients"]
                     .as_array()
-                    .is_some_and(|items| items.len() == 2)
+                    .is_some_and(|items| items.len() >= 2)
                 && steps.iter().any(|step| {
                     step["tool"] == "coordinator_start"
                         && step["arguments"]["execution_workspace"]
@@ -524,7 +661,9 @@ fn ordered_tools(actual: &[&str], required: &[&str]) -> bool {
 fn contains_dependency_content(value: &Value) -> bool {
     match value {
         Value::Object(object) => object.iter().any(|(key, value)| {
-            key.to_ascii_lowercase().contains("dependency") || contains_dependency_content(value)
+            (key.to_ascii_lowercase().contains("dependency")
+                && !value.as_array().is_some_and(Vec::is_empty))
+                || contains_dependency_content(value)
         }),
         Value::Array(items) => items.iter().any(contains_dependency_content),
         Value::String(text) => text.to_ascii_lowercase().contains("dependency"),
@@ -564,6 +703,7 @@ fn scenario(id: &str, repositories: Value, clients: Value, steps: Vec<Value>) ->
         "tier": "comprehensive",
         "platform": "any",
         "database_fixture": "exact_v5",
+        "lifecycle_oracle": "canonical",
         "coverage": [{"kind": "invariant", "id": "closed-language"}],
         "repositories": repositories,
         "clients": clients,
@@ -617,7 +757,11 @@ fn effect(path: &str) -> Value {
         "kind": "readback",
         "tool": "coordinator_status",
         "arguments": {"path": path, "format": "json"},
-        "assertions": [{"kind": "pointer_present", "pointer": "/structuredContent"}]
+        "assertions": [{
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/scope",
+            "value": path
+        }]
     })
 }
 
@@ -629,10 +773,27 @@ fn readback(id: &str, client: &str, path: &str) -> Value {
         "tool": "coordinator_status",
         "arguments": {"path": path, "format": "json"},
         "expected": "success",
-        "assertions": [{"kind": "pointer_present", "pointer": "/structuredContent"}],
+        "assertions": [{
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/scope",
+            "value": path
+        }],
         "captures": [],
         "state_effect": {"kind": "none"}
     })
+}
+
+fn capability_readback(id: &str, client: &str, path: &str, lifecycle_stage: &str) -> Value {
+    let mut step = readback(id, client, path);
+    step["assertions"]
+        .as_array_mut()
+        .expect("readback assertions")
+        .push(json!({
+            "kind": "pointer_equals",
+            "pointer": "/structuredContent/scope/lifecycle_stage",
+            "value": lifecycle_stage
+        }));
+    step
 }
 
 fn create_step(client: &str) -> Value {
@@ -659,7 +820,7 @@ fn import_step(client: &str) -> Value {
             "project_folder": "plans/P01-imported-fixture",
             "expected_workspace_cursor": 0
         }),
-        effect("P01"),
+        json!({"kind": "cursor_delta", "delta": 1}),
     )
 }
 
@@ -683,27 +844,153 @@ fn reserve_step(id: &str, client: &str) -> Value {
     step
 }
 
-fn submit_step(id: &str, client: &str, outcome: &str) -> Value {
+fn captured(id: &str) -> Value {
+    json!({"$ref": id})
+}
+
+fn submit_step(id: &str, client: &str, assignment: &str, outcome: &str) -> Value {
     call(
         id,
         client,
         "coordinator_submit",
         json!({
-            "path": "P01",
-            "generation": 1,
-            "context_digest": "sha256:generated-lifecycle-context",
+            "path": captured(&format!("{assignment}-path")),
+            "generation": captured(&format!("{assignment}-generation")),
+            "context_digest": captured(&format!("{assignment}-context")),
             "outcome": outcome
         }),
         effect("P01"),
     )
 }
 
+fn assignment_read(
+    id: &str,
+    client: &str,
+    tool: &str,
+    assignment: &str,
+    state_effect: Value,
+) -> Value {
+    call(
+        id,
+        client,
+        tool,
+        json!({
+            "path": captured(&format!("{assignment}-path")),
+            "generation": captured(&format!("{assignment}-generation")),
+            "context_digest": captured(&format!("{assignment}-context")),
+            "format": "json"
+        }),
+        state_effect,
+    )
+}
+
+fn assignment_prompt(id: &str, client: &str, tool: &str, assignment: &str) -> Value {
+    call(
+        id,
+        client,
+        tool,
+        json!({"path": captured(&format!("{assignment}-path")), "format": "json"}),
+        json!({"kind": "none"}),
+    )
+}
+
+fn creation_prompt(id: &str, client: &str, assignment: &str) -> Value {
+    let mut step = assignment_prompt(id, client, "coordinator_prompt", assignment);
+    step["captures"] = json!([
+        {"id": format!("{id}-authorization"), "pointer": "/structuredContent/creation_context/authorization"},
+        {"id": format!("{id}-cursor"), "pointer": "/structuredContent/creation_context/expected_workspace_cursor"}
+    ]);
+    step
+}
+
+fn create_child(id: &str, client: &str, parent: &str, title: &str) -> Value {
+    call(
+        &format!("{id}-create"),
+        client,
+        "coordinator_create",
+        json!({
+            "parent": parent,
+            "title": title,
+            "expected_workspace_cursor": captured(&format!("{id}-cursor")),
+            "authorization": captured(&format!("{id}-authorization"))
+        }),
+        effect("P01"),
+    )
+}
+
+fn edit_objective(id: &str, client: &str, path: &str) -> Value {
+    call(
+        id,
+        client,
+        "coordinator_edit",
+        json!({
+            "path": path,
+            "expected_generation": 0,
+            "document_operations": [{
+                "operation": "insert",
+                "parent_section_id": null,
+                "ordinal": 1,
+                "heading": "Objective",
+                "body": format!("Generated lifecycle objective for {path}."),
+                "section_kind": "objective"
+            }],
+            "dependency_operations": []
+        }),
+        effect("P01"),
+    )
+}
+
+fn publish_revision(id: &str, client: &str, path: &str) -> Value {
+    call(
+        id,
+        client,
+        "coordinator_publish",
+        json!({"command": {
+            "operation": "document_revision",
+            "path": path,
+            "expected_generation": 1
+        }}),
+        effect("P01"),
+    )
+}
+
+fn publish_snapshot(id: &str, client: &str, revisions: &[&str]) -> Value {
+    call(
+        id,
+        client,
+        "coordinator_publish",
+        json!({"command": {
+            "operation": "planning_snapshot",
+            "path": "P01",
+            "revisions": revisions
+        }}),
+        effect("P01"),
+    )
+}
+
+fn git_commit_step(id: &str, repository: &str, path: &str) -> Value {
+    json!({
+        "id": id,
+        "kind": "git_commit",
+        "repository": repository,
+        "changes": [{"kind": "write", "path": path, "content": "generated lifecycle work\n"}],
+        "author_time": 1700000400,
+        "committer_time": 1700000400,
+        "message": "test: generated lifecycle work",
+        "capture": format!("{id}-commit")
+    })
+}
+
 fn authored_fresh() -> AuthoredTemplate {
     let steps = vec![
         create_step("primary"),
-        readback("fresh-create-readback", "primary", "P01"),
         start_step("fresh-start-call", "primary", json!({"path": "P01"})),
-        readback("fresh-start-readback", "primary", "P01"),
+        capability_readback(
+            "fresh-start-readback",
+            "primary",
+            "P01",
+            "authored_planning",
+        ),
     ];
     AuthoredTemplate {
         family: TemplateFamily::FreshLifecycle,
@@ -720,9 +1007,13 @@ fn authored_fresh() -> AuthoredTemplate {
 fn authored_imported() -> AuthoredTemplate {
     let steps = vec![
         import_step("primary"),
-        readback("import-readback", "primary", "P01"),
         start_step("imported-start-call", "primary", json!({"path": "P01"})),
-        readback("imported-start-readback", "primary", "P01"),
+        capability_readback(
+            "imported-start-readback",
+            "primary",
+            "P01",
+            "planning_review",
+        ),
     ];
     AuthoredTemplate {
         family: TemplateFamily::ImportedCandidate,
@@ -739,15 +1030,14 @@ fn authored_imported() -> AuthoredTemplate {
 fn authored_reservation() -> AuthoredTemplate {
     let steps = vec![
         create_step("primary"),
-        readback("reservation-create-readback", "primary", "P01"),
         start_step("reservation-start", "primary", json!({"path": "P01"})),
         readback("reservation-start-readback", "primary", "P01"),
         reserve_step("reserve-call", "primary"),
-        readback("reserve-readback", "primary", "P01"),
-        submit_step("return-call", "primary", "returned"),
-        readback("return-readback", "primary", "P01"),
+        capability_readback("reserve-readback", "primary", "P01", "authored_planning"),
+        submit_step("return-call", "primary", "reserve-call", "returned"),
+        capability_readback("return-readback", "primary", "P01", "authored_planning"),
         reserve_step("reseed-call", "primary"),
-        readback("reseed-readback", "primary", "P01"),
+        capability_readback("reseed-readback", "primary", "P01", "authored_planning"),
     ];
     AuthoredTemplate {
         family: TemplateFamily::ReservationAndReturn,
@@ -764,76 +1054,611 @@ fn authored_reservation() -> AuthoredTemplate {
 fn authored_correction() -> AuthoredTemplate {
     let steps = vec![
         import_step("primary"),
-        readback("correction-import-readback", "primary", "P01"),
         start_step("correction-start", "primary", json!({"path": "P01"})),
         readback("correction-start-readback", "primary", "P01"),
-        reserve_step("correction-reserve", "primary"),
-        readback("correction-reserve-readback", "primary", "P01"),
-        submit_step("request-correction-call", "primary", "returned"),
-        readback("request-correction-readback", "primary", "P01"),
+        reserve_step("return-assignment-reserve", "primary"),
+        readback("return-assignment-reserve-readback", "primary", "P01"),
         call(
             "return-assignment-call",
             "primary",
             "admin_correct",
             json!({"correction": {
                 "operation": "return_assignment",
-                "path": "P01",
-                "generation": 1,
-                "context_digest": "sha256:generated-lifecycle-context",
+                "path": captured("return-assignment-reserve-path"),
+                "generation": captured("return-assignment-reserve-generation"),
+                "context_digest": captured("return-assignment-reserve-context"),
                 "reason": "return generated assignment"
             }}),
             effect("P01"),
         ),
-        readback("return-assignment-readback", "primary", "P01"),
+        capability_readback(
+            "return-assignment-readback",
+            "primary",
+            "P01",
+            "authored_planning",
+        ),
+        reserve_step("correction-reserve", "primary"),
+        readback("correction-reserve-readback", "primary", "P01"),
+        submit_step(
+            "request-correction-call",
+            "primary",
+            "correction-reserve",
+            "returned",
+        ),
+        capability_readback(
+            "request-correction-readback",
+            "primary",
+            "P01",
+            "authored_planning",
+        ),
+        reserve_step("corrected-author-reserve", "primary"),
+        readback("corrected-author-reserve-readback", "primary", "P01"),
+        call(
+            "corrected-author-prompt",
+            "primary",
+            "coordinator_prompt",
+            json!({"path": captured("corrected-author-reserve-path"), "format": "json"}),
+            json!({"kind": "none"}),
+        ),
+        assignment_read(
+            "corrected-author-verify",
+            "primary",
+            "coordinator_verify",
+            "corrected-author-reserve",
+            effect("P01"),
+        ),
+        creation_prompt(
+            "corrected-create-i01",
+            "primary",
+            "corrected-author-reserve",
+        ),
+        create_child(
+            "corrected-create-i01",
+            "primary",
+            "P01",
+            "Generated Initiative",
+        ),
+        creation_prompt(
+            "corrected-create-s01",
+            "primary",
+            "corrected-author-reserve",
+        ),
+        create_child(
+            "corrected-create-s01",
+            "primary",
+            "P01/I01",
+            "Generated Sequence",
+        ),
+        creation_prompt(
+            "corrected-create-c01",
+            "primary",
+            "corrected-author-reserve",
+        ),
+        create_child(
+            "corrected-create-c01",
+            "primary",
+            "P01/I01/S01",
+            "Generated Cycle",
+        ),
+        creation_prompt(
+            "corrected-create-t01",
+            "primary",
+            "corrected-author-reserve",
+        ),
+        create_child(
+            "corrected-create-t01",
+            "primary",
+            "P01/I01/S01/C01",
+            "Generated Task",
+        ),
+        edit_objective("corrected-edit-i01", "primary", "P01/I01"),
+        edit_objective("corrected-edit-s01", "primary", "P01/I01/S01"),
+        edit_objective("corrected-edit-c01", "primary", "P01/I01/S01/C01"),
+        edit_objective("corrected-edit-t01", "primary", "P01/I01/S01/C01/T01"),
+        publish_revision("corrected-publish-i01", "primary", "P01/I01"),
+        publish_revision("corrected-publish-s01", "primary", "P01/I01/S01"),
+        publish_revision("corrected-publish-c01", "primary", "P01/I01/S01/C01"),
+        publish_revision("corrected-publish-t01", "primary", "P01/I01/S01/C01/T01"),
+        publish_snapshot(
+            "corrected-author-snapshot",
+            "primary",
+            &[
+                "P01/V01",
+                "P01/I01/V01",
+                "P01/I01/S01/V01",
+                "P01/I01/S01/C01/V01",
+                "P01/I01/S01/C01/T01/V01",
+            ],
+        ),
+        submit_step(
+            "corrected-author-complete",
+            "primary",
+            "corrected-author-reserve",
+            "completed",
+        ),
+        submit_step(
+            "corrected-author-accept",
+            "primary",
+            "corrected-author-reserve",
+            "accepted",
+        ),
+        reserve_step("corrected-review-reserve", "primary"),
+        readback("corrected-review-reserve-readback", "primary", "P01"),
+        assignment_prompt(
+            "corrected-review-prompt",
+            "primary",
+            "reviewer_prompt",
+            "corrected-review-reserve",
+        ),
+        assignment_read(
+            "corrected-reviewer-verify",
+            "primary",
+            "reviewer_verify",
+            "corrected-review-reserve",
+            json!({"kind": "none"}),
+        ),
+        assignment_read(
+            "corrected-review-coordinator-verify",
+            "primary",
+            "coordinator_verify",
+            "corrected-review-reserve",
+            effect("P01"),
+        ),
+        submit_step(
+            "corrected-review-complete",
+            "primary",
+            "corrected-review-reserve",
+            "completed",
+        ),
+        submit_step(
+            "corrected-review-accept",
+            "primary",
+            "corrected-review-reserve",
+            "accepted",
+        ),
+        reserve_step("corrected-worker-reserve", "primary"),
+        readback("corrected-worker-reserve-readback", "primary", "P01"),
+        assignment_prompt(
+            "corrected-worker-prompt",
+            "primary",
+            "worker_prompt",
+            "corrected-worker-reserve",
+        ),
+        git_commit_step(
+            "corrected-worker-commit",
+            "main",
+            "tests/generated-work.txt",
+        ),
+        assignment_read(
+            "corrected-worker-verify",
+            "primary",
+            "worker_verify",
+            "corrected-worker-reserve",
+            json!({"kind": "none"}),
+        ),
+        assignment_read(
+            "corrected-worker-coordinator-verify",
+            "primary",
+            "coordinator_verify",
+            "corrected-worker-reserve",
+            effect("P01"),
+        ),
+        submit_step(
+            "corrected-worker-complete",
+            "primary",
+            "corrected-worker-reserve",
+            "completed",
+        ),
+        reserve_step("invalidate-reserve", "primary"),
+        readback("invalidate-reserve-readback", "primary", "P01"),
+        assignment_prompt(
+            "invalidate-reviewer-prompt",
+            "primary",
+            "reviewer_prompt",
+            "invalidate-reserve",
+        ),
+        assignment_read(
+            "invalidate-reviewer-verify",
+            "primary",
+            "reviewer_verify",
+            "invalidate-reserve",
+            json!({"kind": "none"}),
+        ),
+        assignment_read(
+            "invalidate-coordinator-verify",
+            "primary",
+            "coordinator_verify",
+            "invalidate-reserve",
+            effect("P01"),
+        ),
+        submit_step(
+            "invalidate-complete",
+            "primary",
+            "invalidate-reserve",
+            "completed",
+        ),
+        submit_step(
+            "invalidate-accept",
+            "primary",
+            "invalidate-reserve",
+            "accepted",
+        ),
         call(
             "invalidate-call",
             "primary",
             "admin_correct",
             json!({"correction": {
                 "operation": "reopen_accepted",
-                "path": "P01/I01/S01/C01/T01",
-                "generation": 1,
-                "context_digest": "sha256:generated-lifecycle-context",
+                "path": captured("invalidate-reserve-path"),
+                "generation": captured("invalidate-reserve-generation"),
+                "context_digest": captured("invalidate-reserve-context"),
                 "reason": "invalidate changed accepted work"
             }}),
             effect("P01/I01/S01/C01/T01"),
         ),
-        readback("invalidate-readback", "primary", "P01/I01/S01/C01/T01"),
+        capability_readback(
+            "invalidate-readback",
+            "primary",
+            "P01/I01/S01/C01/T01",
+            "implementation",
+        ),
     ];
+    let mut document = scenario(
+        family_id(TemplateFamily::CorrectionAndInvalidation),
+        primary_repositories(),
+        primary_clients(),
+        steps,
+    );
+    document
+        .as_object_mut()
+        .expect("generated scenario object")
+        .remove("lifecycle_oracle");
     AuthoredTemplate {
         family: TemplateFamily::CorrectionAndInvalidation,
-        document: scenario(
-            family_id(TemplateFamily::CorrectionAndInvalidation),
-            primary_repositories(),
-            primary_clients(),
-            steps,
-        ),
+        document,
         capabilities: capability_blueprint(TemplateFamily::CorrectionAndInvalidation).to_vec(),
     }
 }
 
 fn authored_publication() -> AuthoredTemplate {
-    let steps = vec![
-        import_step("primary"),
-        readback("publication-import-readback", "primary", "P01"),
+    let mut steps = vec![
+        create_step("primary"),
         start_step("publication-start", "primary", json!({"path": "P01"})),
         readback("publication-start-readback", "primary", "P01"),
-        reserve_step("publication-reserve", "primary"),
-        readback("publication-reserve-readback", "primary", "P01"),
-        submit_step("record-completion-call", "primary", "completed"),
-        readback("record-completion-readback", "primary", "P01"),
-        submit_step("complete-call", "primary", "completed"),
-        readback("complete-readback", "primary", "P01"),
-        submit_step("accept-review-call", "primary", "accepted"),
-        readback("accept-review-readback", "primary", "P01"),
-        call(
-            "publication-generate",
+        reserve_step("publication-author", "primary"),
+        readback("publication-author-readback", "primary", "P01"),
+    ];
+    for (id, parent, title) in [
+        ("publication-create-i01", "P01", "Publication Initiative"),
+        ("publication-create-s01", "P01/I01", "Publication Sequence"),
+        ("publication-create-c01", "P01/I01/S01", "Publication Cycle"),
+        (
+            "publication-create-t01",
+            "P01/I01/S01/C01",
+            "Publication Task",
+        ),
+    ] {
+        steps.push(creation_prompt(id, "primary", "publication-author"));
+        steps.push(create_child(id, "primary", parent, title));
+    }
+    for (id, path) in [
+        ("publication-edit-p01", "P01"),
+        ("publication-edit-i01", "P01/I01"),
+        ("publication-edit-s01", "P01/I01/S01"),
+        ("publication-edit-c01", "P01/I01/S01/C01"),
+        ("publication-edit-t01", "P01/I01/S01/C01/T01"),
+    ] {
+        steps.push(edit_objective(id, "primary", path));
+    }
+    for (id, path) in [
+        ("publication-revision-p01", "P01"),
+        ("publication-revision-i01", "P01/I01"),
+        ("publication-revision-s01", "P01/I01/S01"),
+        ("publication-revision-c01", "P01/I01/S01/C01"),
+        ("publication-revision-t01", "P01/I01/S01/C01/T01"),
+    ] {
+        steps.push(publish_revision(id, "primary", path));
+    }
+    steps.extend([
+        publish_snapshot(
+            "publication-snapshot",
             "primary",
-            "coordinator_generate",
-            json!({"path": "P01", "mode": "apply", "expected_snapshot_digest": "sha256:generated-snapshot"}),
+            &[
+                "P01/V01",
+                "P01/I01/V01",
+                "P01/I01/S01/V01",
+                "P01/I01/S01/C01/V01",
+                "P01/I01/S01/C01/T01/V01",
+            ],
+        ),
+        assignment_read(
+            "publication-author-verify",
+            "primary",
+            "coordinator_verify",
+            "publication-author",
             effect("P01"),
         ),
+        submit_step(
+            "publication-author-complete",
+            "primary",
+            "publication-author",
+            "completed",
+        ),
+        submit_step(
+            "publication-author-accept",
+            "primary",
+            "publication-author",
+            "accepted",
+        ),
+        reserve_step("publication-planning-review", "primary"),
+        readback("publication-planning-review-readback", "primary", "P01"),
+        assignment_prompt(
+            "publication-planning-review-prompt",
+            "primary",
+            "reviewer_prompt",
+            "publication-planning-review",
+        ),
+        assignment_read(
+            "publication-planning-review-role-verify",
+            "primary",
+            "reviewer_verify",
+            "publication-planning-review",
+            json!({"kind": "none"}),
+        ),
+        assignment_read(
+            "publication-planning-review-verify",
+            "primary",
+            "coordinator_verify",
+            "publication-planning-review",
+            effect("P01"),
+        ),
+        submit_step(
+            "publication-planning-review-complete",
+            "primary",
+            "publication-planning-review",
+            "completed",
+        ),
+        submit_step(
+            "publication-planning-review-accept",
+            "primary",
+            "publication-planning-review",
+            "accepted",
+        ),
+        reserve_step("publication-worker", "primary"),
+        readback("publication-worker-readback", "primary", "P01"),
+        assignment_prompt(
+            "publication-worker-prompt",
+            "primary",
+            "worker_prompt",
+            "publication-worker",
+        ),
+        git_commit_step(
+            "publication-worker-commit",
+            "main",
+            "tests/publication-work.txt",
+        ),
+        assignment_read(
+            "publication-worker-role-verify",
+            "primary",
+            "worker_verify",
+            "publication-worker",
+            json!({"kind": "none"}),
+        ),
+        assignment_read(
+            "publication-worker-verify",
+            "primary",
+            "coordinator_verify",
+            "publication-worker",
+            effect("P01"),
+        ),
+        submit_step(
+            "record-completion-call",
+            "primary",
+            "publication-worker",
+            "completed",
+        ),
+        capability_readback(
+            "record-completion-readback",
+            "primary",
+            "P01/I01/S01/C01/T01",
+            "implementation",
+        ),
+        reserve_step("publication-task-review", "primary"),
+        readback("publication-task-review-readback", "primary", "P01"),
+        assignment_prompt(
+            "publication-task-review-prompt",
+            "primary",
+            "reviewer_prompt",
+            "publication-task-review",
+        ),
+        assignment_read(
+            "publication-task-review-role-verify",
+            "primary",
+            "reviewer_verify",
+            "publication-task-review",
+            json!({"kind": "none"}),
+        ),
+        assignment_read(
+            "publication-task-review-verify",
+            "primary",
+            "coordinator_verify",
+            "publication-task-review",
+            effect("P01"),
+        ),
+        submit_step(
+            "publication-task-review-complete",
+            "primary",
+            "publication-task-review",
+            "completed",
+        ),
+        submit_step(
+            "publication-task-review-accept",
+            "primary",
+            "publication-task-review",
+            "accepted",
+        ),
+        reserve_step("publication-holistic", "primary"),
+        readback("publication-holistic-readback", "primary", "P01"),
+        assignment_prompt(
+            "publication-holistic-prompt",
+            "primary",
+            "reviewer_prompt",
+            "publication-holistic",
+        ),
+        assignment_read(
+            "publication-holistic-role-verify",
+            "primary",
+            "reviewer_verify",
+            "publication-holistic",
+            json!({"kind": "none"}),
+        ),
+        assignment_read(
+            "publication-holistic-verify",
+            "primary",
+            "coordinator_verify",
+            "publication-holistic",
+            effect("P01"),
+        ),
+        submit_step(
+            "complete-call",
+            "primary",
+            "publication-holistic",
+            "completed",
+        ),
+        capability_readback(
+            "complete-readback",
+            "primary",
+            "P01/I01/S01/C01",
+            "holistic_cycle_review",
+        ),
+        submit_step(
+            "accept-review-call",
+            "primary",
+            "publication-holistic",
+            "accepted",
+        ),
+        capability_readback(
+            "accept-review-readback",
+            "primary",
+            "P01/I01/S01/C01",
+            "initiative_sprawl_review",
+        ),
+    ]);
+    for (assignment, prompt_tool) in [
+        ("publication-sprawl", "reviewer_prompt"),
+        ("publication-semver", "coordinator_prompt"),
+    ] {
+        steps.extend([
+            reserve_step(assignment, "primary"),
+            readback(&format!("{assignment}-readback"), "primary", "P01"),
+            assignment_prompt(
+                &format!("{assignment}-prompt"),
+                "primary",
+                prompt_tool,
+                assignment,
+            ),
+        ]);
+        if prompt_tool == "reviewer_prompt" {
+            steps.push(assignment_read(
+                &format!("{assignment}-role-verify"),
+                "primary",
+                "reviewer_verify",
+                assignment,
+                json!({"kind": "none"}),
+            ));
+        }
+        steps.extend([
+            assignment_read(
+                &format!("{assignment}-verify"),
+                "primary",
+                "coordinator_verify",
+                assignment,
+                effect("P01"),
+            ),
+            submit_step(
+                &format!("{assignment}-complete"),
+                "primary",
+                assignment,
+                "completed",
+            ),
+            submit_step(
+                &format!("{assignment}-accept"),
+                "primary",
+                assignment,
+                "accepted",
+            ),
+        ]);
+    }
+    steps.extend([
+        reserve_step("publication-generation", "primary"),
+        readback("publication-generation-readback", "primary", "P01"),
+        assignment_prompt(
+            "publication-generation-prompt",
+            "primary",
+            "coordinator_prompt",
+            "publication-generation",
+        ),
+    ]);
+    let mut generation = call(
+        "publication-generate",
+        "primary",
+        "coordinator_generate",
+        json!({"path": "P01", "mode": "apply"}),
+        effect("P01"),
+    );
+    generation["captures"] = json!([{
+        "id": "publication-snapshot-digest",
+        "pointer": "/structuredContent/snapshot_digest"
+    }]);
+    steps.extend([
+        generation,
         readback("publication-generate-readback", "primary", "P01"),
+        assignment_read(
+            "publication-generation-verify",
+            "primary",
+            "coordinator_verify",
+            "publication-generation",
+            effect("P01"),
+        ),
+        submit_step(
+            "publication-generation-complete",
+            "primary",
+            "publication-generation",
+            "completed",
+        ),
+        submit_step(
+            "publication-generation-accept",
+            "primary",
+            "publication-generation",
+            "accepted",
+        ),
+        reserve_step("publication-reserve", "primary"),
+        readback("publication-reserve-readback", "primary", "P01"),
+        assignment_prompt(
+            "publication-prompt",
+            "primary",
+            "coordinator_prompt",
+            "publication-reserve",
+        ),
+    ]);
+    let mut prepare = call(
+        "publication-prepare",
+        "primary",
+        "coordinator_publish",
+        json!({"command": {
+            "operation": "publication_prepare",
+            "path": "P01",
+            "target": {"target": "fsck"},
+            "snapshot_digest": captured("publication-snapshot-digest")
+        }}),
+        effect("P01"),
+    );
+    prepare["captures"] = json!([
+        {"id": "publication-expected-head", "pointer": "/structuredContent/publication_preparation/expected_head"},
+        {"id": "publication-prepared-digest", "pointer": "/structuredContent/publication_preparation/prepared_operation_digest"}
+    ]);
+    steps.extend([
+        prepare,
         call(
             "publication-attest-call",
             "primary",
@@ -842,47 +1667,62 @@ fn authored_publication() -> AuthoredTemplate {
                 "operation": "publication_attestation",
                 "path": "P01",
                 "target": {"target": "fsck"},
-                "expected_head": "0000000000000000000000000000000000000000",
-                "prepared_digest": "sha256:generated-prepared"
+                "snapshot_digest": captured("publication-snapshot-digest"),
+                "expected_head": captured("publication-expected-head"),
+                "prepared_operation_digest": captured("publication-prepared-digest"),
+                "one_use_proof": "generated-lifecycle-fsck-proof"
             }}),
             effect("P01"),
         ),
-        readback("publication-attest-readback", "primary", "P01"),
-        call(
-            "publication-prepare",
+        capability_readback(
+            "publication-attest-readback",
             "primary",
-            "coordinator_publish",
-            json!({"command": {
-                "operation": "publication_prepare",
-                "path": "P01",
-                "target": {"target": "fsck"}
-            }}),
+            "P01",
+            "authorized_publication",
+        ),
+        assignment_read(
+            "publication-assignment-verify",
+            "primary",
+            "coordinator_verify",
+            "publication-reserve",
             effect("P01"),
         ),
-        readback("publication-prepare-readback", "primary", "P01"),
-        submit_step("publish-call", "primary", "accepted"),
-        readback("publish-readback", "primary", "P01"),
-    ];
+        submit_step(
+            "publication-assignment-complete",
+            "primary",
+            "publication-reserve",
+            "completed",
+        ),
+        submit_step("publish-call", "primary", "publication-reserve", "accepted"),
+        capability_readback("publish-readback", "primary", "P01", "complete"),
+    ]);
+    let mut document = scenario(
+        family_id(TemplateFamily::PostHolisticPublication),
+        primary_repositories(),
+        primary_clients(),
+        steps,
+    );
+    document
+        .as_object_mut()
+        .expect("generated scenario object")
+        .remove("lifecycle_oracle");
     AuthoredTemplate {
         family: TemplateFamily::PostHolisticPublication,
-        document: scenario(
-            family_id(TemplateFamily::PostHolisticPublication),
-            primary_repositories(),
-            primary_clients(),
-            steps,
-        ),
+        document,
         capabilities: capability_blueprint(TemplateFamily::PostHolisticPublication).to_vec(),
     }
 }
 
 fn authored_cross_workspace() -> AuthoredTemplate {
     let repositories = json!([
+        {"id": "executor-repository", "fixture": "repositories/canonical", "linked_worktrees": []},
         {"id": "owner-repository", "fixture": "repositories/canonical", "linked_worktrees": []},
-        {"id": "executor-repository", "fixture": "repositories/canonical", "linked_worktrees": []}
+        {"id": "second-owner-repository", "fixture": "repositories/canonical", "linked_worktrees": []}
     ]);
     let clients = json!([
+        {"id": "executor", "repository": "executor-repository", "worktree": {"kind": "primary"}, "metadata": "canonical"},
         {"id": "owner", "repository": "owner-repository", "worktree": {"kind": "primary"}, "metadata": "canonical"},
-        {"id": "executor", "repository": "executor-repository", "worktree": {"kind": "primary"}, "metadata": "canonical"}
+        {"id": "second-owner", "repository": "second-owner-repository", "worktree": {"kind": "primary"}, "metadata": "canonical"}
     ]);
     let mut executor_create = create_step("executor");
     executor_create["id"] = json!("cross-executor-create");
@@ -892,11 +1732,11 @@ fn authored_cross_workspace() -> AuthoredTemplate {
     }]);
     let mut owner_create = create_step("owner");
     owner_create["id"] = json!("cross-owner-create");
+    let mut second_owner_create = create_step("second-owner");
+    second_owner_create["id"] = json!("cross-second-owner-create");
     let steps = vec![
         executor_create,
-        readback("cross-executor-create-readback", "executor", "P01"),
         owner_create,
-        readback("cross-owner-create-readback", "owner", "P01"),
         start_step(
             "cross-start",
             "owner",
@@ -904,40 +1744,81 @@ fn authored_cross_workspace() -> AuthoredTemplate {
         ),
         readback("cross-start-readback", "owner", "P01"),
         reserve_step("cross-authorized-call", "executor"),
-        readback("cross-authorized-readback", "executor", "P01"),
-        rejected_call(
-            "cross-stale-call",
+        capability_readback(
+            "cross-authorized-readback",
             "executor",
-            "coordinator_submit",
-            json!({"path": "P01", "generation": 0, "context_digest": "sha256:generated-lifecycle-context", "outcome": "completed"}),
-            "stale_generation",
+            "P01",
+            "authored_planning",
         ),
-        readback("cross-stale-readback", "executor", "P01"),
-        rejected_call(
-            "cross-wrong-workspace-call",
-            "owner",
-            "coordinator_submit",
-            json!({"path": "P01", "generation": 1, "context_digest": "sha256:generated-lifecycle-context", "outcome": "completed"}),
-            "authorization_denied",
-        ),
-        readback("cross-wrong-workspace-readback", "owner", "P01"),
         rejected_call(
             "cross-wrong-key-call",
             "executor",
             "coordinator_submit",
-            json!({"path": "P01", "generation": 1, "context_digest": "sha256:wrong-assignment-key", "outcome": "completed"}),
+            json!({"path": captured("cross-authorized-call-path"), "generation": captured("cross-authorized-call-generation"), "context_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000", "outcome": "completed"}),
+            "coordination_rejected",
+        ),
+        capability_readback(
+            "cross-wrong-key-readback",
+            "executor",
+            "P01",
+            "authored_planning",
+        ),
+        submit_step(
+            "cross-return-current",
+            "executor",
+            "cross-authorized-call",
+            "returned",
+        ),
+        readback("cross-return-current-readback", "executor", "P01"),
+        reserve_step("cross-reseed-current", "executor"),
+        readback("cross-reseed-current-readback", "executor", "P01"),
+        rejected_call(
+            "cross-stale-call",
+            "executor",
+            "coordinator_submit",
+            json!({"path": captured("cross-authorized-call-path"), "generation": captured("cross-authorized-call-generation"), "context_digest": captured("cross-authorized-call-context"), "outcome": "completed"}),
+            "coordination_rejected",
+        ),
+        capability_readback(
+            "cross-stale-readback",
+            "executor",
+            "P01",
+            "authored_planning",
+        ),
+        second_owner_create,
+        start_step(
+            "cross-second-start",
+            "second-owner",
+            json!({"path": "P01", "execution_workspace": {"$ref": "executor-workspace"}}),
+        ),
+        readback("cross-second-start-readback", "second-owner", "P01"),
+        rejected_call(
+            "cross-wrong-workspace-call",
+            "executor",
+            "coordinator_submit",
+            json!({"path": captured("cross-reseed-current-path"), "generation": captured("cross-reseed-current-generation"), "context_digest": captured("cross-reseed-current-context"), "outcome": "completed"}),
             "authorization_denied",
         ),
-        readback("cross-wrong-key-readback", "executor", "P01"),
+        capability_readback(
+            "cross-wrong-workspace-readback",
+            "owner",
+            "P01",
+            "authored_planning",
+        ),
     ];
+    let mut document = scenario(
+        family_id(TemplateFamily::CrossWorkspaceAuthority),
+        repositories,
+        clients,
+        steps,
+    );
+    document
+        .as_object_mut()
+        .expect("generated scenario object")
+        .remove("lifecycle_oracle");
     AuthoredTemplate {
         family: TemplateFamily::CrossWorkspaceAuthority,
-        document: scenario(
-            family_id(TemplateFamily::CrossWorkspaceAuthority),
-            repositories,
-            clients,
-            steps,
-        ),
+        document,
         capabilities: capability_blueprint(TemplateFamily::CrossWorkspaceAuthority).to_vec(),
     }
 }
@@ -965,7 +1846,7 @@ const FRESH_CAPABILITIES: [CapabilityCell; 1] = [CapabilityCell {
     path: "P01",
     call_id: "fresh-start-call",
     readback_id: "fresh-start-readback",
-    prefix_len: 4,
+    prefix_len: 3,
 }];
 
 const IMPORTED_CAPABILITIES: [CapabilityCell; 1] = [CapabilityCell {
@@ -980,7 +1861,7 @@ const IMPORTED_CAPABILITIES: [CapabilityCell; 1] = [CapabilityCell {
     path: "P01",
     call_id: "imported-start-call",
     readback_id: "imported-start-readback",
-    prefix_len: 4,
+    prefix_len: 3,
 }];
 
 const RESERVATION_CAPABILITIES: [CapabilityCell; 3] = [
@@ -996,7 +1877,7 @@ const RESERVATION_CAPABILITIES: [CapabilityCell; 3] = [
         path: "P01",
         call_id: "reserve-call",
         readback_id: "reserve-readback",
-        prefix_len: 6,
+        prefix_len: 5,
     },
     CapabilityCell {
         action: LifecycleAction::ReturnAssignment,
@@ -1010,7 +1891,7 @@ const RESERVATION_CAPABILITIES: [CapabilityCell; 3] = [
         path: "P01",
         call_id: "return-call",
         readback_id: "return-readback",
-        prefix_len: 8,
+        prefix_len: 7,
     },
     CapabilityCell {
         action: LifecycleAction::Reseed,
@@ -1024,25 +1905,11 @@ const RESERVATION_CAPABILITIES: [CapabilityCell; 3] = [
         path: "P01",
         call_id: "reseed-call",
         readback_id: "reseed-readback",
-        prefix_len: 10,
+        prefix_len: 9,
     },
 ];
 
 const CORRECTION_CAPABILITIES: [CapabilityCell; 3] = [
-    CapabilityCell {
-        action: LifecycleAction::RequestCorrection,
-        role: Role::Reviewer,
-        stage: Stage::PlanningReview,
-        path_kind: PathKind::Project,
-        authority_mode: AuthorityMode::Authorized,
-        result_class: ResultClass::Success,
-        operation: PublicOperation::CoordinatorSubmit,
-        client: ClientSlot::Primary,
-        path: "P01",
-        call_id: "request-correction-call",
-        readback_id: "request-correction-readback",
-        prefix_len: 8,
-    },
     CapabilityCell {
         action: LifecycleAction::ReturnAssignment,
         role: Role::Reviewer,
@@ -1055,7 +1922,21 @@ const CORRECTION_CAPABILITIES: [CapabilityCell; 3] = [
         path: "P01",
         call_id: "return-assignment-call",
         readback_id: "return-assignment-readback",
-        prefix_len: 10,
+        prefix_len: 7,
+    },
+    CapabilityCell {
+        action: LifecycleAction::RequestCorrection,
+        role: Role::Reviewer,
+        stage: Stage::PlanningReview,
+        path_kind: PathKind::Project,
+        authority_mode: AuthorityMode::Authorized,
+        result_class: ResultClass::Success,
+        operation: PublicOperation::CoordinatorSubmit,
+        client: ClientSlot::Primary,
+        path: "P01",
+        call_id: "request-correction-call",
+        readback_id: "request-correction-readback",
+        prefix_len: 11,
     },
     CapabilityCell {
         action: LifecycleAction::Invalidate,
@@ -1069,52 +1950,52 @@ const CORRECTION_CAPABILITIES: [CapabilityCell; 3] = [
         path: "P01/I01/S01/C01/T01",
         call_id: "invalidate-call",
         readback_id: "invalidate-readback",
-        prefix_len: 12,
+        prefix_len: 57,
     },
 ];
 
 const PUBLICATION_CAPABILITIES: [CapabilityCell; 5] = [
     CapabilityCell {
         action: LifecycleAction::RecordCompletion,
-        role: Role::Reviewer,
-        stage: Stage::HolisticReview,
-        path_kind: PathKind::Project,
+        role: Role::Worker,
+        stage: Stage::Implementation,
+        path_kind: PathKind::FirstTask,
         authority_mode: AuthorityMode::Authorized,
         result_class: ResultClass::Success,
         operation: PublicOperation::CoordinatorSubmit,
         client: ClientSlot::Primary,
-        path: "P01",
+        path: "P01/I01/S01/C01/T01",
         call_id: "record-completion-call",
         readback_id: "record-completion-readback",
-        prefix_len: 8,
+        prefix_len: 42,
     },
     CapabilityCell {
         action: LifecycleAction::Complete,
         role: Role::Reviewer,
         stage: Stage::HolisticReview,
-        path_kind: PathKind::Project,
+        path_kind: PathKind::Cycle,
         authority_mode: AuthorityMode::Authorized,
         result_class: ResultClass::Success,
         operation: PublicOperation::CoordinatorSubmit,
         client: ClientSlot::Primary,
-        path: "P01",
+        path: "P01/I01/S01/C01",
         call_id: "complete-call",
         readback_id: "complete-readback",
-        prefix_len: 10,
+        prefix_len: 56,
     },
     CapabilityCell {
         action: LifecycleAction::AcceptReview,
         role: Role::Reviewer,
         stage: Stage::HolisticReview,
-        path_kind: PathKind::Project,
+        path_kind: PathKind::Cycle,
         authority_mode: AuthorityMode::Authorized,
         result_class: ResultClass::Success,
         operation: PublicOperation::CoordinatorSubmit,
         client: ClientSlot::Primary,
-        path: "P01",
+        path: "P01/I01/S01/C01",
         call_id: "accept-review-call",
         readback_id: "accept-review-readback",
-        prefix_len: 12,
+        prefix_len: 58,
     },
     CapabilityCell {
         action: LifecycleAction::AttestPublication,
@@ -1128,7 +2009,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 5] = [
         path: "P01",
         call_id: "publication-attest-call",
         readback_id: "publication-attest-readback",
-        prefix_len: 16,
+        prefix_len: 85,
     },
     CapabilityCell {
         action: LifecycleAction::Publish,
@@ -1142,7 +2023,7 @@ const PUBLICATION_CAPABILITIES: [CapabilityCell; 5] = [
         path: "P01",
         call_id: "publish-call",
         readback_id: "publish-readback",
-        prefix_len: 20,
+        prefix_len: 89,
     },
 ];
 
@@ -1159,6 +2040,20 @@ const CROSS_WORKSPACE_CAPABILITIES: [CapabilityCell; 4] = [
         path: "P01",
         call_id: "cross-authorized-call",
         readback_id: "cross-authorized-readback",
+        prefix_len: 6,
+    },
+    CapabilityCell {
+        action: LifecycleAction::RecordCompletion,
+        role: Role::Coordinator,
+        stage: Stage::AuthoredPlanning,
+        path_kind: PathKind::Project,
+        authority_mode: AuthorityMode::WrongAssignmentKey,
+        result_class: ResultClass::CoordinationRejected,
+        operation: PublicOperation::CoordinatorSubmit,
+        client: ClientSlot::Executor,
+        path: "P01",
+        call_id: "cross-wrong-key-call",
+        readback_id: "cross-wrong-key-readback",
         prefix_len: 8,
     },
     CapabilityCell {
@@ -1167,13 +2062,13 @@ const CROSS_WORKSPACE_CAPABILITIES: [CapabilityCell; 4] = [
         stage: Stage::AuthoredPlanning,
         path_kind: PathKind::Project,
         authority_mode: AuthorityMode::StaleGeneration,
-        result_class: ResultClass::StaleGeneration,
+        result_class: ResultClass::CoordinationRejected,
         operation: PublicOperation::CoordinatorSubmit,
         client: ClientSlot::Executor,
         path: "P01",
         call_id: "cross-stale-call",
         readback_id: "cross-stale-readback",
-        prefix_len: 10,
+        prefix_len: 14,
     },
     CapabilityCell {
         action: LifecycleAction::RecordCompletion,
@@ -1183,24 +2078,10 @@ const CROSS_WORKSPACE_CAPABILITIES: [CapabilityCell; 4] = [
         authority_mode: AuthorityMode::WrongWorkspace,
         result_class: ResultClass::AuthorizationDenied,
         operation: PublicOperation::CoordinatorSubmit,
-        client: ClientSlot::Owner,
+        client: ClientSlot::Executor,
         path: "P01",
         call_id: "cross-wrong-workspace-call",
         readback_id: "cross-wrong-workspace-readback",
-        prefix_len: 12,
-    },
-    CapabilityCell {
-        action: LifecycleAction::RecordCompletion,
-        role: Role::Coordinator,
-        stage: Stage::AuthoredPlanning,
-        path_kind: PathKind::Project,
-        authority_mode: AuthorityMode::WrongAssignmentKey,
-        result_class: ResultClass::AuthorizationDenied,
-        operation: PublicOperation::CoordinatorSubmit,
-        client: ClientSlot::Executor,
-        path: "P01",
-        call_id: "cross-wrong-key-call",
-        readback_id: "cross-wrong-key-readback",
-        prefix_len: 14,
+        prefix_len: 19,
     },
 ];

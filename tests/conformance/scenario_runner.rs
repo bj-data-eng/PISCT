@@ -276,6 +276,13 @@ fn run_validated_scenario(
 }
 
 #[cfg(test)]
+pub(super) fn run_validated_scenario_for_generated_test(
+    validated: &ValidatedScenario,
+) -> Result<ScenarioRunReport, String> {
+    run_validated_scenario(validated, ParallelFinishOrder::Declared)
+}
+
+#[cfg(test)]
 pub(super) fn run_failing_validated_scenario_for_test(
     _authority: &super::scenarios::ValidatedDispatch,
     validated: &ValidatedScenario,
