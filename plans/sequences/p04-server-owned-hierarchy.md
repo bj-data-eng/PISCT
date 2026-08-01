@@ -5,9 +5,9 @@
 - Specification:
   `plans/specs/p04-server-owned-hierarchy.md`
 - Reviewed normalized SHA-256:
-  `8f8a328650435298ee41d0e3c3a327e5cac918e30dd849696b171465e2febd74`
+  `339432270b412df42c35e1b925825dd7d52ffafd0ec9b66c9f188e3e60e234b3`
 - Specification commit:
-  `fe035b8af5ec9db0a41e85bbf4c69771c1b114ca`
+  `718252893277b2e799f22e9ec3bf9dc474d48344`
 - Design-owning and implementation-owning repository:
   `surgeist-agent`
 - Initial cycle base:
@@ -85,85 +85,239 @@ defects they reveal, but they do not reopen the public hierarchy design.
 - Handoff: publish the clean cycle candidate before C03 and freeze catalog IDs,
   coverage keys, scenario IDs, and the test-owned lifecycle state vocabulary.
 
-### C03 Lifecycle And Authority Matrix
+### C03 Independent Oracle And Canonical Lifecycle
 
 - Owner: `surgeist-agent`
-- Specification sections: 7-8, 10-14, 15-16, acceptance 7-16 and 18, and the
-  non-recovery lifecycle and operation evidence in acceptance 17 and 26.
-- Outcome: an independent lifecycle oracle and generated scenarios prove
-  authoring, planning review, immediate task review, dependencies, replanning,
-  documents, revisions, generation, Git attribution, verification,
-  administration, publication, workspace authority, and cross-workspace
-  isolation through the real MCP boundary.
-- Prerequisites: clean published C02 and its frozen catalogs and scenario
-  language.
-- Entry state: the harness foundation is complete, while the full semantic
-  operation and transition matrix is not yet linked to independent expected
-  state.
-- Exit evidence: every normal or invalid non-recovery lifecycle edge, operation
-  variant, path kind, stable error, and critical invariant has linked
-  deterministic evidence; generated pairwise and bounded model cases reproduce
-  by seed; any production defects exposed by that matrix are corrected and
-  reviewed within this cycle.
-- Handoff: publish the clean cycle candidate before C04 with no uncovered
-  non-recovery lifecycle, authority, document, Git, verification,
-  administration, or publication row. Restart, interruption, replay-failure,
-  lost-response, and contention rows remain explicitly open for C04.
+- Specification sections: 7-8, 10-13.6, 15-16, and the ordinary lifecycle
+  portions of acceptance 7-13, 17, and 26.
+- Outcome: one test-owned lifecycle oracle derives expectations before execution
+  and closes the named canonical lifecycle through normalized public readbacks.
+- Prerequisites: clean published C02 and its frozen catalogs, scenario language,
+  state vocabulary, and public runtime boundary.
+- Entry state: declarative execution exists, but expected lifecycle state is not
+  yet independent from production results.
+- Exit evidence: expectation preparation cannot occur during observation; every
+  canonical coordinator, worker, reviewer, correction, invalidation, generation,
+  attestation, and publication transition compares raw result and public
+  readback before the oracle advances; mutation and administrative-correction
+  regressions prove that divergent production state fails.
+- Handoff: publish the clean T01-T02 boundary before C04. Generated cases,
+  dependency topology, and all remaining non-recovery matrices stay open.
 
-### C04 Recovery And Concurrency Matrix
+### C04 Generated Lifecycle Model Cases
 
 - Owner: `surgeist-agent`
-- Specification sections: 8-10, 12-14, 15-16; the recovery and concurrency
-  portions of acceptance 4-6, 9-13, and 15; all of acceptance 14; the restart
-  and recovery evidence in acceptance 17; and acceptance 19 and 25.
+- Specification sections: 7-8, 10-13.8, 15-16, and generated lifecycle evidence
+  in acceptance 17 and 26.
+- Outcome: derive deterministic generated cases from compatible reachable oracle
+  tuples and credit coverage only from executed, label-independent receipts.
+- Prerequisites: clean published C03 with the reviewed lifecycle oracle and
+  canonical public templates.
+- Entry state: named lifecycle closure is authoritative, while generated
+  compatibility, covering, reproduction, and minimization are absent.
+- Exit evidence: authored, compatible, executed, and observed representations
+  are distinct; every included and excluded pair is classified; all six axes
+  lower through actual requests, pre-states, results, and readbacks; receipt
+  derivation rejects ambiguity and label-only credit; covering bounds, exact
+  seed/prefix replay, and fresh-prefix minimization are deterministic.
+- Handoff: publish before C05 with no dependency-shape axis or narrative witness.
+
+### C05 Replanning And Dependency Topology
+
+- Owner: `surgeist-agent`
+- Specification sections: 8, 10-14, 15-16, and replanning and dependency
+  portions of acceptance 7-13, 17, and 26.
+- Outcome: exhaust dependency topology and active replanning through real edits,
+  oracle-owned readiness, proposal review, acceptance, rejection, invalidation,
+  and reseeding.
+- Prerequisites: clean published C03 and C04 verdicts plus their reviewed oracle,
+  scenario-language, and executed-receipt contracts.
+- Entry state: ordinary and generated lifecycle transitions are closed, while
+  dependency and replanning authority has no exhaustive real-topology matrix.
+- Exit evidence: no-dependency, chain, fan-in, fan-out, independent branch,
+  add/remove, duplicate, self, cycle, unknown-target, and ordering cases execute
+  exact successful or rejected edits and normalized readiness/no-effect
+  readbacks; every active-replanning transition and stale authority path closes
+  against the oracle.
+- Handoff: publish before C06 with topology and replanning rows closed.
+
+### C06 Documents Revisions Search And Snapshots
+
+- Owner: `surgeist-agent`
+- Specification sections: 7, 11-14, 15-16, and document evidence in acceptance
+  15-18 and 26.
+- Outcome: prove document ownership, numbering, immutable revisions, search,
+  pagination, snapshots, and orphan prevention through the public boundary.
+- Prerequisites: clean published C05 with stable lifecycle, target, and dependency
+  state vocabulary.
+- Entry state: lifecycle documents support canonical scenarios, but the complete
+  document operation and historical-read matrix is open.
+- Exit evidence: all document kinds, path kinds, formats, revision branches,
+  search/page boundaries, snapshot invariants, conflicts, and stable errors have
+  linked normalized evidence with no projection mutation or orphaned history.
+- Handoff: publish before C07 with generation and drift deliberately still open.
+
+### C07 Generated Plans And Drift
+
+- Owner: `surgeist-agent`
+- Specification sections: 11-14, 16-18, and generation evidence in acceptance
+  15-18, 20, and 26.
+- Outcome: prove deterministic generated-plan manifests, authority, versioning,
+  drift classification, regeneration, and stale-output rejection.
+- Prerequisites: clean published C06 and its complete immutable document model.
+- Entry state: document source is authoritative, while generated output and
+  source-to-output drift closure are incomplete.
+- Exit evidence: equal normalized source produces equal manifests and bytes;
+  source change, stale revision, missing output, conflicting output, and orphan
+  cases classify deterministically; regeneration and readback preserve source
+  authority and reject unreviewed or cross-workspace substitution.
+- Handoff: publish before C08 with generated artifacts and drift rows closed.
+
+### C08 Workspace And Target Authority
+
+- Owner: `surgeist-agent`
+- Specification sections: 5-10, 12-14, 15-16, and workspace/target evidence in
+  acceptance 6-13, 17, and 26.
+- Outcome: prove canonical workspace, repository provenance, exact target
+  identity, owner-selected execution binding, generations, and isolation.
+- Prerequisites: clean published C07 and stable lifecycle/document/generation
+  readbacks.
+- Entry state: canonical scenarios contain authority checks, but the complete
+  same-path, wrong-workspace, wrong-key, stale-generation, and provenance matrix
+  is not independently closed.
+- Exit evidence: every path kind and applicable operation uses canonical IDs and
+  exact assignment authority; cross-workspace, linked-worktree, equal-display,
+  stale-incarnation, wrong-key, and owner/executor cases produce exact effects or
+  no-effect readbacks without label authority.
+- Handoff: publish before C09 with ordinary workspace and target rows closed.
+
+### C09 Administration Import Purge And Corrections
+
+- Owner: `surgeist-agent`
+- Specification sections: 5-14, 15-16, and administrative evidence in acceptance
+  2-13, 17-18, and 26.
+- Outcome: close strict import, purge, correction, invalidation, rebuild, and
+  administrative mutation authority without bypassing public readback.
+- Prerequisites: clean published C08 and its closed workspace/target authority.
+- Entry state: administrative calls support canonical setup, but their complete
+  success, rejection, no-effect, and successor-state matrix is open.
+- Exit evidence: import families, purge scopes, correction operations, invalid
+  manifests, stale authority, rebuild boundaries, and post-mutation eligibility
+  all compare exact public result and normalized readback before oracle advance;
+  every destructive fixture remains bounded and test-owned.
+- Handoff: publish before C10 with administrative rows closed.
+
+### C10 Git Attribution And Topology
+
+- Owner: `surgeist-agent`
+- Specification sections: 10, 12-16, and Git evidence in acceptance 13, 17-18,
+  and 26.
+- Outcome: prove direct and recursive Git attribution, accepted-range authority,
+  topology classification, timestamp normalization, and stable failure behavior.
+- Prerequisites: clean published C09 and immutable accepted lifecycle revisions.
+- Entry state: Git metadata is used by the product, while exhaustive repository,
+  worktree, range, ancestry, and attribution evidence remains open.
+- Exit evidence: clean, dirty, absent, unborn, detached, linked-worktree,
+  descendant, divergent, malformed-range, missing-object, and recursive cases
+  return deterministic normalized evidence tied to accepted revisions and exact
+  public errors.
+- Handoff: publish before C11 with Git semantics closed, excluding recovery races.
+
+### C11 Verification Policy And Providers
+
+- Owner: `surgeist-agent`
+- Specification sections: 7, 12-16, 18-19, and verification evidence in
+  acceptance 17-18, 20-24, and 26.
+- Outcome: prove verification policy, provider inventory, command/result
+  normalization, evidence attachment, and lifecycle eligibility consequences.
+- Prerequisites: clean published C10 and authoritative accepted Git ranges.
+- Entry state: repository gates exist, while public verification operations and
+  provider/state combinations lack complete independent matrix evidence.
+- Exit evidence: every provider, policy branch, result class, applicable target,
+  evidence state, stale result, malformed request, and unavailable-provider case
+  has stable normalized closure; only qualifying immutable evidence advances
+  eligibility.
+- Handoff: publish before C12 with verification semantics closed.
+
+### C12 Publication And Attestation
+
+- Owner: `surgeist-agent`
+- Specification sections: 8-14, 16-18, and publication evidence in acceptance
+  13, 17-18, and 26.
+- Outcome: close non-recovery generation, attestation, publication assignments,
+  rejection paths, final status, and immutable publication authority.
+- Prerequisites: clean published C11 with closed documents, generated plans,
+  Git evidence, and verification eligibility.
+- Entry state: canonical publication succeeds, while the complete public
+  operation, authority, ordering, and no-effect matrix remains open.
+- Exit evidence: all four publication assignments, retries before observation,
+  stale/wrong authority, missing prerequisites, wrong order, duplicate calls,
+  attestation mismatch, and final-status readbacks close against the oracle;
+  recovery and uncertain-acknowledgement cases remain assigned to C14.
+- Handoff: publish before C13 with ordinary publication rows closed.
+
+### C13 Ordinary Matrix Closure And Recovery Handoff
+
+- Owner: `surgeist-agent`
+- Specification sections: 7, 12-14, 16-19, and the remaining non-recovery
+  portions of acceptance 17-18 and 20-26.
+- Outcome: reconcile the independent operation and coverage catalogs against the
+  accepted C03-C12 evidence and close every remaining ordinary semantic row.
+- Prerequisites: clean published C12 and all preceding ordinary matrix verdicts.
+- Entry state: each semantic domain is reviewed, while cross-domain catalog
+  linkage, bounded diagnostics, and the exact recovery handoff remain open.
+- Exit evidence: bidirectional catalog/schema/registry meta-tests report no
+  orphan, duplicate, summary-only, or uncovered ordinary row; deterministic
+  diagnostics and response bounds hold; every still-open row is classified as
+  recovery, interruption, replay failure, lost response, or contention with an
+  exact C14 owner and fixture prerequisite.
+- Handoff: publish before C14 with a closed ordinary matrix and typed recovery
+  inventory, without prematurely binding final execution tiers.
+
+### C14 Recovery And Concurrency Matrix
+
+- Owner: `surgeist-agent`
+- Specification sections: 8-10, 12-16; the recovery and concurrency portions of
+  acceptance 4-6, 9-15, 17, 19, and 25.
 - Outcome: deterministic exact-retry, restart, interruption, lost-response,
-  replay-failure, topology, process-contention, leader-loss, and multi-writer
-  scenarios prove atomicity, idempotency, cleanup, cursor isolation, and
-  convergence.
-- Prerequisites: clean published C03 with the complete ordinary lifecycle and
-  authority matrix.
-- Entry state: normal and negative semantic coverage is complete, but the full
-  persistence and process-failure envelope is not.
-- Exit evidence: every exact-retry, restart, interruption, replay-failure,
-  lost-response, and contention catalog row is linked; all database-family
-  states, transaction interruption points, pre-observation and
-  committed-but-unacknowledged
-  outcomes, restart/replay invariants, linked-worktree cases, and two-, three-,
-  and seventeen-writer outcomes pass with bounded cleanup and no leaked
-  process, listener, runtime record, sidecar, or fixture.
-- Handoff: publish the clean cycle candidate before C05 with every recovery and
-  contention catalog row closed and reproducible failure diagnostics. C05 owns
-  tier binding and aggregate execution, not those semantic outcomes.
+  replay-failure, process-contention, leader-loss, and multi-writer scenarios
+  prove atomicity, idempotency, cleanup, cursor isolation, and convergence.
+- Prerequisites: clean published C13 and its typed recovery inventory.
+- Entry state: ordinary semantic coverage is complete, while the persistence and
+  process-failure envelope remains open.
+- Exit evidence: every recovery and contention row is linked; all database-family
+  states, transaction interruption points, pre-observation and committed-but-
+  unacknowledged outcomes, restart/replay invariants, linked-worktree cases, and
+  two-, three-, and seventeen-writer outcomes pass with bounded cleanup and no
+  leaked process, listener, runtime record, sidecar, or fixture.
+- Handoff: publish before C15 with every recovery row closed and reproducible.
 
-### C05 Consolidation And Product Closure
+### C15 Consolidation And Product Closure
 
 - Owner: `surgeist-agent`
 - Specification sections: 7, 13.7-19 and acceptance 20-24.
-- Outcome: bind the already-reviewed scenario evidence into fast,
-  comprehensive, and stress tiers; close compact/JSON parity;
-  diagnostics and response bounds; dashboard and realistic agent usability;
-  planning reconciliation; static plugin-source consistency; documentation;
-  generated outputs; and crate/plugin version authority form one final product.
-- Prerequisites: clean published C04 and complete functional, failure, restart,
-  and concurrency coverage.
+- Outcome: bind the already-reviewed evidence into fast, comprehensive, and
+  stress tiers; close compact/JSON parity, dashboard and realistic agent
+  usability, planning reconciliation, plugin-source consistency, documentation,
+  generated outputs, and crate/plugin version authority as one final product.
+- Prerequisites: clean published C14 and complete ordinary, recovery, and
+  concurrency evidence.
 - Entry state: required behavior is proven, while final tier budgets, public
   presentation, repository-wide consistency, and release classification remain
   to be closed.
 - Exit evidence: all named test and repository gates aggregate the accepted
-  C01-C04 evidence and pass in their documented tiers without redefining its
-  semantics; compact output is materially bounded; UI selectors and path-only
-  use are deterministic; active planning and immutable legacy evidence are
-  reconciled; source, schemas, help, profiles, skills, docs, assets, generated
-  plans, Cargo version, and plugin manifest agree; C05 receives clean task and
-  holistic review.
+  C01-C14 evidence without redefining it; compact output is materially bounded;
+  UI selectors and path-only use are deterministic; planning, source, schemas,
+  help, profiles, skills, docs, assets, generated plans, Cargo version, and
+  plugin manifest agree; C15 receives clean task and holistic review.
 - Handoff: publish and read back the final `main` candidate, then return the
-  complete leaf candidate evidence. No root pointer promotion is part of this
-  initiative.
+  complete leaf candidate evidence. No root pointer promotion is in scope.
 
 ## 4. Dependency Order
 
 ```text
-C01 -> C02 -> C03 -> C04 -> C05
+C01 -> C02 -> C03 -> C04 -> C05 -> C06 -> C07 -> C08 -> C09 -> C10
+     -> C11 -> C12 -> C13 -> C14 -> C15
 ```
 
 Each arrow requires the predecessor's task reviews, holistic review, owning
@@ -173,7 +327,7 @@ predecessor.
 
 ## 5. Completion
 
-The sequence is complete when C05's reviewed candidate is published and remote
+The sequence is complete when C15's reviewed candidate is published and remote
 readback proves the final source and all required evidence satisfy the reviewed
 specification. A later-cycle discovery that invalidates an earlier contract
 returns to the smallest owning cycle boundary and receives fresh task and
