@@ -53,6 +53,8 @@ pub(crate) struct ScenarioDocument {
     tier: Tier,
     platform: Platform,
     database_fixture: DatabaseFixture,
+    #[serde(default)]
+    lifecycle_oracle: Option<LifecycleOracleFixtureAuthority>,
     coverage: Vec<Coverage>,
     repositories: Vec<Repository>,
     clients: Vec<Client>,
@@ -80,6 +82,10 @@ impl ScenarioDocument {
         self.database_fixture
     }
 
+    pub(crate) const fn lifecycle_oracle(&self) -> Option<LifecycleOracleFixtureAuthority> {
+        self.lifecycle_oracle
+    }
+
     pub(crate) fn repositories(&self) -> &[Repository] {
         &self.repositories
     }
@@ -91,6 +97,12 @@ impl ScenarioDocument {
     pub(crate) fn steps(&self) -> &[Step] {
         &self.steps
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LifecycleOracleFixtureAuthority {
+    Canonical,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -719,6 +731,7 @@ pub(crate) fn validate_scenario(
     let fixture_paths = fixture_packets.keys().cloned().collect();
     validate_repositories(&document.repositories, &fixture_paths, &mut state)?;
     validate_clients(&document.clients, &mut state)?;
+    validate_lifecycle_oracle_authority(&document)?;
     validate_steps(&document.steps, &mut state)?;
     if state.execution_step_count > MAX_STEPS {
         return Err(ModelError::at(
@@ -751,6 +764,30 @@ pub(crate) fn validate_scenario(
         document,
         import_authorities,
     })
+}
+
+fn validate_lifecycle_oracle_authority(document: &ScenarioDocument) -> Result<(), ModelError> {
+    let Some(LifecycleOracleFixtureAuthority::Canonical) = document.lifecycle_oracle else {
+        return Ok(());
+    };
+    let [repository] = document.repositories.as_slice() else {
+        return Err(ModelError::at(
+            "$.lifecycle_oracle",
+            "canonical lifecycle oracle authority requires exactly one fixture repository",
+        ));
+    };
+    let has_canonical_primary = document.clients.iter().any(|client| {
+        client.repository == repository.id
+            && matches!(client.worktree, WorktreeSelector::Primary)
+            && client.metadata == WorkspaceMetadataMode::Canonical
+    });
+    if !has_canonical_primary {
+        return Err(ModelError::at(
+            "$.lifecycle_oracle",
+            "canonical lifecycle oracle authority requires a canonical primary-worktree client",
+        ));
+    }
+    Ok(())
 }
 
 fn validate_platform(platform: Platform) -> Result<(), ModelError> {

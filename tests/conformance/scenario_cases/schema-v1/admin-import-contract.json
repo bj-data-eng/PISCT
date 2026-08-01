@@ -5,6 +5,7 @@
   "tier": "fast",
   "platform": "any",
   "database_fixture": "exact_v5",
+  "lifecycle_oracle": "canonical",
   "coverage": [
     {
       "kind": "tool",

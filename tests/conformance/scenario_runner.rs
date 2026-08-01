@@ -9,6 +9,7 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
+use super::lifecycle_oracle::FixtureRequestAuthority;
 use super::{
     client::{McpClient, PendingToolCall},
     error::{FailureClass, HarnessError},
@@ -169,21 +170,6 @@ impl RuntimeCall {
             state_effect: call.state_effect().clone(),
         }
     }
-}
-
-fn oracle_public_readback_is_scoped(call: &RuntimeCall, arguments: &Value) -> bool {
-    if call.tool == "coordinator_status" {
-        return arguments.get("path").is_some_and(|path| !path.is_null());
-    }
-    matches!(
-        &call.state_effect,
-        StateEffect::Readback {
-            tool,
-            arguments,
-            ..
-        } if tool == "coordinator_status"
-            && arguments.get("path").is_some_and(|path| !path.is_null())
-    )
 }
 
 #[derive(Debug)]
@@ -404,16 +390,20 @@ impl<'a> ScenarioRuntime<'a> {
         let process = spawn_initialized(&fixture)?;
         let transport_client = process.client();
         let clients = build_clients(document.clients(), &repositories, &fixture)?;
-        let import_authority = document
-            .repositories()
-            .first()
-            .and_then(|repository| validated.import_authority(repository.id()))
-            .cloned();
-        let oracle_adapter = LifecycleObservationAdapter::for_scenario(
-            validated.document(),
-            fixture.root(),
-            import_authority,
-        );
+        let oracle_adapter = document.lifecycle_oracle().map(|_| {
+            let import_authority = document
+                .repositories()
+                .first()
+                .and_then(|repository| validated.import_authority(repository.id()))
+                .cloned();
+            let oracle_workspace = document
+                .repositories()
+                .first()
+                .and_then(|repository| repositories.get(repository.id()))
+                .map(|repository| repository.assignment_workspace.clone())
+                .expect("validated lifecycle fixture has one normalized repository");
+            LifecycleObservationAdapter::for_fixture(oracle_workspace, import_authority)
+        });
         Ok(Self {
             validated,
             fixture,
@@ -613,29 +603,33 @@ impl<'a> ScenarioRuntime<'a> {
                 )
             })?;
         let before = self.capture_before_state(&call)?;
+        let has_fixture_authority = self
+            .clients
+            .get(&call.client)
+            .is_some_and(|client| client.metadata_mode == WorkspaceMetadataMode::Canonical);
         let (client, metadata, repository) = self.client_context(&call.client)?;
         let assignment_workspace = self
             .repositories
             .get(&repository)
             .map(|repository| repository.assignment_workspace.as_str())
             .ok_or_else(|| format!("runtime repository {repository:?} is missing"))?;
+        let oracle_authority = if has_fixture_authority {
+            FixtureRequestAuthority::CanonicalWorkspace(assignment_workspace)
+        } else {
+            FixtureRequestAuthority::Unavailable
+        };
         let request = json!({
             "method":"tools/call",
             "name":call.tool,
             "arguments":arguments,
             "_meta":metadata
         });
-        let public_readback_scoped = oracle_public_readback_is_scoped(
-            &call,
-            request.get("arguments").unwrap_or(&Value::Null),
-        );
         let oracle_prepare = self.oracle_adapter.as_mut().map(|adapter| {
             adapter.prepare_in_workspace(
                 &call.id,
                 &call.tool,
                 request.get("arguments").unwrap_or(&Value::Null),
-                Some(assignment_workspace),
-                public_readback_scoped,
+                oracle_authority,
             )
         });
         if let Some(Err(mismatch)) = oracle_prepare {
@@ -685,29 +679,33 @@ impl<'a> ScenarioRuntime<'a> {
                     )
                 })?;
             let before = self.capture_before_state(&call)?;
+            let has_fixture_authority = self
+                .clients
+                .get(&call.client)
+                .is_some_and(|client| client.metadata_mode == WorkspaceMetadataMode::Canonical);
             let (client, metadata, repository) = self.client_context(&call.client)?;
             let assignment_workspace = self
                 .repositories
                 .get(&repository)
                 .map(|repository| repository.assignment_workspace.as_str())
                 .ok_or_else(|| format!("runtime repository {repository:?} is missing"))?;
+            let oracle_authority = if has_fixture_authority {
+                FixtureRequestAuthority::CanonicalWorkspace(assignment_workspace)
+            } else {
+                FixtureRequestAuthority::Unavailable
+            };
             let request = json!({
                 "method":"tools/call",
                 "name":call.tool,
                 "arguments":arguments,
                 "_meta":metadata
             });
-            let public_readback_scoped = oracle_public_readback_is_scoped(
-                &call,
-                request.get("arguments").unwrap_or(&Value::Null),
-            );
             let oracle_prepare = self.oracle_adapter.as_mut().map(|adapter| {
                 adapter.prepare_in_workspace(
                     &call.id,
                     &call.tool,
                     request.get("arguments").unwrap_or(&Value::Null),
-                    Some(assignment_workspace),
-                    public_readback_scoped,
+                    oracle_authority,
                 )
             });
             if let Some(Err(mismatch)) = oracle_prepare {
@@ -848,27 +846,10 @@ impl<'a> ScenarioRuntime<'a> {
                 },
             )
         })?;
-        let oracle_public_state = if observed
-            .pointer("/structuredContent/scope/lifecycle_stage")
-            .is_some()
-        {
-            Some(&observed)
-        } else {
-            state
-                .as_ref()
-                .map(StateObservation::public_readback)
-                .filter(|readback| {
-                    readback
-                        .pointer("/structuredContent/scope/lifecycle_stage")
-                        .is_some()
-                        || (matches!(
-                            call.tool.as_str(),
-                            "coordinator_create" | "admin_import" | "admin_purge"
-                        ) && readback
-                            .pointer("/structuredContent/workspace/registered")
-                            .is_some())
-                })
-        };
+        let captured_public_state = state.as_ref().map(StateObservation::public_readback);
+        let oracle_public_state = self.oracle_adapter.as_ref().and_then(|adapter| {
+            adapter.public_state_for_prepared_request(&observed, captured_public_state)
+        });
         let oracle_result = self.oracle_adapter.as_mut().map(|adapter| {
             adapter.observe_prepared(
                 &call.id,

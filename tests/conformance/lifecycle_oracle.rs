@@ -151,10 +151,6 @@ pub(crate) struct CreateEffect {
 }
 
 impl CreateEffect {
-    pub(crate) const fn kind(&self) -> CreateKind {
-        self.kind
-    }
-
     pub(crate) const fn path(&self) -> Path {
         self.path
     }
@@ -179,10 +175,6 @@ pub(crate) struct ImportEffect {
 }
 
 impl ImportEffect {
-    pub(crate) const fn project_path(&self) -> Path {
-        self.project_path
-    }
-
     pub(crate) const fn expected_cursor(&self) -> u64 {
         self.expected_cursor
     }
@@ -326,14 +318,6 @@ impl StableErrorCode {
             Self::AuthorizationDenied => "authorization_denied",
         }
     }
-
-    pub(crate) const fn oracle_label(self) -> &'static str {
-        match self {
-            Self::CoordinationRejected => "CoordinationRejected",
-            Self::StaleGeneration => "StaleGeneration",
-            Self::AuthorizationDenied => "AuthorizationDenied",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -452,6 +436,63 @@ impl IntentBranch {
         Self::AdminImport,
         Self::AdminPurge,
     ];
+
+    pub(crate) const fn expected_operation(self) -> Option<&'static str> {
+        match self {
+            Self::CoordinatorStart => Some("coordinator_start"),
+            Self::CoordinatorSubmitBlocked
+            | Self::CoordinatorSubmitReturned
+            | Self::CoordinatorSubmitCompleted
+            | Self::CoordinatorSubmitAccepted => Some("coordinator_submit"),
+            Self::CoordinatorPublishPreparePush | Self::CoordinatorPublishPrepareFsck => {
+                Some("publication_prepare")
+            }
+            Self::CoordinatorPublishAttestationPush | Self::CoordinatorPublishAttestationFsck => {
+                Some("authorized_publication")
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn expected_submit_detail(self) -> Option<&'static str> {
+        match self {
+            Self::CoordinatorSubmitBlocked => Some("Blocked"),
+            Self::CoordinatorSubmitReturned => Some("Returned"),
+            Self::CoordinatorSubmitCompleted => Some("Completed"),
+            Self::CoordinatorSubmitAccepted => Some("Accepted"),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn has_raw_result_path(self) -> bool {
+        matches!(
+            self,
+            Self::CoordinatorStart
+                | Self::CoordinatorSubmitBlocked
+                | Self::CoordinatorSubmitReturned
+                | Self::CoordinatorSubmitCompleted
+                | Self::CoordinatorSubmitAccepted
+                | Self::CoordinatorPublishPreparePush
+                | Self::CoordinatorPublishPrepareFsck
+                | Self::CoordinatorPublishAttestationPush
+                | Self::CoordinatorPublishAttestationFsck
+        )
+    }
+
+    pub(crate) const fn prompt_shape(self) -> RawPromptWireShape {
+        match self {
+            Self::CoordinatorPrompt => RawPromptWireShape::CoordinatorEnvelope,
+            Self::WorkerPrompt | Self::ReviewerPrompt => RawPromptWireShape::DirectEnvelope,
+            _ => RawPromptWireShape::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RawPromptWireShape {
+    None,
+    CoordinatorEnvelope,
+    DirectEnvelope,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2027,6 +2068,30 @@ impl FixtureWorkspace {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FixtureRequestAuthority<'a> {
+    Unavailable,
+    CanonicalWorkspace(&'a str),
+    TestOwned,
+}
+
+impl<'a> FixtureRequestAuthority<'a> {
+    fn assignment_workspace(self) -> Option<&'a str> {
+        match self {
+            Self::CanonicalWorkspace(workspace) => Some(workspace),
+            Self::Unavailable | Self::TestOwned => None,
+        }
+    }
+
+    fn permits(self, workspace: &FixtureWorkspace) -> bool {
+        match self {
+            Self::Unavailable => false,
+            Self::CanonicalWorkspace(candidate) => candidate == workspace.0,
+            Self::TestOwned => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum NormalizedAssignmentKind {
     Author,
@@ -2224,14 +2289,6 @@ impl PublicActionWireExpectation {
         self.state
     }
 
-    pub(crate) fn dependencies(&self) -> &[&'static str] {
-        &self.dependencies
-    }
-
-    pub(crate) const fn reservation_active(&self) -> Option<bool> {
-        self.reservation_active
-    }
-
     pub(crate) fn assignment_workspace(&self) -> Option<&str> {
         self.assignment_workspace.as_deref()
     }
@@ -2243,28 +2300,61 @@ pub(crate) struct PublicReadbackWireExpectation {
     action: Option<PublicActionWireExpectation>,
     selectable_action_states: &'static [&'static str],
     last_error: Option<&'static str>,
+    invalidated_paths: Vec<&'static str>,
+    cursor_before: Option<u64>,
+    cursor_after: Option<u64>,
+    workspace: Option<WorkspaceReadbackWireExpectation>,
+    workspace_result_pointer: Option<&'static str>,
+    cursor_before_result_pointer: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkspaceReadbackWireExpectation {
+    registered: bool,
+    cursor: Option<u64>,
+    project_paths: Vec<&'static str>,
 }
 
 impl PublicReadbackWireExpectation {
-    pub(crate) const fn lifecycle_stage(&self) -> Option<&'static str> {
-        self.lifecycle_stage
-    }
-
     pub(crate) const fn action(&self) -> Option<&PublicActionWireExpectation> {
         self.action.as_ref()
     }
 
-    pub(crate) const fn last_error(&self) -> Option<&'static str> {
-        self.last_error
+    pub(crate) const fn workspace(&self) -> Option<&WorkspaceReadbackWireExpectation> {
+        self.workspace.as_ref()
+    }
+
+    pub(crate) const fn workspace_result_pointer(&self) -> Option<&'static str> {
+        self.workspace_result_pointer
+    }
+
+    pub(crate) const fn cursor_before_result_pointer(&self) -> Option<&'static str> {
+        self.cursor_before_result_pointer
+    }
+
+    pub(crate) fn canonical_workspace_value(
+        &self,
+        workspace_key: Option<&str>,
+        result_workspace_key: Option<&str>,
+    ) -> Value {
+        let is_expected_canonical = self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.value()["workspace_key"] == "<canonical-workspace>");
+        let matches_result =
+            result_workspace_key.is_none_or(|result| Some(result) == workspace_key);
+        if is_expected_canonical
+            && workspace_key.is_some_and(canonical_workspace_key)
+            && matches_result
+        {
+            json!("<canonical-workspace>")
+        } else {
+            workspace_key.map_or(Value::Null, Value::from)
+        }
     }
 
     pub(crate) fn action_row_is_selectable(&self, raw_state: Option<&str>) -> bool {
         raw_state.is_some_and(|state| self.selectable_action_states.contains(&state))
-    }
-
-    pub(crate) fn with_last_error(mut self, error: StableErrorCode) -> Self {
-        self.last_error = Some(error.public_code());
-        self
     }
 
     pub(crate) fn value(&self) -> Value {
@@ -2272,7 +2362,40 @@ impl PublicReadbackWireExpectation {
             "lifecycle_stage": self.lifecycle_stage,
             "selected_action": self.action.as_ref().map(PublicActionWireExpectation::value),
             "last_error": self.last_error,
+            "invalidated_paths": self.invalidated_paths,
+            "cursor_before": self.cursor_before,
+            "cursor_after": self.cursor_after,
+            "workspace": self.workspace.as_ref().map(WorkspaceReadbackWireExpectation::value),
         })
+    }
+
+    pub(crate) fn comparison_value(&self) -> Value {
+        let selected_action = self.action.as_ref().map(|action| {
+            let mut value = action.key.value();
+            value["state"] = json!(action.state);
+            value
+        });
+        let mut comparable = json!({
+            "public_readback_stage": self.lifecycle_stage,
+            "eligible_action": selected_action,
+            "eligible_dependencies": self.action.as_ref().map_or_else(|| json!([]), |action| json!(action.dependencies)),
+            "reservation": self.action.as_ref().and_then(|action| action.reservation_active),
+            "invalidated_paths": self.invalidated_paths,
+            "cursor_before": self.cursor_before,
+            "cursor_after": self.cursor_after,
+            "last_error": self.last_error,
+        });
+        if let Some(workspace) = self
+            .action
+            .as_ref()
+            .and_then(|action| action.assignment_workspace.as_ref())
+        {
+            comparable["assignment_workspace"] = json!(workspace);
+        }
+        if let Some(workspace) = self.workspace.as_ref() {
+            comparable["workspace"] = workspace.value();
+        }
+        comparable
     }
 
     pub(crate) const fn unscoped() -> Self {
@@ -2281,8 +2404,442 @@ impl PublicReadbackWireExpectation {
             action: None,
             selectable_action_states: &[],
             last_error: None,
+            invalidated_paths: Vec::new(),
+            cursor_before: None,
+            cursor_after: None,
+            workspace: None,
+            workspace_result_pointer: None,
+            cursor_before_result_pointer: None,
         }
     }
+}
+
+impl WorkspaceReadbackWireExpectation {
+    pub(crate) fn value(&self) -> Value {
+        json!({
+            "registered": self.registered,
+            "cursor": self.cursor,
+            "workspace_key": "<canonical-workspace>",
+            "project_paths": self.project_paths,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RawSuccessWireKind {
+    Generic {
+        path_key: Option<&'static str>,
+        operation_key: Option<&'static str>,
+        detail_key: Option<&'static str>,
+        prompt: RawPromptWireShape,
+    },
+    Create,
+    Import,
+    Purge {
+        cursor: u64,
+        confirmation: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawSuccessWireExpectation {
+    expected: Value,
+    kind: RawSuccessWireKind,
+    selects_assignment: bool,
+}
+
+impl RawSuccessWireExpectation {
+    pub(crate) fn expected(&self) -> &Value {
+        &self.expected
+    }
+
+    pub(crate) const fn kind(&self) -> &RawSuccessWireKind {
+        &self.kind
+    }
+
+    pub(crate) const fn selects_assignment(&self) -> bool {
+        self.selects_assignment
+    }
+
+    pub(crate) fn canonical_success_workspace_value(
+        &self,
+        field: &str,
+        workspace: Option<&str>,
+    ) -> Value {
+        if self.expected.get(field) == Some(&json!("<canonical-workspace>"))
+            && workspace.is_some_and(canonical_workspace_key)
+        {
+            json!("<canonical-workspace>")
+        } else {
+            workspace.map_or(Value::Null, Value::from)
+        }
+    }
+
+    pub(crate) fn create_workspace_values(
+        &self,
+        actor: Option<&str>,
+        target: Option<&str>,
+    ) -> (Value, Value) {
+        let expects_same = self.expected["actor_workspace"] == "<same-canonical-workspace>"
+            && self.expected["target_workspace"] == "<same-canonical-workspace>";
+        if expects_same && actor == target && actor.is_some_and(canonical_workspace_key) {
+            let normalized = json!("<same-canonical-workspace>");
+            (normalized.clone(), normalized)
+        } else {
+            (
+                actor.map_or(Value::Null, Value::from),
+                target.map_or(Value::Null, Value::from),
+            )
+        }
+    }
+
+    pub(crate) fn purge_confirmation_value(
+        &self,
+        workspace: Option<&str>,
+        incarnation: Option<&str>,
+        confirmation: Option<&str>,
+    ) -> Value {
+        let RawSuccessWireKind::Purge {
+            cursor,
+            confirmation: bound_confirmation,
+        } = &self.kind
+        else {
+            return confirmation.map_or(Value::Null, Value::from);
+        };
+        let expected_confirmation = bound_confirmation
+            .as_deref()
+            .map(str::to_owned)
+            .or_else(|| Some(format!("purge:{}#{}@{}", workspace?, incarnation?, cursor)));
+        if self.expected["confirmation"] == "<bound-confirmation>"
+            && confirmation == expected_confirmation.as_deref()
+        {
+            json!("<bound-confirmation>")
+        } else {
+            confirmation.map_or(Value::Null, Value::from)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StableRejectionWireExpectation {
+    expected: Value,
+}
+
+impl StableRejectionWireExpectation {
+    pub(crate) fn expected(&self) -> &Value {
+        &self.expected
+    }
+
+    pub(crate) fn canonical_actor_workspace_value(&self, observed: &mut Value) {
+        if self.expected["actor_workspace"] == "<canonical-workspace>"
+            && observed["actor_workspace"]
+                .as_str()
+                .is_some_and(canonical_workspace_key)
+        {
+            observed["actor_workspace"] = json!("<canonical-workspace>");
+        }
+    }
+}
+
+fn canonical_workspace_key(value: &str) -> bool {
+    value.strip_prefix("repo-sha256:").is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadbackRequirement {
+    None,
+    Exact,
+    Administrative,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadbackSource {
+    None,
+    Result,
+    Captured,
+    OptionalCapturedScope,
+    OptionalCapturedWorkspace,
+}
+
+impl ReadbackSource {
+    pub(crate) fn recognizes_optional_candidate(self, candidate: &Value) -> bool {
+        match self {
+            Self::OptionalCapturedScope => candidate
+                .pointer("/structuredContent/scope/lifecycle_stage")
+                .is_some(),
+            Self::OptionalCapturedWorkspace => candidate
+                .pointer("/structuredContent/workspace/registered")
+                .is_some(),
+            Self::None | Self::Result | Self::Captured => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LifecycleRequestOutcome {
+    Untracked,
+    Rejected {
+        expectation: StableRejectionWireExpectation,
+        readback: PublicReadbackWireExpectation,
+        readback_source: ReadbackSource,
+        receipts: Vec<&'static str>,
+    },
+    Accepted {
+        raw_success: Option<RawSuccessWireExpectation>,
+        successor: LifecycleOracle,
+        readback: Box<PublicReadbackWireExpectation>,
+        readback_requirement: ReadbackRequirement,
+        readback_source: ReadbackSource,
+        receipts: Vec<&'static str>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LifecycleRequestExpectation {
+    before: LifecycleOracle,
+    outcome: LifecycleRequestOutcome,
+}
+
+impl LifecycleRequestExpectation {
+    pub(crate) const fn before(&self) -> &LifecycleOracle {
+        &self.before
+    }
+
+    pub(crate) const fn outcome(&self) -> &LifecycleRequestOutcome {
+        &self.outcome
+    }
+}
+
+fn request_path(branch: IntentBranch, arguments: &Value) -> Value {
+    if !branch.has_raw_result_path() {
+        return Value::Null;
+    }
+    match branch {
+        IntentBranch::CoordinatorPublishPreparePush
+        | IntentBranch::CoordinatorPublishPrepareFsck
+        | IntentBranch::CoordinatorPublishAttestationPush
+        | IntentBranch::CoordinatorPublishAttestationFsck => arguments
+            .pointer("/command/path")
+            .cloned()
+            .unwrap_or(Value::Null),
+        _ => arguments.get("path").cloned().unwrap_or(Value::Null),
+    }
+}
+
+fn expected_create_success(effect: &CreateEffect) -> RawSuccessWireExpectation {
+    RawSuccessWireExpectation {
+        expected: json!({
+            "is_error": false,
+            "field_count": 5,
+            "kind": effect.kind.public_label(),
+            "path": effect.path.normalized(),
+            "workspace_cursor": effect.resulting_cursor,
+            "actor_workspace": "<same-canonical-workspace>",
+            "target_workspace": "<same-canonical-workspace>"
+        }),
+        kind: RawSuccessWireKind::Create,
+        selects_assignment: false,
+    }
+}
+
+fn expected_import_success(effect: &ImportEffect) -> RawSuccessWireExpectation {
+    RawSuccessWireExpectation {
+        expected: json!({
+            "is_error": false,
+            "field_count": 6,
+            "workspace": "<canonical-workspace>",
+            "project_path": effect.project_path.normalized(),
+            "packet_digest": effect.packet_digest,
+            "workspace_cursor": effect.resulting_cursor,
+            "document_count": effect.document_count,
+            "retired_allocation_count": effect.retired_allocation_count
+        }),
+        kind: RawSuccessWireKind::Import,
+        selects_assignment: false,
+    }
+}
+
+fn expected_purge_success(effect: &PurgeEffect) -> RawSuccessWireExpectation {
+    RawSuccessWireExpectation {
+        expected: json!({
+            "is_error": false,
+            "field_count": 6,
+            "workspace": "<canonical-workspace>",
+            "incarnation": "<nonempty>",
+            "cursor": effect.cursor(),
+            "project_paths": [effect.project_path().normalized()],
+            "confirmation": "<bound-confirmation>",
+            "purged": effect.purged()
+        }),
+        kind: RawSuccessWireKind::Purge {
+            cursor: effect.cursor(),
+            confirmation: effect.confirmation().map(str::to_owned),
+        },
+        selects_assignment: false,
+    }
+}
+
+fn expected_raw_success(
+    action: &McpSemanticAction,
+    prior: &PublicObservation,
+    arguments: &Value,
+) -> RawSuccessWireExpectation {
+    if let Some(effect) = action.mutation_effect() {
+        match effect {
+            MutationEffect::Create(effect) => return expected_create_success(effect),
+            MutationEffect::Import(effect) => return expected_import_success(effect),
+            MutationEffect::Purge(effect) => return expected_purge_success(effect),
+            MutationEffect::None | MutationEffect::Lifecycle(_) => {}
+        }
+    }
+    let branch = action.branch();
+    let prompt = match branch.prompt_shape() {
+        RawPromptWireShape::None => Value::Null,
+        RawPromptWireShape::CoordinatorEnvelope | RawPromptWireShape::DirectEnvelope => prior
+            .public_wire_expectation(None, false)
+            .action()
+            .map(|action| action.key().value())
+            .unwrap_or(Value::Null),
+    };
+    RawSuccessWireExpectation {
+        expected: json!({
+            "is_error": false,
+            "path": request_path(branch, arguments),
+            "operation": branch.expected_operation(),
+            "detail": branch.expected_submit_detail(),
+            "prompt_assignment": prompt,
+        }),
+        kind: RawSuccessWireKind::Generic {
+            path_key: branch.has_raw_result_path().then_some("path"),
+            operation_key: branch.expected_operation().map(|_| "operation"),
+            detail_key: branch.expected_submit_detail().map(|_| "detail"),
+            prompt: branch.prompt_shape(),
+        },
+        selects_assignment: branch == IntentBranch::CoordinatorNext,
+    }
+}
+
+fn expected_stable_rejection(
+    rejection: StableRejection,
+    normalized_arguments: &Value,
+    oracle: &LifecycleOracle,
+) -> StableRejectionWireExpectation {
+    let code = rejection.code();
+    let path = matches!(
+        code,
+        StableErrorCode::AuthorizationDenied | StableErrorCode::StaleGeneration
+    )
+    .then(|| normalized_arguments.get("path").cloned())
+    .flatten()
+    .unwrap_or(Value::Null);
+    let expected_generation = (code == StableErrorCode::StaleGeneration)
+        .then(|| {
+            oracle
+                .observation()
+                .eligible_action()
+                .map(|action| json!(action.generation()))
+        })
+        .flatten()
+        .unwrap_or(Value::Null);
+    let observed_generation = (code == StableErrorCode::StaleGeneration)
+        .then(|| normalized_arguments.get("generation").cloned())
+        .flatten()
+        .unwrap_or(Value::Null);
+    StableRejectionWireExpectation {
+        expected: json!({
+            "code": code.public_code(),
+            "message": "<nonempty>",
+            "retryable": rejection.retryable(),
+            "path": path,
+            "expected_generation": expected_generation,
+            "observed_generation": observed_generation,
+            "actor_workspace": if code == StableErrorCode::AuthorizationDenied { json!("<canonical-workspace>") } else { Value::Null },
+            "target_workspace": null
+        }),
+    }
+}
+
+fn semantic_receipts(lowered: &IntentLowering, successful: bool) -> Vec<&'static str> {
+    let mut receipts = Vec::new();
+    match (lowered, successful) {
+        (IntentLowering::Action(action), true) => {
+            match action.branch() {
+                IntentBranch::CoordinatorPrompt => receipts.push("coordinator-prompt"),
+                IntentBranch::CoordinatorVerify => receipts.push("coordinator-verify"),
+                IntentBranch::WorkerPrompt => receipts.push("worker-prompt"),
+                IntentBranch::WorkerVerify => receipts.push("worker-verify"),
+                IntentBranch::ReviewerPrompt => receipts.push("reviewer-prompt"),
+                IntentBranch::ReviewerVerify => receipts.push("reviewer-verify"),
+                IntentBranch::CoordinatorGeneratePreview
+                | IntentBranch::CoordinatorGenerateApply => receipts.push("generation-eligible"),
+                IntentBranch::CoordinatorPublishAttestationPush
+                | IntentBranch::CoordinatorPublishAttestationFsck => {
+                    receipts.push("publication-eligible");
+                }
+                IntentBranch::CoordinatorSubmitReturned => receipts.push("correction-return"),
+                IntentBranch::AdminImport => receipts.push("administrative-import"),
+                IntentBranch::AdminPurge => match action.mutation_effect() {
+                    Some(MutationEffect::Purge(PurgeEffect::Preview { .. })) => {
+                        receipts.push("administrative-purge-preview");
+                    }
+                    Some(MutationEffect::Purge(PurgeEffect::Execute { .. })) => {
+                        receipts.push("administrative-purge-apply");
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+            if let Some(lifecycle) = action.lifecycle_action() {
+                match lifecycle {
+                    LifecycleAction::StartImportedCandidate => {
+                        receipts.push("imported-review-seed");
+                    }
+                    LifecycleAction::Complete(completed)
+                        if matches!(
+                            completed.kind(),
+                            ActionKind::Implement | ActionKind::Correct
+                        ) =>
+                    {
+                        receipts.push("immediate-task-review");
+                    }
+                    LifecycleAction::AcceptReview(review)
+                        if review.kind() == ActionKind::TaskReview
+                            && review.path() == Path::TaskOne =>
+                    {
+                        receipts.push("dependency-release-after-review");
+                    }
+                    LifecycleAction::AcceptReview(review)
+                        if review.kind() == ActionKind::HolisticReview
+                            && review.publication_assignment().is_none() =>
+                    {
+                        receipts.push("holistic-and-publication-gates");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (IntentLowering::Rejected(rejection), false) => match rejection.branch() {
+            Some(IntentBranch::WorkerPrompt) => receipts.push("illegal-role-stage"),
+            Some(IntentBranch::CoordinatorPrompt | IntentBranch::ReviewerPrompt) => {
+                receipts.push("stale-prompt");
+            }
+            Some(IntentBranch::CoordinatorNext) => {
+                receipts.push("dependency-release-after-review");
+            }
+            Some(
+                IntentBranch::CoordinatorPublishPreparePush
+                | IntentBranch::CoordinatorPublishPrepareFsck,
+            ) => receipts.push("holistic-and-publication-gates"),
+            _ => {}
+        },
+        _ => {}
+    }
+    receipts
 }
 
 impl PublicObservation {
@@ -2417,6 +2974,17 @@ impl PublicObservation {
             action,
             selectable_action_states: &["pending", "checked_out", "completed", "returned"],
             last_error: self.last_error.map(StableErrorCode::public_code),
+            invalidated_paths: self
+                .invalidation
+                .paths()
+                .iter()
+                .map(|path| path.normalized())
+                .collect(),
+            cursor_before: None,
+            cursor_after: None,
+            workspace: None,
+            workspace_result_pointer: None,
+            cursor_before_result_pointer: None,
         }
     }
 
@@ -2853,27 +3421,211 @@ impl LifecycleOracle {
         self.observation_with_error(None)
     }
 
-    pub(crate) fn public_wire_expectation_for_request(
+    fn public_wire_expectation_for_request(
         &self,
         readback: &PublicObservation,
         action: Option<&McpSemanticAction>,
         normalized_arguments: &Value,
         assignment_workspace: Option<&str>,
         public_readback_scoped: bool,
+        after: &LifecycleOracle,
     ) -> PublicReadbackWireExpectation {
-        if !public_readback_scoped {
-            return PublicReadbackWireExpectation::unscoped();
-        }
         let completed_assignment =
             normalized_arguments.get("outcome").and_then(Value::as_str) == Some("completed");
         let reservation_active_override = action
             .filter(|action| action.branch() == IntentBranch::CoordinatorGenerateApply)
             .map(|_| false);
-        readback.public_wire_expectation_with_reservation(
-            assignment_workspace,
-            completed_assignment,
-            reservation_active_override,
-        )
+        let mut wire = if public_readback_scoped {
+            readback.public_wire_expectation_with_reservation(
+                assignment_workspace,
+                completed_assignment,
+                reservation_active_override,
+            )
+        } else {
+            PublicReadbackWireExpectation::unscoped()
+        };
+        if self.registered() || after.registered() {
+            wire.cursor_before = self.allocation_cursor;
+            wire.cursor_after = after.allocation_cursor;
+            wire.workspace = Some(WorkspaceReadbackWireExpectation {
+                registered: after.registered(),
+                cursor: after.allocation_cursor,
+                project_paths: after
+                    .project_paths()
+                    .into_iter()
+                    .map(Path::normalized)
+                    .collect(),
+            });
+        }
+        match action.and_then(McpSemanticAction::mutation_effect) {
+            Some(MutationEffect::Create(_)) => {
+                wire.workspace_result_pointer = Some("/structuredContent/actor_workspace");
+            }
+            Some(MutationEffect::Import(_)) => {
+                wire.workspace_result_pointer = Some("/structuredContent/workspace");
+            }
+            Some(MutationEffect::Purge(_)) => {
+                wire.workspace_result_pointer = Some("/structuredContent/workspace");
+                wire.cursor_before_result_pointer = Some("/structuredContent/cursor");
+            }
+            Some(MutationEffect::None | MutationEffect::Lifecycle(_)) | None => {}
+        }
+        wire
+    }
+
+    pub(crate) fn prepare_request(
+        &self,
+        tool: &str,
+        normalized_arguments: &Value,
+        authority: FixtureRequestAuthority<'_>,
+    ) -> LifecycleRequestExpectation {
+        let untracked = || LifecycleRequestExpectation {
+            before: self.clone(),
+            outcome: LifecycleRequestOutcome::Untracked,
+        };
+        if !authority.permits(&self.workspace) {
+            return untracked();
+        }
+        let assignment_workspace = authority.assignment_workspace();
+        if tool == "coordinator_status" {
+            let scoped = normalized_arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(Path::normalize)
+                .is_some();
+            if !scoped {
+                return untracked();
+            }
+            let observation = self.observation();
+            let readback = self.public_wire_expectation_for_request(
+                &observation,
+                None,
+                normalized_arguments,
+                assignment_workspace,
+                true,
+                self,
+            );
+            return LifecycleRequestExpectation {
+                before: self.clone(),
+                outcome: LifecycleRequestOutcome::Accepted {
+                    raw_success: None,
+                    successor: self.clone(),
+                    readback: Box::new(readback),
+                    readback_requirement: ReadbackRequirement::Exact,
+                    readback_source: ReadbackSource::Result,
+                    receipts: Vec::new(),
+                },
+            };
+        }
+
+        let lowered = lower_mcp_intent(tool, normalized_arguments, self);
+        match lowered {
+            IntentLowering::Rejected(rejection) => {
+                let Some(stable) = rejection.stable_rejection() else {
+                    return untracked();
+                };
+                let mut readback = self.public_wire_expectation_for_request(
+                    &self.observation_with_error(Some(stable.code())),
+                    None,
+                    normalized_arguments,
+                    assignment_workspace,
+                    normalized_arguments
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .and_then(Path::normalize)
+                        .is_some(),
+                    self,
+                );
+                readback.last_error = Some(stable.code().public_code());
+                let readback_source = match rejection.branch() {
+                    Some(
+                        IntentBranch::CoordinatorCreate
+                        | IntentBranch::AdminImport
+                        | IntentBranch::AdminPurge,
+                    ) => ReadbackSource::OptionalCapturedWorkspace,
+                    _ => ReadbackSource::OptionalCapturedScope,
+                };
+                LifecycleRequestExpectation {
+                    before: self.clone(),
+                    outcome: LifecycleRequestOutcome::Rejected {
+                        expectation: expected_stable_rejection(stable, normalized_arguments, self),
+                        readback,
+                        readback_source,
+                        receipts: semantic_receipts(&IntentLowering::Rejected(rejection), false),
+                    },
+                }
+            }
+            IntentLowering::Action(action) => {
+                let mut readback_observation = None;
+                let successor = match action.mutation_effect() {
+                    Some(MutationEffect::Lifecycle(lifecycle)) => {
+                        if let LifecycleAction::Complete(completed) = lifecycle
+                            && matches!(
+                                completed.kind(),
+                                ActionKind::Implement | ActionKind::Correct
+                            )
+                            && normalized_arguments.get("outcome").and_then(Value::as_str)
+                                == Some("completed")
+                        {
+                            readback_observation =
+                                Some(self.pending_completion_observation(completed));
+                        }
+                        self.clone()
+                            .transition(lifecycle.clone())
+                            .expect_accepted("normalized admitted action has an oracle successor")
+                    }
+                    Some(_) => self
+                        .clone()
+                        .apply_request_effect(&action)
+                        .expect("normalized administrative action has an oracle successor"),
+                    None => self.clone(),
+                };
+                let readback_observation =
+                    readback_observation.unwrap_or_else(|| successor.observation());
+                let public_readback_scoped = match action.mutation_effect() {
+                    Some(MutationEffect::Create(effect)) => effect.path() != Path::Project,
+                    Some(MutationEffect::Import(_)) => false,
+                    Some(MutationEffect::Purge(effect)) => !effect.purged(),
+                    _ => true,
+                };
+                let readback = self.public_wire_expectation_for_request(
+                    &readback_observation,
+                    Some(&action),
+                    normalized_arguments,
+                    assignment_workspace,
+                    public_readback_scoped,
+                    &successor,
+                );
+                let readback_requirement = match action.mutation_effect() {
+                    Some(MutationEffect::Create(_))
+                    | Some(MutationEffect::Import(_))
+                    | Some(MutationEffect::Purge(_)) => ReadbackRequirement::Administrative,
+                    _ if successor != *self => ReadbackRequirement::Exact,
+                    _ => ReadbackRequirement::None,
+                };
+                let readback_source = match readback_requirement {
+                    ReadbackRequirement::None => ReadbackSource::None,
+                    ReadbackRequirement::Exact | ReadbackRequirement::Administrative => {
+                        ReadbackSource::Captured
+                    }
+                };
+                LifecycleRequestExpectation {
+                    before: self.clone(),
+                    outcome: LifecycleRequestOutcome::Accepted {
+                        raw_success: Some(expected_raw_success(
+                            &action,
+                            &self.observation(),
+                            normalized_arguments,
+                        )),
+                        successor,
+                        readback: Box::new(readback),
+                        readback_requirement,
+                        readback_source,
+                        receipts: semantic_receipts(&IntentLowering::Action(action), true),
+                    },
+                }
+            }
+        }
     }
 
     pub(crate) fn assignment_ledger_len(&self) -> usize {
