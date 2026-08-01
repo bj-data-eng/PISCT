@@ -1382,7 +1382,16 @@ add/remove behavior, no-dependency, chain, fan-in, fan-out, independent branch,
 duplicate, self, cycle, unknown-target, and ordering cases form a separate
 replanning and dependency matrix whose expected behavior is observed through
 real topology edits and readiness readbacks. A dependency-shape label is never
-an axis on an otherwise unrelated lifecycle call.
+an axis on an otherwise unrelated lifecycle call. The P04 sequence assigns this
+matrix to a later cycle titled **Replanning And Dependency Topology**, after the
+independent oracle/canonical-lifecycle cycle and the generated-lifecycle cycle.
+Its entry evidence is both predecessor cycle verdicts plus the reviewed oracle
+and scenario-language contracts. Its exit evidence is an exhaustive typed
+topology inventory, real successful and rejected dependency edits, normalized
+readiness/no-effect readbacks compared with the oracle, and reviewed active
+replanning proposal, acceptance, rejection, invalidation, and reseeding cases.
+Until the sequence and current cycle plan name that owner and remove their old
+combined scope, no further implementation cycle may start.
 
 The fixture model has three distinct phases:
 
@@ -1479,12 +1488,46 @@ comparison, assertion evaluation, and capture completion. The receipt contains:
   and
 - actual completed step identity and the template family that executed it.
 
-Required-pair and transition coverage is computed from these post-execution
-fields. The authored tuple and case ID may be compared to the receipt for
-diagnostics, but neither contributes to the evidence digest or establishes an
-axis value. Mutating an authored summary or label therefore changes no semantic
-receipt, while mutating the actual request, pre-state, result, readback, or oracle
-closure must invalidate it.
+After receipt construction, one total, fallible boundary derives an
+`ObservedLifecycleTuple` from only the receipt's normalized request, client
+workspace, target, normalized public pre-state, oracle revision and transition,
+raw result, public post-state or no-effect readback, and closed assignment
+ledger. It applies these rules in order:
+
+1. lifecycle action is the unique `LifecycleAction` selected by the oracle from
+   the actual tool, unmodified request, and normalized pre-state; no selection or
+   multiple selections reject the receipt;
+2. role is the unique coordinator, worker, or reviewer capability owning that
+   actual tool/action pair; a tool usable by multiple roles must carry and
+   validate the public caller capability or the receipt rejects;
+3. stage is the unique oracle stage reconstructed from the normalized public
+   pre-state at the recorded oracle revision; missing or contradictory stage
+   facts reject;
+4. path kind is reconstructed from the parsed actual target and normalized
+   hierarchy readback: project, initiative, sequence, or cycle follows its
+   typed segment, while first task and second task follow the stable ordered task
+   position in that cycle; missing, duplicate, or out-of-range ownership rejects;
+5. authority mode compares the actual client workspace, assignment key, and
+   generation with the closed pre-state ledger, with stable precedence wrong
+   workspace, wrong assignment key, stale generation, then authorized; a result
+   inconsistent with that classification rejects;
+6. result class is reconstructed from exact raw success fields or stable public
+   error code as success, coordination rejected, stale generation, or
+   authorization denied; unknown or multiply matching results reject; and
+7. the derived tuple is equal field-for-field to the compatible case and its
+   oracle transition is closed by the recorded readback; any mismatch rejects.
+
+Required-pair and transition coverage, including its semantic digest, consumes
+only this derived observed tuple and the authoritative receipt inputs enumerated
+above. Seed, ordinal, authored tuple, case ID, template family, and completed
+step identity remain reproduction or diagnostic data and cannot contribute a
+pair, transition, or digest byte. Mutating an authored summary or label therefore
+changes no semantic receipt, while mutating any authoritative request,
+pre-state, authority, result, readback, or oracle-closure input must either
+change the derived tuple or reject it. Named tests independently mutate every
+authoritative input for all six axes, prove ambiguous and mismatched derivations
+reject, and prove diagnostic identifiers alone cannot credit a pair or
+transition.
 
 Failure minimization re-executes fresh ordered prefixes through the same stdio
 runner with the same seed. It chooses the shortest failing prefix and proves its
