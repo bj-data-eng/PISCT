@@ -223,7 +223,7 @@ fn complete_public_status(action: Value) -> Value {
                 "lifecycle_stage": "implementation",
                 "planning": {
                     "accepted": null,
-                    "candidate": {"snapshot_digest":"sha256:candidate","snapshot_id":"candidate"},
+                    "candidate": {"snapshot_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","snapshot_id":"candidate"},
                     "interrupted_stage": null
                 },
                 "publication": null,
@@ -249,7 +249,7 @@ fn complete_action(kind: &str, role: &str, stage: &str, state: &str) -> Value {
         "persisted_gate": null,
         "reservation": null,
         "role": role,
-        "selected_snapshot": {"snapshot_digest":"sha256:candidate","snapshot_id":"candidate"},
+        "selected_snapshot": {"snapshot_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","snapshot_id":"candidate"},
         "stage": stage,
         "state": state
     })
@@ -355,26 +355,13 @@ fn p04_c04_t06_derives_all_axes_pairs_transition_and_digest_from_authoritative_r
 
 #[test]
 fn p04_c04_t06_task_position_comes_only_from_normalized_public_order() {
-    let reordered = mutate(
-        &receipt(),
-        "/normalized_public_pre_state/task_order",
-        json!(["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]),
-    );
-    let reordered = mutate(
-        &reordered,
-        "/oracle_transition/normalized_public_before/task_order",
-        json!(["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]),
-    );
-    let reordered = mutate(
-        &reordered,
-        "/normalized_public_post_state/task_order",
-        json!(["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]),
-    );
-    let reordered = mutate(
-        &reordered,
-        "/oracle_transition/normalized_public_after/task_order",
-        json!(["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]),
-    );
+    let mut reordered = semantic_fixture();
+    let task_order = json!(["P01/I01/S01/C01/T02", "P01/I01/S01/C01/T01"]);
+    reordered["normalized_public_pre_state"]["task_order"] = task_order.clone();
+    reordered["oracle_transition"]["normalized_public_before"]["task_order"] = task_order.clone();
+    reordered["normalized_public_post_state"]["task_order"] = task_order.clone();
+    reordered["oracle_transition"]["normalized_public_after"]["task_order"] = task_order;
+    let reordered = receipt_from_semantic(reordered);
     let mut values = expected_values();
     values[3] = AxisValue::PathKind(PathKind::SecondTask);
     let expected = compatible_case(values);
@@ -858,6 +845,71 @@ fn p04_c04_t06_joint_nested_post_copies_cannot_self_certify_public_closure() {
             ObservedLifecycleTuple::try_from(audit(&jointly_changed, &expected)),
             Err(ReceiptMismatch::Closure),
             "joint post copies at {suffix} do not independently establish closure"
+        );
+    }
+}
+
+#[test]
+fn p04_c04_t06_coordinated_public_scope_copies_cannot_rewrite_oracle_history() {
+    let expected = expected_case();
+    let baseline = complete_projection_receipt();
+    ObservedLifecycleTuple::try_from(audit(&baseline, &expected))
+        .expect("complete public projection fixture closes");
+
+    for (suffix, value) in [
+        (
+            "/structuredContent/scope/actions/0/dependencies",
+            json!(["P01/I01/S01/C01/T02"]),
+        ),
+        (
+            "/structuredContent/scope/findings",
+            json!([{
+                "disposition":"open",
+                "finding_id":"coordinated-finding",
+                "kind":"implementation",
+                "path":"P01/I01/S01/C01/T01",
+                "severity":"high",
+                "summary":"coordinated rewrite"
+            }]),
+        ),
+        (
+            "/structuredContent/scope/generated_operation",
+            json!({"operation":"coordinated-rewrite"}),
+        ),
+        (
+            "/structuredContent/scope/git_evidence/path",
+            json!("P01/I01/S01/C01/T02"),
+        ),
+        (
+            "/structuredContent/scope/planning/interrupted_stage",
+            json!("coordinated-rewrite"),
+        ),
+        (
+            "/structuredContent/scope/publication",
+            json!({"state":"coordinated-rewrite"}),
+        ),
+        (
+            "/structuredContent/scope/actions/0/selected_snapshot/snapshot_digest",
+            json!("sha256:coordinated-action-snapshot"),
+        ),
+        (
+            "/structuredContent/scope/planning/candidate/snapshot_digest",
+            json!("sha256:coordinated-planning-snapshot"),
+        ),
+    ] {
+        let mut changed = baseline.clone();
+        for prefix in [
+            "/normalized_public_pre_state",
+            "/oracle_transition/normalized_public_before",
+            "/normalized_public_post_state",
+            "/oracle_transition/normalized_public_after",
+        ] {
+            changed = mutate(&changed, &format!("{prefix}{suffix}"), value.clone());
+        }
+        assert_eq!(
+            ObservedLifecycleTuple::try_from(audit(&changed, &expected)),
+            Err(ReceiptMismatch::Closure),
+            "coordinated public copies at {suffix} cannot rewrite oracle-owned history"
         );
     }
 }

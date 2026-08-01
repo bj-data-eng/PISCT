@@ -11,6 +11,7 @@ use super::{
 pub(super) struct ExecutedLifecycleReceipt {
     semantic: ReceiptSemanticProjection,
     diagnostics: ReceiptDiagnostics,
+    oracle_public_pre_state: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,10 +94,12 @@ impl ExecutedLifecycleReceipt {
     fn from_closed_evidence(
         semantic: ReceiptSemanticProjection,
         diagnostics: ReceiptDiagnostics,
+        oracle_public_pre_state: Value,
     ) -> Self {
         Self {
             semantic,
             diagnostics,
+            oracle_public_pre_state,
         }
     }
 
@@ -106,6 +109,10 @@ impl ExecutedLifecycleReceipt {
 
     pub(super) fn diagnostic_value(&self) -> Value {
         self.diagnostics.value()
+    }
+
+    pub(super) fn oracle_public_pre_state(&self) -> &Value {
+        &self.oracle_public_pre_state
     }
 
     #[cfg(test)]
@@ -124,7 +131,9 @@ impl ExecutedLifecycleReceipt {
                 .as_object_mut()?
                 .insert(key.to_owned(), value);
         }
-        receipt_from_values_for_test(semantic, self.diagnostic_value())
+        let mut receipt = receipt_from_values_for_test(semantic, self.diagnostic_value())?;
+        receipt.oracle_public_pre_state = self.oracle_public_pre_state.clone();
+        Some(receipt)
     }
 
     #[cfg(test)]
@@ -154,22 +163,24 @@ pub(super) fn receipt_from_values_for_test(
 ) -> Option<ExecutedLifecycleReceipt> {
     let semantic = semantic.as_object()?;
     let diagnostics = diagnostics.as_object()?;
+    let semantic_projection = ReceiptSemanticProjection {
+        actual_tool: semantic.get("actual_tool")?.as_str()?.to_owned(),
+        normalized_request_arguments: semantic.get("normalized_request_arguments")?.clone(),
+        client_workspace: semantic.get("client_workspace")?.as_str()?.to_owned(),
+        target: semantic.get("target")?.clone(),
+        normalized_public_pre_state: semantic.get("normalized_public_pre_state")?.clone(),
+        oracle_revision_before: semantic.get("oracle_revision_before")?.as_u64()?,
+        raw_result: NormalizedRawResult(semantic.get("raw_result")?.clone()),
+        normalized_public_post_state: NormalizedReadbackProjection(
+            semantic.get("normalized_public_post_state")?.clone(),
+        ),
+        oracle_transition: semantic.get("oracle_transition")?.clone(),
+        closed_assignment_ledger: semantic.get("closed_assignment_ledger")?.clone(),
+        pending_expectation_closed: semantic.get("pending_expectation_closed")?.as_bool()?,
+    };
+    let oracle_public_pre_state = semantic_projection.normalized_public_pre_state.clone();
     Some(ExecutedLifecycleReceipt::from_closed_evidence(
-        ReceiptSemanticProjection {
-            actual_tool: semantic.get("actual_tool")?.as_str()?.to_owned(),
-            normalized_request_arguments: semantic.get("normalized_request_arguments")?.clone(),
-            client_workspace: semantic.get("client_workspace")?.as_str()?.to_owned(),
-            target: semantic.get("target")?.clone(),
-            normalized_public_pre_state: semantic.get("normalized_public_pre_state")?.clone(),
-            oracle_revision_before: semantic.get("oracle_revision_before")?.as_u64()?,
-            raw_result: NormalizedRawResult(semantic.get("raw_result")?.clone()),
-            normalized_public_post_state: NormalizedReadbackProjection(
-                semantic.get("normalized_public_post_state")?.clone(),
-            ),
-            oracle_transition: semantic.get("oracle_transition")?.clone(),
-            closed_assignment_ledger: semantic.get("closed_assignment_ledger")?.clone(),
-            pending_expectation_closed: semantic.get("pending_expectation_closed")?.as_bool()?,
-        },
+        semantic_projection,
         ReceiptDiagnostics {
             seed: diagnostics.get("seed")?.as_str()?.to_owned(),
             ordinal: usize::try_from(diagnostics.get("ordinal")?.as_u64()?).ok()?,
@@ -185,6 +196,7 @@ pub(super) fn receipt_from_values_for_test(
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         },
+        oracle_public_pre_state,
     ))
 }
 
@@ -237,6 +249,7 @@ pub(super) enum ReceiptCaptureError {
     CaptureClosureFailed,
     WorkspaceDivergence,
     TargetDivergence,
+    PublicPreStateDivergence,
     GeneratorAuthoredFingerprint,
     SelectionDivergence,
 }
@@ -309,6 +322,10 @@ fn finalize_evidence(
     {
         return Err(ReceiptCaptureError::SelectionDivergence);
     }
+    let oracle_public_pre_state = prepared.oracle_public_pre_state().clone();
+    if normalize_public_value(&evidence.normalized_public_pre_state) != oracle_public_pre_state {
+        return Err(ReceiptCaptureError::PublicPreStateDivergence);
+    }
     Ok(ExecutedLifecycleReceipt::from_closed_evidence(
         ReceiptSemanticProjection {
             actual_tool: evidence.actual_tool,
@@ -326,6 +343,7 @@ fn finalize_evidence(
             pending_expectation_closed: true,
         },
         evidence.diagnostics,
+        oracle_public_pre_state,
     ))
 }
 
@@ -509,6 +527,7 @@ pub(super) fn valid_evidence_for_test() -> ReceiptEvidence {
         "coordinator_start",
         json!({"path":"P01"}),
         0,
+        json!({"stage":"not_started"}),
     );
     let oracle =
         ClosedLifecycleObservation::for_test(json!({"outcome":"accepted"}), json!([]), true, true);
@@ -557,6 +576,11 @@ pub(super) fn rejected_evidence_for_test() -> ReceiptEvidence {
         }
     });
     evidence.normalized_public_pre_state = json!({"stage":"authored_planning"});
+    evidence
+        .prepared_intent
+        .as_mut()
+        .expect("prepared rejection intent")
+        .set_oracle_public_pre_state_for_test(evidence.normalized_public_pre_state.clone());
     evidence.normalized_public_post_state = evidence.normalized_public_pre_state.clone();
     evidence.explicit_readback = Some(evidence.normalized_public_pre_state.clone());
     evidence

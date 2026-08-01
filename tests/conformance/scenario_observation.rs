@@ -46,6 +46,7 @@ pub(super) struct PreparedLifecycleReceiptIntent {
     tool: String,
     arguments: Value,
     oracle_revision_before: u64,
+    oracle_public_pre_state: Value,
 }
 
 impl PreparedLifecycleReceiptIntent {
@@ -65,19 +66,30 @@ impl PreparedLifecycleReceiptIntent {
         self.oracle_revision_before
     }
 
+    pub(super) fn oracle_public_pre_state(&self) -> &Value {
+        &self.oracle_public_pre_state
+    }
+
     #[cfg(test)]
     pub(super) fn for_test(
         step: &str,
         tool: &str,
         arguments: Value,
         oracle_revision_before: u64,
+        oracle_public_pre_state: Value,
     ) -> Self {
         Self {
             step: step.to_owned(),
             tool: tool.to_owned(),
             arguments,
             oracle_revision_before,
+            oracle_public_pre_state,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_oracle_public_pre_state_for_test(&mut self, value: Value) {
+        self.oracle_public_pre_state = value;
     }
 }
 
@@ -247,6 +259,11 @@ impl LifecycleObservationAdapter {
             tool: prepared.tool.clone(),
             arguments: normalize_public_value(&prepared.arguments),
             oracle_revision_before: before.lifecycle_revision(),
+            oracle_public_pre_state: self
+                .last_public_state
+                .as_ref()
+                .map(normalize_public_value)
+                .unwrap_or(Value::Null),
         })
     }
 
