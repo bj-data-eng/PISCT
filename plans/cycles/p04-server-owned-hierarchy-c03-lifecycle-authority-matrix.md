@@ -132,6 +132,8 @@ This cycle does not:
   filtering oracle action or weakening later T02 comparison.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c03_t01_ -- --nocapture`;
+  `cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`;
+  `cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture`;
   `cargo fmt --check`;
   `cargo test --offline --locked --all-targets`;
   `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
@@ -191,6 +193,8 @@ cargo fmt --check
 cargo test --offline --locked --test mcp_conformance p04_c03_t01_ -- --nocapture
 cargo test --offline --locked --test mcp_conformance p04_c03_t02_ -- --nocapture
 cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture
 cargo test --offline --locked --all-targets
 cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
