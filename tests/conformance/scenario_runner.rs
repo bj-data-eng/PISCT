@@ -31,6 +31,7 @@ use super::{
     scenario_observation::{LifecycleObservationAdapter, OracleMismatch},
     scenario_report::FailureReport,
     scenario_tiers::RunnerTier,
+    transaction_boundary::StoreSql as _,
 };
 
 const PROCESS_SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1401,10 +1402,6 @@ const fn runner_for(tier: Tier) -> RunnerTier {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the stopped-process generated-finding fixture is an integration-test-only database seam"
-)]
 fn insert_open_planning_finding(
     database_path: &Path,
     finding: &GeneratedPlanningFinding,
@@ -1426,7 +1423,7 @@ fn insert_open_planning_finding(
                 .connect()
                 .map_err(|error| format!("connect generated finding database: {error}"))?;
             let mut rows = connection
-                .query(
+                .sql_query(
                     "SELECT planning.workspace_id,
                             COALESCE(planning.candidate_snapshot_id,
                                      planning.accepted_snapshot_id),
@@ -1478,7 +1475,7 @@ fn insert_open_planning_finding(
                 .checked_add(1)
                 .ok_or_else(|| "generated finding sequence overflowed".to_owned())?;
             let changed = connection
-                .execute(
+                .sql_execute(
                     "INSERT INTO coordination_findings (
                         finding_id, workspace_id, finding_kind, snapshot_id, revision_id,
                         section_id, assignment_id, severity, summary, detail, disposition,
