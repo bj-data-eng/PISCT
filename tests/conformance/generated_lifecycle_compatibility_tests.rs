@@ -6,7 +6,8 @@ use super::{
     generated_lifecycle_compatibility::{
         CompatibilityBuildError, compatibility_inputs_for_test,
         compatibility_inputs_from_sources_for_test, completion_evaluations_for_test,
-        derive_pair_inventories, derive_pair_inventories_from, evaluate_authored_tuple,
+        derive_authority_mode_for_test, derive_pair_inventories, derive_pair_inventories_from,
+        evaluate_authored_tuple,
     },
     generated_lifecycle_model::{
         AuthorityMode, Axis, AxisValue, FrozenSeed, GeneratedLifecycleAxes, Incompatibility,
@@ -285,7 +286,7 @@ fn p04_c04_t03_oracle_expected_result_and_prestate_mutations_fail_their_predicat
             )
             .expect("compatibility inputs"),
         ),
-        Err(Incompatibility::ActionMismatch)
+        Err(Incompatibility::ResultMismatch)
     );
 }
 
@@ -319,6 +320,116 @@ fn p04_c04_t03_oracle_assignment_role_mutation_fails_role_predicate() {
     assert_eq!(
         evaluate_authored_tuple(&authored, &inputs),
         Err(Incompatibility::RoleMismatch)
+    );
+}
+
+#[test]
+fn p04_c04_t03_same_stage_different_oracle_cells_cannot_certify_one_replay() {
+    let authored = axes()
+        .author([
+            AxisValue::LifecycleAction(LifecycleAction::RequestCorrection),
+            AxisValue::Role(Role::Reviewer),
+            AxisValue::Stage(Stage::PlanningReview),
+            AxisValue::PathKind(PathKind::Project),
+            AxisValue::AuthorityMode(AuthorityMode::Authorized),
+            AxisValue::ResultClass(ResultClass::Success),
+        ])
+        .expect("closed tuple");
+    let matrix = LifecycleOracle::closed_action_matrix();
+    let mut accepted_before_states = Vec::new();
+    for case in matrix.iter().filter(|case| {
+        matches!(case.action(), OracleAction::RequestCorrection(_))
+            && case.before().observation().stage() == OracleStage::PlanningReview
+            && case.expected_result().is_some()
+    }) {
+        let singleton = [case.clone()];
+        let inputs = compatibility_inputs_from_sources_for_test(
+            generated_templates().expect("generated templates"),
+            &singleton,
+        )
+        .expect("compatibility inputs");
+        if evaluate_authored_tuple(&authored, &inputs).is_ok()
+            && !accepted_before_states.contains(&case.before())
+        {
+            accepted_before_states.push(case.before());
+        }
+    }
+    assert_eq!(
+        accepted_before_states.len(),
+        1,
+        "one replay must bind to one field-for-field oracle pre-state, not same-stage proxies"
+    );
+}
+
+#[test]
+fn p04_c04_t03_authority_uses_client_workspace_and_ledger_not_readback_client() {
+    let arguments = json!({
+        "path": {"$ref": "assignment-path"},
+        "generation": {"$ref": "assignment-generation"},
+        "context_digest": {"$ref": "assignment-context"},
+        "outcome": "completed"
+    });
+    let arguments = arguments.as_object().expect("request arguments");
+    assert_eq!(
+        derive_authority_mode_for_test(arguments, "executor", "executor", "owner"),
+        Some(AuthorityMode::WrongWorkspace),
+        "a matching readback client cannot override the ledger workspace"
+    );
+    assert_eq!(
+        derive_authority_mode_for_test(arguments, "executor", "owner", "executor"),
+        Some(AuthorityMode::Authorized),
+        "a different readback client is not workspace authority"
+    );
+}
+
+#[test]
+fn p04_c04_t03_omitted_full_readback_fields_fail_closure_predicate() {
+    let authored = fresh_tuple();
+    let mut templates = generated_templates().expect("generated templates");
+    let parts = public_step_mut(
+        &mut templates,
+        TemplateFamily::FreshLifecycle,
+        "fresh-start-call",
+        "fresh-start-readback",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public readback");
+    parts.assertions.truncate(2);
+    assert_eq!(
+        evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
+        Err(Incompatibility::MissingReadbackClosure),
+        "scope and lifecycle stage fragments cannot replace the full normalized readback"
+    );
+}
+
+#[test]
+fn p04_c04_t03_nonstable_rejection_cannot_infer_a_rejected_action() {
+    let authored = axes()
+        .author([
+            AxisValue::LifecycleAction(LifecycleAction::FreshStart),
+            AxisValue::Role(Role::Coordinator),
+            AxisValue::Stage(Stage::Published),
+            AxisValue::PathKind(PathKind::Project),
+            AxisValue::AuthorityMode(AuthorityMode::Authorized),
+            AxisValue::ResultClass(ResultClass::Success),
+        ])
+        .expect("closed tuple");
+    let mut templates = generated_templates().expect("generated templates");
+    let parts = public_step_mut(
+        &mut templates,
+        TemplateFamily::PostHolisticPublication,
+        "published-project-call",
+        "published-project-call",
+    )
+    .public_call_parts_mut_for_test()
+    .expect("public call");
+    parts
+        .arguments
+        .insert("inferred_only".to_owned(), json!(true));
+    assert_eq!(
+        evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
+        Err(Incompatibility::ActionMismatch),
+        "tool and template shape cannot infer an action after nonstable oracle rejection"
     );
 }
 

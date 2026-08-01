@@ -830,14 +830,25 @@ fn readback(id: &str, client: &str, path: &str) -> Value {
 
 fn capability_readback(id: &str, client: &str, path: &str, lifecycle_stage: &str) -> Value {
     let mut step = readback(id, client, path);
-    step["assertions"]
+    let assertions = step["assertions"]
         .as_array_mut()
-        .expect("readback assertions")
-        .push(json!({
-            "kind": "pointer_equals",
-            "pointer": "/structuredContent/scope/lifecycle_stage",
-            "value": lifecycle_stage
-        }));
+        .expect("readback assertions");
+    assertions.push(json!({
+        "kind": "pointer_equals",
+        "pointer": "/structuredContent/scope/lifecycle_stage",
+        "value": lifecycle_stage
+    }));
+    for pointer in [
+        "/structuredContent/workspace",
+        "/structuredContent/scope/planning",
+        "/structuredContent/scope/actions",
+        "/structuredContent/scope/findings",
+        "/structuredContent/scope/git_evidence",
+        "/structuredContent/scope/generated_operation",
+        "/structuredContent/scope/publication",
+    ] {
+        assertions.push(json!({"kind": "pointer_present", "pointer": pointer}));
+    }
     step
 }
 

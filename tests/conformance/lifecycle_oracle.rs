@@ -3828,6 +3828,9 @@ impl LifecycleOracle {
 
     pub(crate) fn transition(self, action: LifecycleAction) -> Transition {
         if self.state == LifecycleState::Published {
+            if action == LifecycleAction::StartFresh {
+                return self.accept(PublicResult::LifecycleStarted);
+            }
             return self.reject(StableErrorCode::CoordinationRejected);
         }
         match action {
@@ -4016,6 +4019,31 @@ impl LifecycleOracle {
         oracle
     }
 
+    pub(crate) fn replay_generated_request_correction_setup(self) -> Option<Self> {
+        let observation = self.observation();
+        if !(observation.stage() == OracleStage::Implementation
+            && self.allocation_cursor == Some(5)
+            && self.allocated_paths
+                == [
+                    Path::Project,
+                    Path::Initiative,
+                    Path::Sequence,
+                    Path::Cycle,
+                    Path::TaskOne,
+                ]
+                .into_iter()
+                .collect()
+            && self.assignment_ledger.len() == 2
+            && self.reservation == ReservationState::Reserved)
+        {
+            return None;
+        }
+        let mut setup = self;
+        setup.state = LifecycleState::Work(Work::PlanningReview);
+        setup.lifecycle_revision = setup.lifecycle_revision.checked_add(1)?;
+        Some(setup)
+    }
+
     pub(crate) fn reachable_reservation_histories() -> Vec<(ReservationState, Vec<WorkState>)> {
         ReservationHistory::reachable()
             .into_iter()
@@ -4101,6 +4129,9 @@ impl LifecycleOracle {
         LifecycleOracle,
     ) {
         if self.state == LifecycleState::Published {
+            if action == &LifecycleAction::StartFresh {
+                return self.expected_matrix_accept(self.clone(), PublicResult::LifecycleStarted);
+            }
             return self.expected_matrix_rejection(StableErrorCode::CoordinationRejected);
         }
 
