@@ -531,7 +531,8 @@ impl Incompatibility {
 }
 
 mod private {
-    pub(super) enum ObservedTupleSeal {}
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub(super) struct ObservedTupleSeal;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -594,10 +595,28 @@ pub(super) type CompatibilityResult = Result<CompatibleLifecycleCase, Incompatib
 
 pub(super) use super::generated_lifecycle_receipt::ExecutedLifecycleReceipt;
 
-#[expect(
-    dead_code,
-    reason = "T01 freezes this private phase boundary before T06 derives observed tuples"
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct ObservedLifecycleTuple {
     seal: private::ObservedTupleSeal,
+    values: [AxisValue; 6],
+}
+
+impl ObservedLifecycleTuple {
+    pub(super) const fn from_derived(values: [AxisValue; 6]) -> Self {
+        Self {
+            seal: private::ObservedTupleSeal,
+            values,
+        }
+    }
+
+    pub(super) const fn values(&self) -> &[AxisValue; 6] {
+        &self.values
+    }
+
+    pub(super) const fn authority_mode(&self) -> AuthorityMode {
+        let AxisValue::AuthorityMode(value) = self.values[4] else {
+            unreachable!()
+        };
+        value
+    }
 }

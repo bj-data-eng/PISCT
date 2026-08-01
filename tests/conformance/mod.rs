@@ -12,6 +12,9 @@ mod generated_lifecycle_covering_tests;
 mod generated_lifecycle_model;
 #[cfg(test)]
 mod generated_lifecycle_model_tests;
+mod generated_lifecycle_observation;
+#[cfg(test)]
+mod generated_lifecycle_observation_tests;
 mod generated_lifecycle_receipt;
 #[cfg(test)]
 mod generated_lifecycle_receipt_tests;

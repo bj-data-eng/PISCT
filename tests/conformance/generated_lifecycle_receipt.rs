@@ -71,6 +71,8 @@ pub(super) struct ReceiptDiagnostics {
     family: String,
     case: String,
     step: String,
+    label: Option<String>,
+    expected_fingerprint: Option<String>,
 }
 
 impl ReceiptDiagnostics {
@@ -81,6 +83,8 @@ impl ReceiptDiagnostics {
             "family": self.family,
             "case": self.case,
             "step": self.step,
+            "label": self.label,
+            "expected_fingerprint": self.expected_fingerprint,
         })
     }
 }
@@ -105,6 +109,30 @@ impl ExecutedLifecycleReceipt {
     }
 
     #[cfg(test)]
+    pub(super) fn with_semantic_mutation_for_test(
+        &self,
+        pointer: &str,
+        value: Value,
+    ) -> Option<Self> {
+        let mut semantic = self.semantic_value();
+        if let Some(slot) = semantic.pointer_mut(pointer) {
+            *slot = value;
+        } else {
+            let (parent, key) = pointer.rsplit_once('/')?;
+            semantic
+                .pointer_mut(parent)?
+                .as_object_mut()?
+                .insert(key.to_owned(), value);
+        }
+        receipt_from_values_for_test(semantic, self.diagnostic_value())
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_diagnostics_for_test(&self, diagnostics: Value) -> Option<Self> {
+        receipt_from_values_for_test(self.semantic_value(), diagnostics)
+    }
+
+    #[cfg(test)]
     pub(super) fn with_diagnostic_labels_for_test(
         &self,
         family: &str,
@@ -117,6 +145,47 @@ impl ExecutedLifecycleReceipt {
         receipt.diagnostics.step = step.to_owned();
         receipt
     }
+}
+
+#[cfg(test)]
+pub(super) fn receipt_from_values_for_test(
+    semantic: Value,
+    diagnostics: Value,
+) -> Option<ExecutedLifecycleReceipt> {
+    let semantic = semantic.as_object()?;
+    let diagnostics = diagnostics.as_object()?;
+    Some(ExecutedLifecycleReceipt::from_closed_evidence(
+        ReceiptSemanticProjection {
+            actual_tool: semantic.get("actual_tool")?.as_str()?.to_owned(),
+            normalized_request_arguments: semantic.get("normalized_request_arguments")?.clone(),
+            client_workspace: semantic.get("client_workspace")?.as_str()?.to_owned(),
+            target: semantic.get("target")?.clone(),
+            normalized_public_pre_state: semantic.get("normalized_public_pre_state")?.clone(),
+            oracle_revision_before: semantic.get("oracle_revision_before")?.as_u64()?,
+            raw_result: NormalizedRawResult(semantic.get("raw_result")?.clone()),
+            normalized_public_post_state: NormalizedReadbackProjection(
+                semantic.get("normalized_public_post_state")?.clone(),
+            ),
+            oracle_transition: semantic.get("oracle_transition")?.clone(),
+            closed_assignment_ledger: semantic.get("closed_assignment_ledger")?.clone(),
+            pending_expectation_closed: semantic.get("pending_expectation_closed")?.as_bool()?,
+        },
+        ReceiptDiagnostics {
+            seed: diagnostics.get("seed")?.as_str()?.to_owned(),
+            ordinal: usize::try_from(diagnostics.get("ordinal")?.as_u64()?).ok()?,
+            family: diagnostics.get("family")?.as_str()?.to_owned(),
+            case: diagnostics.get("case")?.as_str()?.to_owned(),
+            step: diagnostics.get("step")?.as_str()?.to_owned(),
+            label: diagnostics
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            expected_fingerprint: diagnostics
+                .get("expected_fingerprint")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        },
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +213,8 @@ impl GeneratedReceiptSelection {
                 family: family.as_str().to_owned(),
                 case: case.to_owned(),
                 step: capability.call_id().to_owned(),
+                label: None,
+                expected_fingerprint: None,
             },
             expected_client: capability.client().id().to_owned(),
             expected_tool: capability.operation().tool().to_owned(),
@@ -448,6 +519,8 @@ pub(super) fn valid_evidence_for_test() -> ReceiptEvidence {
             family: "fresh lifecycle".to_owned(),
             case: "fresh-case".to_owned(),
             step: "fresh-start-call".to_owned(),
+            label: None,
+            expected_fingerprint: None,
         },
         actual_tool: "coordinator_start".to_owned(),
         normalized_request_arguments: json!({"path":"P01"}),

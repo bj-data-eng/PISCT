@@ -5,10 +5,12 @@ use serde_json::{Value, json};
 use super::scenario_normalization::normalize_public_value;
 
 use super::lifecycle_oracle::{
-    FixtureRequestAuthority, ImportFixtureAuthority, LifecycleOracle, LifecycleRequestExpectation,
+    FixtureRequestAuthority, ImportFixtureAuthority, IntentLowering,
+    LifecycleAction as OracleLifecycleAction, LifecycleOracle, LifecycleRequestExpectation,
     LifecycleRequestOutcome, PublicActionWireExpectation, PublicActionWireKey, PublicObservation,
-    PublicReadbackWireExpectation, RawPromptWireShape, RawSuccessWireExpectation,
-    RawSuccessWireKind, ReadbackRequirement, ReadbackSource, StableRejectionWireExpectation,
+    PublicReadbackWireExpectation, PublicationAssignment, RawPromptWireShape,
+    RawSuccessWireExpectation, RawSuccessWireKind, ReadbackRequirement, ReadbackSource,
+    StableRejectionWireExpectation, lower_mcp_intent,
 };
 
 #[derive(Debug)]
@@ -33,6 +35,7 @@ struct PreparedLifecycleIntent {
     tool: String,
     arguments: Value,
     expectation: LifecycleRequestExpectation,
+    selected: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +203,11 @@ impl LifecycleObservationAdapter {
             });
         }
         let normalized_arguments = arguments.clone();
+        let selected = observed_lifecycle_selection(&lower_mcp_intent(
+            tool,
+            &normalized_arguments,
+            &self.oracle,
+        ));
         let expectation = self
             .oracle
             .prepare_request(tool, &normalized_arguments, authority);
@@ -208,6 +216,7 @@ impl LifecycleObservationAdapter {
             tool: tool.to_owned(),
             arguments: normalized_arguments,
             expectation,
+            selected,
         });
         Ok(())
     }
@@ -430,6 +439,7 @@ impl LifecycleObservationAdapter {
                 "outcome": outcome,
                 "before": oracle_value(&prior),
                 "after": oracle_value(&successor),
+                "selected": prepared.selected,
             }),
             closed_assignment_ledger: self.oracle.assignment_ledger_value(),
             raw_result_compared: outcome != "untracked",
@@ -931,6 +941,73 @@ fn invalidated_paths(result: &Value) -> Value {
 
 fn oracle_value(observation: &PublicObservation) -> Value {
     observation.diagnostic_value()
+}
+
+fn observed_lifecycle_selection(lowered: &IntentLowering) -> Option<Value> {
+    let action = match lowered {
+        IntentLowering::Action(action) => action.lifecycle_action()?,
+        IntentLowering::Rejected(rejection) => rejection.requested_lifecycle_action()?,
+    };
+    let (name, role, target) = match action {
+        OracleLifecycleAction::StartFresh => ("fresh_start", "coordinator", "P01"),
+        OracleLifecycleAction::StartImportedCandidate => {
+            ("imported_candidate_start", "coordinator", "P01")
+        }
+        OracleLifecycleAction::Reserve(inner) => (
+            "reserve",
+            observed_role(inner.role()),
+            inner.path().normalized(),
+        ),
+        OracleLifecycleAction::Reseed(inner) => (
+            "reseed",
+            observed_role(inner.role()),
+            inner.path().normalized(),
+        ),
+        OracleLifecycleAction::RecordCompletion(inner) => (
+            "record_completion",
+            observed_role(inner.role()),
+            inner.path().normalized(),
+        ),
+        OracleLifecycleAction::Complete(inner) => (
+            if inner.publication_assignment() == Some(PublicationAssignment::AuthorizedPublication)
+            {
+                "publish"
+            } else {
+                "complete"
+            },
+            observed_role(inner.role()),
+            inner.path().normalized(),
+        ),
+        OracleLifecycleAction::AcceptReview(inner) => (
+            "accept_review",
+            observed_role(inner.role()),
+            inner.path().normalized(),
+        ),
+        OracleLifecycleAction::RequestCorrection(inner) => (
+            "request_correction",
+            observed_role(inner.role()),
+            inner.path().normalized(),
+        ),
+        OracleLifecycleAction::ReturnAssignment(inner) => (
+            "return_assignment",
+            observed_role(inner.role()),
+            inner.path().normalized(),
+        ),
+        OracleLifecycleAction::InvalidateFrom(path) => {
+            ("invalidate", "coordinator", path.normalized())
+        }
+        OracleLifecycleAction::AttestPublication => ("attest_publication", "coordinator", "P01"),
+        OracleLifecycleAction::Publish => ("publish", "coordinator", "P01"),
+    };
+    Some(json!({"action": name, "role": role, "target": target}))
+}
+
+const fn observed_role(role: super::lifecycle_oracle::Role) -> &'static str {
+    match role {
+        super::lifecycle_oracle::Role::Coordinator => "coordinator",
+        super::lifecycle_oracle::Role::Worker => "worker",
+        super::lifecycle_oracle::Role::Reviewer => "reviewer",
+    }
 }
 
 #[cfg(test)]
