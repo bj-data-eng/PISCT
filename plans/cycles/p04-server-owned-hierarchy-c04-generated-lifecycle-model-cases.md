@@ -71,11 +71,14 @@ closed assignment-ledger facts, and derived observed tuple in that key order.
 Diagnostics and authored metadata contribute no byte. The test implementation
 has independent empty and `abc` known-vector tests and adds no dependency.
 
-Production correction is permitted only when an executed receipt exposes a
-reviewed-specification violation. It begins with the failing generated black-box
-case, remains in the task that exposed it, preserves the public 23-tool and one-
-resource inventory, and receives full task-range review. No generated-model
-type, seed, filter, template, receipt, or test control enters production output.
+Production correction is permitted only when a generated black-box prefix or an
+executed receipt exposes a reviewed-specification violation. Before T05 receipt
+construction exists, the failing T02 ordinary-stdio prefix plus its exact raw
+result and public readback is the required exposure; from T05 onward the receipt
+is required. The correction remains in the task that exposed it, preserves the
+public 23-tool and one-resource inventory, and receives full task-range review.
+No generated-model type, seed, filter, template, receipt, or test control enters
+production output.
 
 This cycle does not:
 
@@ -140,13 +143,14 @@ This cycle does not:
 ### T02 Build The Six Executable Template Families
 
 - Files/area: generated-template builders, scenario validation seam, fixtures,
-  and focused tests under `tests/conformance/`; no production module.
+  and focused tests under `tests/conformance/`; a localized production correction
+  only when the required failing ordinary-stdio prefix exposes the violation.
 - Outcome: construct one validated schema-v1 public program for each fixed family
   with exact reachable pre-state, action, authority input, and closing readback.
 - RED evidence: add `p04_c04_t02_` cases for missing family, missing required
   step/readback, wrong role/client/path, imported start forced into fresh setup,
   canonical fallback, dropped operation, reordered prefix, narrative witness,
-  `filter_map`, and dependency-shape content.
+  `filter_map`, dependency-shape content, and wrong stale-generation classification.
 - Acceptance: fresh lifecycle, imported candidate, reservation/return,
   correction/invalidation, post-holistic publication, and cross-workspace
   authority each validate through the ordinary schema-v1 parser; every family
@@ -154,10 +158,12 @@ This cycle does not:
   prefix contains the actual public call and exact effect/no-effect readback;
   missing capability is a typed generation error before startup; no fallback,
   substitution, silent omission, prose probe, or dependency operation exists;
+  each closed stage, path kind, and result class has an exact executable witness;
   per-template maximum steps derive from validated documents and remain within
-  `MAX_STEPS`.
+  `MAX_STEPS`; any exposed production correction has a focused library regression.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c04_t02_ -- --nocapture`;
+  `cargo test --offline --locked --lib p04_c04_t02_ -- --nocapture`;
   `cargo fmt --check`;
   `cargo test --offline --locked --all-targets`;
   `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
