@@ -125,12 +125,15 @@ fn p04_c04_t08_seed_prefix_filter_and_exact_rerun_are_documented() {
 }
 
 #[test]
-fn p04_c04_t08_planning_index_names_current_task_and_reviewed_revision() {
+fn p04_c04_t08_planning_index_records_post_task_gate_and_frozen_c05_input() {
     let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
     let normalized = index.split_whitespace().collect::<Vec<_>>().join(" ");
     for required in [
         "fe72fddd0cd30279c0d012ec9fd4daaa58192d4c7969d691fb9d1520e86f02a7",
-        "`T08 generated-coverage and C05-handoff implementation`",
+        "implementation and T01-T08 are complete",
+        "C05 inputs are frozen",
+        "Final checks and holistic review remain pending",
+        "C04 has not been published or remotely read back",
         "No C05 cycle plan exists",
     ] {
         assert!(
@@ -138,7 +141,13 @@ fn p04_c04_t08_planning_index_names_current_task_and_reviewed_revision() {
             "planning index omitted {required}"
         );
     }
-    assert!(!index.contains("next action is T01"));
+    for stale in [
+        "current action is",
+        "current action is\n`T08",
+        "next action is T01",
+    ] {
+        assert!(!index.contains(stale), "planning index retained {stale}");
+    }
 }
 
 #[test]
