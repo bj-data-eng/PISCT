@@ -10489,6 +10489,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p04_c05_t03_fresh_checkout_accepts_publicly_edited_dependency_basis() {
+        let policy = required_git_policy(&["future-review"], &["worker"], &["task_review"]);
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture_with_entries(&policy, independent_task_entries()).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+        let target = HierarchyPath::parse("P02/I01/S01/C01/T02").expect("target");
+        let prerequisite = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("prerequisite");
+        service
+            .store
+            .edit_action_dependencies(
+                &workspace_id,
+                &target,
+                1,
+                vec![prerequisite.clone()],
+                Vec::new(),
+            )
+            .await
+            .expect("public dependency edit");
+        let snapshot = service
+            .store
+            .latest_snapshot(&workspace_id, &project)
+            .await
+            .expect("accepted snapshot");
+        let connection = service.store.database.connect().expect("connection");
+        let mut rows = connection
+            .sql_query(
+                "SELECT action_id FROM coordination_action_projection
+                 WHERE workspace_id = ? AND target_path = ? AND action_kind = 'implement'",
+                vec![
+                    Value::Text(workspace_id.to_string()),
+                    Value::Text(target.to_string()),
+                ],
+            )
+            .await
+            .expect("target action query");
+        let action_id = rows
+            .next()
+            .await
+            .expect("target action row")
+            .expect("target action")
+            .get::<String>(0)
+            .expect("target action identity");
+        let action = ActionRecord {
+            action_id,
+            workspace_id: workspace_id.clone(),
+            project_path: project.clone(),
+            target_path: target.clone(),
+            generation: 1,
+            role: CoordinationRole::Worker,
+            action: StoredActionKind::Implement,
+            stage: LifecycleStage::Implementation,
+            state: StoredAssignmentState::Pending,
+            precedence: 4,
+            assignment_id: None,
+            planning_snapshot_id: Some(snapshot.snapshot_id().clone()),
+            planning_snapshot_digest: Some(snapshot.digest().clone()),
+            dependencies: vec![prerequisite.clone()],
+        };
+        let assignment = service
+            .checkout_action(action, &caller)
+            .await
+            .expect("fresh edited-dependency checkout");
+
+        service
+            .role_prompt(
+                PromptRequest {
+                    path: target.to_string(),
+                    format: Some(ReadFormat::Json),
+                },
+                CoordinationRole::Worker,
+                Some(&caller),
+            )
+            .await
+            .expect("fresh checkout prompt keeps its edited dependency authority");
+        let context = ContextDigest::parse(assignment.context_digest).expect("assignment context");
+        let (current, frozen) = service
+            .store
+            .current_action_for_request(&workspace_id, &target, 1, &context)
+            .await
+            .expect("current edited-dependency assignment");
+        assert_eq!(current.dependencies, [prerequisite]);
+        service
+            .store
+            .validate_frozen_planning_basis(&current, &frozen)
+            .await
+            .expect("runtime dependency edit remains a valid frozen basis");
+        drop(repository);
+    }
+
+    #[tokio::test]
     async fn planning_review_prompt_includes_the_complete_snapshot_subtree() {
         let policy = required_git_policy(&["future-review"], &["worker"], &["task_review"]);
         let (repository, service, workspace_id, project) =

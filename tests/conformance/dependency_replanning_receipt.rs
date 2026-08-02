@@ -304,7 +304,7 @@ impl ObservationEvidence {
 }
 
 impl CapturedPublicReadback {
-    fn normalize(self) -> Result<NormalizedPublicReadback, CaptureNormalizationError> {
+    pub(super) fn normalize(self) -> Result<NormalizedPublicReadback, CaptureNormalizationError> {
         let assignments = self
             .state
             .assignments

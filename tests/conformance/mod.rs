@@ -7,6 +7,9 @@ mod dependency_replanning_program;
 #[cfg(test)]
 mod dependency_replanning_program_tests;
 mod dependency_replanning_receipt;
+mod dependency_topology_runner;
+#[cfg(test)]
+mod dependency_topology_runner_tests;
 mod error;
 mod fixture;
 mod generated_lifecycle_compatibility;

@@ -17,6 +17,7 @@ use super::{
     validate_discovery, validate_normal_cutover_coverage,
 };
 use super::{
+    dependency_topology_runner::execute_reviewed_topology,
     operation_catalog::{run_t04_catalog_coverage, run_t05_mutation_boundary_characterization},
     scenario_runner::run_checked_in_scenario_by_id,
     scenario_tiers::{
@@ -36,10 +37,13 @@ cargo test --offline --locked --test mcp_conformance comprehensive \
 const REPLANNING_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-replanning \
 cargo test --offline --locked --test mcp_conformance comprehensive \
 -- --ignored --exact --nocapture";
+const DEPENDENCY_TOPOLOGY_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology \
+cargo test --offline --locked --test mcp_conformance comprehensive \
+-- --ignored --exact --nocapture";
 const STRESS_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-stress-seventeen-processes \
 cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture";
 
-const IMPERATIVE_OVERLAYS: [ImperativeScenario; 6] = [
+const IMPERATIVE_OVERLAYS: [ImperativeScenario; 7] = [
     ImperativeScenario {
         id: super::generated_lifecycle_runner::GENERATED_SCENARIO_ID,
         minimum_tier: super::scenario_model::Tier::Comprehensive,
@@ -54,6 +58,10 @@ const IMPERATIVE_OVERLAYS: [ImperativeScenario; 6] = [
     },
     ImperativeScenario {
         id: "legacy-comprehensive-topology",
+        minimum_tier: super::scenario_model::Tier::Comprehensive,
+    },
+    ImperativeScenario {
+        id: "replanning-dependency-topology",
         minimum_tier: super::scenario_model::Tier::Comprehensive,
     },
     ImperativeScenario {
@@ -174,6 +182,11 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
         "legacy-comprehensive-topology" => run_comprehensive_repository_topology_is_isolated(),
         "legacy-comprehensive-replanning" => {
             run_comprehensive_replanning_and_correction_preserve_only_unaffected_work();
+        }
+        "replanning-dependency-topology" => {
+            let receipts = execute_reviewed_topology()
+                .unwrap_or_else(|error| panic!("{error:?}\nrerun: {DEPENDENCY_TOPOLOGY_COMMAND}"));
+            assert_eq!(receipts.len(), 10, "TOP-01 through TOP-10 receipts");
         }
         "legacy-stress-seventeen-processes" => run_stress_imperative_overlay(),
         _ => panic!("unregistered imperative conformance overlay {id:?}"),

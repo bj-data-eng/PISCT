@@ -1826,31 +1826,8 @@ impl CoordinationStore {
         }
         let connection = self.database.connect()?;
         let latest = assignment_snapshot_basis(&connection, &action.workspace_id, action).await?;
-        match &latest {
-            None if action.stage != LifecycleStage::AuthoredPlanning => {
-                return Err(LifecycleError::StaleContext);
-            }
-            Some(latest) if action.action == StoredActionKind::Implement => {
-                let tasks = project_task_paths(
-                    &connection,
-                    &action.workspace_id,
-                    &action.project_path,
-                    &latest.id,
-                )
-                .await?;
-                let expected =
-                    recorded_dependencies(&connection, &action.workspace_id, &latest.id, &tasks)
-                        .await?
-                        .into_iter()
-                        .filter_map(|(target, dependency)| {
-                            (target == action.target_path).then_some(dependency)
-                        })
-                        .collect::<Vec<_>>();
-                if action.dependencies != expected {
-                    return Err(LifecycleError::StaleContext);
-                }
-            }
-            Some(_) | None => {}
+        if latest.is_none() && action.stage != LifecycleStage::AuthoredPlanning {
+            return Err(LifecycleError::StaleContext);
         }
         if let Some(latest) = latest {
             let current_digest = super::prompt::planning_context_digest(

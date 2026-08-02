@@ -10,10 +10,11 @@ use super::{
         ValidatedPublicProgram,
     },
     dependency_replanning_receipt::{
-        AuthoritativeTestReceipt, CaptureNormalizationError, CleanupReport, NormalizedActionState,
-        NormalizedAssignmentState, NormalizedGitEvidenceState, NormalizedPlanningState,
-        NormalizedPublicReadback, NormalizedPublicState, NormalizedReconciliationState,
-        NormalizedStage, ObservationEvidence, PublicResultClass, PublicResultEnvelope,
+        AuthoritativeTestReceipt, CaptureNormalizationError, CapturedPublicReadback, CleanupReport,
+        NormalizedActionState, NormalizedAssignmentState, NormalizedGitEvidenceState,
+        NormalizedPlanningState, NormalizedPublicReadback, NormalizedPublicState,
+        NormalizedReconciliationState, NormalizedStage, ObservationEvidence, PublicResultClass,
+        PublicResultEnvelope,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,6 +50,15 @@ impl PreparedObservationExpectation {
             expected_edges: oracle.edges().clone(),
             expected_eligible: oracle.eligible_tasks(),
         })
+    }
+
+    pub(super) fn current(case: &MatrixCase, oracle: &OracleDependencyGraph) -> Self {
+        Self {
+            case_id: case.id(),
+            expected_result: case.expected_result(),
+            expected_edges: oracle.edges().clone(),
+            expected_eligible: oracle.eligible_tasks(),
+        }
     }
 
     const fn case_id(&self) -> CaseId {
@@ -164,6 +174,59 @@ impl PreparedObservationClosure {
             owner,
             state: expected_post_state,
         };
+        let expected_cleanup =
+            CleanupReport::expected(&program.materialized_cleanup_owner(bindings));
+        self.state = ClosureState::Pending(Box::new(PendingObservation {
+            program: program.clone(),
+            token: program.token(),
+            expected_workspace: bindings.text(CaptureSlot::Workspace).to_owned(),
+            expected_client: bindings.text(CaptureSlot::PrimaryClient).to_owned(),
+            expected_target: bindings.text(CaptureSlot::PrimaryTarget).to_owned(),
+            expected_result: expected_result(program, bindings),
+            expected_pre_readback,
+            expected_post_readback,
+            expected_cleanup,
+            oracle,
+        }));
+        Ok(())
+    }
+
+    pub(super) fn prepare_exact(
+        &mut self,
+        program: &ValidatedPublicProgram,
+        oracle_pre_state: &OracleDependencyGraph,
+        oracle: PreparedObservationExpectation,
+        bindings: &CapturedBindings,
+        expected_pre_readback: CapturedPublicReadback,
+        expected_post_readback: CapturedPublicReadback,
+    ) -> Result<(), ObservationError> {
+        match self.state {
+            ClosureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
+            ClosureState::Committed(_) => return Err(ObservationError::IntentConsumed),
+            ClosureState::Vacant => {}
+        }
+        if oracle.case_id() != program.case_id()
+            || oracle.expected_result() != program.expected_result()
+        {
+            return Err(ObservationError::OracleMismatch);
+        }
+        let expected_pre_readback = expected_pre_readback
+            .normalize()
+            .map_err(ObservationError::CaptureNormalization)?;
+        let expected_post_readback = expected_post_readback
+            .normalize()
+            .map_err(ObservationError::CaptureNormalization)?;
+        let owner = program.materialized_readback_owner(bindings);
+        if expected_pre_readback.owner != owner || expected_post_readback.owner != owner {
+            return Err(ObservationError::CaptureBindingMismatch);
+        }
+        if expected_pre_readback.state.dependencies != *oracle_pre_state.edges()
+            || expected_pre_readback.state.eligible != oracle_pre_state.eligible_tasks()
+            || expected_post_readback.state.dependencies != *oracle.expected_edges()
+            || expected_post_readback.state.eligible != oracle.expected_eligible()
+        {
+            return Err(ObservationError::OracleMismatch);
+        }
         let expected_cleanup =
             CleanupReport::expected(&program.materialized_cleanup_owner(bindings));
         self.state = ClosureState::Pending(Box::new(PendingObservation {
