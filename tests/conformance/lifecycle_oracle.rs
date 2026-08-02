@@ -2377,7 +2377,7 @@ impl PublicActionWireKey {
 pub(crate) struct PublicActionWireExpectation {
     key: PublicActionWireKey,
     state: &'static str,
-    dependencies: Vec<&'static str>,
+    dependencies: Vec<String>,
     reservation_active: Option<bool>,
     assignment_workspace: Option<String>,
 }
@@ -2725,6 +2725,67 @@ impl LifecycleRequestExpectation {
 
     pub(crate) const fn outcome(&self) -> &LifecycleRequestOutcome {
         &self.outcome
+    }
+
+    pub(crate) fn bind_generated_preexecution_facts(
+        &mut self,
+        arguments: &Value,
+        prior_public_state: Option<&Value>,
+    ) {
+        if arguments.get("outcome").and_then(Value::as_str) == Some("completed")
+            && let LifecycleRequestOutcome::Accepted { readback, .. } = &mut self.outcome
+            && let Some(expected) = readback.action.as_mut()
+            && let Some(prior) = prior_public_state
+                .and_then(|state| state.pointer("/structuredContent/scope/actions"))
+                .and_then(Value::as_array)
+                .and_then(|actions| {
+                    actions.iter().find(|action| {
+                        action.get("role").and_then(Value::as_str) == Some(expected.key.role)
+                            && action.get("action").and_then(Value::as_str)
+                                == Some(expected.key.action)
+                            && action.get("stage").and_then(Value::as_str)
+                                == Some(expected.key.stage)
+                            && action.get("path").and_then(Value::as_str) == Some(expected.key.path)
+                            && action.get("generation").and_then(Value::as_u64)
+                                == Some(expected.key.generation)
+                    })
+                })
+                .and_then(|action| action.get("dependencies"))
+                .and_then(Value::as_array)
+        {
+            expected.dependencies = prior
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+        }
+        let Some(generation) = arguments
+            .pointer("/correction/generation")
+            .and_then(Value::as_u64)
+            .and_then(|generation| generation.checked_add(1))
+        else {
+            return;
+        };
+        if arguments
+            .pointer("/correction/operation")
+            .and_then(Value::as_str)
+            != Some("reopen_accepted")
+        {
+            return;
+        }
+        let LifecycleRequestOutcome::Accepted {
+            successor,
+            readback,
+            ..
+        } = &mut self.outcome
+        else {
+            return;
+        };
+        successor.bind_current_generation_from_preexecution_fact(generation);
+        if let Some(action) = readback.action.as_mut() {
+            action.key.generation = generation;
+        }
+        readback.invalidated_paths.clear();
     }
 }
 
@@ -3111,6 +3172,7 @@ impl PublicObservation {
                     .eligible_dependencies()
                     .iter()
                     .map(|path| path.normalized())
+                    .map(str::to_owned)
                     .collect(),
                 reservation_active,
                 assignment_workspace,
@@ -5140,6 +5202,14 @@ impl LifecycleOracle {
             state,
             publication_assignment,
         })
+    }
+
+    fn bind_current_generation_from_preexecution_fact(&mut self, generation: u64) {
+        let LifecycleState::Work(work) = self.state else {
+            return;
+        };
+        let key = self.assignment_key(work_path(work), normalized_assignment_kind(work));
+        self.assignment_ledger.allocations.insert(key, generation);
     }
 
     fn assignment_key(&self, path: Path, action: NormalizedAssignmentKind) -> AssignmentLedgerKey {

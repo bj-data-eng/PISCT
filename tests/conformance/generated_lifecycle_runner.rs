@@ -7,7 +7,8 @@ use super::{
     generated_lifecycle_receipt::GeneratedReceiptSelection,
     generated_lifecycle_templates::{GeneratedTemplates, generated_templates},
     scenario_runner::{
-        run_validated_scenario_for_generated_receipt_test,
+        GeneratedObservationMutation,
+        run_validated_scenario_for_generated_receipt_test_with_observation_mutation,
         run_validated_scenario_with_open_planning_finding_for_generated_receipt_test,
     },
 };
@@ -418,6 +419,7 @@ pub(super) fn run_from_environment() -> Result<GeneratedRunSuccess, GeneratedRun
     run_with_observer(
         env::var_os(SEED_VARIABLE).as_deref(),
         env::var_os(PREFIX_VARIABLE).as_deref(),
+        None,
         |receipt| receipt,
     )
 }
@@ -425,6 +427,7 @@ pub(super) fn run_from_environment() -> Result<GeneratedRunSuccess, GeneratedRun
 fn run_with_observer<F>(
     seed: Option<&OsStr>,
     prefix: Option<&OsStr>,
+    observation_mutation: Option<GeneratedObservationMutation>,
     mut observe: F,
 ) -> Result<GeneratedRunSuccess, GeneratedRunError>
 where
@@ -441,7 +444,14 @@ where
         seed,
         prefix,
         |requested, mode| {
-            execute_production_prefix(&covering, &templates, requested, mode, &mut observe)
+            execute_production_prefix(
+                &covering,
+                &templates,
+                requested,
+                mode,
+                observation_mutation,
+                &mut observe,
+            )
         },
     )
 }
@@ -455,7 +465,42 @@ pub(super) fn run_with_corrupted_production_observation_for_test<F>(
 where
     F: FnMut(&ExecutedLifecycleReceipt) -> ExecutedLifecycleReceipt,
 {
-    run_with_observer(seed, prefix, |receipt| corrupt(&receipt))
+    run_with_observer(seed, prefix, None, |receipt| corrupt(&receipt))
+}
+
+#[cfg(test)]
+pub(super) fn run_with_production_observation_mutation_for_test(
+    prefix: usize,
+    mutation: GeneratedObservationMutation,
+) -> Result<GeneratedRunSuccess, GeneratedRunError> {
+    let prefix = prefix.to_string();
+    run_with_observer(
+        Some(OsStr::new(FrozenSeed::from_compatibility().as_str())),
+        Some(OsStr::new(&prefix)),
+        Some(mutation),
+        |receipt| receipt,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn production_receipt_mismatch_for_test<F>(
+    prefix: usize,
+    mut corrupt: F,
+) -> Result<Option<ReceiptMismatch>, String>
+where
+    F: FnMut(&ExecutedLifecycleReceipt) -> ExecutedLifecycleReceipt,
+{
+    let covering = derive_generated_covering().map_err(|error| format!("covering: {error:?}"))?;
+    let templates = generated_templates().map_err(|error| format!("templates: {error:?}"))?;
+    let evidence = execute_production_prefix(
+        &covering,
+        &templates,
+        prefix,
+        ExecutionMode::Normal,
+        None,
+        &mut |receipt| corrupt(&receipt),
+    )?;
+    Ok(evidence.failure.map(|failure| failure.mismatch))
 }
 
 fn execute_production_prefix<F>(
@@ -463,6 +508,7 @@ fn execute_production_prefix<F>(
     templates: &GeneratedTemplates,
     requested: usize,
     _mode: ExecutionMode,
+    observation_mutation: Option<GeneratedObservationMutation>,
     observe: &mut F,
 ) -> Result<PrefixEvidence, String>
 where
@@ -511,12 +557,17 @@ where
             run_validated_scenario_with_open_planning_finding_for_generated_receipt_test(
                 scenario,
                 selection,
+                observation_mutation,
                 "request-correction-call",
                 "finding-request-correction",
                 "P01",
             )
         } else {
-            run_validated_scenario_for_generated_receipt_test(scenario, selection)
+            run_validated_scenario_for_generated_receipt_test_with_observation_mutation(
+                scenario,
+                selection,
+                observation_mutation,
+            )
         }
         .map_err(|error| {
             format!(

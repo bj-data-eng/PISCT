@@ -12,9 +12,11 @@ use super::{
     generated_lifecycle_observation::ReceiptMismatch,
     generated_lifecycle_runner::{
         ExecutionMode, FilterError, GeneratedFilter, GeneratedRunError, PrefixEvidence,
-        ReceiptFailure, execute_with, parse_filter, rerun_command,
-        run_with_corrupted_production_observation_for_test,
+        ReceiptFailure, execute_with, parse_filter, production_receipt_mismatch_for_test,
+        rerun_command, run_with_corrupted_production_observation_for_test,
+        run_with_production_observation_mutation_for_test,
     },
+    scenario_runner::GeneratedObservationMutation,
 };
 
 fn passing(prefix: usize, run: usize) -> PrefixEvidence {
@@ -309,4 +311,65 @@ fn p04_c04_t07_corrupted_production_observation_minimizes_through_real_stdio() {
     assert_eq!(diagnostic.evaluations(), 1);
     assert!(diagnostic.evaluations() <= covering.bounds().minimization_evaluation_bound());
     assert_eq!(diagnostic.receipt_mismatch(), ReceiptMismatch::Action);
+}
+
+#[test]
+fn p04_c04_t07_real_receipt_path_rejects_generation_dependency_and_invalidation_corruption() {
+    let covering = derive_generated_covering().expect("generated covering");
+    let invalidation_prefix = covering
+        .selected()
+        .iter()
+        .position(|selected| {
+            selected.case().prefix().id() == "generated-correction-invalidation-prefix-04"
+        })
+        .map(|index| index + 1)
+        .expect("selected invalidation witness");
+
+    for (prefix, mutation, field) in [
+        (
+            1,
+            GeneratedObservationMutation::ShiftGeneration,
+            "generation",
+        ),
+        (
+            1,
+            GeneratedObservationMutation::ReplaceDependencies,
+            "dependencies",
+        ),
+    ] {
+        let error = run_with_production_observation_mutation_for_test(prefix, mutation)
+            .expect_err("corrupted production observation must be rejected before credit");
+        assert!(
+            matches!(error, GeneratedRunError::Executor(_)),
+            "real {field} corruption reached receipt credit: {error}"
+        );
+        assert!(
+            error.to_string().contains("oracle divergence"),
+            "real {field} corruption was not rejected by the prepared oracle: {error}"
+        );
+    }
+
+    let mismatch = production_receipt_mismatch_for_test(invalidation_prefix, |receipt| {
+        let invalidated = receipt
+            .semantic_value()
+            .pointer("/oracle_transition/after/invalidated_paths")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|paths| !paths.is_empty());
+        if invalidated {
+            receipt
+                .with_semantic_mutation_for_test(
+                    "/oracle_transition/after/invalidated_paths",
+                    json!([]),
+                )
+                .expect("receipt invalidation mutation")
+        } else {
+            receipt.clone()
+        }
+    })
+    .expect("real invalidation prefix execution");
+    assert_eq!(
+        mismatch,
+        Some(ReceiptMismatch::Closure),
+        "missing authoritative invalidation reached receipt credit"
+    );
 }

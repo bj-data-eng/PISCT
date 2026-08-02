@@ -243,6 +243,8 @@ struct ScenarioRuntime<'a> {
     oracle_adapter: Option<LifecycleObservationAdapter>,
     generated_receipt_capture: Option<GeneratedReceiptCapture>,
     generated_planning_finding: Option<GeneratedPlanningFinding>,
+    generated_observation_mutation: Option<GeneratedObservationMutation>,
+    generated_observation_mutation_active: bool,
     public_workspaces: RefCell<BTreeMap<String, String>>,
 }
 
@@ -253,6 +255,45 @@ struct GeneratedPlanningFinding {
     finding_id: String,
     path: String,
     activate_request_correction_oracle: bool,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GeneratedObservationMutation {
+    ShiftGeneration,
+    ReplaceDependencies,
+}
+
+#[cfg(test)]
+impl GeneratedObservationMutation {
+    fn apply(self, observed: &mut Value) {
+        match self {
+            Self::ShiftGeneration => {
+                if let Some(actions) = observed
+                    .pointer_mut("/structuredContent/scope/actions")
+                    .and_then(Value::as_array_mut)
+                {
+                    for action in actions {
+                        if let Some(generation) = action.get("generation").and_then(Value::as_u64) {
+                            action["generation"] = json!(generation.saturating_add(1));
+                        }
+                    }
+                }
+            }
+            Self::ReplaceDependencies => {
+                if let Some(actions) = observed
+                    .pointer_mut("/structuredContent/scope/actions")
+                    .and_then(Value::as_array_mut)
+                {
+                    for action in actions {
+                        if action.get("dependencies").is_some() {
+                            action["dependencies"] = json!(["P99"]);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn run_checked_in_scenario_by_id(
@@ -310,8 +351,19 @@ pub(super) fn run_validated_scenario_for_generated_receipt_test(
     validated: &ValidatedScenario,
     selection: GeneratedReceiptSelection,
 ) -> Result<ScenarioRunReport, String> {
+    run_validated_scenario_for_generated_receipt_test_with_observation_mutation(
+        validated, selection, None,
+    )
+}
+
+pub(super) fn run_validated_scenario_for_generated_receipt_test_with_observation_mutation(
+    validated: &ValidatedScenario,
+    selection: GeneratedReceiptSelection,
+    observation_mutation: Option<GeneratedObservationMutation>,
+) -> Result<ScenarioRunReport, String> {
     let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
     runtime.generated_receipt_capture = Some(GeneratedReceiptCapture::new(selection));
+    runtime.generated_observation_mutation = observation_mutation;
     if let Err(error) = runtime.execute() {
         runtime.fixture.retain_on_failure();
         let _ = runtime.stop_gracefully();
@@ -323,12 +375,14 @@ pub(super) fn run_validated_scenario_for_generated_receipt_test(
 pub(super) fn run_validated_scenario_with_open_planning_finding_for_generated_receipt_test(
     validated: &ValidatedScenario,
     selection: GeneratedReceiptSelection,
+    observation_mutation: Option<GeneratedObservationMutation>,
     before_step: &str,
     finding_id: &str,
     path: &str,
 ) -> Result<ScenarioRunReport, String> {
     let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
     runtime.generated_receipt_capture = Some(GeneratedReceiptCapture::new(selection));
+    runtime.generated_observation_mutation = observation_mutation;
     runtime.generated_planning_finding = Some(GeneratedPlanningFinding {
         before_step: before_step.to_owned(),
         finding_id: finding_id.to_owned(),
@@ -534,6 +588,8 @@ impl<'a> ScenarioRuntime<'a> {
             oracle_adapter,
             generated_receipt_capture: None,
             generated_planning_finding: None,
+            generated_observation_mutation: None,
+            generated_observation_mutation_active: false,
             public_workspaces: RefCell::new(BTreeMap::new()),
         })
     }
@@ -927,11 +983,20 @@ impl<'a> ScenarioRuntime<'a> {
                 )
                 .map_err(|error| format!("generated receipt preparation failed: {error:?}"))?;
         }
-        let result = if matches!(call.tool.as_str(), "resources/list" | "resources/read") {
+        let mut result = if matches!(call.tool.as_str(), "resources/list" | "resources/read") {
             client.request(&call.tool, arguments)
         } else {
             client.call_tool(&call.tool, arguments, Some(metadata))
         };
+        if generated_target {
+            self.generated_observation_mutation_active = true;
+        }
+        if self.generated_observation_mutation_active
+            && let (Some(mutation), Ok(observed)) =
+                (self.generated_observation_mutation, result.as_mut())
+        {
+            mutation.apply(observed);
+        }
         let completed = self.complete_call(
             index, call, request, repository, before, result, source, false,
         )?;
@@ -1286,9 +1351,14 @@ impl<'a> ScenarioRuntime<'a> {
                     .substitute(&Value::Object(arguments.clone()))
                     .map_err(|error| error.to_string())?;
                 let (client, metadata, _) = self.client_context(&call.client)?;
-                let after = client
+                let mut after = client
                     .call_tool(tool, arguments, Some(metadata))
                     .map_err(|error| error.to_string())?;
+                if self.generated_observation_mutation_active
+                    && let Some(mutation) = self.generated_observation_mutation
+                {
+                    mutation.apply(&mut after);
+                }
                 let cursor_after = public_cursor(&self.public_status(&call.client)?);
                 (after, cursor_after)
             }
@@ -1362,7 +1432,7 @@ impl<'a> ScenarioRuntime<'a> {
             || json!({"format":"json"}),
             |path| json!({"path":path,"format":"json"}),
         );
-        let result = self
+        let mut result = self
             .active_client()
             .call_tool(
                 "coordinator_status",
@@ -1370,6 +1440,11 @@ impl<'a> ScenarioRuntime<'a> {
                 Some(observer.metadata.clone()),
             )
             .map_err(|error| format!("public state readback failed: {error}"))?;
+        if self.generated_observation_mutation_active
+            && let Some(mutation) = self.generated_observation_mutation
+        {
+            mutation.apply(&mut result);
+        }
         if let Some(workspace) = public_workspace_key(&result) {
             let mut cache = self.public_workspaces.borrow_mut();
             cache.insert(client_id.to_owned(), workspace.to_owned());

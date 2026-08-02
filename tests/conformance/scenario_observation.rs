@@ -27,7 +27,7 @@ pub(crate) struct LifecycleObservationAdapter {
     receipts: BTreeSet<String>,
     assignment_keys: BTreeMap<(String, String, String, u64), String>,
     generated_workspace_aliases: BTreeMap<String, String>,
-    generated_dynamic_generations: bool,
+    bind_generated_preexecution_facts: bool,
     prepared: Option<PreparedLifecycleIntent>,
     last_public_state: Option<Value>,
 }
@@ -153,7 +153,7 @@ impl LifecycleObservationAdapter {
             receipts: BTreeSet::new(),
             assignment_keys: BTreeMap::new(),
             generated_workspace_aliases: BTreeMap::new(),
-            generated_dynamic_generations: false,
+            bind_generated_preexecution_facts: false,
             prepared: None,
             last_public_state: None,
         }
@@ -168,7 +168,7 @@ impl LifecycleObservationAdapter {
             receipts: BTreeSet::new(),
             assignment_keys: BTreeMap::new(),
             generated_workspace_aliases: BTreeMap::new(),
-            generated_dynamic_generations: true,
+            bind_generated_preexecution_facts: true,
             prepared: None,
             last_public_state: Some(last_public_state),
         }
@@ -183,7 +183,7 @@ impl LifecycleObservationAdapter {
             receipts: BTreeSet::new(),
             assignment_keys: BTreeMap::new(),
             generated_workspace_aliases: BTreeMap::new(),
-            generated_dynamic_generations: true,
+            bind_generated_preexecution_facts: true,
             prepared: None,
             last_public_state: Some(last_public_state),
         }
@@ -270,9 +270,15 @@ impl LifecycleObservationAdapter {
             &normalized_arguments,
             &self.oracle,
         ));
-        let expectation = self
+        let mut expectation = self
             .oracle
             .prepare_request(tool, &normalized_arguments, authority);
+        if self.bind_generated_preexecution_facts {
+            expectation.bind_generated_preexecution_facts(
+                &normalized_arguments,
+                self.last_public_state.as_ref(),
+            );
+        }
         self.prepared = Some(PreparedLifecycleIntent {
             step: step.to_owned(),
             tool: tool.to_owned(),
@@ -406,7 +412,6 @@ impl LifecycleObservationAdapter {
                         result,
                         self.last_public_state.as_ref(),
                         public_state,
-                        self.generated_dynamic_generations,
                     )
                     .map_err(|(expected, observed, detail)| {
                         OracleMismatch {
@@ -475,7 +480,6 @@ impl LifecycleObservationAdapter {
                             result,
                             self.last_public_state.as_ref(),
                             state,
-                            self.generated_dynamic_generations,
                         )
                         .map_err(|(expected, observed, detail)| {
                             OracleMismatch {
@@ -704,7 +708,7 @@ pub(crate) fn compare_public_observation(
     raw_status: &Value,
 ) -> Result<(), (Value, Value, String)> {
     let wire = expected.public_wire_expectation(None, false);
-    compare_public_wire_observation(&wire, result, prior_status, raw_status, false)
+    compare_public_wire_observation(&wire, result, prior_status, raw_status)
 }
 
 fn compare_public_wire_observation(
@@ -712,26 +716,9 @@ fn compare_public_wire_observation(
     result: &Value,
     prior_status: Option<&Value>,
     raw_status: &Value,
-    allow_dynamic_generation: bool,
 ) -> Result<(), (Value, Value, String)> {
-    let mut expected = wire.comparison_value();
-    if allow_dynamic_generation
-        && result
-            .pointer("/structuredContent/invalidated_paths")
-            .is_none()
-    {
-        expected["invalidated_paths"] = json!([]);
-    }
-    let observed = parse_public_observation(
-        wire,
-        result,
-        prior_status,
-        raw_status,
-        allow_dynamic_generation,
-    );
-    if allow_dynamic_generation {
-        expected["eligible_dependencies"] = observed.value["eligible_dependencies"].clone();
-    }
+    let expected = wire.comparison_value();
+    let observed = parse_public_observation(wire, result, prior_status, raw_status);
     if expected == observed.value {
         Ok(())
     } else {
@@ -750,15 +737,8 @@ fn parse_public_observation(
     result: &Value,
     prior_status: Option<&Value>,
     raw_status: &Value,
-    allow_dynamic_generation: bool,
 ) -> ParsedPublicObservation {
-    parse_public_observation_in_workspace(
-        expected,
-        result,
-        prior_status,
-        raw_status,
-        allow_dynamic_generation,
-    )
+    parse_public_observation_in_workspace(expected, result, prior_status, raw_status)
 }
 
 #[derive(Debug)]
@@ -842,7 +822,6 @@ fn parse_public_observation_in_workspace(
     result: &Value,
     prior_status: Option<&Value>,
     raw_status: &Value,
-    allow_dynamic_generation: bool,
 ) -> ParsedPublicObservation {
     let scope = raw_status
         .pointer("/structuredContent/scope")
@@ -854,26 +833,14 @@ fn parse_public_observation_in_workspace(
         .flatten()
         .map(RawPublicAction::parse)
         .collect::<Vec<_>>();
-    let selection = select_raw_public_action(
-        &actions,
-        expected.action(),
-        expected,
-        allow_dynamic_generation,
-    );
+    let selection = select_raw_public_action(&actions, expected.action(), expected);
     let (selected, selection_issue) = match selection {
         Ok(selected) => (selected, None),
         Err(issue) => (None, Some(issue)),
     };
-    let mut selected_value = selected.map_or(Value::Null, RawPublicAction::selected_value);
-    if allow_dynamic_generation
-        && let Some(generation) = expected.action().map(|action| action.key().generation())
-        && !selected_value.is_null()
-    {
-        selected_value["generation"] = json!(generation);
-    }
     let mut observation = json!({
         "public_readback_stage": scope.get("lifecycle_stage").cloned().unwrap_or(Value::Null),
-        "eligible_action": selected_value,
+        "eligible_action": selected.map_or(Value::Null, RawPublicAction::selected_value),
         "eligible_dependencies": selected.map_or_else(|| json!([]), RawPublicAction::dependencies),
         "reservation": selected.map_or(Value::Null, RawPublicAction::reservation_active),
         "invalidated_paths": invalidated_paths(result),
@@ -915,7 +882,6 @@ fn select_raw_public_action<'a>(
     actions: &'a [RawPublicAction<'a>],
     expected: Option<&PublicActionWireExpectation>,
     readback: &PublicReadbackWireExpectation,
-    allow_dynamic_generation: bool,
 ) -> Result<Option<RawPublicAction<'a>>, String> {
     let Some(expected) = expected else {
         let unexpected = actions
@@ -940,15 +906,7 @@ fn select_raw_public_action<'a>(
     let matching = actions
         .iter()
         .copied()
-        .filter(|action| {
-            action.has_key(expected.key())
-                || allow_dynamic_generation
-                    && action.role == Some(expected.key().role())
-                    && action.action == Some(expected.key().action())
-                    && action.stage == Some(expected.key().stage())
-                    && action.path == Some(expected.key().path())
-                    && action.state == Some(expected.state())
-        })
+        .filter(|action| action.has_key(expected.key()))
         .collect::<Vec<_>>();
     match matching.as_slice() {
         [selected] => Ok(Some(*selected)),
@@ -1261,7 +1219,6 @@ fn composed_observation_for_mutation_test(
         result,
         prior_status,
         raw_status,
-        false,
     )
     .value
 }
@@ -1444,7 +1401,6 @@ mod tests {
             &json!({"isError": false}),
             None,
             &status("authored_planning", 5, json!([])),
-            false,
         );
         assert!(
             missing
@@ -1460,7 +1416,6 @@ mod tests {
             &json!({"isError": false}),
             None,
             &status("authored_planning", 5, json!([selected.clone(), selected])),
-            false,
         );
         assert!(
             duplicate
@@ -1489,7 +1444,6 @@ mod tests {
                     "pending"
                 )]),
             ),
-            false,
         );
         assert!(
             extra
@@ -1578,7 +1532,7 @@ mod tests {
             receipts: BTreeSet::new(),
             assignment_keys: BTreeMap::new(),
             generated_workspace_aliases: BTreeMap::new(),
-            generated_dynamic_generations: false,
+            bind_generated_preexecution_facts: false,
             prepared: None,
             last_public_state: None,
         }
@@ -1860,6 +1814,96 @@ mod tests {
             json!(["P01/I01/S01/C01/T01"])
         );
         assert_eq!(parsed["reservation"], json!(true));
+    }
+
+    #[test]
+    fn p04_c04_t07_generated_receipt_observation_rejects_authoritative_field_corruption() {
+        let reserved = reserved_author();
+        let reserved_action = reserved
+            .eligible_action()
+            .expect("reserved author assignment");
+        let reserved_wire = reserved.public_wire_expectation(None, false);
+        let reserved_key = reserved_wire.action().expect("reserved wire action").key();
+        let mut shifted_generation = action(
+            reserved_key.path(),
+            reserved_action.generation() + 1,
+            reserved_key.role(),
+            reserved_key.action(),
+            reserved_key.stage(),
+            "checked_out",
+        );
+        shifted_generation["reservation"] = json!({"active": true});
+        assert!(
+            compare_public_wire_observation(
+                &reserved_wire,
+                &json!({"isError": false}),
+                None,
+                &status("authored_planning", 5, json!([shifted_generation])),
+            )
+            .is_err(),
+            "generated receipt observation accepted a mismatched production generation"
+        );
+
+        let task_two = LifecycleOracle::fixtures_for_each_stage()
+            .into_iter()
+            .find(|candidate| {
+                let observation = candidate.observation();
+                observation.reservation() == ReservationState::Reserved
+                    && observation.eligible_action().is_some_and(|action| {
+                        action.path() == Path::TaskTwo
+                            && matches!(action.kind(), ActionKind::Implement | ActionKind::Correct)
+                    })
+            })
+            .expect("reserved task-two fixture")
+            .observation();
+        let task_two_wire = task_two.public_wire_expectation(None, false);
+        let task_two_key = task_two_wire.action().expect("task-two wire action").key();
+        let mut corrupted_dependencies = action(
+            task_two_key.path(),
+            task_two_key.generation(),
+            task_two_key.role(),
+            task_two_key.action(),
+            task_two_key.stage(),
+            "checked_out",
+        );
+        corrupted_dependencies["dependencies"] = json!(["P99"]);
+        corrupted_dependencies["reservation"] = json!({"active": true});
+        assert!(
+            compare_public_wire_observation(
+                &task_two_wire,
+                &json!({"isError": false}),
+                None,
+                &status("implementation", 5, json!([corrupted_dependencies])),
+            )
+            .is_err(),
+            "generated receipt observation copied corrupted production dependencies into expected evidence"
+        );
+
+        let invalidated = reserved.mutated(FixtureMutation::Invalidation);
+        let invalidated_wire = invalidated.public_wire_expectation(None, false);
+        let invalidated_key = invalidated_wire
+            .action()
+            .expect("invalidated wire action")
+            .key();
+        let mut missing_invalidation = action(
+            invalidated_key.path(),
+            invalidated_key.generation(),
+            invalidated_key.role(),
+            invalidated_key.action(),
+            invalidated_key.stage(),
+            "checked_out",
+        );
+        missing_invalidation["reservation"] = json!({"active": true});
+        assert!(
+            compare_public_wire_observation(
+                &invalidated_wire,
+                &json!({"isError": false}),
+                None,
+                &status("authored_planning", 5, json!([missing_invalidation])),
+            )
+            .is_err(),
+            "generated receipt observation accepted a missing production invalidation"
+        );
     }
 
     #[test]
@@ -3258,13 +3302,8 @@ mod tests {
 
                 let readback = status(stage, 1, json!([raw]));
                 let wire = prior.public_wire_expectation(None, false);
-                let observed = parse_public_observation(
-                    &wire,
-                    &json!({"isError": false}),
-                    None,
-                    &readback,
-                    false,
-                );
+                let observed =
+                    parse_public_observation(&wire, &json!({"isError": false}), None, &readback);
                 assert!(
                     observed.selection_issue.is_some(),
                     "readback substituted {substituted:?} for {target:?}"
@@ -3515,7 +3554,6 @@ mod tests {
             &json!({"isError": false}),
             None,
             &ordinary,
-            false,
         )
         .value;
         let corrupted = parse_public_observation_in_workspace(
@@ -3523,7 +3561,6 @@ mod tests {
             &json!({"isError": false}),
             None,
             &corrupted,
-            false,
         )
         .value;
 
