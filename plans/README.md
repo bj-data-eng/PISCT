@@ -23,7 +23,8 @@ leaving dependency topology and active replanning to C05. The current cycle is
 `C05 Replanning And Dependency Topology` at that exact base. Its 49-row matrix
 and 397-line cycle plan received a clean planning review. T01 is task-clean at
 `492e519b5f92e4632f62513691d6d173c8ba888d`; T02 is task-clean at
-`8a23219da6f2eba9372a4f9ae03b767ad6a656f0`; T03 is the current action. No later
+`8a23219da6f2eba9372a4f9ae03b767ad6a656f0`; T03 is task-clean at
+`86bba2290f8b898fd37ce67f7fad82f895d1a76d`; T04 is the current action. No later
 detailed cycle plan exists.
 
 ## 2. Historical Evidence
