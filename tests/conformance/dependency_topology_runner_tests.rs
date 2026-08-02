@@ -4,9 +4,15 @@ use super::dependency_topology_runner::{
 };
 
 fn assert_actual_mutation_rejected(mutation: TopologyExpectationMutation) {
-    let error = execute_topology_with_actual_mutation_for_test(mutation)
-        .expect_err("mutated real stdio evidence must fail before receipt commit");
-    assert!(format!("{error:?}").contains("Receipt"), "{error:?}");
+    let error = match execute_topology_with_actual_mutation_for_test(mutation) {
+        Err(error) => error,
+        Ok(()) => panic!("{mutation:?} real stdio mutation did not fail before receipt commit"),
+    };
+    let rendered = format!("{error:?}");
+    assert!(
+        rendered.contains("Receipt") || rendered.contains("PublicReadback"),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -78,4 +84,39 @@ fn p04_c05_t03_actual_assignment_context_gate_git_and_cleanup_mutations_fail_bef
     assert_actual_mutation_rejected(TopologyExpectationMutation::AssignmentGate);
     assert_actual_mutation_rejected(TopologyExpectationMutation::GitEvidence);
     assert_actual_mutation_rejected(TopologyExpectationMutation::Cleanup);
+}
+
+#[test]
+fn p04_c05_t03_actual_runner_rejects_delayed_receipt_intent() {
+    assert_actual_mutation_rejected(TopologyExpectationMutation::DelayedIntent);
+}
+
+#[test]
+fn p04_c05_t03_intermediate_multi_edit_status_mutation_fails_before_receipt_commit() {
+    assert_actual_mutation_rejected(TopologyExpectationMutation::IntermediateEditStatus);
+}
+
+#[test]
+fn p04_c05_t03_wire_method_target_and_error_identity_mutations_fail_before_receipt_commit() {
+    assert_actual_mutation_rejected(TopologyExpectationMutation::WireMethod);
+    assert_actual_mutation_rejected(TopologyExpectationMutation::WireTarget);
+    assert_actual_mutation_rejected(TopologyExpectationMutation::WireErrorIdentity);
+}
+
+#[test]
+fn p04_c05_t03_snapshot_identity_mutations_fail_before_receipt_commit() {
+    assert_actual_mutation_rejected(TopologyExpectationMutation::AcceptedSnapshotId);
+    assert_actual_mutation_rejected(TopologyExpectationMutation::CandidateSnapshotId);
+}
+
+#[test]
+fn p04_c05_t03_reservation_and_complete_gate_mutations_fail_before_receipt_commit() {
+    assert_actual_mutation_rejected(TopologyExpectationMutation::ReservationStructure);
+    assert_actual_mutation_rejected(TopologyExpectationMutation::PersistedGateStructure);
+}
+
+#[test]
+fn p04_c05_t03_direct_and_recursive_git_mutations_fail_before_receipt_commit() {
+    assert_actual_mutation_rejected(TopologyExpectationMutation::DirectGitEvidence);
+    assert_actual_mutation_rejected(TopologyExpectationMutation::RecursiveGitEvidence);
 }

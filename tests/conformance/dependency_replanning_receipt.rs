@@ -54,7 +54,7 @@ pub(super) enum NormalizedActionState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NormalizedAssignmentState {
-    pub(super) assignment: String,
+    pub(super) assignment: Option<String>,
     pub(super) generation: u64,
     pub(super) context_key: String,
     pub(super) context_digest: String,
@@ -69,7 +69,9 @@ pub(super) struct NormalizedAssignmentState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NormalizedPlanningState {
+    pub(super) accepted_snapshot_id: Option<String>,
     pub(super) accepted_snapshot: String,
+    pub(super) candidate_snapshot_id: Option<String>,
     pub(super) candidate_snapshot: Option<String>,
     pub(super) basis_digest: String,
     pub(super) interrupted_stage: Option<NormalizedStage>,
@@ -151,7 +153,7 @@ pub(super) struct NormalizedPublicReadback {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CapturedAssignmentState {
-    pub(super) assignment: String,
+    pub(super) assignment: Option<String>,
     pub(super) generation: u64,
     pub(super) context_key: String,
     pub(super) context_digest: String,
@@ -166,7 +168,9 @@ pub(super) struct CapturedAssignmentState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CapturedPlanningState {
+    pub(super) accepted_snapshot_id: Option<String>,
     pub(super) accepted_snapshot: String,
+    pub(super) candidate_snapshot_id: Option<String>,
     pub(super) candidate_snapshot: Option<String>,
     pub(super) basis_digest: String,
     pub(super) interrupted_stage: Option<String>,
@@ -363,7 +367,9 @@ impl CapturedPublicReadback {
                 eligible: self.state.eligible,
                 assignments,
                 planning: NormalizedPlanningState {
+                    accepted_snapshot_id: self.state.planning.accepted_snapshot_id,
                     accepted_snapshot: self.state.planning.accepted_snapshot,
+                    candidate_snapshot_id: self.state.planning.candidate_snapshot_id,
                     candidate_snapshot: self.state.planning.candidate_snapshot,
                     basis_digest: self.state.planning.basis_digest,
                     interrupted_stage: self

@@ -6,7 +6,7 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
-    client::{McpClient, PendingToolCall},
+    client::{McpClient, PendingToolCall, ToolCallOutcome, ToolCallWireRecord},
     error::{FailureClass, HarnessError},
     fixture::ScenarioFixture,
     metrics::ScenarioMetrics,
@@ -195,6 +195,16 @@ impl LifecycleScenario {
         Ok((result, action))
     }
 
+    pub(crate) fn next_recorded(
+        &mut self,
+        path: &str,
+    ) -> Result<(ToolCallWireRecord, Action), String> {
+        let record = self.call_recorded("coordinator_next", json!({"path": path}))?;
+        let result = recorded_success(&record).map_err(|error| self.decorate(error))?;
+        let action = Action::from_result(result).map_err(|error| self.decorate(error))?;
+        Ok((record, action))
+    }
+
     pub(crate) fn prompt(&mut self, action: &Action) -> Result<Value, String> {
         let tool = self.prompt_tool(action)?;
         let result = self.call(tool, json!({"path": action.path, "format": "json"}))?;
@@ -227,6 +237,42 @@ impl LifecycleScenario {
         Ok(result)
     }
 
+    pub(crate) fn prompt_recorded(
+        &mut self,
+        action: &Action,
+    ) -> Result<ToolCallWireRecord, String> {
+        let tool = self.prompt_tool(action)?;
+        let record = self.call_recorded(tool, json!({"path": action.path, "format": "json"}))?;
+        let result = recorded_success(&record).map_err(|error| self.decorate(error))?;
+        let structured = result
+            .get("structuredContent")
+            .ok_or_else(|| self.decorate("prompt has no structuredContent"))?;
+        let envelope = if action.role == "coordinator" {
+            structured
+                .get("prompt")
+                .ok_or_else(|| self.decorate("coordinator prompt wrapper omitted prompt"))?
+        } else {
+            structured
+        };
+        let prompt_path = required_str(envelope, "/path").map_err(|error| self.decorate(error))?;
+        let return_generation = required_u64(envelope, "/return_contract/exact_generation")
+            .map_err(|error| self.decorate(error))?;
+        let context_digest =
+            required_str(envelope, "/context_digest").map_err(|error| self.decorate(error))?;
+        let return_context_digest = required_str(envelope, "/return_contract/exact_context_digest")
+            .map_err(|error| self.decorate(error))?;
+        if prompt_path != action.path
+            || return_generation != action.generation
+            || context_digest != action.context_digest
+            || return_context_digest != action.context_digest
+        {
+            return Err(self.decorate(format!(
+                "prompt envelope does not match checkout: {envelope}"
+            )));
+        }
+        Ok(record)
+    }
+
     pub(crate) fn compact_prompt(&mut self, action: &Action) -> Result<String, String> {
         let tool = self.prompt_tool(action)?;
         let result = self.call(tool, json!({"path": action.path}))?;
@@ -252,6 +298,21 @@ impl LifecycleScenario {
         )
     }
 
+    pub(crate) fn verify_recorded(
+        &mut self,
+        action: &Action,
+    ) -> Result<ToolCallWireRecord, String> {
+        self.call_recorded(
+            "coordinator_verify",
+            json!({
+                "path": action.path,
+                "generation": action.generation,
+                "context_digest": action.context_digest,
+                "format": "json"
+            }),
+        )
+    }
+
     pub(crate) fn submit(&mut self, action: &Action, outcome: &str) -> Result<Value, String> {
         self.call(
             "coordinator_submit",
@@ -264,8 +325,31 @@ impl LifecycleScenario {
         )
     }
 
+    pub(crate) fn submit_recorded(
+        &mut self,
+        action: &Action,
+        outcome: &str,
+    ) -> Result<ToolCallWireRecord, String> {
+        self.call_recorded(
+            "coordinator_submit",
+            json!({
+                "path": action.path,
+                "generation": action.generation,
+                "context_digest": action.context_digest,
+                "outcome": outcome
+            }),
+        )
+    }
+
     pub(crate) fn status(&mut self, path: &str) -> Result<Value, String> {
         self.call(
+            "coordinator_status",
+            json!({"path": path, "format": "json"}),
+        )
+    }
+
+    pub(crate) fn status_recorded(&mut self, path: &str) -> Result<ToolCallWireRecord, String> {
+        self.call_recorded(
             "coordinator_status",
             json!({"path": path, "format": "json"}),
         )
@@ -973,6 +1057,36 @@ impl LifecycleScenario {
         self.call_with_client(&client, tool, arguments)
     }
 
+    pub(crate) fn call_recorded(
+        &mut self,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<ToolCallWireRecord, String> {
+        let client = self.client.clone();
+        let metadata = self.metadata.clone();
+        let record = client
+            .call_tool_recorded(tool, arguments.clone(), Some(metadata.clone()))
+            .map_err(|error| self.decorate(format!("{tool}: {error}")))?;
+        let (response, outcome) = match &record.outcome {
+            ToolCallOutcome::Success(result) => (result, "success"),
+            ToolCallOutcome::Failure(error) => {
+                let response = error_trace_value(error);
+                self.trace.push(tool_trace_entry(
+                    tool, &arguments, &metadata, &response, None, "failure",
+                ));
+                return Ok(record);
+            }
+        };
+        let cursor = response
+            .pointer("/structuredContent/workspace_cursor")
+            .or_else(|| response.pointer("/structuredContent/workspace/cursor"))
+            .and_then(Value::as_u64);
+        self.trace.push(tool_trace_entry(
+            tool, &arguments, &metadata, response, cursor, outcome,
+        ));
+        Ok(record)
+    }
+
     fn call_with_client(
         &mut self,
         client: &McpClient,
@@ -1274,6 +1388,16 @@ fn required_u64(value: &Value, pointer: &str) -> Result<u64, String> {
         .pointer(pointer)
         .and_then(Value::as_u64)
         .ok_or_else(|| format!("missing integer at {pointer}: {value}"))
+}
+
+fn recorded_success(record: &ToolCallWireRecord) -> Result<&Value, String> {
+    match &record.outcome {
+        ToolCallOutcome::Success(result) => Ok(result),
+        ToolCallOutcome::Failure(error) => Err(format!(
+            "{} returned failure at the recorded wire boundary: {error}",
+            record.tool_name
+        )),
+    }
 }
 
 #[cfg(test)]

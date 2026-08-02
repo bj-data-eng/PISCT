@@ -87,7 +87,7 @@ struct PendingObservation {
     expected_target: String,
     expected_result: PublicResultEnvelope,
     expected_pre_readback: NormalizedPublicReadback,
-    expected_post_readback: NormalizedPublicReadback,
+    expected_post_readback: Option<NormalizedPublicReadback>,
     expected_cleanup: CleanupReport,
     oracle: PreparedObservationExpectation,
 }
@@ -184,21 +184,20 @@ impl PreparedObservationClosure {
             expected_target: bindings.text(CaptureSlot::PrimaryTarget).to_owned(),
             expected_result: expected_result(program, bindings),
             expected_pre_readback,
-            expected_post_readback,
+            expected_post_readback: Some(expected_post_readback),
             expected_cleanup,
             oracle,
         }));
         Ok(())
     }
 
-    pub(super) fn prepare_exact(
+    pub(super) fn prepare_relational(
         &mut self,
         program: &ValidatedPublicProgram,
         oracle_pre_state: &OracleDependencyGraph,
         oracle: PreparedObservationExpectation,
         bindings: &CapturedBindings,
         expected_pre_readback: CapturedPublicReadback,
-        expected_post_readback: CapturedPublicReadback,
     ) -> Result<(), ObservationError> {
         match self.state {
             ClosureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
@@ -213,17 +212,10 @@ impl PreparedObservationClosure {
         let expected_pre_readback = expected_pre_readback
             .normalize()
             .map_err(ObservationError::CaptureNormalization)?;
-        let expected_post_readback = expected_post_readback
-            .normalize()
-            .map_err(ObservationError::CaptureNormalization)?;
         let owner = program.materialized_readback_owner(bindings);
-        if expected_pre_readback.owner != owner || expected_post_readback.owner != owner {
-            return Err(ObservationError::CaptureBindingMismatch);
-        }
-        if expected_pre_readback.state.dependencies != *oracle_pre_state.edges()
+        if expected_pre_readback.owner != owner
+            || expected_pre_readback.state.dependencies != *oracle_pre_state.edges()
             || expected_pre_readback.state.eligible != oracle_pre_state.eligible_tasks()
-            || expected_post_readback.state.dependencies != *oracle.expected_edges()
-            || expected_post_readback.state.eligible != oracle.expected_eligible()
         {
             return Err(ObservationError::OracleMismatch);
         }
@@ -237,7 +229,7 @@ impl PreparedObservationClosure {
             expected_target: bindings.text(CaptureSlot::PrimaryTarget).to_owned(),
             expected_result: expected_result(program, bindings),
             expected_pre_readback,
-            expected_post_readback,
+            expected_post_readback: None,
             expected_cleanup,
             oracle,
         }));
@@ -277,10 +269,21 @@ impl PreparedObservationClosure {
         if evidence.result != pending.expected_result {
             return Err(ObservationError::ResultMismatch);
         }
-        if evidence.pre_readback != pending.expected_pre_readback
-            || evidence.post_readback != pending.expected_post_readback
-        {
+        if evidence.pre_readback != pending.expected_pre_readback {
             return Err(ObservationError::ReadbackMismatch);
+        }
+        match &pending.expected_post_readback {
+            Some(expected) if evidence.post_readback != *expected => {
+                return Err(ObservationError::ReadbackMismatch);
+            }
+            None if evidence.post_readback.owner != pending.expected_pre_readback.owner
+                || evidence.post_readback.state.dependencies
+                    != *pending.oracle.expected_edges()
+                || evidence.post_readback.state.eligible != pending.oracle.expected_eligible() =>
+            {
+                return Err(ObservationError::OracleMismatch);
+            }
+            Some(_) | None => {}
         }
         if evidence.cleanup != pending.expected_cleanup {
             return Err(ObservationError::CleanupMismatch);
@@ -509,7 +512,9 @@ fn expected_state(
         eligible,
         assignments,
         planning: NormalizedPlanningState {
+            accepted_snapshot_id: None,
             accepted_snapshot: bindings.text(CaptureSlot::AcceptedSnapshot).to_owned(),
+            candidate_snapshot_id: None,
             candidate_snapshot,
             basis_digest: bindings.text(CaptureSlot::ContextDigest).to_owned(),
             interrupted_stage: (stage == NormalizedStage::Interrupted)
@@ -613,10 +618,10 @@ fn expected_assignment(
         .filter_map(|edge| task_paths.get(&edge.prerequisite()).cloned())
         .collect();
     NormalizedAssignmentState {
-        assignment: format!(
+        assignment: Some(format!(
             "{}:{suffix}:g{generation}",
             bindings.text(CaptureSlot::Assignment)
-        ),
+        )),
         generation,
         context_key: format!(
             "{}:{suffix}:{context}",
@@ -757,9 +762,10 @@ fn validate_pre_state_bindings(
         return Err(ObservationError::CaptureBindingMismatch);
     }
     for assignment in state.assignments.values() {
-        if !assignment
+        if assignment
             .assignment
-            .starts_with(bindings.text(CaptureSlot::Assignment))
+            .as_deref()
+            .is_some_and(|value| !value.starts_with(bindings.text(CaptureSlot::Assignment)))
             || ![
                 bindings.number(CaptureSlot::RequestedGeneration),
                 bindings.number(CaptureSlot::ObservedGeneration),

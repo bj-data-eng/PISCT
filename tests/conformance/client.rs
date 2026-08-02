@@ -54,7 +54,32 @@ pub(crate) struct PendingRequest {
 #[derive(Debug)]
 pub(crate) struct PendingToolCall {
     name: String,
+    arguments: Value,
     request: PendingRequest,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ToolCallOutcome {
+    Success(Value),
+    Failure(HarnessError),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ToolCallWireRecord {
+    pub(crate) request_method: String,
+    pub(crate) tool_name: String,
+    pub(crate) arguments: Value,
+    pub(crate) raw_response: Value,
+    pub(crate) outcome: ToolCallOutcome,
+}
+
+impl ToolCallWireRecord {
+    pub(crate) fn into_result(self) -> Result<Value, HarnessError> {
+        match self.outcome {
+            ToolCallOutcome::Success(result) => Ok(result),
+            ToolCallOutcome::Failure(error) => Err(error),
+        }
+    }
 }
 
 impl McpClient {
@@ -115,6 +140,12 @@ impl McpClient {
     }
 
     pub(crate) fn finish_request(&self, pending: PendingRequest) -> Result<Value, HarnessError> {
+        let method = pending.method.clone();
+        let response = self.finish_request_wire(pending)?;
+        Self::result_from_wire_response(&self.state, &method, response)
+    }
+
+    fn finish_request_wire(&self, pending: PendingRequest) -> Result<Value, HarnessError> {
         let PendingRequest {
             id,
             method,
@@ -138,16 +169,27 @@ impl McpClient {
                 return Err(error);
             }
         };
-        if let Some(error) = response.get("error") {
-            return Err(self
-                .error(
-                    FailureClass::JsonRpc,
-                    format!("{method} returned JSON-RPC error {error}"),
-                )
-                .with_response(response));
+        Ok(response)
+    }
+
+    fn result_from_wire_response(
+        state: &ClientState,
+        method: &str,
+        response: Value,
+    ) -> Result<Value, HarnessError> {
+        let error = |class, detail| {
+            let diagnostics = state.diagnostics.lock().expect("diagnostics lock").clone();
+            HarnessError::new(class, detail).with_diagnostics(&diagnostics)
+        };
+        if let Some(payload) = response.get("error") {
+            return Err(error(
+                FailureClass::JsonRpc,
+                format!("{method} returned JSON-RPC error {payload}"),
+            )
+            .with_response(response));
         }
         response.get("result").cloned().ok_or_else(|| {
-            self.error(
+            error(
                 FailureClass::Protocol,
                 format!("{method} response omitted result and error"),
             )
@@ -189,7 +231,7 @@ impl McpClient {
     ) -> Result<PendingToolCall, HarnessError> {
         let mut params = json!({
             "name": name,
-            "arguments": arguments
+            "arguments": arguments.clone()
         });
         if let Some(metadata) = caller_metadata {
             params
@@ -201,26 +243,62 @@ impl McpClient {
         self.state.metrics.record_tool_call();
         Ok(PendingToolCall {
             name: name.to_owned(),
+            arguments,
             request,
         })
     }
 
     pub(crate) fn finish_tool_call(&self, pending: PendingToolCall) -> Result<Value, HarnessError> {
-        let PendingToolCall { name, request } = pending;
-        let result = self.finish_request(request)?;
-        if result
-            .get("isError")
-            .and_then(Value::as_bool)
-            .is_some_and(|is_error| is_error)
-        {
-            return Err(self
-                .error(
-                    FailureClass::McpTool,
-                    format!("{name} returned an MCP tool error"),
-                )
-                .with_response(result));
-        }
-        Ok(result)
+        self.finish_tool_call_recorded(pending)?.into_result()
+    }
+
+    pub(crate) fn call_tool_recorded(
+        &self,
+        name: &str,
+        arguments: Value,
+        caller_metadata: Option<Value>,
+    ) -> Result<ToolCallWireRecord, HarnessError> {
+        let pending = self.begin_tool_call(name, arguments, caller_metadata)?;
+        self.finish_tool_call_recorded(pending)
+    }
+
+    pub(crate) fn finish_tool_call_recorded(
+        &self,
+        pending: PendingToolCall,
+    ) -> Result<ToolCallWireRecord, HarnessError> {
+        let PendingToolCall {
+            name,
+            arguments,
+            request,
+        } = pending;
+        let method = request.method.clone();
+        let raw_response = self.finish_request_wire(request)?;
+        let outcome =
+            match Self::result_from_wire_response(&self.state, &method, raw_response.clone()) {
+                Ok(result)
+                    if result
+                        .get("isError")
+                        .and_then(Value::as_bool)
+                        .is_some_and(|is_error| is_error) =>
+                {
+                    ToolCallOutcome::Failure(
+                        self.error(
+                            FailureClass::McpTool,
+                            format!("{name} returned an MCP tool error"),
+                        )
+                        .with_response(result),
+                    )
+                }
+                Ok(result) => ToolCallOutcome::Success(result),
+                Err(error) => ToolCallOutcome::Failure(error),
+            };
+        Ok(ToolCallWireRecord {
+            request_method: method,
+            tool_name: name,
+            arguments,
+            raw_response,
+            outcome,
+        })
     }
 
     pub(crate) fn send_raw_for_response(&self, line: &str) -> Result<Value, HarnessError> {

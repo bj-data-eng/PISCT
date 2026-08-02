@@ -1570,10 +1570,10 @@ fn captured_state(
                 (
                     task(*number),
                     CapturedAssignmentState {
-                        assignment: format!(
+                        assignment: Some(format!(
                             "{}:{suffix}:g{member_generation}",
                             bindings.text(CaptureSlot::Assignment)
-                        ),
+                        )),
                         generation: member_generation,
                         context_key: format!(
                             "{}:{suffix}:{member_context}",
@@ -1596,7 +1596,9 @@ fn captured_state(
             })
             .collect(),
         planning: CapturedPlanningState {
+            accepted_snapshot_id: None,
             accepted_snapshot: bindings.text(CaptureSlot::AcceptedSnapshot).to_owned(),
+            candidate_snapshot_id: None,
             candidate_snapshot: candidate
                 .then(|| bindings.text(CaptureSlot::CandidateSnapshot).to_owned()),
             basis_digest: bindings.text(CaptureSlot::ContextDigest).to_owned(),
@@ -2245,6 +2247,8 @@ fn p04_c05_t02_each_reconciliation_member_binds_lifecycle_generation_context_and
                         .get_mut(&member)
                         .expect("member")
                         .assignment
+                        .as_mut()
+                        .expect("captured assignment")
                         .push_str(":wrong");
                 });
                 assert_post_mutation_rejected(&fixture, |state| {

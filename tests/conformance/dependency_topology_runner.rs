@@ -3,9 +3,11 @@ use std::{
     path::Path,
 };
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
+    client::{ToolCallOutcome, ToolCallWireRecord},
     dependency_replanning_matrix::{
         CaseFamily, CoordinationIdentity, DependencyEdge, DependencyEdit,
         DependencyReplanningMatrix, MatrixCase, OracleDependencyGraph, ProjectIdentity,
@@ -25,7 +27,6 @@ use super::{
         CapturedTransportResult, CleanupReport, NormalizedGitEvidenceState, ObservationEvidence,
         PublicResultClass,
     },
-    error::HarnessError,
     lifecycle::{Action, LifecycleScenario, revision_paths},
 };
 
@@ -37,7 +38,171 @@ const MATRIX: &[u8] = include_bytes!(concat!(
     "/plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv"
 ));
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictStatusContent {
+    workspace: StrictWorkspaceStatus,
+    scope: Option<StrictScopedStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictWorkspaceStatus {
+    registered: bool,
+    workspace_key: String,
+    cursor: Option<u64>,
+    project_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictScopedStatus {
+    scope: String,
+    lifecycle_stage: String,
+    planning: StrictPlanningStatus,
+    actions: Vec<StrictActionStatus>,
+    findings: Vec<StrictFindingStatus>,
+    git_evidence: StrictGitEvidence,
+    generated_operation: Option<StrictGitOperation>,
+    publication: Option<StrictGitOperation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictSnapshotBasis {
+    snapshot_id: String,
+    snapshot_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictPlanningStatus {
+    accepted: Option<StrictSnapshotBasis>,
+    candidate: Option<StrictSnapshotBasis>,
+    interrupted_stage: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictActionStatus {
+    path: String,
+    generation: u64,
+    role: String,
+    action: String,
+    stage: String,
+    state: String,
+    selected_snapshot: Option<StrictSnapshotBasis>,
+    dependencies: Vec<String>,
+    assignment: Option<StrictAssignment>,
+    reservation: Option<StrictReservation>,
+    persisted_gate: Option<StrictPersistedGate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictAssignment {
+    path: String,
+    generation: u64,
+    role: String,
+    action: String,
+    stage: String,
+    state: String,
+    context_digest: String,
+    planning_snapshot_digest: String,
+    check_policy_blob: String,
+    check_policy_digest: String,
+    repository: StrictRepositoryBasis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictRepositoryBasis {
+    repository_root: String,
+    worktree_root: String,
+    branch: String,
+    base_commit: String,
+    base_tree: String,
+    status_digest: String,
+    authorized_write_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictReservation {
+    active: bool,
+    worktree_root: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictPersistedGate {
+    bundle_digest: String,
+    required_gate: String,
+    git_observation_digest: String,
+    recorded_sequence: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictFindingStatus {
+    finding_id: String,
+    path: String,
+    kind: String,
+    severity: String,
+    summary: String,
+    disposition: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictGitEvidence {
+    path: String,
+    direct: StrictGitEvidenceSet,
+    recursive: StrictGitEvidenceSet,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictGitEvidenceSet {
+    aggregation: String,
+    spans: Vec<StrictGitSpan>,
+    commits: Vec<StrictGitCommit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictGitSpan {
+    path: String,
+    repository_basis: StrictRepositoryBasis,
+    head_commit: String,
+    commit_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictGitCommit {
+    commit_id: String,
+    tree_id: String,
+    parents: Vec<String>,
+    changed_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictGitOperation {
+    kind: String,
+    state: String,
+    recovery: String,
+    prepared_digest: String,
+    expected_head: String,
+    resulting_commit: Option<String>,
+    snapshot_digest: String,
+    target: Option<Value>,
+    failure: Option<String>,
+    attestation_state: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopologyExpectationMutation {
     Stage,
     Review,
@@ -55,6 +220,17 @@ pub(super) enum TopologyExpectationMutation {
     AssignmentGate,
     GitEvidence,
     Cleanup,
+    DelayedIntent,
+    IntermediateEditStatus,
+    WireMethod,
+    WireTarget,
+    WireErrorIdentity,
+    AcceptedSnapshotId,
+    CandidateSnapshotId,
+    ReservationStructure,
+    PersistedGateStructure,
+    DirectGitEvidence,
+    RecursiveGitEvidence,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,9 +279,9 @@ struct PreparedFailureExpectation {
 impl PreparedFailureExpectation {
     fn observe(
         &self,
-        error: &HarnessError,
+        record: &ToolCallWireRecord,
     ) -> Result<CapturedTransportResult, TopologyExecutionError> {
-        let actual = captured_failure_result(error)?;
+        let actual = captured_failure_result(record)?;
         if actual.operation_names != [self.operation.tool()]
             || actual.target != self.target
             || actual.class != self.class
@@ -162,9 +338,24 @@ impl PreparedTransportExpectation {
 
     fn observe_success(
         &self,
-        response: &Value,
+        record: &ToolCallWireRecord,
     ) -> Result<CapturedTransportResult, TopologyExecutionError> {
-        let actual = capture_public_success(response)?;
+        let expected_wire_tool = if self.operation == PublicOperation::CoordinatorPrompt {
+            match self.role.as_deref() {
+                Some("worker") => "worker_prompt",
+                Some("reviewer") => "reviewer_prompt",
+                _ => "coordinator_prompt",
+            }
+        } else {
+            self.operation.tool()
+        };
+        if record.tool_name != expected_wire_tool {
+            return Err(TopologyExecutionError::PublicReadback(format!(
+                "actual wire tool {:?} did not match prepared tool {expected_wire_tool:?}",
+                record.tool_name
+            )));
+        }
+        let actual = capture_public_success(record)?;
         if actual.result.class != self.class
             || actual.result.operation_names != [self.operation.tool()]
             || actual.result.target != self.target
@@ -205,6 +396,235 @@ struct TopologyTasks {
     project: ProjectIdentity,
     identities: [TaskIdentity; 4],
     paths: [String; 4],
+}
+
+#[derive(Debug, Clone)]
+struct PreparedTopologyIntent {
+    case_id: String,
+    program_id: super::dependency_replanning_program::ProgramId,
+    expected_final_edges: BTreeSet<DependencyEdge>,
+    expected_final_eligible: Vec<TaskIdentity>,
+    prepared: bool,
+    committed: bool,
+    observation: PreparedObservationClosure,
+    capture_relations: BTreeMap<IntentCaptureSlot, IntentCaptureRelation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum IntentCaptureSlot {
+    AssignmentPath(TaskIdentity),
+    AssignmentContext(TaskIdentity),
+    ReservationRoot(TaskIdentity),
+    GateBundle(TaskIdentity),
+}
+
+#[derive(Debug, Clone)]
+struct IntentCaptureRelation {
+    source: PublicOperation,
+    status_field: &'static str,
+    value: Option<String>,
+    verified: bool,
+}
+
+impl PreparedTopologyIntent {
+    fn prepare(
+        case: &MatrixCase,
+        program: &ValidatedPublicProgram,
+        final_oracle: &OracleDependencyGraph,
+        selected_tasks: &[TaskIdentity],
+        accepted_count: usize,
+    ) -> Result<Self, TopologyExecutionError> {
+        if case.id() != program.case_id() {
+            return Err(TopologyExecutionError::Receipt(
+                "topology receipt intent case/program mismatch".into(),
+            ));
+        }
+        let mut capture_relations = BTreeMap::new();
+        for (ordinal, task) in selected_tasks.iter().copied().enumerate() {
+            for (slot, status_field) in [
+                (
+                    IntentCaptureSlot::AssignmentPath(task),
+                    "action.assignment.path",
+                ),
+                (
+                    IntentCaptureSlot::AssignmentContext(task),
+                    "action.assignment.context_digest",
+                ),
+                (
+                    IntentCaptureSlot::ReservationRoot(task),
+                    "action.reservation.worktree_root",
+                ),
+            ] {
+                capture_relations.insert(
+                    slot,
+                    IntentCaptureRelation {
+                        source: PublicOperation::CoordinatorNext,
+                        status_field,
+                        value: None,
+                        verified: false,
+                    },
+                );
+            }
+            if ordinal < accepted_count {
+                capture_relations.insert(
+                    IntentCaptureSlot::GateBundle(task),
+                    IntentCaptureRelation {
+                        source: PublicOperation::CoordinatorVerify,
+                        status_field: "action.persisted_gate.bundle_digest",
+                        value: None,
+                        verified: false,
+                    },
+                );
+            }
+        }
+        Ok(Self {
+            case_id: case.id().as_str(),
+            program_id: program.id().clone(),
+            expected_final_edges: final_oracle.edges().clone(),
+            expected_final_eligible: final_oracle.eligible_tasks(),
+            prepared: true,
+            committed: false,
+            observation: PreparedObservationClosure::new(),
+            capture_relations,
+        })
+    }
+
+    fn bind_capture(
+        &mut self,
+        slot: IntentCaptureSlot,
+        source: PublicOperation,
+        value: &str,
+    ) -> Result<(), TopologyExecutionError> {
+        self.require_pending()?;
+        if value.is_empty() {
+            return Err(TopologyExecutionError::Receipt(format!(
+                "capture slot {slot:?} received an empty value"
+            )));
+        }
+        let relation = self.capture_relations.get_mut(&slot).ok_or_else(|| {
+            TopologyExecutionError::Receipt(format!("capture slot {slot:?} was not predeclared"))
+        })?;
+        if relation.source != source {
+            return Err(TopologyExecutionError::Receipt(format!(
+                "capture slot {slot:?} was bound by {source:?}, expected {:?}",
+                relation.source
+            )));
+        }
+        if relation.value.is_some() {
+            return Err(TopologyExecutionError::Receipt(format!(
+                "capture slot {slot:?} was rebound"
+            )));
+        }
+        relation.value = Some(value.to_owned());
+        Ok(())
+    }
+
+    fn require_bound_relations(&self) -> Result<(), TopologyExecutionError> {
+        let unbound = self
+            .capture_relations
+            .iter()
+            .filter(|(_, relation)| relation.value.is_none() || !relation.verified)
+            .map(|(slot, relation)| format!("{slot:?} -> {}", relation.status_field))
+            .collect::<Vec<_>>();
+        if unbound.is_empty() {
+            Ok(())
+        } else {
+            Err(TopologyExecutionError::Receipt(format!(
+                "predeclared capture relations remained unbound: {}",
+                unbound.join(", ")
+            )))
+        }
+    }
+
+    fn verify_readback_relations(
+        &mut self,
+        readback: &CapturedPublicReadback,
+    ) -> Result<(), TopologyExecutionError> {
+        for (slot, relation) in &mut self.capture_relations {
+            let Some(expected) = relation.value.as_deref() else {
+                continue;
+            };
+            let task = match slot {
+                IntentCaptureSlot::AssignmentPath(task)
+                | IntentCaptureSlot::AssignmentContext(task)
+                | IntentCaptureSlot::ReservationRoot(task)
+                | IntentCaptureSlot::GateBundle(task) => task,
+            };
+            let assignment = readback.state.assignments.get(task).ok_or_else(|| {
+                TopologyExecutionError::Receipt(format!(
+                    "relation {slot:?} lost its task in public status"
+                ))
+            })?;
+            let observed = match slot {
+                IntentCaptureSlot::AssignmentPath(_) => assignment.assignment.as_deref(),
+                IntentCaptureSlot::AssignmentContext(_) => Some(assignment.context_digest.as_str()),
+                IntentCaptureSlot::ReservationRoot(_) => assignment.reservation_owner.as_deref(),
+                IntentCaptureSlot::GateBundle(_) => assignment.persisted_gate_digest.as_deref(),
+            };
+            match observed {
+                Some(observed) if observed == expected => relation.verified = true,
+                Some(observed) => {
+                    return Err(TopologyExecutionError::Receipt(format!(
+                        "relation {slot:?} expected {expected:?} at {}, observed {observed:?}",
+                        relation.status_field
+                    )));
+                }
+                None if relation.verified => {}
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn install_observation(
+        &mut self,
+        program: &ValidatedPublicProgram,
+        pre_oracle: &OracleDependencyGraph,
+        oracle_expectation: PreparedObservationExpectation,
+        bindings: &CapturedBindings,
+        pre_readback: CapturedPublicReadback,
+    ) -> Result<(), TopologyExecutionError> {
+        self.require_pending()?;
+        self.observation
+            .prepare_relational(
+                program,
+                pre_oracle,
+                oracle_expectation,
+                bindings,
+                pre_readback,
+            )
+            .map_err(|error| TopologyExecutionError::Receipt(format!("{error:?}")))
+    }
+
+    fn require_pending(&self) -> Result<(), TopologyExecutionError> {
+        if !self.prepared || self.committed {
+            return Err(TopologyExecutionError::Receipt(
+                "topology transport attempted without one pending pre-transport receipt intent"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn commit(
+        &mut self,
+        receipt: &AuthoritativeTestReceipt,
+        oracle: &OracleDependencyGraph,
+    ) -> Result<(), TopologyExecutionError> {
+        self.require_pending()?;
+        self.require_bound_relations()?;
+        if receipt.case_id() != self.case_id
+            || receipt.program_id() != &self.program_id
+            || oracle.edges() != &self.expected_final_edges
+            || oracle.eligible_tasks() != self.expected_final_eligible
+        {
+            return Err(TopologyExecutionError::Receipt(
+                "receipt did not satisfy the immutable pre-transport topology intent".into(),
+            ));
+        }
+        self.committed = true;
+        Ok(())
+    }
 }
 
 impl TopologyTasks {
@@ -267,6 +687,9 @@ struct TopologyCaseExecution<'a> {
     last_transport_result: Option<CapturedTransportResult>,
     evidence_mutation: Option<TopologyExpectationMutation>,
     lifecycle_revision: u64,
+    receipt_intent: PreparedTopologyIntent,
+    edit_checkpoints: usize,
+    mutation_applied: bool,
 }
 
 pub(super) fn execute_valid_topology(
@@ -314,11 +737,16 @@ pub(super) fn execute_topology_with_actual_mutation_for_test(
         .map_err(|error| TopologyExecutionError::Matrix(format!("{error:?}")))?;
     let programs = DependencyReplanningPrograms::lower(&matrix)
         .map_err(|error| TopologyExecutionError::Program(format!("{error:?}")))?;
+    let mutation_case = if mutation == TopologyExpectationMutation::IntermediateEditStatus {
+        "TOP-03"
+    } else {
+        "TOP-02"
+    };
     let case = matrix
         .cases()
         .iter()
-        .find(|case| case.id().as_str() == "TOP-02")
-        .ok_or_else(|| TopologyExecutionError::Matrix("TOP-02 is absent".into()))?;
+        .find(|case| case.id().as_str() == mutation_case)
+        .ok_or_else(|| TopologyExecutionError::Matrix(format!("{mutation_case} is absent")))?;
     let program = programs
         .program(&case.id().as_str())
         .ok_or_else(|| TopologyExecutionError::Program("TOP-02 program is absent".into()))?;
@@ -368,6 +796,26 @@ impl<'a> TopologyCaseExecution<'a> {
             oracle
                 .validate_proposed_batch(std::slice::from_ref(&seed))
                 .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+            oracle
+                .apply_proposed_batch(&[seed])
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+        }
+        let pre_oracle = oracle.clone();
+        let final_oracle = predicted_final_oracle(program, &tasks, &pre_oracle)?;
+        let (selected_tasks, accepted_count) =
+            predicted_selected_tasks(program, &tasks, &pre_oracle)?;
+        let mut receipt_intent = PreparedTopologyIntent::prepare(
+            case,
+            program,
+            &final_oracle,
+            &selected_tasks,
+            accepted_count,
+        )?;
+        if evidence_mutation == Some(TopologyExpectationMutation::DelayedIntent) {
+            receipt_intent.prepared = false;
+        }
+        if program.descriptor().semantic == CaseSemantic::Top07 {
+            receipt_intent.require_pending()?;
             apply_public_edits(
                 &mut scenario,
                 &tasks,
@@ -377,18 +825,22 @@ impl<'a> TopologyCaseExecution<'a> {
                     prerequisite: TaskReference::One,
                 }],
             )?;
-            oracle
-                .apply_proposed_batch(&[seed])
-                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
         }
         let status_expectation =
             PreparedTransportExpectation::success(PublicOperation::CoordinatorStatus, "P01");
-        let initial_status = scenario.status("P01").map_err(fixture)?;
-        status_expectation.observe_success(&initial_status)?;
-        let pre_readback = captured_readback(&initial_status, &tasks, 0)?;
+        let initial_status_record = scenario.status_recorded("P01").map_err(fixture)?;
+        status_expectation.observe_success(&initial_status_record)?;
+        let initial_status = recorded_success_payload(&initial_status_record)?;
+        let pre_readback = captured_readback(initial_status, &tasks, 0)?;
         let bindings = captured_bindings(program, &pre_readback, &tasks, &label)?;
-        let pre_oracle = oracle.clone();
-        let final_oracle = predicted_final_oracle(program, &tasks, &pre_oracle)?;
+        let oracle_expectation = PreparedObservationExpectation::current(case, &final_oracle);
+        receipt_intent.install_observation(
+            program,
+            &pre_oracle,
+            oracle_expectation,
+            &bindings,
+            pre_readback.clone(),
+        )?;
         Ok(Self {
             case,
             program,
@@ -404,47 +856,59 @@ impl<'a> TopologyCaseExecution<'a> {
             last_transport_result: None,
             evidence_mutation,
             lifecycle_revision: 0,
+            receipt_intent,
+            edit_checkpoints: 0,
+            mutation_applied: false,
         })
     }
 
     fn execute(mut self) -> Result<AuthoritativeTestReceipt, TopologyExecutionError> {
+        self.receipt_intent.require_pending()?;
         let requests = self.program.requests().collect::<Vec<_>>();
         for request in requests {
             if let PublicRequestShape::DependencyEdit(edit) = request {
-                let oracle_edits = edit
-                    .edits
-                    .iter()
-                    .map(|mutation| self.oracle_edit(*mutation))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let prepared = self
-                    .oracle
-                    .prepare_batch_expectation(self.case, &oracle_edits)
-                    .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
-                self.oracle
-                    .apply_proposed_batch(&oracle_edits)
-                    .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
-                if prepared.expected_edges() != self.oracle.edges()
-                    || prepared.expected_eligible() != self.oracle.eligible_tasks()
-                {
-                    return Err(TopologyExecutionError::Oracle(
-                        "prepared edit expectation diverged after transport".into(),
-                    ));
-                }
-                let edit_transition_count = edit
-                    .edits
-                    .iter()
-                    .map(|mutation| mutation.target)
-                    .collect::<BTreeSet<_>>()
-                    .len();
-                for _ in 0..edit_transition_count {
+                for emitted in emitted_edit_calls(&edit.edits)? {
+                    let oracle_edits = emitted
+                        .iter()
+                        .map(|mutation| self.oracle_edit(*mutation))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let prepared = self
+                        .oracle
+                        .prepare_batch_expectation(self.case, &oracle_edits)
+                        .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+                    self.oracle
+                        .apply_proposed_batch(&oracle_edits)
+                        .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+                    if prepared.expected_edges() != self.oracle.edges()
+                        || prepared.expected_eligible() != self.oracle.eligible_tasks()
+                    {
+                        return Err(TopologyExecutionError::Oracle(
+                            "prepared edit expectation diverged before transport".into(),
+                        ));
+                    }
                     self.prepare_state_changing_checkpoint("implementation")?;
+                    let target = emitted[0].target;
+                    let target_identity = self.tasks.identity(target)?;
+                    let generation = self
+                        .expected_readback
+                        .state
+                        .assignments
+                        .get(&target_identity)
+                        .ok_or_else(|| {
+                            TopologyExecutionError::Oracle(
+                                "expected edit assignment disappeared".into(),
+                            )
+                        })?
+                        .generation;
+                    self.last_transport_result = Some(apply_public_edit_call(
+                        &mut self.scenario,
+                        &self.tasks,
+                        &emitted,
+                        generation,
+                    )?);
+                    self.edit_checkpoints += 1;
+                    self.checkpoint("dependency edit")?;
                 }
-                self.last_transport_result = Some(apply_public_edits(
-                    &mut self.scenario,
-                    &self.tasks,
-                    &edit.edits,
-                )?);
-                self.checkpoint("dependency edit")?;
             }
         }
 
@@ -477,19 +941,6 @@ impl<'a> TopologyCaseExecution<'a> {
             ));
         }
         let final_expected = self.expected_readback.clone();
-        let oracle_expectation =
-            PreparedObservationExpectation::current(self.case, &self.final_oracle);
-        let mut receipt_closure = PreparedObservationClosure::new();
-        receipt_closure
-            .prepare_exact(
-                self.program,
-                &self.pre_oracle,
-                oracle_expectation,
-                &self.bindings,
-                self.pre_readback.clone(),
-                final_expected.clone(),
-            )
-            .map_err(|error| TopologyExecutionError::Receipt(format!("{error:?}")))?;
         let observed_post = self.checkpoint("final prepared topology")?;
         if self.pre_readback.state.dependencies != *self.pre_oracle.edges()
             || self.pre_readback.state.eligible != self.pre_oracle.eligible_tasks()
@@ -504,10 +955,11 @@ impl<'a> TopologyCaseExecution<'a> {
         }
         let status_expectation =
             PreparedTransportExpectation::success(PublicOperation::CoordinatorStatus, "P01");
-        let repeated_status = self.scenario.status("P01").map_err(fixture)?;
-        status_expectation.observe_success(&repeated_status)?;
+        let repeated_status_record = self.scenario.status_recorded("P01").map_err(fixture)?;
+        status_expectation.observe_success(&repeated_status_record)?;
+        let repeated_status = recorded_success_payload(&repeated_status_record)?;
         let repeated_post =
-            captured_readback(&repeated_status, &self.tasks, self.lifecycle_revision)?;
+            captured_readback(repeated_status, &self.tasks, self.lifecycle_revision)?;
         if repeated_post != final_expected {
             return Err(TopologyExecutionError::PublicReadback(
                 "repeated final normalized public status was not byte-stable".into(),
@@ -540,13 +992,23 @@ impl<'a> TopologyCaseExecution<'a> {
                 database_residue: cleanup.database_residue,
             },
         };
-        if let Some(mutation) = self.evidence_mutation {
+        if let Some(mutation) = self.evidence_mutation.filter(|_| !self.mutation_applied) {
             mutate_actual_evidence(&mut evidence, mutation)?;
         }
-        let receipt = match receipt_closure.observe(evidence.clone()).cloned() {
+        let receipt = match self
+            .receipt_intent
+            .observation
+            .observe(evidence.clone())
+            .cloned()
+        {
             Ok(receipt) => receipt,
             Err(error) => {
-                if receipt_closure.committed_receipt().is_some() {
+                if self
+                    .receipt_intent
+                    .observation
+                    .committed_receipt()
+                    .is_some()
+                {
                     return Err(TopologyExecutionError::Receipt(
                         "mutated evidence committed a receipt before failure".into(),
                     ));
@@ -554,13 +1016,14 @@ impl<'a> TopologyCaseExecution<'a> {
                 return Err(TopologyExecutionError::Receipt(format!("{error:?}")));
             }
         };
-        if receipt_closure.observe(evidence) != Err(ObservationError::SecondCommit)
-            || receipt_closure.committed_receipt() != Some(&receipt)
+        if self.receipt_intent.observation.observe(evidence) != Err(ObservationError::SecondCommit)
+            || self.receipt_intent.observation.committed_receipt() != Some(&receipt)
         {
             return Err(TopologyExecutionError::Receipt(
                 "a committed execution receipt was reusable or replaceable".into(),
             ));
         }
+        self.receipt_intent.commit(&receipt, &self.oracle)?;
         Ok(receipt)
     }
 
@@ -582,9 +1045,50 @@ impl<'a> TopologyCaseExecution<'a> {
     ) -> Result<CapturedPublicReadback, TopologyExecutionError> {
         let expectation =
             PreparedTransportExpectation::success(PublicOperation::CoordinatorStatus, "P01");
-        let status = self.scenario.status("P01").map_err(fixture)?;
-        expectation.observe_success(&status)?;
-        let readback = captured_readback(&status, &self.tasks, self.lifecycle_revision)?;
+        let mut status_record = self.scenario.status_recorded("P01").map_err(fixture)?;
+        if !self.mutation_applied {
+            match self.evidence_mutation {
+                Some(TopologyExpectationMutation::WireMethod) => {
+                    status_record.request_method = "resources/read".into();
+                    self.mutation_applied = true;
+                }
+                Some(TopologyExpectationMutation::WireTarget) => {
+                    status_record.arguments["path"] = Value::String("P99".into());
+                    self.mutation_applied = true;
+                }
+                _ => {}
+            }
+        }
+        expectation.observe_success(&status_record)?;
+        let mut status = recorded_success_payload(&status_record)?.clone();
+        if !self.mutation_applied
+            && self
+                .evidence_mutation
+                .is_some_and(|mutation| mutate_status_payload(&mut status, mutation))
+        {
+            self.mutation_applied = true;
+        }
+        let mut readback = captured_readback(&status, &self.tasks, self.lifecycle_revision)?;
+        if !self.mutation_applied {
+            match self.evidence_mutation {
+                Some(TopologyExpectationMutation::ReadbackOwner) => {
+                    readback.client = "stdio:wrong".into();
+                    self.mutation_applied = true;
+                }
+                Some(TopologyExpectationMutation::LifecycleRevision) => {
+                    readback.state.lifecycle_revision += 1;
+                    self.mutation_applied = true;
+                }
+                _ => {}
+            }
+        }
+        if label == "dependency edit"
+            && self.edit_checkpoints == 1
+            && self.evidence_mutation == Some(TopologyExpectationMutation::IntermediateEditStatus)
+        {
+            readback.state.allocation_cursor += 1;
+        }
+        self.receipt_intent.verify_readback_relations(&readback)?;
         if readback != self.expected_readback {
             return Err(TopologyExecutionError::PublicReadback(format!(
                 "{label} did not match the full expectation prepared before transport: expected={:?} observed={readback:?}",
@@ -640,7 +1144,8 @@ impl<'a> TopologyCaseExecution<'a> {
             stage: Some("implementation".into()),
             ..PreparedTransportExpectation::success(PublicOperation::CoordinatorNext, "P01")
         };
-        let (response, action) = self.scenario.next_with_response("P01").map_err(fixture)?;
+        let (response_record, action) = self.scenario.next_recorded("P01").map_err(fixture)?;
+        let response = recorded_success_payload(&response_record)?;
         if action.path != expected_path {
             return Err(TopologyExecutionError::Selection {
                 expected: expected_path,
@@ -654,9 +1159,12 @@ impl<'a> TopologyCaseExecution<'a> {
             "implement",
             "implementation",
         )?;
-        self.last_transport_result =
-            Some(captured_action_result(&expectation, &response, &action)?);
-        self.bind_assignment_evidence(expected, &action, &response)?;
+        self.last_transport_result = Some(captured_action_result(
+            &expectation,
+            &response_record,
+            &action,
+        )?);
+        self.bind_assignment_evidence(expected, &action, response)?;
         self.checkpoint("numeric implementation selection")?;
         Ok(action)
     }
@@ -674,7 +1182,7 @@ impl<'a> TopologyCaseExecution<'a> {
             "P01",
             &worker,
         );
-        let prompt = self.scenario.prompt(&worker).map_err(fixture)?;
+        let prompt = self.scenario.prompt_recorded(&worker).map_err(fixture)?;
         captured_success_result(&prompt_expectation, &prompt)?;
         self.checkpoint("worker prompt leaves full status unchanged")?;
         let task_name = worker.path.rsplit('/').next().unwrap_or("task");
@@ -691,9 +1199,10 @@ impl<'a> TopologyCaseExecution<'a> {
             .map_err(fixture)?;
         self.prepare_state_changing_checkpoint("implementation")?;
         let verify_expectation = PreparedTransportExpectation::for_verification("P01", &worker);
-        let verification = self.scenario.verify(&worker).map_err(fixture)?;
-        captured_success_result(&verify_expectation, &verification)?;
-        self.bind_verification_evidence(task, &verification, &implementation_commit)?;
+        let verification_record = self.scenario.verify_recorded(&worker).map_err(fixture)?;
+        captured_success_result(&verify_expectation, &verification_record)?;
+        let verification = recorded_success_payload(&verification_record)?;
+        self.bind_verification_evidence(task, verification, &implementation_commit)?;
         self.checkpoint("worker verification persists exact public gate")?;
         self.bind_committed_git_evidence(&implementation_commit);
         self.oracle
@@ -704,7 +1213,7 @@ impl<'a> TopologyCaseExecution<'a> {
         let completion_expectation = PreparedTransportExpectation::for_submission("P01", &worker);
         let completion = self
             .scenario
-            .submit(&worker, "completed")
+            .submit_recorded(&worker, "completed")
             .map_err(fixture)?;
         self.last_transport_result = Some(captured_success_result(
             &completion_expectation,
@@ -721,7 +1230,7 @@ impl<'a> TopologyCaseExecution<'a> {
             stage: Some("task_review".into()),
             ..PreparedTransportExpectation::success(PublicOperation::CoordinatorNext, "P01")
         };
-        let (review_response, review) = self.scenario.next_with_response("P01").map_err(fixture)?;
+        let (review_response, review) = self.scenario.next_recorded("P01").map_err(fixture)?;
         require_action(&review, &worker.path, "reviewer", "review", "task_review")?;
         self.last_transport_result = Some(captured_action_result(
             &review_expectation,
@@ -734,12 +1243,12 @@ impl<'a> TopologyCaseExecution<'a> {
             "P01",
             &review,
         );
-        let prompt = self.scenario.prompt(&review).map_err(fixture)?;
+        let prompt = self.scenario.prompt_recorded(&review).map_err(fixture)?;
         captured_success_result(&prompt_expectation, &prompt)?;
         self.checkpoint("review prompt leaves full status unchanged")?;
         self.prepare_expected_review_checkpoint(task, "checked_out", true)?;
         let verify_expectation = PreparedTransportExpectation::for_verification("P01", &review);
-        let verification = self.scenario.verify(&review).map_err(fixture)?;
+        let verification = self.scenario.verify_recorded(&review).map_err(fixture)?;
         captured_success_result(&verify_expectation, &verification)?;
         self.checkpoint("review verification preserves full checked-out status")?;
         self.prepare_expected_review_checkpoint(task, "completed", true)?;
@@ -747,7 +1256,7 @@ impl<'a> TopologyCaseExecution<'a> {
             PreparedTransportExpectation::for_submission("P01", &review);
         let review_completion = self
             .scenario
-            .submit(&review, "completed")
+            .submit_recorded(&review, "completed")
             .map_err(fixture)?;
         self.last_transport_result = Some(captured_success_result(
             &review_completion_expectation,
@@ -760,10 +1269,16 @@ impl<'a> TopologyCaseExecution<'a> {
             target: "P01".into(),
             class: PublicResultClass::CoordinationRejected,
         };
-        let rejection = self
+        let mut rejection = self
             .scenario
-            .call_rejected("coordinator_next", json!({"path": "P01"}))
+            .call_recorded("coordinator_next", json!({"path": "P01"}))
             .map_err(fixture)?;
+        if !self.mutation_applied
+            && self.evidence_mutation == Some(TopologyExpectationMutation::WireErrorIdentity)
+        {
+            rejection.tool_name = "coordinator_submit".into();
+            self.mutation_applied = true;
+        }
         rejection_expectation.observe(&rejection)?;
         self.checkpoint("rejected next leaves completed review unchanged")?;
         if self.oracle.eligible_tasks() != before_acceptance {
@@ -777,7 +1292,10 @@ impl<'a> TopologyCaseExecution<'a> {
         self.prepare_state_changing_checkpoint("implementation")?;
         let review_acceptance_expectation =
             PreparedTransportExpectation::for_submission("P01", &review);
-        let review_acceptance = self.scenario.submit(&review, "accepted").map_err(fixture)?;
+        let review_acceptance = self
+            .scenario
+            .submit_recorded(&review, "accepted")
+            .map_err(fixture)?;
         self.last_transport_result = Some(captured_success_result(
             &review_acceptance_expectation,
             &review_acceptance,
@@ -792,6 +1310,23 @@ impl<'a> TopologyCaseExecution<'a> {
         action: &Action,
         response: &Value,
     ) -> Result<(), TopologyExecutionError> {
+        let reservation_root =
+            required_str(response, "/structuredContent/repository/worktree_root")?;
+        self.receipt_intent.bind_capture(
+            IntentCaptureSlot::AssignmentPath(task),
+            PublicOperation::CoordinatorNext,
+            &action.path,
+        )?;
+        self.receipt_intent.bind_capture(
+            IntentCaptureSlot::AssignmentContext(task),
+            PublicOperation::CoordinatorNext,
+            &action.context_digest,
+        )?;
+        self.receipt_intent.bind_capture(
+            IntentCaptureSlot::ReservationRoot(task),
+            PublicOperation::CoordinatorNext,
+            reservation_root,
+        )?;
         let assignment = self
             .expected_readback
             .state
@@ -800,14 +1335,14 @@ impl<'a> TopologyCaseExecution<'a> {
             .ok_or_else(|| {
                 TopologyExecutionError::Oracle("expected assignment disappeared".into())
             })?;
+        assignment.assignment = Some(action.path.clone());
         assignment.generation = action.generation;
         assignment.context_digest = action.context_digest.clone();
         assignment.role = action.role.clone();
         assignment.action = action.action.clone();
         assignment.stage = action.stage.clone();
         assignment.state = "checked_out".into();
-        assignment.reservation_owner =
-            Some(required_str(response, "/structuredContent/repository/worktree_root")?.to_owned());
+        assignment.reservation_owner = Some(reservation_root.to_owned());
         self.expected_readback.state.git_evidence.repository_head = action.base_commit.clone();
         self.expected_readback.state.git_evidence.status_digest =
             required_str(response, "/structuredContent/repository/status_digest")?.to_owned();
@@ -821,6 +1356,11 @@ impl<'a> TopologyCaseExecution<'a> {
         implementation_commit: &str,
     ) -> Result<(), TopologyExecutionError> {
         let bundle_digest = required_str(response, "/structuredContent/bundle_digest")?.to_owned();
+        self.receipt_intent.bind_capture(
+            IntentCaptureSlot::GateBundle(task),
+            PublicOperation::CoordinatorVerify,
+            &bundle_digest,
+        )?;
         let assignment = self
             .expected_readback
             .state
@@ -923,6 +1463,55 @@ fn predicted_final_oracle(
             .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
     }
     Ok(oracle)
+}
+
+fn predicted_selected_tasks(
+    program: &ValidatedPublicProgram,
+    tasks: &TopologyTasks,
+    pre_oracle: &OracleDependencyGraph,
+) -> Result<(Vec<TaskIdentity>, usize), TopologyExecutionError> {
+    let mut oracle = pre_oracle.clone();
+    for request in program.requests() {
+        if let PublicRequestShape::DependencyEdit(edit) = request {
+            for emitted in emitted_edit_calls(&edit.edits)? {
+                let edits = emitted
+                    .into_iter()
+                    .map(|mutation| oracle_edit_for(tasks, mutation))
+                    .collect::<Result<Vec<_>, _>>()?;
+                oracle
+                    .apply_proposed_batch(&edits)
+                    .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+            }
+        }
+    }
+    let accepted_count = match program.descriptor().semantic {
+        CaseSemantic::Top01 | CaseSemantic::Top10 | CaseSemantic::Top07 | CaseSemantic::Top08 => 0,
+        CaseSemantic::Top02 | CaseSemantic::Top05 | CaseSemantic::Top06 | CaseSemantic::Top09 => 1,
+        CaseSemantic::Top03 | CaseSemantic::Top04 => 2,
+        semantic => {
+            return Err(TopologyExecutionError::Program(format!(
+                "non-T03 semantic {semantic:?} reached topology selection prediction"
+            )));
+        }
+    };
+    let selection_count = accepted_count.max(1);
+    let mut selected = Vec::with_capacity(selection_count);
+    for ordinal in 0..selection_count {
+        let task =
+            oracle.eligible_tasks().into_iter().next().ok_or_else(|| {
+                TopologyExecutionError::Oracle("no predicted eligible task".into())
+            })?;
+        selected.push(task);
+        if ordinal < accepted_count {
+            oracle
+                .accept_implementation(task)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+            oracle
+                .accept_immediate_review(task)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+        }
+    }
+    Ok((selected, accepted_count))
 }
 
 fn oracle_edit_for(
@@ -1064,20 +1653,214 @@ fn mutate_actual_evidence(
             state.git_evidence.status_digest = "sha256:wrong-status".into();
         }
         TopologyExpectationMutation::Cleanup => evidence.cleanup.database_residue += 1,
+        TopologyExpectationMutation::DelayedIntent
+        | TopologyExpectationMutation::IntermediateEditStatus
+        | TopologyExpectationMutation::WireMethod
+        | TopologyExpectationMutation::WireTarget
+        | TopologyExpectationMutation::WireErrorIdentity
+        | TopologyExpectationMutation::AcceptedSnapshotId
+        | TopologyExpectationMutation::CandidateSnapshotId
+        | TopologyExpectationMutation::ReservationStructure
+        | TopologyExpectationMutation::PersistedGateStructure
+        | TopologyExpectationMutation::DirectGitEvidence
+        | TopologyExpectationMutation::RecursiveGitEvidence => {}
     }
     Ok(())
 }
 
+fn mutate_status_payload(status: &mut Value, mutation: TopologyExpectationMutation) -> bool {
+    let Some(structured) = status.get_mut("structuredContent") else {
+        return false;
+    };
+    match mutation {
+        TopologyExpectationMutation::Stage => structured
+            .pointer_mut("/scope/lifecycle_stage")
+            .is_some_and(|value| {
+                *value = Value::String("task_review".into());
+                true
+            }),
+        TopologyExpectationMutation::Review => structured
+            .pointer_mut("/scope/actions")
+            .and_then(Value::as_array_mut)
+            .and_then(|actions| {
+                actions
+                    .iter_mut()
+                    .find(|action| action.get("action").and_then(Value::as_str) == Some("review"))
+            })
+            .and_then(|action| action.get_mut("state"))
+            .is_some_and(|state| {
+                *state = Value::String("pending".into());
+                true
+            }),
+        TopologyExpectationMutation::Assignment => structured
+            .pointer_mut("/scope/actions")
+            .and_then(Value::as_array_mut)
+            .and_then(|actions| {
+                actions.iter_mut().find(|action| {
+                    action.get("action").and_then(Value::as_str) == Some("implement")
+                })
+            })
+            .and_then(|action| action.get_mut("state"))
+            .is_some_and(|state| {
+                *state = Value::String("returned".into());
+                true
+            }),
+        TopologyExpectationMutation::PlanningGit => {
+            let planning = structured
+                .pointer_mut("/scope/planning/accepted/snapshot_digest")
+                .is_some_and(|value| {
+                    *value = Value::String("sha256:wrong-planning".into());
+                    true
+                });
+            let git = structured
+                .pointer_mut("/scope/git_evidence/recursive/spans/0/head_commit")
+                .is_some_and(|value| {
+                    *value = Value::String("commit:wrong-head".into());
+                    true
+                });
+            planning || git
+        }
+        TopologyExpectationMutation::Generation => structured
+            .pointer_mut("/scope/actions/0/generation")
+            .is_some_and(|value| {
+                if let Some(generation) = value.as_u64() {
+                    *value = Value::from(generation + 1);
+                    true
+                } else {
+                    false
+                }
+            }),
+        TopologyExpectationMutation::Cursor => structured
+            .pointer_mut("/workspace/cursor")
+            .is_some_and(|value| {
+                if let Some(cursor) = value.as_u64() {
+                    *value = Value::from(cursor + 1);
+                    true
+                } else {
+                    false
+                }
+            }),
+        TopologyExpectationMutation::AssignmentContext => structured
+            .pointer_mut("/scope/actions")
+            .and_then(Value::as_array_mut)
+            .and_then(|actions| {
+                actions.iter_mut().find_map(|action| {
+                    (action.get("action").and_then(Value::as_str) == Some("implement"))
+                        .then(|| action.get_mut("assignment"))
+                        .flatten()
+                        .filter(|assignment| !assignment.is_null())
+                })
+            })
+            .and_then(|assignment| assignment.get_mut("context_digest"))
+            .is_some_and(|digest| {
+                *digest = Value::String("sha256:wrong-context".into());
+                true
+            }),
+        TopologyExpectationMutation::AssignmentGate => structured
+            .pointer_mut("/scope/actions")
+            .and_then(Value::as_array_mut)
+            .and_then(|actions| {
+                actions.iter_mut().find_map(|action| {
+                    (action.get("action").and_then(Value::as_str) == Some("implement"))
+                        .then(|| action.get_mut("persisted_gate"))
+                        .flatten()
+                        .filter(|gate| !gate.is_null())
+                })
+            })
+            .and_then(|gate| gate.get_mut("bundle_digest"))
+            .is_some_and(|digest| {
+                *digest = Value::String("sha256:wrong-gate".into());
+                true
+            }),
+        TopologyExpectationMutation::GitEvidence => structured
+            .pointer_mut("/scope/actions")
+            .and_then(Value::as_array_mut)
+            .is_some_and(|actions| {
+                let mut changed = false;
+                for action in actions {
+                    if let Some(digest) = action.pointer_mut("/assignment/repository/status_digest")
+                    {
+                        *digest = Value::String("sha256:wrong-status".into());
+                        changed = true;
+                    }
+                }
+                changed
+            }),
+        TopologyExpectationMutation::AcceptedSnapshotId => structured
+            .pointer_mut("/scope/planning/accepted/snapshot_id")
+            .is_some_and(|value| {
+                *value = Value::String("snapshot:wrong-accepted".into());
+                true
+            }),
+        TopologyExpectationMutation::CandidateSnapshotId => {
+            let Some(candidate) = structured.pointer_mut("/scope/planning/candidate") else {
+                return false;
+            };
+            if candidate.is_null() {
+                *candidate = json!({
+                    "snapshot_id": "snapshot:wrong-candidate",
+                    "snapshot_digest": "sha256:wrong-candidate"
+                });
+                true
+            } else {
+                false
+            }
+        }
+        TopologyExpectationMutation::ReservationStructure => structured
+            .pointer_mut("/scope/actions")
+            .and_then(Value::as_array_mut)
+            .and_then(|actions| {
+                actions.iter_mut().find_map(|action| {
+                    action
+                        .get_mut("reservation")
+                        .filter(|reservation| !reservation.is_null())
+                })
+            })
+            .and_then(Value::as_object_mut)
+            .and_then(|reservation| reservation.remove("active"))
+            .is_some(),
+        TopologyExpectationMutation::PersistedGateStructure => structured
+            .pointer_mut("/scope/actions")
+            .and_then(Value::as_array_mut)
+            .and_then(|actions| {
+                actions.iter_mut().find_map(|action| {
+                    action
+                        .get_mut("persisted_gate")
+                        .filter(|gate| !gate.is_null())
+                })
+            })
+            .and_then(Value::as_object_mut)
+            .and_then(|gate| gate.remove("required_gate"))
+            .is_some(),
+        TopologyExpectationMutation::DirectGitEvidence => structured
+            .pointer_mut("/scope/git_evidence/direct/aggregation")
+            .is_some_and(|value| {
+                *value = Value::String("recursive".into());
+                true
+            }),
+        TopologyExpectationMutation::RecursiveGitEvidence => structured
+            .pointer_mut("/scope/git_evidence/recursive/commits")
+            .and_then(Value::as_array_mut)
+            .and_then(|commits| commits.first_mut())
+            .and_then(|commit| commit.get_mut("tree_id"))
+            .is_some_and(|tree| {
+                *tree = Value::String(String::new());
+                true
+            }),
+        _ => false,
+    }
+}
+
 fn captured_success_result(
     expectation: &PreparedTransportExpectation,
-    response: &Value,
+    record: &ToolCallWireRecord,
 ) -> Result<CapturedTransportResult, TopologyExecutionError> {
-    expectation.observe_success(response)
+    expectation.observe_success(record)
 }
 
 fn captured_action_result(
     expectation: &PreparedTransportExpectation,
-    response: &Value,
+    record: &ToolCallWireRecord,
     action: &Action,
 ) -> Result<CapturedTransportResult, TopologyExecutionError> {
     if action.path.is_empty()
@@ -1090,12 +1873,20 @@ fn captured_action_result(
             expectation.operation.tool()
         )));
     }
-    expectation.observe_success(response)
+    expectation.observe_success(record)
 }
 
 fn capture_public_success(
-    response: &Value,
+    record: &ToolCallWireRecord,
 ) -> Result<CapturedPublicSuccess, TopologyExecutionError> {
+    let operation = public_operation_from_record(record)?;
+    let target = request_target(record)?;
+    let response = recorded_success_payload(record)?;
+    if record.raw_response.pointer("/result") != Some(response) {
+        return Err(TopologyExecutionError::PublicReadback(
+            "recorded success payload did not equal the actual JSON-RPC result".into(),
+        ));
+    }
     if response.get("isError").and_then(Value::as_bool) != Some(false) {
         return Err(TopologyExecutionError::PublicReadback(
             "public success did not carry isError=false".into(),
@@ -1104,49 +1895,17 @@ fn capture_public_success(
     let structured = response.get("structuredContent").ok_or_else(|| {
         TopologyExecutionError::PublicReadback("public success omitted structuredContent".into())
     })?;
-    let operation = if let Some(name) = structured.get("operation").and_then(Value::as_str) {
-        PublicOperation::from_tool(name).ok_or_else(|| {
-            TopologyExecutionError::PublicReadback(format!(
-                "public operation result used unknown operation {name:?}"
-            ))
-        })?
-    } else if structured.get("workspace").is_some() {
-        PublicOperation::CoordinatorStatus
-    } else if structured.get("repository").is_some()
-        && structured.get("action").is_some()
-        && structured.get("generation").is_some()
-    {
-        PublicOperation::CoordinatorNext
-    } else if structured.get("return_contract").is_some()
-        || structured
-            .get("prompt")
-            .is_some_and(|prompt| prompt.get("return_contract").is_some())
-    {
-        PublicOperation::CoordinatorPrompt
-    } else if structured.get("bundle_digest").is_some()
-        && structured.get("results").is_some()
-        && structured.get("required_gate").is_some()
-    {
-        PublicOperation::CoordinatorVerify
-    } else {
-        return Err(TopologyExecutionError::PublicReadback(format!(
-            "could not classify public success from its real envelope: {structured}"
-        )));
-    };
     let envelope = structured.get("prompt").unwrap_or(structured);
     let path = if operation == PublicOperation::CoordinatorStatus {
         required_str(structured, "/scope/scope")?.to_owned()
     } else {
         required_str(envelope, "/path")?.to_owned()
     };
-    let target = path
-        .split('/')
-        .next()
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            TopologyExecutionError::PublicReadback("public result path is empty".into())
-        })?
-        .to_owned();
+    if !path.starts_with(&target) {
+        return Err(TopologyExecutionError::PublicReadback(format!(
+            "response path {path:?} did not match recorded request target {target:?}"
+        )));
+    }
     Ok(CapturedPublicSuccess {
         result: CapturedTransportResult {
             operation_names: vec![operation.tool().into()],
@@ -1182,41 +1941,23 @@ fn capture_public_success(
 }
 
 fn captured_failure_result(
-    error: &HarnessError,
+    record: &ToolCallWireRecord,
 ) -> Result<CapturedTransportResult, TopologyExecutionError> {
+    let operation_name = public_operation_from_record(record)?;
+    let target = request_target(record)?;
+    let ToolCallOutcome::Failure(error) = &record.outcome else {
+        return Err(TopologyExecutionError::PublicReadback(
+            "prepared failure received a recorded success".into(),
+        ));
+    };
     let failure = error
         .structured_tool_failure()
         .map_err(TopologyExecutionError::PublicReadback)?;
-    let operation_name = error
-        .detail
-        .split_whitespace()
-        .next()
-        .and_then(PublicOperation::from_tool)
-        .ok_or_else(|| {
-            TopologyExecutionError::PublicReadback(format!(
-                "could not classify rejected operation from {:?}",
-                error.detail
-            ))
-        })?;
-    let target_path = failure
-        .get("path")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            failure
-                .get("message")
-                .and_then(Value::as_str)
-                .and_then(canonical_path_from_message)
-        })
-        .ok_or_else(|| {
-            TopologyExecutionError::PublicReadback(
-                "public failure omitted target path evidence".into(),
-            )
-        })?;
-    let target = target_path
-        .split('/')
-        .next()
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| TopologyExecutionError::PublicReadback("failure path is empty".into()))?;
+    if record.raw_response.pointer("/result") != error.response.as_ref() {
+        return Err(TopologyExecutionError::PublicReadback(
+            "recorded failure payload did not equal the actual JSON-RPC result".into(),
+        ));
+    }
     let code = required_str(failure, "/code")?;
     let class = match code {
         "coordination_rejected" => PublicResultClass::CoordinationRejected,
@@ -1234,25 +1975,68 @@ fn captured_failure_result(
     };
     Ok(CapturedTransportResult {
         operation_names: vec![operation_name.tool().into()],
-        target: target.into(),
+        target,
         class,
     })
 }
 
-fn canonical_path_from_message(message: &str) -> Option<&str> {
-    message.split_whitespace().find_map(|word| {
-        let candidate = word
-            .trim_matches(|character: char| !character.is_ascii_alphanumeric() && character != '/');
-        candidate
-            .split('/')
-            .all(|segment| {
-                let mut bytes = segment.bytes();
-                matches!(bytes.next(), Some(b'P' | b'I' | b'S' | b'C' | b'T'))
-                    && bytes.clone().count() >= 2
-                    && bytes.all(|byte| byte.is_ascii_digit())
-            })
-            .then_some(candidate)
-    })
+fn public_operation_from_record(
+    record: &ToolCallWireRecord,
+) -> Result<PublicOperation, TopologyExecutionError> {
+    if record.request_method != "tools/call" {
+        return Err(TopologyExecutionError::PublicReadback(format!(
+            "unexpected JSON-RPC request method {:?}",
+            record.request_method
+        )));
+    }
+    PublicOperation::from_tool(&record.tool_name)
+        .or_else(|| {
+            matches!(
+                record.tool_name.as_str(),
+                "worker_prompt" | "reviewer_prompt"
+            )
+            .then_some(PublicOperation::CoordinatorPrompt)
+        })
+        .ok_or_else(|| {
+            TopologyExecutionError::PublicReadback(format!(
+                "unknown recorded public operation {:?}",
+                record.tool_name
+            ))
+        })
+}
+
+fn request_target(record: &ToolCallWireRecord) -> Result<String, TopologyExecutionError> {
+    let path = record
+        .arguments
+        .get("path")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            record
+                .arguments
+                .pointer("/command/path")
+                .and_then(Value::as_str)
+        })
+        .ok_or_else(|| {
+            TopologyExecutionError::PublicReadback(format!(
+                "recorded request omitted its target path: {:?}",
+                record.arguments
+            ))
+        })?;
+    path.split('/')
+        .next()
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| TopologyExecutionError::PublicReadback("request target is empty".into()))
+}
+
+fn recorded_success_payload(record: &ToolCallWireRecord) -> Result<&Value, TopologyExecutionError> {
+    match &record.outcome {
+        ToolCallOutcome::Success(result) => Ok(result),
+        ToolCallOutcome::Failure(error) => Err(TopologyExecutionError::PublicReadback(format!(
+            "{} unexpectedly failed at the recorded wire boundary: {error}",
+            record.tool_name
+        ))),
+    }
 }
 
 fn author_four_task_project(scenario: &mut LifecycleScenario) -> Result<(), String> {
@@ -1290,40 +2074,62 @@ fn apply_public_edits(
     tasks: &TopologyTasks,
     edits: &[DependencyMutation],
 ) -> Result<CapturedTransportResult, TopologyExecutionError> {
-    let target = edits
-        .first()
-        .ok_or_else(|| TopologyExecutionError::Program("empty dependency edit".into()))?
-        .target;
-    if edits.iter().any(|edit| edit.target != target) {
-        let mut last_result = None;
-        for target in edits
-            .iter()
-            .map(|edit| edit.target)
-            .collect::<BTreeSet<_>>()
-        {
-            let grouped = edits
-                .iter()
-                .copied()
-                .filter(|edit| edit.target == target)
-                .collect::<Vec<_>>();
-            last_result = Some(apply_public_edits(scenario, tasks, &grouped)?);
-        }
-        return last_result.ok_or_else(|| {
-            TopologyExecutionError::Program("grouped dependency edit was empty".into())
-        });
+    let emitted = emitted_edit_calls(edits)?;
+    if emitted.len() != 1 {
+        return Err(TopologyExecutionError::Program(
+            "fixture setup edit unexpectedly emitted more than one public call".into(),
+        ));
     }
+    let edits = &emitted[0];
+    let target = edits[0].target;
     let target_identity = tasks.identity(target)?;
     let target_path = tasks.path(target_identity)?;
     let status_expectation =
         PreparedTransportExpectation::success(PublicOperation::CoordinatorStatus, "P01");
-    let status = scenario.status("P01").map_err(fixture)?;
-    status_expectation.observe_success(&status)?;
-    let generation = implementation_action(&status, target_path)?
+    let status_record = scenario.status_recorded("P01").map_err(fixture)?;
+    status_expectation.observe_success(&status_record)?;
+    let status = recorded_success_payload(&status_record)?;
+    let generation = implementation_action(status, target_path)?
         .get("generation")
         .and_then(Value::as_u64)
         .ok_or_else(|| {
             TopologyExecutionError::PublicReadback("action generation missing".into())
         })?;
+    apply_public_edit_call(scenario, tasks, edits, generation)
+}
+
+fn emitted_edit_calls(
+    edits: &[DependencyMutation],
+) -> Result<Vec<Vec<DependencyMutation>>, TopologyExecutionError> {
+    if edits.is_empty() {
+        return Err(TopologyExecutionError::Program(
+            "empty dependency edit".into(),
+        ));
+    }
+    let mut grouped = BTreeMap::<TaskReference, Vec<DependencyMutation>>::new();
+    for edit in edits {
+        grouped.entry(edit.target).or_default().push(*edit);
+    }
+    Ok(grouped.into_values().collect())
+}
+
+fn apply_public_edit_call(
+    scenario: &mut LifecycleScenario,
+    tasks: &TopologyTasks,
+    edits: &[DependencyMutation],
+    generation: u64,
+) -> Result<CapturedTransportResult, TopologyExecutionError> {
+    let target = edits
+        .first()
+        .ok_or_else(|| TopologyExecutionError::Program("empty emitted dependency edit".into()))?
+        .target;
+    if edits.iter().any(|edit| edit.target != target) {
+        return Err(TopologyExecutionError::Program(
+            "one emitted coordinator_edit contains multiple targets".into(),
+        ));
+    }
+    let target_identity = tasks.identity(target)?;
+    let target_path = tasks.path(target_identity)?;
     let operations = edits
         .iter()
         .map(|edit| {
@@ -1342,7 +2148,7 @@ fn apply_public_edits(
         ..PreparedTransportExpectation::success(PublicOperation::CoordinatorEdit, "P01")
     };
     let response = scenario
-        .call(
+        .call_recorded(
             "coordinator_edit",
             json!({
                 "path": target_path,
@@ -1362,13 +2168,22 @@ fn captured_bindings(
     label: &str,
 ) -> Result<CapturedBindings, TopologyExecutionError> {
     let accepted = pre.state.planning.accepted_snapshot.clone();
+    let accepted_id = pre
+        .state
+        .planning
+        .accepted_snapshot_id
+        .clone()
+        .ok_or_else(|| {
+            TopologyExecutionError::Program("accepted snapshot identity is absent".into())
+        })?;
     let assignment = pre
         .state
         .assignments
         .get(&tasks.identities[0])
         .ok_or_else(|| TopologyExecutionError::Program("primary assignment is absent".into()))?
         .assignment
-        .clone();
+        .clone()
+        .unwrap_or_else(|| "absent-assignment".into());
     CapturedBindings::try_new(
         program,
         [
@@ -1402,10 +2217,7 @@ fn captured_bindings(
             ),
             (CaptureSlot::RequestedGeneration, CapturedValue::Number(1)),
             (CaptureSlot::ObservedGeneration, CapturedValue::Number(1)),
-            (
-                CaptureSlot::ContextKey,
-                CapturedValue::Text(accepted.clone()),
-            ),
+            (CaptureSlot::ContextKey, CapturedValue::Text(accepted_id)),
             (
                 CaptureSlot::ContextDigest,
                 CapturedValue::Text(accepted.clone()),
@@ -1435,6 +2247,7 @@ fn captured_readback(
     let structured = status.get("structuredContent").ok_or_else(|| {
         TopologyExecutionError::PublicReadback("status omitted structuredContent".into())
     })?;
+    let strict = strict_status_content(structured)?;
     let workspace = required_str(structured, "/workspace/workspace_key")?.to_owned();
     let cursor = required_u64(structured, "/workspace/cursor")?;
     let project_paths = required_array(structured, "/workspace/project_paths")?
@@ -1500,7 +2313,7 @@ fn captured_readback(
         let generation = required_field_u64(implement, "generation")?;
         let assignment = implement.get("assignment").filter(|value| !value.is_null());
         let context_digest = assignment
-            .and_then(|value| value.get("context_digest"))
+            .and_then(|assignment| assignment.get("context_digest"))
             .and_then(Value::as_str)
             .unwrap_or(&accepted_snapshot)
             .to_owned();
@@ -1534,14 +2347,16 @@ fn captured_readback(
         assignments.insert(
             task,
             CapturedAssignmentState {
-                assignment: format!("{path}:g{generation}"),
+                assignment: assignment
+                    .map(|assignment| required_str(assignment, "/path").map(str::to_owned))
+                    .transpose()?,
                 generation,
                 context_key: implement
-                    .pointer("/selected_snapshot/snapshot_digest")
+                    .pointer("/selected_snapshot/snapshot_id")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
                         TopologyExecutionError::PublicReadback(format!(
-                            "{path} omitted selected snapshot digest"
+                            "{path} omitted selected snapshot identity"
                         ))
                     })?
                     .to_owned(),
@@ -1657,7 +2472,24 @@ fn captured_readback(
             eligible,
             assignments,
             planning: CapturedPlanningState {
+                accepted_snapshot_id: Some(
+                    strict
+                        .scope
+                        .as_ref()
+                        .and_then(|scope| scope.planning.accepted.as_ref())
+                        .ok_or_else(|| {
+                            TopologyExecutionError::PublicReadback(
+                                "topology status omitted accepted planning basis".into(),
+                            )
+                        })?
+                        .snapshot_id
+                        .clone(),
+                ),
                 accepted_snapshot: accepted_snapshot.clone(),
+                candidate_snapshot_id: scope
+                    .pointer("/planning/candidate/snapshot_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 candidate_snapshot,
                 basis_digest: accepted_snapshot,
                 interrupted_stage: scope
@@ -1687,6 +2519,150 @@ fn captured_readback(
             publication: None,
         },
     })
+}
+
+fn strict_status_content(value: &Value) -> Result<StrictStatusContent, TopologyExecutionError> {
+    let status: StrictStatusContent = serde_json::from_value(value.clone()).map_err(|error| {
+        TopologyExecutionError::PublicReadback(format!(
+            "status failed complete test-owned wire normalization: {error}"
+        ))
+    })?;
+    if status.workspace.registered
+        && (status.workspace.workspace_key.is_empty()
+            || status.workspace.cursor.is_none()
+            || status.workspace.project_paths.is_empty())
+    {
+        return Err(TopologyExecutionError::PublicReadback(
+            "registered workspace status omitted key, cursor, or project paths".into(),
+        ));
+    }
+    let scope = status.scope.as_ref().ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("scoped status omitted scope".into())
+    })?;
+    if scope.scope.is_empty()
+        || scope.lifecycle_stage.is_empty()
+        || scope.git_evidence.path != scope.scope
+        || scope.git_evidence.direct.aggregation != "direct"
+        || scope.git_evidence.recursive.aggregation != "recursive"
+    {
+        return Err(TopologyExecutionError::PublicReadback(
+            "status scope or Git aggregation identity is malformed".into(),
+        ));
+    }
+    if scope
+        .planning
+        .accepted
+        .as_ref()
+        .is_some_and(|basis| basis.snapshot_id.is_empty() || basis.snapshot_digest.is_empty())
+        || scope
+            .planning
+            .candidate
+            .as_ref()
+            .is_some_and(|basis| basis.snapshot_id.is_empty() || basis.snapshot_digest.is_empty())
+    {
+        return Err(TopologyExecutionError::PublicReadback(
+            "planning snapshot identity/digest pair is malformed".into(),
+        ));
+    }
+    for action in &scope.actions {
+        if action.path.is_empty()
+            || action.role.is_empty()
+            || action.action.is_empty()
+            || action.stage.is_empty()
+            || action.state.is_empty()
+            || action.selected_snapshot.as_ref().is_none_or(|basis| {
+                basis.snapshot_id.is_empty() || basis.snapshot_digest.is_empty()
+            })
+        {
+            return Err(TopologyExecutionError::PublicReadback(
+                "action omitted path/generation/role/action/stage/state/snapshot".into(),
+            ));
+        }
+        if let Some(assignment) = &action.assignment
+            && (assignment.path != action.path
+                || assignment.generation != action.generation
+                || assignment.role != action.role
+                || assignment.action != action.action
+                || assignment.stage != action.stage
+                || assignment.state != action.state
+                || assignment.context_digest.is_empty()
+                || assignment.planning_snapshot_digest.is_empty()
+                || assignment.check_policy_blob.is_empty()
+                || assignment.check_policy_digest.is_empty()
+                || assignment.repository.repository_root.is_empty()
+                || assignment.repository.worktree_root.is_empty()
+                || assignment.repository.branch.is_empty()
+                || assignment.repository.base_commit.is_empty()
+                || assignment.repository.base_tree.is_empty()
+                || assignment.repository.status_digest.is_empty())
+        {
+            return Err(TopologyExecutionError::PublicReadback(format!(
+                "{} assignment structure is incomplete or disagrees with its action",
+                action.path
+            )));
+        }
+        if let Some(reservation) = &action.reservation
+            && reservation.worktree_root.is_empty()
+        {
+            return Err(TopologyExecutionError::PublicReadback(format!(
+                "{} reservation omitted worktree root",
+                action.path
+            )));
+        }
+        if let Some(gate) = &action.persisted_gate
+            && (gate.bundle_digest.is_empty()
+                || gate.required_gate.is_empty()
+                || gate.git_observation_digest.is_empty()
+                || gate.recorded_sequence == 0)
+        {
+            return Err(TopologyExecutionError::PublicReadback(format!(
+                "{} persisted gate is incomplete",
+                action.path
+            )));
+        }
+    }
+    validate_strict_git_set(&scope.git_evidence.direct)?;
+    validate_strict_git_set(&scope.git_evidence.recursive)?;
+    Ok(status)
+}
+
+fn validate_strict_git_set(set: &StrictGitEvidenceSet) -> Result<(), TopologyExecutionError> {
+    let commits = set
+        .commits
+        .iter()
+        .map(|commit| commit.commit_id.as_str())
+        .collect::<BTreeSet<_>>();
+    for commit in &set.commits {
+        if commit.commit_id.is_empty()
+            || commit.tree_id.is_empty()
+            || commit.changed_paths.iter().any(String::is_empty)
+            || commit.parents.iter().any(String::is_empty)
+        {
+            return Err(TopologyExecutionError::PublicReadback(
+                "Git commit evidence contains an empty public field".into(),
+            ));
+        }
+    }
+    for span in &set.spans {
+        if span.path.is_empty()
+            || span.head_commit.is_empty()
+            || span
+                .commit_ids
+                .iter()
+                .any(|commit| !commits.contains(commit.as_str()))
+            || span.repository_basis.repository_root.is_empty()
+            || span.repository_basis.worktree_root.is_empty()
+            || span.repository_basis.branch.is_empty()
+            || span.repository_basis.base_commit.is_empty()
+            || span.repository_basis.base_tree.is_empty()
+            || span.repository_basis.status_digest.is_empty()
+        {
+            return Err(TopologyExecutionError::PublicReadback(
+                "Git span evidence is incomplete or references an absent commit".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn implementation_action<'a>(
