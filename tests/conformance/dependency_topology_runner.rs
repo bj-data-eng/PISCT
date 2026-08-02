@@ -289,6 +289,7 @@ pub(super) enum TopologyExpectationMutation {
     PersistedGateStructure,
     DirectGitEvidence,
     RecursiveGitEvidence,
+    RecursiveGitHeadNotProduced,
     OmittedScope,
     OmittedCursor,
     OmittedPlanningAccepted,
@@ -2394,6 +2395,7 @@ fn mutate_actual_evidence(
         | TopologyExpectationMutation::PersistedGateStructure
         | TopologyExpectationMutation::DirectGitEvidence
         | TopologyExpectationMutation::RecursiveGitEvidence
+        | TopologyExpectationMutation::RecursiveGitHeadNotProduced
         | TopologyExpectationMutation::OmittedScope
         | TopologyExpectationMutation::OmittedCursor
         | TopologyExpectationMutation::OmittedPlanningAccepted
@@ -2647,6 +2649,9 @@ fn mutate_status_payload(status: &mut Value, mutation: TopologyExpectationMutati
                 *tree = Value::String(String::new());
                 true
             }),
+        TopologyExpectationMutation::RecursiveGitHeadNotProduced => {
+            remove_recursive_tip_from_producer_span(structured)
+        }
         TopologyExpectationMutation::OmittedScope => structured
             .as_object_mut()
             .and_then(|object| object.remove("scope"))
@@ -2752,6 +2757,66 @@ fn mutate_status_payload(status: &mut Value, mutation: TopologyExpectationMutati
             }),
         _ => false,
     }
+}
+
+fn remove_recursive_tip_from_producer_span(structured: &mut Value) -> bool {
+    let Some(recursive) = structured
+        .pointer_mut("/scope/git_evidence/recursive")
+        .and_then(Value::as_object_mut)
+    else {
+        return false;
+    };
+    let parents = recursive
+        .get("commits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|commit| {
+            commit
+                .get("parents")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+        })
+        .collect::<BTreeSet<_>>();
+    let mut tips = recursive
+        .get("commits")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|commit| commit.get("commit_id").and_then(Value::as_str))
+        .filter(|commit| !parents.contains(commit))
+        .map(str::to_owned);
+    let Some(tip) = tips.next() else {
+        return false;
+    };
+    if tips.next().is_some() {
+        return false;
+    }
+    let Some(spans) = recursive.get_mut("spans").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut matching = spans
+        .iter_mut()
+        .filter(|span| span.get("head_commit").and_then(Value::as_str) == Some(tip.as_str()));
+    let Some(span) = matching.next() else {
+        return false;
+    };
+    if matching.next().is_some() {
+        return false;
+    }
+    let Some(commit_ids) = span.get_mut("commit_ids").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let Some(position) = commit_ids
+        .iter()
+        .position(|commit| commit.as_str() == Some(tip.as_str()))
+    else {
+        return false;
+    };
+    commit_ids.remove(position);
+    true
 }
 
 fn remove_action_member(structured: &mut Value, member: &str) -> bool {
@@ -3740,11 +3805,26 @@ fn current_repository_head(
         .spans
         .iter()
         .filter(|span| span.head_commit == tip.commit_id)
-        .count();
-    if matching_spans != 1 {
+        .collect::<Vec<_>>();
+    if matching_spans.len() != 1 {
         return Err(TopologyExecutionError::PublicReadback(format!(
-            "recursive Git topology tip must have one exact producer span, found {matching_spans}"
+            "recursive Git topology tip must have one exact producer span, found {}",
+            matching_spans.len()
         )));
+    }
+    let producer = matching_spans[0];
+    if producer.commit_ids.is_empty()
+        || producer
+            .commit_ids
+            .iter()
+            .filter(|commit| *commit == &producer.head_commit)
+            .count()
+            != 1
+    {
+        return Err(TopologyExecutionError::PublicReadback(
+            "recursive Git topology tip producer span must include its declared head exactly once"
+                .into(),
+        ));
     }
     Ok(tip.commit_id.clone())
 }

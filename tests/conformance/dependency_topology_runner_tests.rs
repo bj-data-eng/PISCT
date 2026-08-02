@@ -170,6 +170,11 @@ fn p04_c05_t03_direct_and_recursive_git_mutations_fail_before_receipt_commit() {
 }
 
 #[test]
+fn p04_c05_t03_recursive_git_head_must_be_produced_by_its_selected_span() {
+    assert_actual_mutation_rejected(TopologyExpectationMutation::RecursiveGitHeadNotProduced);
+}
+
+#[test]
 fn p04_c05_t03_raw_status_requires_every_nullable_member() {
     for mutation in [
         TopologyExpectationMutation::OmittedScope,
