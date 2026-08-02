@@ -204,19 +204,6 @@ impl MatrixCase {
         &self.required_readback
     }
 
-    pub(super) fn matches_authored_row(&self, row: &str) -> bool {
-        let fields = row.split('\t').collect::<Vec<_>>();
-        fields.len() == 8
-            && fields[0] == self.id.as_str()
-            && OwnerTask::parse(fields[1]) == Some(self.owner)
-            && CaseFamily::parse(fields[2]) == Some(self.family)
-            && fields[3] == self.graph_or_transition
-            && fields[4] == self.request
-            && fields[5] == self.precondition
-            && ExpectedResult::parse(fields[6]) == Some(self.expected_result)
-            && fields[7] == self.required_readback
-    }
-
     #[cfg(test)]
     pub(super) fn replace_authored_fields_for_test(&mut self, replacement: &Self) {
         self.graph_or_transition = replacement.graph_or_transition.clone();
@@ -514,6 +501,7 @@ impl TaskIdentity {
         self.cycle.project
     }
 
+    #[cfg(test)]
     pub(super) const fn task_number(self) -> u16 {
         self.task
     }
@@ -561,10 +549,12 @@ impl DependencyEdge {
         }
     }
 
+    #[cfg(test)]
     pub(super) const fn target(self) -> TaskIdentity {
         self.target
     }
 
+    #[cfg(test)]
     pub(super) const fn prerequisite(self) -> TaskIdentity {
         self.prerequisite
     }
@@ -898,33 +888,6 @@ impl OracleDependencyGraph {
             expected_eligible: expected.eligible_tasks(),
             expected_successors,
             graph_rejection,
-        })
-    }
-
-    pub(super) fn prepare_external_no_effect_expectation(
-        &self,
-        case: &MatrixCase,
-    ) -> Result<PreparedOracleExpectation, ExpectationPreparationError> {
-        if case.expected_result == ExpectedResult::Success {
-            return Err(ExpectationPreparationError::AuthoredRejectionValidated);
-        }
-        let expected_successors = self
-            .progress
-            .keys()
-            .copied()
-            .map(|task| {
-                let successors = self.successors(task).expect("task comes from oracle graph");
-                (task, successors)
-            })
-            .collect();
-        Ok(PreparedOracleExpectation {
-            case_id: case.id,
-            expected_result: case.expected_result,
-            required_readback: case.required_readback.clone(),
-            expected_edges: self.edges.clone(),
-            expected_eligible: self.eligible_tasks(),
-            expected_successors,
-            graph_rejection: None,
         })
     }
 

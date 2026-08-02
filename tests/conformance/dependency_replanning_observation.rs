@@ -1,7 +1,7 @@
 use super::{
     dependency_replanning_matrix::{
-        ExpectedResult, OracleDependencyGraph, PreparedOracleExpectation, ProjectIdentity,
-        TaskIdentity,
+        CaseId, ExpectedResult, MatrixCase, OracleDependencyGraph, PreparedOracleExpectation,
+        ProjectIdentity, TaskIdentity,
     },
     dependency_replanning_program::{
         AssignmentReference, BasisState, CaptureSlot, CapturedBindings, ContextReference,
@@ -19,6 +19,56 @@ use super::{
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone)]
+pub(super) struct PreparedObservationExpectation {
+    case_id: CaseId,
+    expected_result: ExpectedResult,
+    expected_edges: BTreeSet<super::dependency_replanning_matrix::DependencyEdge>,
+    expected_eligible: Vec<TaskIdentity>,
+}
+
+impl PreparedObservationExpectation {
+    pub(super) fn from_batch(expectation: PreparedOracleExpectation) -> Self {
+        Self {
+            case_id: expectation.case_id(),
+            expected_result: expectation.expected_result(),
+            expected_edges: expectation.expected_edges().clone(),
+            expected_eligible: expectation.expected_eligible().to_vec(),
+        }
+    }
+
+    pub(super) fn external_no_effect(
+        case: &MatrixCase,
+        oracle: &OracleDependencyGraph,
+    ) -> Result<Self, ObservationError> {
+        if case.expected_result() == ExpectedResult::Success {
+            return Err(ObservationError::ResultMismatch);
+        }
+        Ok(Self {
+            case_id: case.id(),
+            expected_result: case.expected_result(),
+            expected_edges: oracle.edges().clone(),
+            expected_eligible: oracle.eligible_tasks(),
+        })
+    }
+
+    const fn case_id(&self) -> CaseId {
+        self.case_id
+    }
+
+    const fn expected_result(&self) -> ExpectedResult {
+        self.expected_result
+    }
+
+    fn expected_edges(&self) -> &BTreeSet<super::dependency_replanning_matrix::DependencyEdge> {
+        &self.expected_edges
+    }
+
+    fn expected_eligible(&self) -> &[TaskIdentity] {
+        &self.expected_eligible
+    }
+}
+
+#[derive(Debug, Clone)]
 struct PendingObservation {
     program: ValidatedPublicProgram,
     token: ProgramToken,
@@ -29,7 +79,7 @@ struct PendingObservation {
     expected_pre_readback: NormalizedPublicReadback,
     expected_post_readback: NormalizedPublicReadback,
     expected_cleanup: CleanupReport,
-    oracle: PreparedOracleExpectation,
+    oracle: PreparedObservationExpectation,
 }
 
 #[derive(Debug, Clone)]
@@ -55,7 +105,7 @@ impl PreparedObservationClosure {
         &mut self,
         program: &ValidatedPublicProgram,
         oracle_pre_state: &OracleDependencyGraph,
-        oracle: PreparedOracleExpectation,
+        oracle: PreparedObservationExpectation,
         bindings: &CapturedBindings,
     ) -> Result<(), ObservationError> {
         match self.state {

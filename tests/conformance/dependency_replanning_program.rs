@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::dependency_replanning_matrix::{
-    CaseId, DependencyReplanningMatrix, ExpectedResult, MatrixCase,
+    CaseFamily, CaseId, DependencyReplanningMatrix, ExpectedResult, MatrixCase,
 };
 
 const MAX_PUBLIC_STEPS: usize = 12;
@@ -928,7 +928,7 @@ pub(super) struct AuthoredPublicProgram {
 impl AuthoredPublicProgram {
     fn lower(case: &MatrixCase, fixture_ordinal: usize) -> Result<Self, ProgramValidationError> {
         let descriptor = descriptor_for_case(case.id());
-        if !case.matches_authored_row(descriptor.authored_row) {
+        if !matrix_case_matches_authored_row(case, descriptor.authored_row) {
             return Err(ProgramValidationError::DescriptorMismatch);
         }
         let requests = descriptor.requests.clone();
@@ -1256,6 +1256,51 @@ impl AuthoredPublicProgram {
     pub(super) fn replace_first_step_request_for_test(&mut self, replacement: &MatrixCase) {
         self.steps[0].request = descriptor_for_case(replacement.id()).requests[0].clone();
         self.steps[0].operation = self.steps[0].request.operation();
+    }
+}
+
+pub(super) fn matrix_case_matches_authored_row(case: &MatrixCase, row: &str) -> bool {
+    let fields = row.split('\t').collect::<Vec<_>>();
+    fields.len() == 8
+        && fields[0] == case.id().as_str()
+        && fields[1] == owner_token(case.family())
+        && fields[2] == family_token(case.family())
+        && fields[3] == case.graph_or_transition()
+        && fields[4] == case.request()
+        && fields[5] == case.precondition()
+        && fields[6] == result_token(case.expected_result())
+        && fields[7] == case.required_readback()
+}
+
+const fn owner_token(family: CaseFamily) -> &'static str {
+    match family {
+        CaseFamily::Topology => "T03",
+        CaseFamily::InvalidTopology => "T04",
+        CaseFamily::Replanning => "T05",
+        CaseFamily::Reconciliation => "T06",
+        CaseFamily::Resumption => "T07",
+        CaseFamily::Coverage => "T08",
+    }
+}
+
+const fn family_token(family: CaseFamily) -> &'static str {
+    match family {
+        CaseFamily::Topology => "topology",
+        CaseFamily::InvalidTopology => "invalid topology",
+        CaseFamily::Replanning => "replanning",
+        CaseFamily::Reconciliation => "reconciliation",
+        CaseFamily::Resumption => "resumption",
+        CaseFamily::Coverage => "coverage",
+    }
+}
+
+const fn result_token(result: ExpectedResult) -> &'static str {
+    match result {
+        ExpectedResult::Success => "success",
+        ExpectedResult::CoordinationRejected => "coordination_rejected",
+        ExpectedResult::StaleGeneration => "stale_generation",
+        ExpectedResult::AuthorizationDenied => "authorization_denied",
+        ExpectedResult::RetryableBackendFailure => "retryable backend failure",
     }
 }
 
