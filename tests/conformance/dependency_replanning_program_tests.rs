@@ -223,6 +223,177 @@ fn oracle_fixture(case: &MatrixCase) -> (OracleDependencyGraph, PreparedOracleEx
     (oracle, expectation)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RawCaptureCase {
+    Top01,
+    Top02,
+    Top03,
+    Top04,
+    Top05,
+    Top06,
+    Top07,
+    Top08,
+    Top09,
+    Top10,
+    Neg01,
+    Neg02,
+    Neg03,
+    Neg04,
+    Neg05,
+    Neg06,
+    Neg07,
+    Neg08,
+    Neg09,
+    Neg10,
+    Neg11,
+    Neg12,
+    Neg13,
+    Neg14,
+    Rpl01,
+    Rpl02,
+    Rpl03,
+    Rpl04,
+    Rpl05,
+    Rpl06,
+    Rpl07,
+    Rec01,
+    Rec02,
+    Rec03,
+    Rec04,
+    Rec05,
+    Rec06,
+    Rec07,
+    Rec08,
+    Rec09,
+    Res01,
+    Res02,
+    Res03,
+    Res04,
+    Res05,
+    Cov01,
+    Cov02,
+    Cov03,
+    Cov04,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UnknownRawCaptureCase;
+
+impl RawCaptureCase {
+    const ALL: [Self; 49] = [
+        Self::Top01,
+        Self::Top02,
+        Self::Top03,
+        Self::Top04,
+        Self::Top05,
+        Self::Top06,
+        Self::Top07,
+        Self::Top08,
+        Self::Top09,
+        Self::Top10,
+        Self::Neg01,
+        Self::Neg02,
+        Self::Neg03,
+        Self::Neg04,
+        Self::Neg05,
+        Self::Neg06,
+        Self::Neg07,
+        Self::Neg08,
+        Self::Neg09,
+        Self::Neg10,
+        Self::Neg11,
+        Self::Neg12,
+        Self::Neg13,
+        Self::Neg14,
+        Self::Rpl01,
+        Self::Rpl02,
+        Self::Rpl03,
+        Self::Rpl04,
+        Self::Rpl05,
+        Self::Rpl06,
+        Self::Rpl07,
+        Self::Rec01,
+        Self::Rec02,
+        Self::Rec03,
+        Self::Rec04,
+        Self::Rec05,
+        Self::Rec06,
+        Self::Rec07,
+        Self::Rec08,
+        Self::Rec09,
+        Self::Res01,
+        Self::Res02,
+        Self::Res03,
+        Self::Res04,
+        Self::Res05,
+        Self::Cov01,
+        Self::Cov02,
+        Self::Cov03,
+        Self::Cov04,
+    ];
+
+    fn try_from_case_id(case_id: &str) -> Result<Self, UnknownRawCaptureCase> {
+        match case_id {
+            "TOP-01" => Ok(Self::Top01),
+            "TOP-02" => Ok(Self::Top02),
+            "TOP-03" => Ok(Self::Top03),
+            "TOP-04" => Ok(Self::Top04),
+            "TOP-05" => Ok(Self::Top05),
+            "TOP-06" => Ok(Self::Top06),
+            "TOP-07" => Ok(Self::Top07),
+            "TOP-08" => Ok(Self::Top08),
+            "TOP-09" => Ok(Self::Top09),
+            "TOP-10" => Ok(Self::Top10),
+            "NEG-01" => Ok(Self::Neg01),
+            "NEG-02" => Ok(Self::Neg02),
+            "NEG-03" => Ok(Self::Neg03),
+            "NEG-04" => Ok(Self::Neg04),
+            "NEG-05" => Ok(Self::Neg05),
+            "NEG-06" => Ok(Self::Neg06),
+            "NEG-07" => Ok(Self::Neg07),
+            "NEG-08" => Ok(Self::Neg08),
+            "NEG-09" => Ok(Self::Neg09),
+            "NEG-10" => Ok(Self::Neg10),
+            "NEG-11" => Ok(Self::Neg11),
+            "NEG-12" => Ok(Self::Neg12),
+            "NEG-13" => Ok(Self::Neg13),
+            "NEG-14" => Ok(Self::Neg14),
+            "RPL-01" => Ok(Self::Rpl01),
+            "RPL-02" => Ok(Self::Rpl02),
+            "RPL-03" => Ok(Self::Rpl03),
+            "RPL-04" => Ok(Self::Rpl04),
+            "RPL-05" => Ok(Self::Rpl05),
+            "RPL-06" => Ok(Self::Rpl06),
+            "RPL-07" => Ok(Self::Rpl07),
+            "REC-01" => Ok(Self::Rec01),
+            "REC-02" => Ok(Self::Rec02),
+            "REC-03" => Ok(Self::Rec03),
+            "REC-04" => Ok(Self::Rec04),
+            "REC-05" => Ok(Self::Rec05),
+            "REC-06" => Ok(Self::Rec06),
+            "REC-07" => Ok(Self::Rec07),
+            "REC-08" => Ok(Self::Rec08),
+            "REC-09" => Ok(Self::Rec09),
+            "RES-01" => Ok(Self::Res01),
+            "RES-02" => Ok(Self::Res02),
+            "RES-03" => Ok(Self::Res03),
+            "RES-04" => Ok(Self::Res04),
+            "RES-05" => Ok(Self::Res05),
+            "COV-01" => Ok(Self::Cov01),
+            "COV-02" => Ok(Self::Cov02),
+            "COV-03" => Ok(Self::Cov03),
+            "COV-04" => Ok(Self::Cov04),
+            _ => Err(UnknownRawCaptureCase),
+        }
+    }
+
+    fn from_case_id(case_id: &str) -> Self {
+        Self::try_from_case_id(case_id).unwrap_or_else(|UnknownRawCaptureCase| {
+            panic!("raw capture received unrecognized case {case_id}")
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum CapturedLifecycleKind {
     Pending,
@@ -638,12 +809,90 @@ struct CapturedClosureReferences {
     reseeded: BTreeSet<u16>,
 }
 
-fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
+#[derive(Debug, Clone, Copy)]
+enum RawClosureProfile {
+    Empty,
+    ReturnedAuthor,
+    ReseededAuthor,
+    PreserveThree,
+    ReplaceOne,
+    ReplaceClosure,
+    ReplaceClosurePreserveFour,
+    AddFour,
+    RemoveOne,
+    ReleaseOne,
+    PreserveAll,
+    InvalidateEvidence,
+    ReseedOne,
+}
+
+fn captured_closure_profile(case: RawCaptureCase) -> RawClosureProfile {
+    use RawCaptureCase as Case;
+    match case {
+        Case::Top01
+        | Case::Top02
+        | Case::Top03
+        | Case::Top04
+        | Case::Top05
+        | Case::Top06
+        | Case::Top07
+        | Case::Top08
+        | Case::Top09
+        | Case::Top10
+        | Case::Neg01
+        | Case::Neg02
+        | Case::Neg03
+        | Case::Neg04
+        | Case::Neg05
+        | Case::Neg06
+        | Case::Neg07
+        | Case::Neg08
+        | Case::Neg09
+        | Case::Neg10
+        | Case::Neg11
+        | Case::Neg12
+        | Case::Neg13
+        | Case::Neg14
+        | Case::Rpl01
+        | Case::Rpl02
+        | Case::Rpl03
+        | Case::Rpl06
+        | Case::Cov01
+        | Case::Cov02
+        | Case::Cov03
+        | Case::Cov04 => RawClosureProfile::Empty,
+        Case::Rpl04 => RawClosureProfile::ReturnedAuthor,
+        Case::Rpl05 | Case::Rpl07 => RawClosureProfile::ReseededAuthor,
+        Case::Rec01 => RawClosureProfile::PreserveThree,
+        Case::Rec02 => RawClosureProfile::ReplaceOne,
+        Case::Rec03 => RawClosureProfile::ReplaceClosure,
+        Case::Rec04 => RawClosureProfile::ReplaceClosurePreserveFour,
+        Case::Rec05 => RawClosureProfile::AddFour,
+        Case::Rec06 => RawClosureProfile::RemoveOne,
+        Case::Rec07 => RawClosureProfile::ReleaseOne,
+        Case::Rec08 | Case::Res01 | Case::Res02 | Case::Res03 | Case::Res04 => {
+            RawClosureProfile::PreserveAll
+        }
+        Case::Rec09 => RawClosureProfile::InvalidateEvidence,
+        Case::Res05 => RawClosureProfile::ReseedOne,
+    }
+}
+
+fn captured_closure_references(case: RawCaptureCase) -> CapturedClosureReferences {
     let set = |values: &[u16]| values.iter().copied().collect::<BTreeSet<_>>();
     let empty = || BTreeSet::new();
     let (preserved, invalidated, released, evidence_invalidated, added, removed, reseeded) =
-        match case_id {
-            "RPL-04" => (
+        match captured_closure_profile(case) {
+            RawClosureProfile::Empty => (
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+            ),
+            RawClosureProfile::ReturnedAuthor => (
                 empty(),
                 empty(),
                 set(&[1]),
@@ -652,7 +901,7 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
                 empty(),
                 set(&[1]),
             ),
-            "RPL-05" | "RPL-07" => (
+            RawClosureProfile::ReseededAuthor => (
                 empty(),
                 empty(),
                 empty(),
@@ -661,7 +910,7 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
                 empty(),
                 set(&[1]),
             ),
-            "REC-01" => (
+            RawClosureProfile::PreserveThree => (
                 set(&[3]),
                 empty(),
                 empty(),
@@ -670,7 +919,7 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
                 empty(),
                 empty(),
             ),
-            "REC-02" => (
+            RawClosureProfile::ReplaceOne => (
                 empty(),
                 set(&[1]),
                 empty(),
@@ -679,7 +928,7 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
                 empty(),
                 set(&[1]),
             ),
-            "REC-03" => (
+            RawClosureProfile::ReplaceClosure => (
                 empty(),
                 set(&[1, 2, 3]),
                 empty(),
@@ -688,7 +937,7 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
                 empty(),
                 set(&[1, 2, 3]),
             ),
-            "REC-04" => (
+            RawClosureProfile::ReplaceClosurePreserveFour => (
                 set(&[4]),
                 set(&[1, 2, 3]),
                 empty(),
@@ -697,7 +946,7 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
                 empty(),
                 set(&[1, 2, 3]),
             ),
-            "REC-05" => (
+            RawClosureProfile::AddFour => (
                 set(&[1, 2, 3]),
                 empty(),
                 empty(),
@@ -706,7 +955,7 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
                 empty(),
                 set(&[4]),
             ),
-            "REC-06" => (
+            RawClosureProfile::RemoveOne => (
                 set(&[2, 3, 4]),
                 set(&[1]),
                 empty(),
@@ -715,7 +964,7 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
                 set(&[1]),
                 empty(),
             ),
-            "REC-07" => (
+            RawClosureProfile::ReleaseOne => (
                 set(&[3]),
                 set(&[1]),
                 set(&[1]),
@@ -724,7 +973,7 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
                 empty(),
                 set(&[1]),
             ),
-            "REC-08" => (
+            RawClosureProfile::PreserveAll => (
                 set(&[1, 2, 3, 4]),
                 empty(),
                 empty(),
@@ -733,7 +982,7 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
                 empty(),
                 empty(),
             ),
-            "REC-09" => (
+            RawClosureProfile::InvalidateEvidence => (
                 set(&[1, 2, 3, 4]),
                 empty(),
                 empty(),
@@ -742,16 +991,7 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
                 empty(),
                 empty(),
             ),
-            "RES-01" | "RES-02" | "RES-03" | "RES-04" => (
-                set(&[1, 2, 3, 4]),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-            ),
-            "RES-05" => (
+            RawClosureProfile::ReseedOne => (
                 empty(),
                 empty(),
                 empty(),
@@ -759,15 +999,6 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
                 empty(),
                 empty(),
                 set(&[1]),
-            ),
-            _ => (
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
             ),
         };
     CapturedClosureReferences {
@@ -781,86 +1012,178 @@ fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
     }
 }
 
-fn captured_generation(case_id: &str, post: bool, bindings: &CapturedBindings) -> u64 {
+fn captured_generation(case: RawCaptureCase, post: bool, bindings: &CapturedBindings) -> u64 {
+    use RawCaptureCase as Case;
     let observed = bindings.number(CaptureSlot::ObservedGeneration);
-    if case_id == "RES-02"
-        || (post
-            && matches!(
-                case_id,
-                "RPL-01"
-                    | "RPL-05"
-                    | "RPL-06"
-                    | "RPL-07"
-                    | "REC-02"
-                    | "REC-03"
-                    | "REC-04"
-                    | "REC-05"
-                    | "REC-06"
-                    | "REC-07"
-                    | "REC-09"
-                    | "RES-05"
-            ))
-    {
-        observed + 1
-    } else if matches!(
-        case_id,
-        "TOP-01"
-            | "TOP-02"
-            | "TOP-03"
-            | "TOP-04"
-            | "TOP-05"
-            | "TOP-06"
-            | "TOP-07"
-            | "TOP-08"
-            | "TOP-09"
-            | "TOP-10"
-            | "NEG-01"
-            | "NEG-02"
-            | "NEG-03"
-            | "NEG-04"
-            | "NEG-05"
-            | "NEG-06"
-            | "NEG-07"
-            | "NEG-08"
-            | "NEG-09"
-            | "NEG-13"
-            | "NEG-14"
-    ) {
-        bindings.number(CaptureSlot::RequestedGeneration)
-    } else {
-        observed
+    match case {
+        Case::Top01
+        | Case::Top02
+        | Case::Top03
+        | Case::Top04
+        | Case::Top05
+        | Case::Top06
+        | Case::Top07
+        | Case::Top08
+        | Case::Top09
+        | Case::Top10
+        | Case::Neg01
+        | Case::Neg02
+        | Case::Neg03
+        | Case::Neg04
+        | Case::Neg05
+        | Case::Neg06
+        | Case::Neg07
+        | Case::Neg08
+        | Case::Neg09
+        | Case::Neg13
+        | Case::Neg14 => bindings.number(CaptureSlot::RequestedGeneration),
+        Case::Res02 => observed + 1,
+        Case::Rpl01
+        | Case::Rpl05
+        | Case::Rpl06
+        | Case::Rpl07
+        | Case::Rec02
+        | Case::Rec03
+        | Case::Rec04
+        | Case::Rec05
+        | Case::Rec06
+        | Case::Rec07
+        | Case::Rec09
+        | Case::Res05 => match post {
+            false => observed,
+            true => observed + 1,
+        },
+        Case::Neg10
+        | Case::Neg11
+        | Case::Neg12
+        | Case::Rpl02
+        | Case::Rpl03
+        | Case::Rpl04
+        | Case::Rec01
+        | Case::Rec08
+        | Case::Res01
+        | Case::Res03
+        | Case::Res04
+        | Case::Cov01
+        | Case::Cov02
+        | Case::Cov03
+        | Case::Cov04 => observed,
     }
 }
 
-fn captured_reservations(case_id: &str, post: bool) -> BTreeSet<TaskIdentity> {
-    let has_one = match case_id {
-        "NEG-11" | "NEG-12" | "RPL-02" | "RES-03" | "RES-04" => true,
-        "RPL-01" | "REC-01" => true,
-        "RPL-04" | "REC-02" | "REC-03" | "REC-04" | "REC-06" | "REC-07" => !post,
-        _ => false,
-    };
-    if case_id == "RES-02" {
-        BTreeSet::from([task(3)])
-    } else if has_one {
-        BTreeSet::from([task(1)])
-    } else {
-        BTreeSet::new()
+fn captured_reservations(case: RawCaptureCase, post: bool) -> BTreeSet<TaskIdentity> {
+    use RawCaptureCase as Case;
+    match case {
+        Case::Neg11
+        | Case::Neg12
+        | Case::Rpl01
+        | Case::Rpl02
+        | Case::Rec01
+        | Case::Res03
+        | Case::Res04 => BTreeSet::from([task(1)]),
+        Case::Rpl04 | Case::Rec02 | Case::Rec03 | Case::Rec04 | Case::Rec06 | Case::Rec07 => {
+            match post {
+                false => BTreeSet::from([task(1)]),
+                true => BTreeSet::new(),
+            }
+        }
+        Case::Res02 => BTreeSet::from([task(3)]),
+        Case::Top01
+        | Case::Top02
+        | Case::Top03
+        | Case::Top04
+        | Case::Top05
+        | Case::Top06
+        | Case::Top07
+        | Case::Top08
+        | Case::Top09
+        | Case::Top10
+        | Case::Neg01
+        | Case::Neg02
+        | Case::Neg03
+        | Case::Neg04
+        | Case::Neg05
+        | Case::Neg06
+        | Case::Neg07
+        | Case::Neg08
+        | Case::Neg09
+        | Case::Neg10
+        | Case::Neg13
+        | Case::Neg14
+        | Case::Rpl03
+        | Case::Rpl05
+        | Case::Rpl06
+        | Case::Rpl07
+        | Case::Rec05
+        | Case::Rec08
+        | Case::Rec09
+        | Case::Res01
+        | Case::Res05
+        | Case::Cov01
+        | Case::Cov02
+        | Case::Cov03
+        | Case::Cov04 => BTreeSet::new(),
     }
 }
 
-fn captured_evidence(case_id: &str, post: bool) -> BTreeSet<TaskIdentity> {
-    let numbers: &[u16] = match (case_id, post) {
-        ("REC-01", _) => &[1, 3],
-        ("REC-04", false) | ("REC-09", false) => &[1, 3],
-        ("REC-09", true) | ("RES-02", _) => &[3],
-        ("REC-02" | "REC-03" | "REC-04" | "REC-06" | "REC-07", true) => &[],
-        (
-            "NEG-12" | "RPL-01" | "RPL-02" | "RPL-03" | "RPL-04" | "RPL-05" | "RPL-06" | "RPL-07"
-            | "REC-02" | "REC-03" | "REC-05" | "REC-06" | "REC-07" | "RES-01" | "RES-03" | "RES-04"
-            | "RES-05",
-            _,
-        ) => &[1],
-        _ => &[],
+fn captured_evidence(case: RawCaptureCase, post: bool) -> BTreeSet<TaskIdentity> {
+    use RawCaptureCase as Case;
+    let numbers: &[u16] = match case {
+        Case::Rec01 => &[1, 3],
+        Case::Rec04 => match post {
+            false => &[1, 3],
+            true => &[],
+        },
+        Case::Rec09 => match post {
+            false => &[1, 3],
+            true => &[3],
+        },
+        Case::Res02 => &[3],
+        Case::Rec02 | Case::Rec03 | Case::Rec06 | Case::Rec07 => match post {
+            false => &[1],
+            true => &[],
+        },
+        Case::Neg12
+        | Case::Rpl01
+        | Case::Rpl02
+        | Case::Rpl03
+        | Case::Rpl04
+        | Case::Rpl05
+        | Case::Rpl06
+        | Case::Rpl07
+        | Case::Rec05
+        | Case::Res01
+        | Case::Res03
+        | Case::Res04
+        | Case::Res05 => &[1],
+        Case::Top01
+        | Case::Top02
+        | Case::Top03
+        | Case::Top04
+        | Case::Top05
+        | Case::Top06
+        | Case::Top07
+        | Case::Top08
+        | Case::Top09
+        | Case::Top10
+        | Case::Neg01
+        | Case::Neg02
+        | Case::Neg03
+        | Case::Neg04
+        | Case::Neg05
+        | Case::Neg06
+        | Case::Neg07
+        | Case::Neg08
+        | Case::Neg09
+        | Case::Neg10
+        | Case::Neg11
+        | Case::Neg13
+        | Case::Neg14
+        | Case::Rec08
+        | Case::Cov01
+        | Case::Cov02
+        | Case::Cov03
+        | Case::Cov04 => &[],
     };
     numbers.iter().map(|number| task(*number)).collect()
 }
@@ -952,11 +1275,12 @@ fn captured_reconciliation(references: &CapturedClosureReferences) -> CapturedRe
 }
 
 fn captured_state(case_id: &str, post: bool, bindings: &CapturedBindings) -> CapturedPublicState {
+    let raw_case = RawCaptureCase::from_case_id(case_id);
     let kinds = captured_lifecycle_kinds(case_id);
     let kind = if post { kinds.1 } else { kinds.0 };
     let (stage, _, _, _, _, candidate, _, _) = lifecycle_capture(kind, bindings);
-    let generation = captured_generation(case_id, post, bindings);
-    let closure = captured_closure_references(case_id);
+    let generation = captured_generation(raw_case, post, bindings);
+    let closure = captured_closure_references(raw_case);
     let mut members = (1..=4).collect::<BTreeSet<_>>();
     if post {
         members.retain(|number| !closure.removed.contains(number));
@@ -1053,7 +1377,7 @@ fn captured_state(case_id: &str, post: bool, bindings: &CapturedBindings) -> Cap
                 let member_generation = if reseeded {
                     bindings.number(CaptureSlot::ObservedGeneration) + 1
                 } else if preserved {
-                    captured_generation(case_id, false, bindings)
+                    captured_generation(raw_case, false, bindings)
                 } else {
                     generation
                 };
@@ -1143,8 +1467,8 @@ fn captured_state(case_id: &str, post: bool, bindings: &CapturedBindings) -> Cap
             basis_digest: bindings.text(CaptureSlot::ContextDigest).to_owned(),
             interrupted_stage: (stage == "interrupted").then(|| "implementation".into()),
         },
-        reservations: captured_reservations(case_id, post),
-        evidence_digests: captured_evidence(case_id, post)
+        reservations: captured_reservations(raw_case, post),
+        evidence_digests: captured_evidence(raw_case, post)
             .into_iter()
             .map(|task| (task, bindings.text(CaptureSlot::ContextDigest).to_owned()))
             .collect(),
@@ -1658,6 +1982,47 @@ fn p04_c05_t02_every_row_exact_independent_capture_can_commit_one_receipt() {
             .unwrap_or_else(|error| panic!("{case_id} capture did not close: {error:?}"));
         assert!(closure.committed_receipt().is_some());
     }
+}
+
+#[test]
+fn p04_c05_t02_all_exact_rows_classify_every_independent_raw_capture_axis() {
+    let matrix = matrix();
+    let mut classified = BTreeSet::new();
+    let sample_bindings = fixture("TOP-01").bindings;
+    for case in matrix.cases() {
+        let case_id = case.id().as_str();
+        let raw_case =
+            RawCaptureCase::try_from_case_id(&case_id).unwrap_or_else(|UnknownRawCaptureCase| {
+                panic!("authored row {case_id} was not classified")
+            });
+        assert!(classified.insert(raw_case), "duplicate class for {case_id}");
+
+        let closure = captured_closure_references(raw_case);
+        assert_eq!(
+            [
+                &closure.preserved,
+                &closure.invalidated,
+                &closure.released,
+                &closure.evidence_invalidated,
+                &closure.added,
+                &closure.removed,
+                &closure.reseeded,
+            ]
+            .len(),
+            7
+        );
+        for post in [false, true] {
+            let _ = captured_generation(raw_case, post, &sample_bindings);
+            let _ = captured_reservations(raw_case, post);
+            let _ = captured_evidence(raw_case, post);
+        }
+    }
+    assert_eq!(
+        classified,
+        RawCaptureCase::ALL.into_iter().collect(),
+        "the exact 49 authored IDs must map one-to-one onto the closed raw-capture cases"
+    );
+    assert!(RawCaptureCase::try_from_case_id("TOP-11").is_err());
 }
 
 #[test]
