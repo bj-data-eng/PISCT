@@ -73,7 +73,6 @@ pub(super) struct ReceiptDiagnostics {
     case: String,
     step: String,
     label: Option<String>,
-    expected_fingerprint: Option<String>,
 }
 
 impl ReceiptDiagnostics {
@@ -85,7 +84,6 @@ impl ReceiptDiagnostics {
             "case": self.case,
             "step": self.step,
             "label": self.label,
-            "expected_fingerprint": self.expected_fingerprint,
         })
     }
 }
@@ -191,10 +189,6 @@ pub(super) fn receipt_from_values_for_test(
                 .get("label")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            expected_fingerprint: diagnostics
-                .get("expected_fingerprint")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
         },
         oracle_public_pre_state,
     ))
@@ -227,7 +221,6 @@ impl GeneratedReceiptSelection {
                 case: case.to_owned(),
                 step: capability.call_id().to_owned(),
                 label: None,
-                expected_fingerprint: None,
             },
             expected_client: capability.client().id().to_owned(),
             expected_tool: capability.operation().tool().to_owned(),
@@ -552,7 +545,6 @@ pub(super) fn valid_evidence_for_test() -> ReceiptEvidence {
             case: "fresh-case".to_owned(),
             step: "fresh-start-call".to_owned(),
             label: None,
-            expected_fingerprint: None,
         },
         actual_tool: "coordinator_start".to_owned(),
         normalized_request_arguments: json!({"path":"P01"}),

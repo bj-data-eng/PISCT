@@ -1,9 +1,12 @@
 use std::{collections::BTreeSet, env, ffi::OsStr, fmt, str::FromStr};
 
 use super::{
+    generated_lifecycle_coverage::{
+        GeneratedCoverageAudit, ObservedLifecycleReceipt, ReceiptObservationError,
+    },
     generated_lifecycle_covering::{GeneratedCovering, derive_generated_covering},
     generated_lifecycle_model::{ExecutedLifecycleReceipt, FrozenSeed},
-    generated_lifecycle_observation::{DerivedCoverage, ReceiptAudit, ReceiptMismatch},
+    generated_lifecycle_observation::ReceiptMismatch,
     generated_lifecycle_receipt::GeneratedReceiptSelection,
     generated_lifecycle_templates::{GeneratedTemplates, generated_templates},
     scenario_runner::{
@@ -16,6 +19,10 @@ use super::{
 pub(super) const GENERATED_SCENARIO_ID: &str = "generated-lifecycle-model";
 const SEED_VARIABLE: &str = "SURGEIST_CONFORMANCE_GENERATED_SEED";
 const PREFIX_VARIABLE: &str = "SURGEIST_CONFORMANCE_GENERATED_PREFIX";
+
+pub(super) const fn generated_filter_variables() -> (&'static str, &'static str) {
+    (SEED_VARIABLE, PREFIX_VARIABLE)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GeneratedFilter {
@@ -452,6 +459,7 @@ where
                 observation_mutation,
                 &mut observe,
             )
+            .map(|execution| execution.evidence)
         },
     )
 }
@@ -499,8 +507,14 @@ where
         ExecutionMode::Normal,
         None,
         &mut |receipt| corrupt(&receipt),
-    )?;
+    )?
+    .evidence;
     Ok(evidence.failure.map(|failure| failure.mismatch))
+}
+
+struct ProductionPrefixExecution {
+    evidence: PrefixEvidence,
+    audit: Option<GeneratedCoverageAudit>,
 }
 
 fn execute_production_prefix<F>(
@@ -510,11 +524,12 @@ fn execute_production_prefix<F>(
     _mode: ExecutionMode,
     observation_mutation: Option<GeneratedObservationMutation>,
     observe: &mut F,
-) -> Result<PrefixEvidence, String>
+) -> Result<ProductionPrefixExecution, String>
 where
     F: FnMut(ExecutedLifecycleReceipt) -> ExecutedLifecycleReceipt,
 {
     let mut fixture_roots = Vec::with_capacity(requested);
+    let mut observed_receipts = Vec::with_capacity(requested);
     for (index, selected) in covering.selected().iter().take(requested).enumerate() {
         let case_ordinal = index + 1;
         let case = selected.case();
@@ -577,11 +592,6 @@ where
                 capability.call_id(),
             )
         })?;
-        if report.process_live_after_cleanup() != 0 {
-            return Err(format!(
-                "selected case {case_ordinal} retained a production process after cleanup"
-            ));
-        }
         fixture_roots.push(report.fixture_root().to_string_lossy().into_owned());
         let [receipt] = report.generated_lifecycle_receipts() else {
             return Err(format!(
@@ -590,29 +600,70 @@ where
             ));
         };
         let observed = observe(receipt.clone());
-        if let Err(mismatch) = DerivedCoverage::try_from(ReceiptAudit {
-            receipt: &observed,
-            expected: case,
-        }) {
-            return Ok(PrefixEvidence::failing(
-                case_ordinal,
-                case_ordinal,
-                case_ordinal,
-                fixture_roots,
-                ReceiptFailure::new(
-                    case_ordinal,
-                    case.prefix().id(),
-                    capability.call_id(),
-                    mismatch,
-                ),
-                requested,
-            ));
+        match ObservedLifecycleReceipt::after_cleanup(
+            case_ordinal,
+            observed,
+            case,
+            report.process_live_after_cleanup(),
+            report.fixture_root(),
+        ) {
+            Ok(receipt) => observed_receipts.push(receipt),
+            Err(ReceiptObservationError::Semantic(mismatch)) => {
+                return Ok(ProductionPrefixExecution {
+                    evidence: PrefixEvidence::failing(
+                        case_ordinal,
+                        case_ordinal,
+                        case_ordinal,
+                        fixture_roots,
+                        ReceiptFailure::new(
+                            case_ordinal,
+                            case.prefix().id(),
+                            capability.call_id(),
+                            mismatch,
+                        ),
+                        requested,
+                    ),
+                    audit: None,
+                });
+            }
+            Err(ReceiptObservationError::CleanupOpen) => {
+                return Err(format!(
+                    "selected case {case_ordinal} did not close process and fixture cleanup"
+                ));
+            }
         }
     }
-    Ok(PrefixEvidence::passing(
-        requested,
-        requested,
-        requested,
-        fixture_roots,
-    ))
+    let audit = GeneratedCoverageAudit::from_observed(observed_receipts)
+        .map_err(|error| format!("generated coverage inventory: {error:?}"))?;
+    if requested == covering.selected().len() {
+        let report = audit
+            .clone()
+            .close()
+            .map_err(|error| format!("generated coverage closure: {error:?}"))?;
+        eprint!("{}", String::from_utf8_lossy(report.report_bytes()));
+    }
+    Ok(ProductionPrefixExecution {
+        evidence: PrefixEvidence::passing(requested, requested, requested, fixture_roots),
+        audit: Some(audit),
+    })
+}
+
+#[cfg(test)]
+pub(super) fn run_full_coverage_audit_for_test() -> Result<GeneratedCoverageAudit, String> {
+    let covering = derive_generated_covering().map_err(|error| format!("covering: {error:?}"))?;
+    let templates = generated_templates().map_err(|error| format!("templates: {error:?}"))?;
+    let execution = execute_production_prefix(
+        &covering,
+        &templates,
+        covering.selected().len(),
+        ExecutionMode::Normal,
+        None,
+        &mut |receipt| receipt,
+    )?;
+    if execution.evidence.failure.is_some() {
+        return Err("full generated execution produced a receipt mismatch".to_owned());
+    }
+    execution
+        .audit
+        .ok_or_else(|| "full generated execution omitted its coverage audit".to_owned())
 }

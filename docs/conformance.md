@@ -25,8 +25,8 @@ cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 
 Comprehensive conformance is ignored by the ordinary gate. It runs the same
 foundation, every declarative `fast` and `comprehensive` member, the retained
-fast imperative overlay, and the comprehensive observability, replanning, and
-topology overlays:
+fast imperative overlay, the generated lifecycle matrix, and the comprehensive
+observability, replanning, and topology overlays:
 
 ```sh
 cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
@@ -50,8 +50,23 @@ SURGEIST_CONFORMANCE_SCENARIO=legacy-fast-production-boundary cargo test --offli
 SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-observability cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
 SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-replanning cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
 SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+SURGEIST_CONFORMANCE_SCENARIO=generated-lifecycle-model cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
 SURGEIST_CONFORMANCE_SCENARIO=legacy-stress-seventeen-processes cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture
 ```
+
+The generated runner accepts either no generated filter or both exact filter
+variables. The seed is frozen and the prefix is canonical, positive decimal no
+greater than the derived selected-case bound. Validation completes before a
+fixture or process starts. This is the exact first-case reproduction:
+
+```sh
+SURGEIST_CONFORMANCE_SCENARIO=generated-lifecycle-model SURGEIST_CONFORMANCE_GENERATED_SEED=5040342d47454e31 SURGEIST_CONFORMANCE_GENERATED_PREFIX=1 cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+```
+
+An absent/present mismatch, unknown seed, signed, zero, padded, malformed,
+overflowing, or over-bound prefix fails closed. A failure report prints the
+same seed plus the shortest freshly re-executed failing prefix and its exact
+rerun command.
 
 ## Measurements
 
@@ -145,6 +160,72 @@ The five retained overlay IDs are
 `legacy-stress-seventeen-processes`. They remain supplementary imperative
 evidence and never satisfy catalog linkage or mandatory tier rows. Node cases
 remain outside this registry for the parity reasons below.
+
+## C04 Generated Lifecycle Handoff
+
+The C04 comprehensive overlay is supplementary. It cannot satisfy a catalog
+row whose required evidence is `fast`, and the named fast lifecycle and
+negative scenarios remain mandatory. The checked registry now contains 13
+sorted entries: seven declarative scenarios and six imperative overlays. The
+additional overlay ID is `generated-lifecycle-model`, with minimum tier
+`comprehensive`.
+
+Every unfiltered generated run derives its inventory and bounds from the closed
+test model, executes the 20 selected cases through fresh production stdio
+fixtures, and constructs one `ObservedLifecycleReceipt` only after the
+`ExecutedLifecycleReceipt`, public readback, oracle expectation, and fixture
+and process cleanup are closed. The stable report currently derives 166
+required pairs, 376 excluded pairs, 18 generated transitions, a case bound of
+20, a step bound of 2300, and a minimization-evaluation bound of 20. These
+numbers are report output checked against the live inventories; they are not
+generator inputs or copied acceptance authority.
+
+```text
+generated_lifecycle_coverage=v1
+seed=5040342d47454e31
+selected_cases=20
+executed_receipts=20
+required_pairs=166
+excluded_pairs=376
+generated_transitions=18
+case_bound=20
+step_bound=2300
+minimization_evaluation_bound=20
+pair_report_digest=sha256:7e381f5b8b54663a851748a452679eae7c88808f9986592890fa855aef9846a0
+covering_report_digest=sha256:0f4763ba0d95ac597645062c47f7ea1294e1c7ea3198d4ad7c1df1f43d3f4578
+```
+
+The exact derived pair report digest is
+`sha256:7e381f5b8b54663a851748a452679eae7c88808f9986592890fa855aef9846a0`.
+The exact greedy covering report digest is
+`sha256:0f4763ba0d95ac597645062c47f7ea1294e1c7ea3198d4ad7c1df1f43d3f4578`.
+The runtime report validates each authoritative semantic digest internally,
+then emits receipt witnesses as ordinal plus derived tuple. Receipt witnesses
+are ordered by ordinal and pair and transition witnesses by their typed keys,
+so independent executions of equal source produce byte-identical output even
+when fresh fixture workspace identities differ.
+
+The C05 input is frozen at these owned sources:
+
+- `GeneratedLifecycleAxes`, `AuthoredLifecycleTuple`,
+  `CompatibleLifecycleCase`, `ExecutedLifecycleReceipt`,
+  `ObservedLifecycleTuple`, and `ObservedLifecycleReceipt` are distinct
+  test-owned phases under `tests/conformance/`.
+- `generated_lifecycle_compatibility.rs` owns the exact required/excluded pair
+  report, while `generated_lifecycle_templates.rs` owns the six schema-v1
+  family capability inventories and their explicit effect/no-effect readbacks.
+- The executed receipt schema contains the actual normalized request, client
+  workspace, target, public pre-state, oracle revision and transition, raw
+  result, public post-state/no-effect readback, closed assignment ledger, and
+  pending-expectation closure. Seed, ordinal, family, case, step, and labels are
+  diagnostic only and contribute no coverage or semantic digest byte.
+- Generated filtering is only the exact seed/prefix pair documented above;
+  there is no canonical fallback, narrative witness, silent omission, or
+  dependency-topology axis.
+- C05 still owns no-dependency, add/remove, chain, fan-in, fan-out, independent
+  branch, duplicate, self, cycle, unknown-target, ordering, readiness/no-effect
+  readbacks, and active replanning proposal, acceptance, rejection,
+  invalidation, and reseeding rows. No C05 cycle plan exists at this handoff.
 
 ## Contract Coverage
 

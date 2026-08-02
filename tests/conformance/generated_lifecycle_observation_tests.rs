@@ -158,8 +158,7 @@ fn receipt() -> ExecutedLifecycleReceipt {
         json!({
             "seed":"5040342d47454e31", "ordinal":1,
             "family":"post-holistic publication", "case":"case-label",
-            "step":"step-label", "label":"authored-label",
-            "expected_fingerprint":"sha256:authored"
+            "step":"step-label", "label":"authored-label"
         }),
     )
     .expect("authoritative receipt fixture")
@@ -171,8 +170,7 @@ fn receipt_from_semantic(semantic: Value) -> ExecutedLifecycleReceipt {
         json!({
             "seed":"5040342d47454e31", "ordinal":1,
             "family":"post-holistic publication", "case":"case-label",
-            "step":"step-label", "label":"authored-label",
-            "expected_fingerprint":"sha256:authored"
+            "step":"step-label", "label":"authored-label"
         }),
     )
     .expect("authoritative receipt fixture")
@@ -322,15 +320,7 @@ fn p04_c04_t06_derives_all_axes_pairs_transition_and_digest_from_authoritative_r
     );
     assert!(canonical.starts_with("{\"normalized_actual_request\":"));
     assert!(canonical.ends_with('}'));
-    for excluded in [
-        "seed",
-        "ordinal",
-        "family",
-        "case",
-        "step",
-        "label",
-        "expected_fingerprint",
-    ] {
+    for excluded in ["seed", "ordinal", "family", "case", "step", "label"] {
         assert!(!canonical.contains(&format!("\"{excluded}\"")));
     }
     let keys = [
@@ -1003,8 +993,7 @@ fn p04_c04_t06_diagnostics_never_change_digest_but_semantic_mutations_change_or_
     let diagnostics = receipt
         .with_diagnostics_for_test(json!({
             "seed":"ffffffffffffffff", "ordinal":99, "family":"renamed-family",
-            "case":"renamed-case", "step":"renamed-step", "label":"renamed-label",
-            "expected_fingerprint":"sha256:renamed"
+            "case":"renamed-case", "step":"renamed-step", "label":"renamed-label"
         }))
         .expect("diagnostic mutation");
     let diagnostic_coverage =

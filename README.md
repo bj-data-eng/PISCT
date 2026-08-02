@@ -114,7 +114,8 @@ catalog/meta-tests. Comprehensive adds fast plus comprehensive membership;
 stress validates the same frozen registry/catalog foundation before running
 only stress membership. All named runners select one stable ID with
 `SURGEIST_CONFORMANCE_SCENARIO` and print its exact filter. Tier membership,
-frozen C03 handoff IDs, measured costs, failure-only fixture retention and
-cleanup, imperative/Node parity boundaries, and platform-specific
+frozen C03 handoff IDs, C04 executed generated-pair and transition evidence,
+exact seed/prefix reproduction, measured costs, failure-only fixture retention
+and cleanup, imperative/Node parity boundaries, and platform-specific
 repository-task behavior are documented in the
 [conformance guide](docs/conformance.md).
