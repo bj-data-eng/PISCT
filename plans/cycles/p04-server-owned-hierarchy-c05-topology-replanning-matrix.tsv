@@ -1,0 +1,48 @@
+case_id	owner_task	family	graph_or_transition	request	precondition	expected_result	required_readback
+TOP-01	T03	topology	no dependencies	read next action	four pending tasks	success	first task is eligible and dependency lists are empty
+TOP-02	T03	topology	chain T02->T01	add T01 to T02	both tasks pending	success	T02 is blocked until T01 implementation and immediate review are accepted
+TOP-03	T03	topology	chain T03->T02->T01	add two ordered edges	three tasks pending	success	eligibility advances T01 then T02 then T03 only after each immediate review
+TOP-04	T03	topology	fan-in T03->{T01,T02}	add T02 and T01 in reverse request order	three tasks pending	success	stored dependencies are canonical and T03 waits for both accepted reviews
+TOP-05	T03	topology	fan-out {T02,T03}->T01	add the shared prerequisite to two tasks	three tasks pending	success	T02 and T03 become eligible in numeric order after T01 review
+TOP-06	T03	topology	independent branches T02->T01 and T04->T03	add two disjoint edges	four tasks pending	success	T01 and T03 are independently eligible in numeric order
+TOP-07	T03	topology	remove blocking edge	remove T01 from T02	T02 is pending and blocked by T01	success	T02 becomes eligible without changing allocation cursor
+TOP-08	T03	topology	add then remove same edge	add T01 to T02 then remove it	both tasks pending	success	final graph and readiness equal the no-dependency baseline
+TOP-09	T03	topology	canonical dependency order	add T03 T01 T02 to T04 in one batch	four tasks pending	success	readback sorts dependencies by canonical numeric path
+TOP-10	T03	topology	canonical eligible order	read next action	multiple independent eligible tasks	success	selection follows lifecycle precedence then numeric path order
+NEG-01	T04	invalid topology	duplicate add in one batch	add T01 twice to T02	both tasks pending	success	one canonical edge exists and readiness changes once
+NEG-02	T04	invalid topology	repeated existing add	add existing T01 edge to T02	T02 already depends on T01	success	graph is unchanged and contains no duplicate edge
+NEG-03	T04	invalid topology	absent remove	remove T01 from T02	T02 has no dependencies	success	graph and readiness remain unchanged
+NEG-04	T04	invalid topology	self edge	add T01 to T01	T01 pending	coordination_rejected	full status and allocation cursor have no effect
+NEG-05	T04	invalid topology	two-node cycle	add T01 to T02	T01 already depends on T02	coordination_rejected	prior graph readiness lifecycle revision and cursor are unchanged
+NEG-06	T04	invalid topology	long cycle	add T01 to T03	T01->T02 and T02->T03 already exist	coordination_rejected	prior graph readiness lifecycle revision and cursor are unchanged
+NEG-07	T04	invalid topology	unknown target	add unknown same-project task to T02	T02 pending	coordination_rejected	full status and allocation cursor have no effect
+NEG-08	T04	invalid topology	non-task target	add cycle path to T02	T02 pending	coordination_rejected	full status and allocation cursor have no effect
+NEG-09	T04	invalid topology	cross-project target	add P02 task to P01 task	both projects exist	coordination_rejected	both project readbacks and cursors have no effect
+NEG-10	T04	invalid topology	stale generation	add valid edge with old generation	target has newer generation	stale_generation	expected and observed generation plus exact no-effect readback
+NEG-11	T04	invalid topology	ineligible target state	add valid edge to checked-out completed or accepted implementation	implementation is not pending or returned	coordination_rejected	assignment graph readiness and cursor have no effect
+NEG-12	T04	invalid topology	active candidate freeze	add valid edge while replacement snapshot is under review	planning candidate active	coordination_rejected	accepted graph candidate basis assignments and cursor have no effect
+RPL-01	T05	replanning	active proposal	publish replacement snapshot during implementation	accepted snapshot and active assignments	success	candidate basis and one planning-review action appear atomically
+RPL-02	T05	replanning	candidate freeze	attempt next mutation submit verify correction and dependency edit	candidate under review	coordination_rejected	each operation has exact public no-effect readback
+RPL-03	T05	replanning	nested proposal	publish a second candidate	one candidate is active	coordination_rejected	candidate basis review action and lifecycle stage are unchanged
+RPL-04	T05	replanning	review rejection	submit planning review as rejected	candidate review checked out	success	accepted basis remains candidate returns to authoring and implementation is interrupted
+RPL-05	T05	replanning	returned author resumption	return and reseed replacement author	candidate returned for correction	success	exact retry retains key and reseed advances generation without changing accepted basis
+RPL-06	T05	replanning	revised candidate after rejection	publish corrected snapshot and reserve review	returned author completed	success	one new review action closes the corrected candidate basis
+RPL-07	T05	replanning	review assignment return	return and reserve planning-review assignment	candidate review pending or checked out	success	exact retry retains assignment and reseed advances only its generation
+REC-01	T06	reconciliation	independent preservation	accept candidate changing T01	T03 independent of T01	success	T03 action assignment and generation are preserved
+REC-02	T06	reconciliation	direct task replacement	accept candidate changing T01	T01 has accepted or active work	success	T01 work and immediate review invalidate and replacement generation advances
+REC-03	T06	reconciliation	dependency closure	accept candidate changing T01	T02 depends transitively on T01	success	T01 and the full dependent closure invalidate and reseed in canonical order
+REC-04	T06	reconciliation	ancestor closure	accept candidate changing cycle or sequence revision	multiple descendant tasks exist	success	all affected descendants invalidate while unrelated branches remain
+REC-05	T06	reconciliation	added task	accept candidate containing new task	prior accepted snapshot lacks task	success	new pending implementation action is seeded without disturbing preserved work
+REC-06	T06	reconciliation	removed task	accept candidate omitting task	prior task has lifecycle actions	success	removed task actions invalidate and no replacement action is seeded
+REC-07	T06	reconciliation	active reservation release	accept candidate invalidating checked-out work	Git reservation is active	success	reservation releases atomically and replacement generation advances
+REC-08	T06	reconciliation	stale authority after promotion	use invalidated assignment key and generation	candidate accepted and replacement exists	authorization_denied	new action and accepted basis remain unchanged
+REC-09	T06	reconciliation	planning evidence invalidation	accept candidate changing reviewed revision	current findings and review evidence bind old revision	success	only superseded planning findings and evidence cease to be current
+RES-01	T07	resumption	returned candidate rebuild	rebuild projections after review rejection	candidate returned for authoring	success	accepted candidate interrupted stage and replacement author bytes are identical
+RES-02	T07	resumption	accepted reconciliation rebuild	rebuild projections after promotion	mixed preserved invalidated and replacement actions	success	graph readiness actions generations reservations and evidence bytes are identical
+RES-03	T07	resumption	proposal rollback	force pre-commit failure during proposal	active implementation	retryable backend failure	no candidate review action lifecycle or cursor residue
+RES-04	T07	resumption	promotion rollback	force pre-commit failure during acceptance	completed planning review	retryable backend failure	candidate review reservations findings and accepted basis remain retryable
+RES-05	T07	resumption	post-restart continuation	continue returned then corrected candidate through public stdio	fresh process over retained store	success	same deterministic next action and normalized readback as uninterrupted execution
+COV-01	T08	coverage	matrix ownership	validate this TSV	all rows loaded	success	every row is unique task-owned and executed or explicitly negative-proved
+COV-02	T08	coverage	report stability	render topology and replanning coverage	all cases executed	success	report is sorted byte-stable and receipt/readback linked
+COV-03	T08	coverage	tier authority	run comprehensive scenario and mandatory fast rows	registry validated	success	C05 evidence supplements and cannot replace mandatory fast coverage
+COV-04	T08	coverage	C06 handoff	freeze dependency and replanning vocabulary	C05 gates clean	success	no C06 document matrix or detailed C06 plan is created before publication
