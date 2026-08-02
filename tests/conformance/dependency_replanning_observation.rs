@@ -136,6 +136,7 @@ enum ClosureState {
     Vacant,
     Pending(Box<PendingObservation>),
     Committed(Box<AuthoritativeTestReceipt>),
+    ConsumedForTransportTest,
 }
 
 #[derive(Debug, Clone)]
@@ -148,6 +149,7 @@ pub(super) enum ObservationClosurePhase {
     Vacant,
     Pending,
     Committed,
+    Consumed,
 }
 
 impl PreparedObservationClosure {
@@ -162,6 +164,20 @@ impl PreparedObservationClosure {
             ClosureState::Vacant => ObservationClosurePhase::Vacant,
             ClosureState::Pending(_) => ObservationClosurePhase::Pending,
             ClosureState::Committed(_) => ObservationClosurePhase::Committed,
+            ClosureState::ConsumedForTransportTest => ObservationClosurePhase::Consumed,
+        }
+    }
+
+    pub(super) fn consume_for_transport_test(&mut self) -> Result<(), ObservationError> {
+        match self.state {
+            ClosureState::Pending(_) => {
+                self.state = ClosureState::ConsumedForTransportTest;
+                Ok(())
+            }
+            ClosureState::Vacant => Err(ObservationError::NotPrepared),
+            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
+                Err(ObservationError::IntentConsumed)
+            }
         }
     }
 
@@ -174,7 +190,9 @@ impl PreparedObservationClosure {
     ) -> Result<(), ObservationError> {
         match self.state {
             ClosureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
-            ClosureState::Committed(_) => return Err(ObservationError::IntentConsumed),
+            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
+                return Err(ObservationError::IntentConsumed);
+            }
             ClosureState::Vacant => {}
         }
         if program.case_id() != oracle.case_id() {
@@ -260,7 +278,9 @@ impl PreparedObservationClosure {
         } = preparation;
         match self.state {
             ClosureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
-            ClosureState::Committed(_) => return Err(ObservationError::IntentConsumed),
+            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
+                return Err(ObservationError::IntentConsumed);
+            }
             ClosureState::Vacant => {}
         }
         if oracle.case_id() != program.case_id()
@@ -314,7 +334,9 @@ impl PreparedObservationClosure {
         let pending = match &mut self.state {
             ClosureState::Pending(pending) => pending,
             ClosureState::Vacant => return Err(ObservationError::NotPrepared),
-            ClosureState::Committed(_) => return Err(ObservationError::IntentConsumed),
+            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
+                return Err(ObservationError::IntentConsumed);
+            }
         };
         let expected_pre = expected_pre
             .normalize()
@@ -356,7 +378,9 @@ impl PreparedObservationClosure {
         let pending = match &mut self.state {
             ClosureState::Pending(pending) => pending,
             ClosureState::Vacant => return Err(ObservationError::NotPrepared),
-            ClosureState::Committed(_) => return Err(ObservationError::IntentConsumed),
+            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
+                return Err(ObservationError::IntentConsumed);
+            }
         };
         let expected_post = expected_post
             .normalize()
@@ -388,7 +412,9 @@ impl PreparedObservationClosure {
     ) -> Result<&AuthoritativeTestReceipt, ObservationError> {
         let pending = match &self.state {
             ClosureState::Vacant => return Err(ObservationError::NotPrepared),
-            ClosureState::Committed(_) => return Err(ObservationError::SecondCommit),
+            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
+                return Err(ObservationError::SecondCommit);
+            }
             ClosureState::Pending(pending) => pending,
         };
         let evidence = evidence
@@ -468,7 +494,9 @@ impl PreparedObservationClosure {
     pub(super) fn committed_receipt(&self) -> Option<&AuthoritativeTestReceipt> {
         match &self.state {
             ClosureState::Committed(receipt) => Some(receipt),
-            ClosureState::Vacant | ClosureState::Pending(_) => None,
+            ClosureState::Vacant
+            | ClosureState::Pending(_)
+            | ClosureState::ConsumedForTransportTest => None,
         }
     }
 }

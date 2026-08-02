@@ -1,5 +1,6 @@
 use super::dependency_topology_runner::{
     TopologyExpectationMutation, execute_reviewed_topology,
+    execute_topology_after_consuming_observation_for_test,
     execute_topology_with_actual_mutation_for_test,
     execute_topology_with_unbound_relation_for_test,
 };
@@ -104,6 +105,21 @@ fn p04_c05_t03_first_transport_requires_installed_pending_observation_closure() 
 }
 
 #[test]
+fn p04_c05_t03_consumed_observation_rejects_next_transport_before_client_send() {
+    let evidence = execute_topology_after_consuming_observation_for_test()
+        .expect("real runner must expose the closure-gated transport rejection");
+
+    assert_eq!(
+        evidence.phase,
+        super::dependency_replanning_observation::ObservationClosurePhase::Consumed
+    );
+    assert!(!evidence.committed_receipt);
+    assert_eq!(evidence.tool_calls_before, evidence.tool_calls_after);
+    assert_eq!(evidence.sequence_before, evidence.sequence_after);
+    assert_eq!(evidence.sequence_before, ["coordinator_status"]);
+}
+
+#[test]
 fn p04_c05_t03_baseline_git_binding_requires_later_assignment_basis_verification() {
     let error = execute_topology_with_actual_mutation_for_test(
         TopologyExpectationMutation::BaselineGitBasis,
@@ -111,6 +127,16 @@ fn p04_c05_t03_baseline_git_binding_requires_later_assignment_basis_verification
     .expect_err("mutated later assignment basis must not verify the baseline Git relation");
 
     assert!(format!("{error:?}").contains("relation GitHead expected"));
+}
+
+#[test]
+fn p04_c05_t03_initial_git_source_cannot_fall_back_when_declared_member_is_missing() {
+    assert_actual_mutation_rejected(TopologyExpectationMutation::MissingInitialGitSource);
+}
+
+#[test]
+fn p04_c05_t03_changed_initial_git_source_cannot_fall_back_to_valid_author_assignment() {
+    assert_actual_mutation_rejected(TopologyExpectationMutation::ChangedInitialGitSource);
 }
 
 #[test]

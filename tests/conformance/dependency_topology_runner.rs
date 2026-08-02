@@ -254,6 +254,12 @@ struct StrictGitOperation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PublicRepositoryRelation<'a> {
+    base_commit: &'a str,
+    status_digest: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TopologyExpectationMutation {
     Stage,
     Review,
@@ -305,6 +311,19 @@ pub(super) enum TopologyExpectationMutation {
     MalformedGeneratedOperation,
     MalformedPublication,
     UnboundRelation,
+    MissingInitialGitSource,
+    ChangedInitialGitSource,
+    ConsumeObservationBeforeNextTransport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TopologyTransportGateEvidence {
+    pub(super) phase: ObservationClosurePhase,
+    pub(super) committed_receipt: bool,
+    pub(super) tool_calls_before: u64,
+    pub(super) tool_calls_after: u64,
+    pub(super) sequence_before: Vec<&'static str>,
+    pub(super) sequence_after: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,6 +343,7 @@ pub(super) enum TopologyExecutionError {
         phase: ObservationClosurePhase,
         committed_receipt: bool,
     },
+    TransportGateProbe(TopologyTransportGateEvidence),
     UnboundRelationUncommitted,
 }
 
@@ -492,6 +512,25 @@ struct PreparedTopologyIntent {
     capture_relations: BTreeMap<ObservationRelation, IntentCaptureRelation>,
 }
 
+#[derive(Debug, Default)]
+struct ClosureGatedTopologyTransport {
+    sequence: Vec<&'static str>,
+}
+
+impl ClosureGatedTopologyTransport {
+    fn record<T>(
+        &mut self,
+        receipt_intent: &PreparedTopologyIntent,
+        operation: PublicOperation,
+        send: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, TopologyExecutionError> {
+        receipt_intent.require_transport_ready()?;
+        let result = send().map_err(fixture)?;
+        self.sequence.push(operation.tool());
+        Ok(result)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IntentCaptureSource {
     Public(PublicOperation),
@@ -510,7 +549,7 @@ struct IntentCaptureRelation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IntentVerificationSurface {
     RepeatedStatus,
-    SelectedAssignmentBaseCommit(TaskIdentity),
+    SelectedAssignmentRepositoryBasis(TaskIdentity),
 }
 
 impl PreparedTopologyIntent {
@@ -542,8 +581,14 @@ impl PreparedTopologyIntent {
                 ObservationRelation::AcceptedSnapshotDigest,
                 "planning.accepted.snapshot_digest",
             ),
-            (ObservationRelation::GitHead, "git_evidence.repository_head"),
-            (ObservationRelation::GitStatus, "git_evidence.status_digest"),
+            (
+                ObservationRelation::GitHead,
+                "actions[path=P01,role=reviewer,action=review,stage=planning_review,state=accepted].assignment.repository.base_commit",
+            ),
+            (
+                ObservationRelation::GitStatus,
+                "actions[path=P01,role=reviewer,action=review,stage=planning_review,state=accepted].assignment.repository.status_digest",
+            ),
         ] {
             capture_relations.insert(
                 slot,
@@ -552,8 +597,11 @@ impl PreparedTopologyIntent {
                     status_field,
                     value: None,
                     verified: false,
-                    verification: if slot == ObservationRelation::GitHead {
-                        IntentVerificationSurface::SelectedAssignmentBaseCommit(
+                    verification: if matches!(
+                        slot,
+                        ObservationRelation::GitHead | ObservationRelation::GitStatus
+                    ) {
+                        IntentVerificationSurface::SelectedAssignmentRepositoryBasis(
                             baseline_verification_task,
                         )
                     } else {
@@ -694,8 +742,8 @@ impl PreparedTopologyIntent {
                         ObservationRelation::AcceptedSnapshotDigest => {
                             Some(readback.state.planning.accepted_snapshot.as_str())
                         }
-                        ObservationRelation::GitHead => {
-                            let IntentVerificationSurface::SelectedAssignmentBaseCommit(task) =
+                        ObservationRelation::GitHead | ObservationRelation::GitStatus => {
+                            let IntentVerificationSurface::SelectedAssignmentRepositoryBasis(task) =
                                 relation.verification
                             else {
                                 return Err(TopologyExecutionError::Receipt(
@@ -703,10 +751,17 @@ impl PreparedTopologyIntent {
                                         .into(),
                                 ));
                             };
-                            selected_assignment_base_commit(status, tasks.path(task)?)?
-                        }
-                        ObservationRelation::GitStatus => {
-                            Some(readback.state.git_evidence.status_digest.as_str())
+                            let repository =
+                                selected_assignment_repository_basis(status, tasks.path(task)?)?;
+                            match slot {
+                                ObservationRelation::GitHead => {
+                                    repository.map(|basis| basis.base_commit)
+                                }
+                                ObservationRelation::GitStatus => {
+                                    repository.map(|basis| basis.status_digest)
+                                }
+                                _ => unreachable!(),
+                            }
                         }
                         _ => unreachable!(),
                     };
@@ -969,6 +1024,7 @@ struct TopologyCaseExecution<'a> {
     evidence_mutation: Option<TopologyExpectationMutation>,
     lifecycle_revision: u64,
     receipt_intent: PreparedTopologyIntent,
+    transport: ClosureGatedTopologyTransport,
     edit_checkpoints: usize,
     mutation_applied: bool,
 }
@@ -1063,6 +1119,34 @@ pub(super) fn execute_topology_with_unbound_relation_for_test()
     }
 }
 
+#[cfg(test)]
+pub(super) fn execute_topology_after_consuming_observation_for_test()
+-> Result<TopologyTransportGateEvidence, TopologyExecutionError> {
+    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+        .map_err(|error| TopologyExecutionError::Matrix(format!("{error:?}")))?;
+    let programs = DependencyReplanningPrograms::lower(&matrix)
+        .map_err(|error| TopologyExecutionError::Program(format!("{error:?}")))?;
+    let case = matrix
+        .cases()
+        .iter()
+        .find(|case| case.id().as_str() == "TOP-02")
+        .ok_or_else(|| TopologyExecutionError::Matrix("TOP-02 is absent".into()))?;
+    let program = programs
+        .program("TOP-02")
+        .ok_or_else(|| TopologyExecutionError::Program("TOP-02 program is absent".into()))?;
+    match TopologyCaseExecution::start(
+        case,
+        program,
+        Some(TopologyExpectationMutation::ConsumeObservationBeforeNextTransport),
+    ) {
+        Err(TopologyExecutionError::TransportGateProbe(evidence)) => Ok(evidence),
+        Ok(_) => Err(TopologyExecutionError::Receipt(
+            "consumed observation unexpectedly permitted another public transport".into(),
+        )),
+        Err(error) => Err(error),
+    }
+}
+
 impl<'a> TopologyCaseExecution<'a> {
     fn start(
         case: &'a MatrixCase,
@@ -1147,13 +1231,18 @@ impl<'a> TopologyCaseExecution<'a> {
                 deterministic_post_schema,
             )?;
         }
-        receipt_intent.require_transport_ready()?;
+        let mut transport = ClosureGatedTopologyTransport::default();
         let status_expectation =
             PreparedTransportExpectation::success(PublicOperation::CoordinatorStatus, "P01");
-        let initial_status_record = scenario.status_recorded("P01").map_err(fixture)?;
+        let initial_status_record =
+            transport.record(&receipt_intent, PublicOperation::CoordinatorStatus, || {
+                scenario.status_recorded("P01")
+            })?;
         status_expectation.observe_success(&initial_status_record)?;
-        let initial_status = recorded_success_payload(&initial_status_record)?;
-        let initial_readback = captured_readback(initial_status, &tasks, 0)?;
+        let mut initial_status = recorded_success_payload(&initial_status_record)?.clone();
+        let initial_git_mutation_applied = evidence_mutation
+            .is_some_and(|mutation| mutate_initial_git_source(&mut initial_status, mutation));
+        let initial_readback = captured_readback(&initial_status, &tasks, 0)?;
         let bindings = captured_bindings(program, &initial_readback, &tasks, &label)?;
         receipt_intent.bind_initial_status(&initial_readback)?;
         let authored_expected = independently_expected_pre_readback(
@@ -1176,9 +1265,49 @@ impl<'a> TopologyCaseExecution<'a> {
             &initial_readback.state.git_evidence.status_digest,
         );
         receipt_intent.bind_observation_pre(&bindings, expected_pre_readback.clone())?;
+        if evidence_mutation
+            == Some(TopologyExpectationMutation::ConsumeObservationBeforeNextTransport)
+        {
+            receipt_intent
+                .observation
+                .consume_for_transport_test()
+                .map_err(|error| TopologyExecutionError::Receipt(format!("{error:?}")))?;
+            let phase = receipt_intent.observation.phase();
+            let committed_receipt = receipt_intent.observation.committed_receipt().is_some();
+            let tool_calls_before = scenario.tool_call_count();
+            let sequence_before = transport.sequence.clone();
+            let rejection =
+                transport.record(&receipt_intent, PublicOperation::CoordinatorStatus, || {
+                    scenario.status_recorded("P01")
+                });
+            if !matches!(
+                rejection,
+                Err(
+                    TopologyExecutionError::ObservationNotPendingBeforeTransport {
+                        phase: ObservationClosurePhase::Consumed,
+                        committed_receipt: false,
+                    }
+                )
+            ) {
+                return Err(TopologyExecutionError::Receipt(format!(
+                    "consumed observation produced unexpected transport result: {rejection:?}"
+                )));
+            }
+            let evidence = TopologyTransportGateEvidence {
+                phase,
+                committed_receipt,
+                tool_calls_before,
+                tool_calls_after: scenario.tool_call_count(),
+                sequence_before,
+                sequence_after: transport.sequence.clone(),
+            };
+            scenario.finish().map_err(fixture)?;
+            return Err(TopologyExecutionError::TransportGateProbe(evidence));
+        }
         let pre_readback = if program.descriptor().semantic == CaseSemantic::Top07 {
-            receipt_intent.require_transport_ready()?;
             apply_public_edits(
+                &mut transport,
+                &receipt_intent,
                 &mut scenario,
                 &tasks,
                 &[DependencyMutation {
@@ -1187,7 +1316,10 @@ impl<'a> TopologyCaseExecution<'a> {
                     prerequisite: TaskReference::One,
                 }],
             )?;
-            let seeded_status_record = scenario.status_recorded("P01").map_err(fixture)?;
+            let seeded_status_record =
+                transport.record(&receipt_intent, PublicOperation::CoordinatorStatus, || {
+                    scenario.status_recorded("P01")
+                })?;
             status_expectation.observe_success(&seeded_status_record)?;
             let seeded_status = recorded_success_payload(&seeded_status_record)?;
             let seeded = captured_readback(seeded_status, &tasks, 0)?;
@@ -1217,13 +1349,13 @@ impl<'a> TopologyCaseExecution<'a> {
             evidence_mutation,
             lifecycle_revision: 0,
             receipt_intent,
+            transport,
             edit_checkpoints: 0,
-            mutation_applied: false,
+            mutation_applied: initial_git_mutation_applied,
         })
     }
 
     fn execute(mut self) -> Result<AuthoritativeTestReceipt, TopologyExecutionError> {
-        self.receipt_intent.require_transport_ready()?;
         let requests = self.program.requests().collect::<Vec<_>>();
         for request in requests {
             if let PublicRequestShape::DependencyEdit(edit) = request {
@@ -1261,6 +1393,8 @@ impl<'a> TopologyCaseExecution<'a> {
                         })?
                         .generation;
                     self.last_transport_result = Some(apply_public_edit_call(
+                        &mut self.transport,
+                        &self.receipt_intent,
                         &mut self.scenario,
                         &self.tasks,
                         &emitted,
@@ -1315,8 +1449,11 @@ impl<'a> TopologyCaseExecution<'a> {
         }
         let status_expectation =
             PreparedTransportExpectation::success(PublicOperation::CoordinatorStatus, "P01");
-        self.receipt_intent.require_transport_ready()?;
-        let repeated_status_record = self.scenario.status_recorded("P01").map_err(fixture)?;
+        let repeated_status_record = self.transport.record(
+            &self.receipt_intent,
+            PublicOperation::CoordinatorStatus,
+            || self.scenario.status_recorded("P01"),
+        )?;
         status_expectation.observe_success(&repeated_status_record)?;
         let repeated_status = recorded_success_payload(&repeated_status_record)?;
         let repeated_post =
@@ -1421,10 +1558,13 @@ impl<'a> TopologyCaseExecution<'a> {
         &mut self,
         label: &str,
     ) -> Result<CapturedPublicReadback, TopologyExecutionError> {
-        self.receipt_intent.require_transport_ready()?;
         let expectation =
             PreparedTransportExpectation::success(PublicOperation::CoordinatorStatus, "P01");
-        let mut status_record = self.scenario.status_recorded("P01").map_err(fixture)?;
+        let mut status_record = self.transport.record(
+            &self.receipt_intent,
+            PublicOperation::CoordinatorStatus,
+            || self.scenario.status_recorded("P01"),
+        )?;
         if !self.mutation_applied {
             match self.evidence_mutation {
                 Some(TopologyExpectationMutation::WireMethod) => {
@@ -1524,7 +1664,11 @@ impl<'a> TopologyCaseExecution<'a> {
             stage: Some("implementation".into()),
             ..PreparedTransportExpectation::success(PublicOperation::CoordinatorNext, "P01")
         };
-        let (response_record, action) = self.scenario.next_recorded("P01").map_err(fixture)?;
+        let (response_record, action) = self.transport.record(
+            &self.receipt_intent,
+            PublicOperation::CoordinatorNext,
+            || self.scenario.next_recorded("P01"),
+        )?;
         let response = recorded_success_payload(&response_record)?;
         if action.path != expected_path {
             return Err(TopologyExecutionError::Selection {
@@ -1562,7 +1706,11 @@ impl<'a> TopologyCaseExecution<'a> {
             "P01",
             &worker,
         );
-        let prompt = self.scenario.prompt_recorded(&worker).map_err(fixture)?;
+        let prompt = self.transport.record(
+            &self.receipt_intent,
+            PublicOperation::CoordinatorPrompt,
+            || self.scenario.prompt_recorded(&worker),
+        )?;
         captured_success_result(&prompt_expectation, &prompt)?;
         self.checkpoint("worker prompt leaves full status unchanged")?;
         let task_name = worker.path.rsplit('/').next().unwrap_or("task");
@@ -1579,7 +1727,11 @@ impl<'a> TopologyCaseExecution<'a> {
             .map_err(fixture)?;
         self.prepare_state_changing_checkpoint("implementation")?;
         let verify_expectation = PreparedTransportExpectation::for_verification("P01", &worker);
-        let verification_record = self.scenario.verify_recorded(&worker).map_err(fixture)?;
+        let verification_record = self.transport.record(
+            &self.receipt_intent,
+            PublicOperation::CoordinatorVerify,
+            || self.scenario.verify_recorded(&worker),
+        )?;
         captured_success_result(&verify_expectation, &verification_record)?;
         let verification = recorded_success_payload(&verification_record)?;
         self.bind_verification_evidence(task, verification, &implementation_commit)?;
@@ -1591,10 +1743,11 @@ impl<'a> TopologyCaseExecution<'a> {
         self.reserved.remove(&task);
         self.prepare_state_changing_checkpoint("implementation")?;
         let completion_expectation = PreparedTransportExpectation::for_submission("P01", &worker);
-        let completion = self
-            .scenario
-            .submit_recorded(&worker, "completed")
-            .map_err(fixture)?;
+        let completion = self.transport.record(
+            &self.receipt_intent,
+            PublicOperation::CoordinatorSubmit,
+            || self.scenario.submit_recorded(&worker, "completed"),
+        )?;
         self.last_transport_result = Some(captured_success_result(
             &completion_expectation,
             &completion,
@@ -1610,7 +1763,11 @@ impl<'a> TopologyCaseExecution<'a> {
             stage: Some("task_review".into()),
             ..PreparedTransportExpectation::success(PublicOperation::CoordinatorNext, "P01")
         };
-        let (review_response, review) = self.scenario.next_recorded("P01").map_err(fixture)?;
+        let (review_response, review) = self.transport.record(
+            &self.receipt_intent,
+            PublicOperation::CoordinatorNext,
+            || self.scenario.next_recorded("P01"),
+        )?;
         require_action(&review, &worker.path, "reviewer", "review", "task_review")?;
         self.last_transport_result = Some(captured_action_result(
             &review_expectation,
@@ -1623,21 +1780,30 @@ impl<'a> TopologyCaseExecution<'a> {
             "P01",
             &review,
         );
-        let prompt = self.scenario.prompt_recorded(&review).map_err(fixture)?;
+        let prompt = self.transport.record(
+            &self.receipt_intent,
+            PublicOperation::CoordinatorPrompt,
+            || self.scenario.prompt_recorded(&review),
+        )?;
         captured_success_result(&prompt_expectation, &prompt)?;
         self.checkpoint("review prompt leaves full status unchanged")?;
         self.prepare_expected_review_checkpoint(task, "checked_out", true)?;
         let verify_expectation = PreparedTransportExpectation::for_verification("P01", &review);
-        let verification = self.scenario.verify_recorded(&review).map_err(fixture)?;
+        let verification = self.transport.record(
+            &self.receipt_intent,
+            PublicOperation::CoordinatorVerify,
+            || self.scenario.verify_recorded(&review),
+        )?;
         captured_success_result(&verify_expectation, &verification)?;
         self.checkpoint("review verification preserves full checked-out status")?;
         self.prepare_expected_review_checkpoint(task, "completed", true)?;
         let review_completion_expectation =
             PreparedTransportExpectation::for_submission("P01", &review);
-        let review_completion = self
-            .scenario
-            .submit_recorded(&review, "completed")
-            .map_err(fixture)?;
+        let review_completion = self.transport.record(
+            &self.receipt_intent,
+            PublicOperation::CoordinatorSubmit,
+            || self.scenario.submit_recorded(&review, "completed"),
+        )?;
         self.last_transport_result = Some(captured_success_result(
             &review_completion_expectation,
             &review_completion,
@@ -1649,10 +1815,14 @@ impl<'a> TopologyCaseExecution<'a> {
             target: "P01".into(),
             class: PublicResultClass::CoordinationRejected,
         };
-        let mut rejection = self
-            .scenario
-            .call_recorded("coordinator_next", json!({"path": "P01"}))
-            .map_err(fixture)?;
+        let mut rejection = self.transport.record(
+            &self.receipt_intent,
+            PublicOperation::CoordinatorNext,
+            || {
+                self.scenario
+                    .call_recorded("coordinator_next", json!({"path": "P01"}))
+            },
+        )?;
         if !self.mutation_applied
             && self.evidence_mutation == Some(TopologyExpectationMutation::WireErrorIdentity)
         {
@@ -1672,10 +1842,11 @@ impl<'a> TopologyCaseExecution<'a> {
         self.prepare_state_changing_checkpoint("implementation")?;
         let review_acceptance_expectation =
             PreparedTransportExpectation::for_submission("P01", &review);
-        let review_acceptance = self
-            .scenario
-            .submit_recorded(&review, "accepted")
-            .map_err(fixture)?;
+        let review_acceptance = self.transport.record(
+            &self.receipt_intent,
+            PublicOperation::CoordinatorSubmit,
+            || self.scenario.submit_recorded(&review, "accepted"),
+        )?;
         self.last_transport_result = Some(captured_success_result(
             &review_acceptance_expectation,
             &review_acceptance,
@@ -2244,9 +2415,43 @@ fn mutate_actual_evidence(
         | TopologyExpectationMutation::MalformedPersistedGate
         | TopologyExpectationMutation::MalformedGeneratedOperation
         | TopologyExpectationMutation::MalformedPublication
-        | TopologyExpectationMutation::UnboundRelation => {}
+        | TopologyExpectationMutation::UnboundRelation
+        | TopologyExpectationMutation::MissingInitialGitSource
+        | TopologyExpectationMutation::ChangedInitialGitSource
+        | TopologyExpectationMutation::ConsumeObservationBeforeNextTransport => {}
     }
     Ok(())
+}
+
+fn mutate_initial_git_source(status: &mut Value, mutation: TopologyExpectationMutation) -> bool {
+    let Some(actions) = status
+        .pointer_mut("/structuredContent/scope/actions")
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    let Some(index) = actions.iter().position(|action| {
+        action.get("path").and_then(Value::as_str) == Some("P01")
+            && action.get("role").and_then(Value::as_str) == Some("reviewer")
+            && action.get("action").and_then(Value::as_str) == Some("review")
+            && action.get("stage").and_then(Value::as_str) == Some("planning_review")
+            && action.get("state").and_then(Value::as_str) == Some("accepted")
+    }) else {
+        return false;
+    };
+    match mutation {
+        TopologyExpectationMutation::MissingInitialGitSource => {
+            actions.remove(index);
+            true
+        }
+        TopologyExpectationMutation::ChangedInitialGitSource => actions[index]
+            .pointer_mut("/assignment/repository/base_commit")
+            .is_some_and(|base_commit| {
+                *base_commit = Value::String("commit:changed-declared-source".into());
+                true
+            }),
+        _ => false,
+    }
 }
 
 fn mutate_status_payload(status: &mut Value, mutation: TopologyExpectationMutation) -> bool {
@@ -2806,6 +3011,8 @@ fn author_four_task_project(scenario: &mut LifecycleScenario) -> Result<(), Stri
 }
 
 fn apply_public_edits(
+    transport: &mut ClosureGatedTopologyTransport,
+    receipt_intent: &PreparedTopologyIntent,
     scenario: &mut LifecycleScenario,
     tasks: &TopologyTasks,
     edits: &[DependencyMutation],
@@ -2822,7 +3029,10 @@ fn apply_public_edits(
     let target_path = tasks.path(target_identity)?;
     let status_expectation =
         PreparedTransportExpectation::success(PublicOperation::CoordinatorStatus, "P01");
-    let status_record = scenario.status_recorded("P01").map_err(fixture)?;
+    let status_record =
+        transport.record(receipt_intent, PublicOperation::CoordinatorStatus, || {
+            scenario.status_recorded("P01")
+        })?;
     status_expectation.observe_success(&status_record)?;
     let status = recorded_success_payload(&status_record)?;
     let generation = implementation_action(status, target_path)?
@@ -2831,7 +3041,14 @@ fn apply_public_edits(
         .ok_or_else(|| {
             TopologyExecutionError::PublicReadback("action generation missing".into())
         })?;
-    apply_public_edit_call(scenario, tasks, edits, generation)
+    apply_public_edit_call(
+        transport,
+        receipt_intent,
+        scenario,
+        tasks,
+        edits,
+        generation,
+    )
 }
 
 fn emitted_edit_calls(
@@ -2850,6 +3067,8 @@ fn emitted_edit_calls(
 }
 
 fn apply_public_edit_call(
+    transport: &mut ClosureGatedTopologyTransport,
+    receipt_intent: &PreparedTopologyIntent,
     scenario: &mut LifecycleScenario,
     tasks: &TopologyTasks,
     edits: &[DependencyMutation],
@@ -2883,8 +3102,8 @@ fn apply_public_edit_call(
         path: Some(target_path.to_owned()),
         ..PreparedTransportExpectation::success(PublicOperation::CoordinatorEdit, "P01")
     };
-    let response = scenario
-        .call_recorded(
+    let response = transport.record(receipt_intent, PublicOperation::CoordinatorEdit, || {
+        scenario.call_recorded(
             "coordinator_edit",
             json!({
                 "path": target_path,
@@ -2893,7 +3112,7 @@ fn apply_public_edit_call(
                 "dependency_operations": operations,
             }),
         )
-        .map_err(fixture)?;
+    })?;
     captured_success_result(&expectation, &response)
 }
 
@@ -3204,40 +3423,17 @@ fn captured_readback(
         .iter()
         .map(|span| required_field_str(span, "head_commit").map(str::to_owned))
         .collect::<Result<Vec<_>, _>>()?;
-    let repository_head = spans
-        .last()
-        .cloned()
-        .or_else(|| commits.last().cloned())
-        .or_else(|| {
-            actions.iter().find_map(|action| {
-                action
-                    .pointer("/assignment/repository/base_commit")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-        })
-        .ok_or_else(|| {
-            TopologyExecutionError::PublicReadback("status omitted repository head evidence".into())
-        })?;
-    let status_digest = actions
-        .iter()
-        .find_map(|action| {
-            action
-                .pointer("/assignment/repository/status_digest")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .or_else(|| {
-            scope
-                .pointer("/git_evidence/recursive/spans/0/repository_basis/status_digest")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .ok_or_else(|| {
-            TopologyExecutionError::PublicReadback(
-                "status omitted repository status digest evidence".into(),
-            )
-        })?;
+    let initial_git_source = initial_project_planning_review_repository(&strict)?;
+    let repository_head = current_repository_head(
+        &strict
+            .scope
+            .as_ref()
+            .expect("strict scoped status was required above")
+            .git_evidence
+            .recursive,
+        initial_git_source.base_commit,
+    )?;
+    let status_digest = initial_git_source.status_digest.to_owned();
     if !required_array(scope, "/findings")?.is_empty()
         || !strict
             .scope
@@ -3462,6 +3658,97 @@ fn strict_status_content(value: &Value) -> Result<StrictStatusContent, TopologyE
     Ok(status)
 }
 
+fn initial_project_planning_review_repository(
+    status: &StrictStatusContent,
+) -> Result<PublicRepositoryRelation<'_>, TopologyExecutionError> {
+    let scope = status.scope.as_ref().ok_or_else(|| {
+        TopologyExecutionError::PublicReadback(
+            "declared initial Git source requires scoped status".into(),
+        )
+    })?;
+    let mut matches = scope.actions.iter().filter(|action| {
+        action.path == "P01"
+            && action.role == "reviewer"
+            && action.action == "review"
+            && action.stage == "planning_review"
+            && action.state == "accepted"
+    });
+    let action = matches.next().ok_or_else(|| {
+        TopologyExecutionError::PublicReadback(
+            "status omitted the declared accepted project planning-review Git source".into(),
+        )
+    })?;
+    if matches.next().is_some() {
+        return Err(TopologyExecutionError::PublicReadback(
+            "status duplicated the declared accepted project planning-review Git source".into(),
+        ));
+    }
+    let assignment = action.assignment.as_ref().ok_or_else(|| {
+        TopologyExecutionError::PublicReadback(
+            "declared accepted project planning-review Git source omitted its assignment".into(),
+        )
+    })?;
+    if assignment.path != action.path
+        || assignment.role != action.role
+        || assignment.action != action.action
+        || assignment.stage != action.stage
+        || assignment.state != action.state
+    {
+        return Err(TopologyExecutionError::PublicReadback(
+            "declared accepted project planning-review Git source mismatched its assignment identity"
+                .into(),
+        ));
+    }
+    Ok(PublicRepositoryRelation {
+        base_commit: &assignment.repository.base_commit,
+        status_digest: &assignment.repository.status_digest,
+    })
+}
+
+fn current_repository_head(
+    recursive: &StrictGitEvidenceSet,
+    initial_head: &str,
+) -> Result<String, TopologyExecutionError> {
+    if recursive.commits.is_empty() && recursive.spans.is_empty() {
+        return Ok(initial_head.to_owned());
+    }
+    if recursive.commits.is_empty() || recursive.spans.is_empty() {
+        return Err(TopologyExecutionError::PublicReadback(
+            "recursive Git evidence has only one of commits or spans".into(),
+        ));
+    }
+    let parents = recursive
+        .commits
+        .iter()
+        .flat_map(|commit| commit.parents.iter().map(String::as_str))
+        .collect::<BTreeSet<_>>();
+    let mut tips = recursive
+        .commits
+        .iter()
+        .filter(|commit| !parents.contains(commit.commit_id.as_str()));
+    let tip = tips.next().ok_or_else(|| {
+        TopologyExecutionError::PublicReadback(
+            "recursive Git evidence has no unique topology tip".into(),
+        )
+    })?;
+    if tips.next().is_some() {
+        return Err(TopologyExecutionError::PublicReadback(
+            "recursive Git evidence has ambiguous topology tips".into(),
+        ));
+    }
+    let matching_spans = recursive
+        .spans
+        .iter()
+        .filter(|span| span.head_commit == tip.commit_id)
+        .count();
+    if matching_spans != 1 {
+        return Err(TopologyExecutionError::PublicReadback(format!(
+            "recursive Git topology tip must have one exact producer span, found {matching_spans}"
+        )));
+    }
+    Ok(tip.commit_id.clone())
+}
+
 fn validate_strict_operation(
     operation: &StrictGitOperation,
     expected_kind: &str,
@@ -3537,15 +3824,18 @@ fn implementation_action<'a>(
     unique_action(actions, path, "implement")
 }
 
-fn selected_assignment_base_commit<'a>(
+fn selected_assignment_repository_basis<'a>(
     status: &'a Value,
     path: &str,
-) -> Result<Option<&'a str>, TopologyExecutionError> {
+) -> Result<Option<PublicRepositoryRelation<'a>>, TopologyExecutionError> {
     let action = implementation_action(status, path)?;
     let Some(assignment) = action.get("assignment").filter(|value| !value.is_null()) else {
         return Ok(None);
     };
-    required_str(assignment, "/repository/base_commit").map(Some)
+    Ok(Some(PublicRepositoryRelation {
+        base_commit: required_str(assignment, "/repository/base_commit")?,
+        status_digest: required_str(assignment, "/repository/status_digest")?,
+    }))
 }
 
 fn unique_action<'a>(

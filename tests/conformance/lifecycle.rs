@@ -359,6 +359,10 @@ impl LifecycleScenario {
         self.metrics.snapshot().startup_count
     }
 
+    pub(crate) fn tool_call_count(&self) -> u64 {
+        self.metrics.snapshot().tool_call_count
+    }
+
     pub(crate) fn begin_call(
         &mut self,
         tool: &str,
