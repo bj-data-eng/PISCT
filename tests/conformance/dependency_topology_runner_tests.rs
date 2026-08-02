@@ -88,8 +88,29 @@ fn p04_c05_t03_actual_assignment_context_gate_git_and_cleanup_mutations_fail_bef
 }
 
 #[test]
-fn p04_c05_t03_actual_runner_rejects_delayed_receipt_intent() {
-    assert_actual_mutation_rejected(TopologyExpectationMutation::DelayedIntent);
+fn p04_c05_t03_first_transport_requires_installed_pending_observation_closure() {
+    let error = execute_topology_with_actual_mutation_for_test(
+        TopologyExpectationMutation::OmittedObservationClosure,
+    )
+    .expect_err("the first recorded status must be gated by the real observation closure");
+
+    assert!(matches!(
+        error,
+        super::dependency_topology_runner::TopologyExecutionError::ObservationNotPendingBeforeTransport {
+            phase: super::dependency_replanning_observation::ObservationClosurePhase::Vacant,
+            committed_receipt: false,
+        }
+    ));
+}
+
+#[test]
+fn p04_c05_t03_baseline_git_binding_requires_later_assignment_basis_verification() {
+    let error = execute_topology_with_actual_mutation_for_test(
+        TopologyExpectationMutation::BaselineGitBasis,
+    )
+    .expect_err("mutated later assignment basis must not verify the baseline Git relation");
+
+    assert!(format!("{error:?}").contains("relation GitHead expected"));
 }
 
 #[test]
