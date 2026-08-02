@@ -45,8 +45,10 @@ pub(super) enum NormalizedStage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum NormalizedActionState {
     Pending,
-    Reserved,
+    CheckedOut,
+    Completed,
     Accepted,
+    Returned,
     Invalidated,
 }
 
@@ -407,10 +409,11 @@ fn parse_stage(stage: &str) -> Result<NormalizedStage, CaptureNormalizationError
 fn parse_action_state(state: &str) -> Result<NormalizedActionState, CaptureNormalizationError> {
     match state {
         "pending" => Ok(NormalizedActionState::Pending),
-        "reserved" => Ok(NormalizedActionState::Reserved),
+        "checked_out" => Ok(NormalizedActionState::CheckedOut),
+        "completed" => Ok(NormalizedActionState::Completed),
         "accepted" => Ok(NormalizedActionState::Accepted),
         "invalidated" => Ok(NormalizedActionState::Invalidated),
-        "returned" => Ok(NormalizedActionState::Pending),
+        "returned" => Ok(NormalizedActionState::Returned),
         _ => Err(CaptureNormalizationError::ActionState(state.to_owned())),
     }
 }
@@ -432,6 +435,7 @@ fn parse_review_lifecycle(state: &str) -> Result<ReviewLifecycleState, CaptureNo
         "not_started" => Ok(ReviewLifecycleState::NotStarted),
         "pending" => Ok(ReviewLifecycleState::Pending),
         "checked_out" => Ok(ReviewLifecycleState::CheckedOut),
+        "completed" => Ok(ReviewLifecycleState::Completed),
         "accepted" => Ok(ReviewLifecycleState::Accepted),
         "invalidated" => Ok(ReviewLifecycleState::Invalidated),
         _ => Err(CaptureNormalizationError::ReviewLifecycle(state.to_owned())),

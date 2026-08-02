@@ -631,7 +631,7 @@ fn expected_assignment(
         stage: assignment_stage,
         state,
         dependencies: dependency_paths,
-        reservation_owner: (state == NormalizedActionState::Reserved)
+        reservation_owner: (state == NormalizedActionState::CheckedOut)
             .then(|| bindings.text(CaptureSlot::PrimaryClient).to_owned()),
         persisted_gate_digest: None,
     }
@@ -669,10 +669,9 @@ fn generation_value(reference: GenerationReference, bindings: &CapturedBindings)
 
 fn normalized_action(action: DescriptorActionState) -> NormalizedActionState {
     match action {
-        DescriptorActionState::Pending | DescriptorActionState::Returned => {
-            NormalizedActionState::Pending
-        }
-        DescriptorActionState::Reserved => NormalizedActionState::Reserved,
+        DescriptorActionState::Pending => NormalizedActionState::Pending,
+        DescriptorActionState::Returned => NormalizedActionState::Returned,
+        DescriptorActionState::Reserved => NormalizedActionState::CheckedOut,
         DescriptorActionState::Accepted => NormalizedActionState::Accepted,
         DescriptorActionState::Invalidated => NormalizedActionState::Invalidated,
     }
@@ -680,13 +679,11 @@ fn normalized_action(action: DescriptorActionState) -> NormalizedActionState {
 
 fn task_action_state(state: TaskLifecycleState) -> NormalizedActionState {
     match state {
-        TaskLifecycleState::Pending | TaskLifecycleState::Returned => {
-            NormalizedActionState::Pending
-        }
-        TaskLifecycleState::CheckedOut => NormalizedActionState::Reserved,
-        TaskLifecycleState::Completed | TaskLifecycleState::Accepted => {
-            NormalizedActionState::Accepted
-        }
+        TaskLifecycleState::Pending => NormalizedActionState::Pending,
+        TaskLifecycleState::Returned => NormalizedActionState::Returned,
+        TaskLifecycleState::CheckedOut => NormalizedActionState::CheckedOut,
+        TaskLifecycleState::Completed => NormalizedActionState::Completed,
+        TaskLifecycleState::Accepted => NormalizedActionState::Accepted,
         TaskLifecycleState::Invalidated => NormalizedActionState::Invalidated,
     }
 }

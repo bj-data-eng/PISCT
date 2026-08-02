@@ -729,7 +729,7 @@ fn lifecycle_capture(
         ),
         CapturedLifecycleKind::CheckedOut => (
             "implementation",
-            "reserved",
+            "checked_out",
             "worker",
             "implement",
             observed,
@@ -749,7 +749,7 @@ fn lifecycle_capture(
         ),
         CapturedLifecycleKind::CandidateReview => (
             "replanning_review",
-            "reserved",
+            "checked_out",
             "reviewer",
             "review_planning",
             observed,
@@ -769,7 +769,7 @@ fn lifecycle_capture(
         ),
         CapturedLifecycleKind::ReturnedAuthorReserved => (
             "interrupted",
-            "reserved",
+            "checked_out",
             "author",
             "revise_planning",
             observed,
@@ -789,7 +789,7 @@ fn lifecycle_capture(
         ),
         CapturedLifecycleKind::CorrectedReview => (
             "replanning_review",
-            "reserved",
+            "checked_out",
             "reviewer",
             "review_planning",
             observed + 1,
@@ -839,7 +839,7 @@ fn lifecycle_capture(
         ),
         CapturedLifecycleKind::PromotedPreserved => (
             "implementation",
-            "reserved",
+            "checked_out",
             "worker",
             "implement",
             observed,
@@ -1543,10 +1543,12 @@ fn captured_state(
                         )
                     } else {
                         let member_state = match task_lifecycle[number] {
-                            "checked_out" => "reserved",
-                            "completed" | "accepted" => "accepted",
+                            "checked_out" => "checked_out",
+                            "completed" => "completed",
+                            "accepted" => "accepted",
                             "invalidated" => "invalidated",
-                            "pending" | "returned" => "pending",
+                            "pending" => "pending",
+                            "returned" => "returned",
                             unknown => panic!("unknown captured task state {unknown}"),
                         };
                         (
@@ -1586,7 +1588,7 @@ fn captured_state(
                         stage: member_stage.into(),
                         state: member_state.into(),
                         dependencies: dependency_paths,
-                        reservation_owner: (member_state == "reserved")
+                        reservation_owner: (member_state == "checked_out")
                             .then(|| bindings.text(CaptureSlot::PrimaryClient).to_owned()),
                         persisted_gate_digest: None,
                     },
@@ -2471,12 +2473,14 @@ fn p04_c05_t02_normalized_readback_vocabulary_is_closed_for_all_replanning_phase
     assert_eq!(
         [
             NormalizedActionState::Pending,
-            NormalizedActionState::Reserved,
+            NormalizedActionState::CheckedOut,
+            NormalizedActionState::Completed,
             NormalizedActionState::Accepted,
+            NormalizedActionState::Returned,
             NormalizedActionState::Invalidated,
         ]
         .len(),
-        4
+        6
     );
 }
 

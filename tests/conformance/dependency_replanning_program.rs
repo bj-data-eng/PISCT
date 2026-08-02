@@ -432,6 +432,7 @@ pub(super) enum ReviewLifecycleState {
     NotStarted,
     Pending,
     CheckedOut,
+    Completed,
     Accepted,
     Invalidated,
 }

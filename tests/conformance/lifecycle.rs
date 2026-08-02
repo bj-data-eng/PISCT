@@ -24,6 +24,12 @@ pub(crate) struct Action {
     pub(crate) base_commit: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LifecycleCleanupReport {
+    pub(crate) spawned_processes: usize,
+    pub(crate) database_residue: usize,
+}
+
 impl Action {
     fn from_result(result: &Value) -> Result<Self, String> {
         let assignment = result
@@ -180,8 +186,13 @@ impl LifecycleScenario {
     }
 
     pub(crate) fn next(&mut self, path: &str) -> Result<Action, String> {
+        self.next_with_response(path).map(|(_, action)| action)
+    }
+
+    pub(crate) fn next_with_response(&mut self, path: &str) -> Result<(Value, Action), String> {
         let result = self.call("coordinator_next", json!({"path": path}))?;
-        Action::from_result(&result).map_err(|error| self.decorate(error))
+        let action = Action::from_result(&result).map_err(|error| self.decorate(error))?;
+        Ok((result, action))
     }
 
     pub(crate) fn prompt(&mut self, action: &Action) -> Result<Value, String> {
@@ -895,7 +906,11 @@ impl LifecycleScenario {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self) -> Result<(), String> {
+    pub(crate) fn finish(self) -> Result<(), String> {
+        self.finish_with_cleanup_report().map(|_| ())
+    }
+
+    pub(crate) fn finish_with_cleanup_report(mut self) -> Result<LifecycleCleanupReport, String> {
         let process = match self.process.take() {
             Some(process) => process,
             None => {
@@ -943,8 +958,14 @@ impl LifecycleScenario {
                 root.display()
             ));
         }
+        let spawned_processes =
+            usize::try_from(self.metrics.snapshot().process_live).unwrap_or(usize::MAX);
+        let database_residue = usize::from(root.exists());
         eprintln!("{}", self.metrics.report(&self.label));
-        Ok(())
+        Ok(LifecycleCleanupReport {
+            spawned_processes,
+            database_residue,
+        })
     }
 
     pub(crate) fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, String> {
