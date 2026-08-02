@@ -1,6 +1,7 @@
 use super::dependency_topology_runner::{
     TopologyExpectationMutation, execute_reviewed_topology,
     execute_topology_with_actual_mutation_for_test,
+    execute_topology_with_unbound_relation_for_test,
 };
 
 fn assert_actual_mutation_rejected(mutation: TopologyExpectationMutation) {
@@ -119,4 +120,50 @@ fn p04_c05_t03_reservation_and_complete_gate_mutations_fail_before_receipt_commi
 fn p04_c05_t03_direct_and_recursive_git_mutations_fail_before_receipt_commit() {
     assert_actual_mutation_rejected(TopologyExpectationMutation::DirectGitEvidence);
     assert_actual_mutation_rejected(TopologyExpectationMutation::RecursiveGitEvidence);
+}
+
+#[test]
+fn p04_c05_t03_raw_status_requires_every_nullable_member() {
+    for mutation in [
+        TopologyExpectationMutation::OmittedScope,
+        TopologyExpectationMutation::OmittedCursor,
+        TopologyExpectationMutation::OmittedPlanningAccepted,
+        TopologyExpectationMutation::OmittedPlanningCandidate,
+        TopologyExpectationMutation::OmittedInterruptedStage,
+        TopologyExpectationMutation::OmittedSelectedSnapshot,
+        TopologyExpectationMutation::OmittedAssignment,
+        TopologyExpectationMutation::OmittedReservation,
+        TopologyExpectationMutation::OmittedPersistedGate,
+        TopologyExpectationMutation::OmittedGeneratedOperation,
+        TopologyExpectationMutation::OmittedPublication,
+        TopologyExpectationMutation::OmittedOperationResultingCommit,
+        TopologyExpectationMutation::OmittedOperationTarget,
+        TopologyExpectationMutation::OmittedOperationFailure,
+        TopologyExpectationMutation::OmittedOperationAttestationState,
+    ] {
+        assert_actual_mutation_rejected(mutation);
+    }
+}
+
+#[test]
+fn p04_c05_t03_raw_status_rejects_malformed_nullable_families() {
+    for mutation in [
+        TopologyExpectationMutation::MalformedPlanningBasis,
+        TopologyExpectationMutation::MalformedAssignment,
+        TopologyExpectationMutation::MalformedReservation,
+        TopologyExpectationMutation::MalformedPersistedGate,
+        TopologyExpectationMutation::MalformedGeneratedOperation,
+        TopologyExpectationMutation::MalformedPublication,
+    ] {
+        assert_actual_mutation_rejected(mutation);
+    }
+}
+
+#[test]
+fn p04_c05_t03_unbound_relation_leaves_observation_receipt_uncommitted() {
+    assert_eq!(
+        execute_topology_with_unbound_relation_for_test()
+            .expect("real runner must expose observation receipt state"),
+        None
+    );
 }

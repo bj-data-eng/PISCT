@@ -1579,10 +1579,10 @@ fn captured_state(
                             "{}:{suffix}:{member_context}",
                             bindings.text(CaptureSlot::ContextKey)
                         ),
-                        context_digest: format!(
+                        context_digest: Some(format!(
                             "{}:{suffix}:{member_context}",
                             bindings.text(CaptureSlot::ContextDigest)
-                        ),
+                        )),
                         role: member_role.into(),
                         action: member_action.into(),
                         stage: member_stage.into(),
@@ -2265,6 +2265,8 @@ fn p04_c05_t02_each_reconciliation_member_binds_lifecycle_generation_context_and
                         .get_mut(&member)
                         .expect("member")
                         .context_digest
+                        .as_mut()
+                        .expect("fixture context")
                         .push_str(":wrong");
                 });
                 assert_post_mutation_rejected(&fixture, |state| {
@@ -2874,7 +2876,7 @@ fn p04_c05_t02_joint_nested_normalized_readback_divergence_cannot_self_certify()
             .assignments
             .get_mut(&task(1))
             .expect("fixture assignment");
-        assignment.context_digest = "sha256:forged".into();
+        assignment.context_digest = Some("sha256:forged".into());
         assignment.state = "accepted".into();
         readback
             .state
