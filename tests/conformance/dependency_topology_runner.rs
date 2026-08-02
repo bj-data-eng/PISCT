@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use super::{
     client::{ToolCallOutcome, ToolCallWireRecord},
     dependency_replanning_matrix::{
-        CaseFamily, CoordinationIdentity, DependencyEdge, DependencyEdit,
-        DependencyReplanningMatrix, MatrixCase, OracleDependencyGraph, ProjectIdentity,
-        TaskIdentity, TaskReadiness,
+        CaseFamily, CoordinationIdentity, CycleIdentity, DependencyEdge, DependencyEdit,
+        DependencyReplanningMatrix, ExpectedResult, MatrixCase, OracleDependencyGraph,
+        ProjectIdentity, TaskIdentity, TaskReadiness,
     },
     dependency_replanning_observation::{
         ObservationClosurePhase, ObservationError, ObservationRelation, PreparedObservationClosure,
@@ -19,8 +19,8 @@ use super::{
     },
     dependency_replanning_program::{
         CaptureSlot, CapturedBindings, CapturedValue, CaseSemantic, DependencyMutation,
-        DependencyMutationKind, DependencyReplanningPrograms, PublicOperation, PublicRequestShape,
-        TaskReference, ValidatedPublicProgram,
+        DependencyMutationKind, DependencyReplanningPrograms, DocumentMutation, PublicOperation,
+        PublicRequestShape, TaskReference, ValidatedPublicProgram,
     },
     dependency_replanning_receipt::{
         AuthoritativeTestReceipt, CapturedAssignmentState, CapturedPlanningState,
@@ -33,6 +33,8 @@ use super::{
 
 const RERUN: &str =
     "cargo test --offline --locked --test mcp_conformance p04_c05_t03_ -- --nocapture";
+const INVALID_RERUN: &str =
+    "cargo test --offline --locked --test mcp_conformance p04_c05_t04_ -- --nocapture";
 const CLIENT: &str = "stdio:primary";
 const MATRIX: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -967,11 +969,16 @@ impl PreparedTopologyIntent {
 
 impl TopologyTasks {
     fn new() -> Self {
-        let project = ProjectIdentity::new(1).expect("positive project identity");
+        Self::for_project(1)
+    }
+
+    fn for_project(project_number: u16) -> Self {
+        let project = ProjectIdentity::new(project_number).expect("positive project identity");
         let identities = [1_u16, 2, 3, 4].map(|number| {
             TaskIdentity::new(project, 1, 2, 5, number).expect("positive task identity")
         });
-        let paths = [1_u16, 2, 3, 4].map(|number| format!("P01/I01/S01/C01/T{number:02}"));
+        let paths =
+            [1_u16, 2, 3, 4].map(|number| format!("P{project_number:02}/I01/S01/C01/T{number:02}"));
         Self {
             project,
             identities,
@@ -1007,6 +1014,49 @@ impl TopologyTasks {
             .iter()
             .position(|candidate| candidate == path)
             .map(|index| self.identities[index])
+    }
+
+    fn reference_path(&self, reference: TaskReference) -> String {
+        match reference {
+            TaskReference::One => self.paths[0].clone(),
+            TaskReference::Two => self.paths[1].clone(),
+            TaskReference::Three => self.paths[2].clone(),
+            TaskReference::Four => self.paths[3].clone(),
+            TaskReference::Unknown => "P01/I01/S01/C01/T99".into(),
+            TaskReference::ForeignOne => "P02/I01/S01/C01/T01".into(),
+            TaskReference::Cycle => "P01/I01/S01/C01".into(),
+        }
+    }
+
+    fn coordination_identity(
+        &self,
+        reference: TaskReference,
+    ) -> Result<CoordinationIdentity, TopologyExecutionError> {
+        Ok(match reference {
+            TaskReference::One
+            | TaskReference::Two
+            | TaskReference::Three
+            | TaskReference::Four => CoordinationIdentity::Task(self.identity(reference)?),
+            TaskReference::Unknown => CoordinationIdentity::Task(
+                TaskIdentity::new(self.project, 1, 2, 5, 99)
+                    .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?,
+            ),
+            TaskReference::ForeignOne => CoordinationIdentity::Task(
+                TaskIdentity::new(
+                    ProjectIdentity::new(2)
+                        .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?,
+                    1,
+                    2,
+                    5,
+                    1,
+                )
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?,
+            ),
+            TaskReference::Cycle => CoordinationIdentity::Cycle(
+                CycleIdentity::new(self.project, 1, 2, 5)
+                    .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?,
+            ),
+        })
     }
 }
 
@@ -1067,6 +1117,230 @@ pub(super) fn execute_reviewed_topology()
     let programs = DependencyReplanningPrograms::lower(&matrix)
         .map_err(|error| TopologyExecutionError::Program(format!("{error:?}")))?;
     execute_valid_topology(&matrix, &programs)
+}
+
+pub(super) fn execute_reviewed_invalid_topology()
+-> Result<Vec<AuthoritativeTestReceipt>, TopologyExecutionError> {
+    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+        .map_err(|error| TopologyExecutionError::Matrix(format!("{error:?}")))?;
+    let programs = DependencyReplanningPrograms::lower(&matrix)
+        .map_err(|error| TopologyExecutionError::Program(format!("{error:?}")))?;
+    let cases = matrix
+        .cases()
+        .iter()
+        .filter(|case| case.family() == CaseFamily::InvalidTopology)
+        .collect::<Vec<_>>();
+    if cases.len() != 14 {
+        return Err(TopologyExecutionError::Matrix(format!(
+            "expected fourteen invalid-topology rows, found {}",
+            cases.len()
+        )));
+    }
+    cases
+        .into_iter()
+        .map(|case| {
+            let program = programs.program(&case.id().as_str()).ok_or_else(|| {
+                TopologyExecutionError::Program(format!(
+                    "missing program for {}",
+                    case.id().as_str()
+                ))
+            })?;
+            execute_invalid_topology_case(case, program)
+        })
+        .collect()
+}
+
+fn execute_invalid_topology_case(
+    case: &MatrixCase,
+    program: &ValidatedPublicProgram,
+) -> Result<AuthoritativeTestReceipt, TopologyExecutionError> {
+    let tasks = TopologyTasks::new();
+    let (mut oracle, oracle_expectation) = invalid_oracle_expectation(case, program, &tasks)?;
+    let pre_oracle = oracle.clone();
+    if case.expected_result() == ExpectedResult::Success {
+        for request in program.requests() {
+            if let PublicRequestShape::DependencyEdit(edit) = request {
+                let edits = edit
+                    .edits
+                    .iter()
+                    .map(|mutation| oracle_edit_for_any(&tasks, *mutation))
+                    .collect::<Result<Vec<_>, _>>()?;
+                oracle
+                    .apply_proposed_batch(&edits)
+                    .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+            }
+        }
+    }
+    if oracle.edges() != oracle_expectation.expected_edges()
+        || oracle.eligible_tasks() != oracle_expectation.expected_eligible()
+    {
+        return Err(TopologyExecutionError::Oracle(
+            "invalid-topology oracle diverged before transport".into(),
+        ));
+    }
+
+    let label = format!("p04-c05-t04-{}", case.id().as_str().to_lowercase());
+    let schematic_bindings = schematic_bindings(program, &tasks, &label)?;
+    let mut observation = PreparedObservationClosure::new();
+    observation
+        .prepare_deferred_exact(program, oracle_expectation, &schematic_bindings)
+        .map_err(|error| TopologyExecutionError::Receipt(format!("{error:?}")))?;
+    let mut scenario = LifecycleScenario::new(&label, INVALID_RERUN).map_err(fixture)?;
+    scenario
+        .install_observation_phase_gate(observation.phase_gate())
+        .map_err(fixture)?;
+    establish_four_task_project(&mut scenario, "P01")?;
+    if program.descriptor().semantic == CaseSemantic::Neg09 {
+        establish_four_task_project(&mut scenario, "P02")?;
+    }
+    for mutation in invalid_precondition_edits(program.descriptor().semantic) {
+        apply_dependency_edit_direct(&mut scenario, &tasks, &[mutation], None, None)?;
+    }
+    match program.descriptor().semantic {
+        CaseSemantic::Neg11 => {
+            let case_id = case.id().as_str();
+            accept_public_task(&mut scenario, &case_id)?;
+            accept_public_task(&mut scenario, &case_id)?;
+        }
+        CaseSemantic::Neg12 => {
+            let worker = scenario.next("P01").map_err(fixture)?;
+            scenario.prompt(&worker).map_err(fixture)?;
+            publish_replacement_candidate(&mut scenario)?;
+        }
+        _ => {}
+    }
+
+    let pre_status = scenario.status("P01").map_err(fixture)?;
+    let pre_readback = captured_readback(&pre_status, &tasks, 0)?;
+    let bindings = captured_bindings(program, &pre_readback, &tasks, &label)?;
+    let mut expected_post = pre_readback.clone();
+    expected_post.state.dependencies = oracle.edges().clone();
+    expected_post.state.eligible = oracle.eligible_tasks();
+    for task in tasks.identities {
+        let dependencies = oracle
+            .dependencies(task)
+            .ok_or_else(|| TopologyExecutionError::Oracle("expected task disappeared".into()))?
+            .into_iter()
+            .map(|dependency| tasks.path(dependency).map(str::to_owned))
+            .collect::<Result<Vec<_>, _>>()?;
+        expected_post
+            .state
+            .assignments
+            .get_mut(&task)
+            .ok_or_else(|| {
+                TopologyExecutionError::Oracle("expected assignment disappeared".into())
+            })?
+            .dependencies = dependencies;
+    }
+    if program.descriptor().semantic == CaseSemantic::Neg01 {
+        expected_post.state.lifecycle_revision = 1;
+    }
+    observation
+        .bind_deferred_exact(
+            &bindings,
+            &pre_oracle,
+            pre_readback.clone(),
+            expected_post.clone(),
+        )
+        .map_err(|error| TopologyExecutionError::Receipt(format!("{error:?}")))?;
+
+    let target_path = invalid_target_path(program, &tasks)?;
+    let pre_document = scenario.document(&target_path).map_err(fixture)?;
+    let foreign_pre = if program.descriptor().semantic == CaseSemantic::Neg09 {
+        Some(scenario.status("P02").map_err(fixture)?)
+    } else {
+        None
+    };
+    let record = execute_invalid_edit(&mut scenario, program, &tasks, &pre_readback)?;
+    let result = match case.expected_result() {
+        ExpectedResult::Success => {
+            let expectation = PreparedTransportExpectation {
+                path: Some(target_path.clone()),
+                ..PreparedTransportExpectation::success(PublicOperation::CoordinatorEdit, "P01")
+            };
+            captured_success_result(&expectation, &record)?
+        }
+        ExpectedResult::CoordinationRejected => PreparedFailureExpectation {
+            operation: PublicOperation::CoordinatorEdit,
+            target: "P01".into(),
+            class: PublicResultClass::CoordinationRejected,
+        }
+        .observe(&record)?,
+        ExpectedResult::StaleGeneration => PreparedFailureExpectation {
+            operation: PublicOperation::CoordinatorEdit,
+            target: "P01".into(),
+            class: PublicResultClass::StaleGeneration {
+                expected: bindings.number(CaptureSlot::RequestedGeneration),
+                observed: bindings.number(CaptureSlot::ObservedGeneration),
+            },
+        }
+        .observe(&record)?,
+        other => {
+            return Err(TopologyExecutionError::Program(format!(
+                "unsupported invalid-topology result {other:?}"
+            )));
+        }
+    };
+    let post_status = scenario.status("P01").map_err(fixture)?;
+    let post_readback =
+        captured_readback(&post_status, &tasks, expected_post.state.lifecycle_revision)?;
+    let repeated_status = scenario.status("P01").map_err(fixture)?;
+    if repeated_status != post_status {
+        return Err(TopologyExecutionError::PublicReadback(
+            "repeated invalid-topology status was not byte-stable".into(),
+        ));
+    }
+    let post_document = scenario.document(&target_path).map_err(fixture)?;
+    if document_only_projection(post_document) != document_only_projection(pre_document) {
+        return Err(TopologyExecutionError::PublicReadback(
+            "dependency edit changed the target document".into(),
+        ));
+    }
+    if let Some(foreign_pre) = foreign_pre {
+        let foreign_post = scenario.status("P02").map_err(fixture)?;
+        if foreign_post != foreign_pre {
+            return Err(TopologyExecutionError::PublicReadback(
+                "cross-project rejection changed the foreign project".into(),
+            ));
+        }
+    }
+    let workspace = bindings.text(CaptureSlot::Workspace).to_owned();
+    let cleanup = scenario.finish_with_cleanup_report().map_err(fixture)?;
+    let evidence = ObservationEvidence {
+        execution_id: format!("stdio:{}:{workspace}", case.id().as_str()),
+        case_id: case.id().as_str(),
+        program_token: program.token(),
+        workspace: workspace.clone(),
+        client: CLIENT.into(),
+        target: "P01".into(),
+        result,
+        pre_readback,
+        post_readback,
+        cleanup: CleanupReport {
+            owner: bindings.text(CaptureSlot::CleanupOwner).to_owned(),
+            workspace,
+            spawned_processes: cleanup.spawned_processes,
+            database_residue: cleanup.database_residue,
+        },
+    };
+    let receipt = observation
+        .observe(evidence.clone())
+        .map_err(|error| TopologyExecutionError::Receipt(format!("{error:?}")))?
+        .clone();
+    if observation.observe(evidence) != Err(ObservationError::SecondCommit) {
+        return Err(TopologyExecutionError::Receipt(
+            "invalid-topology receipt was reusable".into(),
+        ));
+    }
+    Ok(receipt)
+}
+
+fn document_only_projection(mut document: Value) -> Value {
+    document
+        .get_mut("structuredContent")
+        .and_then(Value::as_object_mut)
+        .map(|content| content.remove("planning"));
+    document
 }
 
 #[cfg(test)]
@@ -3068,34 +3342,324 @@ fn recorded_success_payload(record: &ToolCallWireRecord) -> Result<&Value, Topol
     }
 }
 
+fn establish_four_task_project(
+    scenario: &mut LifecycleScenario,
+    project: &str,
+) -> Result<(), TopologyExecutionError> {
+    let author = scenario
+        .start(project, &format!("{project} invalid topology fixture"))
+        .map_err(fixture)?;
+    author_four_task_project_for(scenario, project).map_err(fixture)?;
+    scenario.submit(&author, "completed").map_err(fixture)?;
+    scenario.submit(&author, "accepted").map_err(fixture)?;
+    let review = scenario.next(project).map_err(fixture)?;
+    scenario.prompt(&review).map_err(fixture)?;
+    scenario.submit(&review, "completed").map_err(fixture)?;
+    scenario.submit(&review, "accepted").map_err(fixture)?;
+    Ok(())
+}
+
 fn author_four_task_project(scenario: &mut LifecycleScenario) -> Result<(), String> {
-    scenario.insert_objective("P01", "Prove dependency topology through public stdio.")?;
+    author_four_task_project_for(scenario, "P01")
+}
+
+fn author_four_task_project_for(
+    scenario: &mut LifecycleScenario,
+    project: &str,
+) -> Result<(), String> {
+    scenario.insert_objective(project, "Prove dependency topology through public stdio.")?;
     for (path, title) in [
-        ("P01/I01", "Topology Initiative"),
-        ("P01/I01/S01", "Topology Sequence"),
-        ("P01/I01/S01/C01", "Topology Cycle"),
+        (format!("{project}/I01"), "Topology Initiative"),
+        (format!("{project}/I01/S01"), "Topology Sequence"),
+        (format!("{project}/I01/S01/C01"), "Topology Cycle"),
     ] {
-        scenario.create_document(path, title)?;
-        scenario.insert_objective(path, &format!("Complete {path}."))?;
+        scenario.create_document(&path, title)?;
+        scenario.insert_objective(&path, &format!("Complete {path}."))?;
     }
     for task in 1..=4 {
-        let path = format!("P01/I01/S01/C01/T{task:02}");
+        let path = format!("{project}/I01/S01/C01/T{task:02}");
         scenario.create_document(&path, &format!("Topology Task {task:02}"))?;
         scenario.insert_objective(&path, &format!("Complete {path}."))?;
     }
-    for path in [
-        "P01",
-        "P01/I01",
-        "P01/I01/S01",
-        "P01/I01/S01/C01",
-        "P01/I01/S01/C01/T01",
-        "P01/I01/S01/C01/T02",
-        "P01/I01/S01/C01/T03",
-        "P01/I01/S01/C01/T04",
-    ] {
-        scenario.publish_revision(path, 1)?;
+    let paths = [
+        project.to_owned(),
+        format!("{project}/I01"),
+        format!("{project}/I01/S01"),
+        format!("{project}/I01/S01/C01"),
+        format!("{project}/I01/S01/C01/T01"),
+        format!("{project}/I01/S01/C01/T02"),
+        format!("{project}/I01/S01/C01/T03"),
+        format!("{project}/I01/S01/C01/T04"),
+    ];
+    for path in paths {
+        scenario.publish_revision(&path, 1)?;
     }
-    scenario.publish_snapshot("P01", &revision_paths("P01", 4, 1))
+    scenario.publish_snapshot(project, &revision_paths(project, 4, 1))
+}
+
+fn invalid_oracle_expectation(
+    case: &MatrixCase,
+    program: &ValidatedPublicProgram,
+    tasks: &TopologyTasks,
+) -> Result<(OracleDependencyGraph, PreparedObservationExpectation), TopologyExecutionError> {
+    let mut oracle = OracleDependencyGraph::try_new(tasks.project, tasks.identities)
+        .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+    let seed_edits = invalid_precondition_edits(program.descriptor().semantic)
+        .into_iter()
+        .map(|mutation| oracle_edit_for_any(tasks, mutation))
+        .collect::<Result<Vec<_>, _>>()?;
+    oracle
+        .apply_proposed_batch(&seed_edits)
+        .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+    if program.descriptor().semantic == CaseSemantic::Neg11 {
+        for task in [tasks.identities[0], tasks.identities[1]] {
+            oracle
+                .accept_implementation(task)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+            oracle
+                .accept_immediate_review(task)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+        }
+    }
+    let request_edits = program
+        .requests()
+        .filter_map(|request| match request {
+            PublicRequestShape::DependencyEdit(edit) => Some(edit.edits),
+            _ => None,
+        })
+        .flatten()
+        .map(|mutation| oracle_edit_for_any(tasks, mutation))
+        .collect::<Result<Vec<_>, _>>()?;
+    let expectation = match program.descriptor().semantic {
+        CaseSemantic::Neg10 | CaseSemantic::Neg11 | CaseSemantic::Neg12 | CaseSemantic::Neg14 => {
+            PreparedObservationExpectation::external_no_effect(case, &oracle)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?
+        }
+        _ => PreparedObservationExpectation::from_batch(
+            oracle
+                .prepare_batch_expectation(case, &request_edits)
+                .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?,
+        ),
+    };
+    Ok((oracle, expectation))
+}
+
+fn invalid_precondition_edits(semantic: CaseSemantic) -> Vec<DependencyMutation> {
+    let add = |target, prerequisite| DependencyMutation {
+        kind: DependencyMutationKind::Add,
+        target,
+        prerequisite,
+    };
+    match semantic {
+        CaseSemantic::Neg02 => vec![add(TaskReference::Two, TaskReference::One)],
+        CaseSemantic::Neg05 => vec![add(TaskReference::One, TaskReference::Two)],
+        CaseSemantic::Neg06 => vec![
+            add(TaskReference::One, TaskReference::Two),
+            add(TaskReference::Two, TaskReference::Three),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn oracle_edit_for_any(
+    tasks: &TopologyTasks,
+    mutation: DependencyMutation,
+) -> Result<DependencyEdit, TopologyExecutionError> {
+    let target = tasks.coordination_identity(mutation.target)?;
+    let prerequisite = tasks.coordination_identity(mutation.prerequisite)?;
+    Ok(match mutation.kind {
+        DependencyMutationKind::Add => DependencyEdit::add(target, prerequisite),
+        DependencyMutationKind::Remove => DependencyEdit::remove(target, prerequisite),
+    })
+}
+
+fn apply_dependency_edit_direct(
+    scenario: &mut LifecycleScenario,
+    tasks: &TopologyTasks,
+    edits: &[DependencyMutation],
+    generation: Option<u64>,
+    document: Option<DocumentMutation>,
+) -> Result<ToolCallWireRecord, TopologyExecutionError> {
+    let target = edits
+        .first()
+        .ok_or_else(|| TopologyExecutionError::Program("empty dependency edit".into()))?
+        .target;
+    let target_path = tasks.reference_path(target);
+    let generation = match generation {
+        Some(generation) => generation,
+        None => {
+            let status = scenario.status("P01").map_err(fixture)?;
+            implementation_action(&status, &target_path)?
+                .get("generation")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    TopologyExecutionError::PublicReadback("action generation missing".into())
+                })?
+        }
+    };
+    let operations = edits
+        .iter()
+        .map(|edit| {
+            json!({
+                "operation": match edit.kind {
+                    DependencyMutationKind::Add => "add",
+                    DependencyMutationKind::Remove => "remove",
+                },
+                "depends_on": tasks.reference_path(edit.prerequisite),
+            })
+        })
+        .collect::<Vec<_>>();
+    let document_operations = match document {
+        None => Vec::new(),
+        Some(DocumentMutation::InsertValidSection) => vec![json!({
+            "operation": "insert",
+            "parent_section_id": null,
+            "ordinal": 2,
+            "heading": "Atomic section",
+            "body": "This section must roll back with the dependency edit.",
+            "section_kind": "narrative"
+        })],
+        Some(DocumentMutation::ReplaceUnknownSection) => vec![json!({
+            "operation": "replace",
+            "section_id": "01890f47-9abc-7def-8123-456789abcdef",
+            "heading": "Unknown section",
+            "body": "This replacement must fail before the dependency edit.",
+            "section_kind": "narrative"
+        })],
+    };
+    scenario
+        .call_recorded(
+            "coordinator_edit",
+            json!({
+                "path": target_path,
+                "expected_generation": generation,
+                "document_operations": document_operations,
+                "dependency_operations": operations,
+            }),
+        )
+        .map_err(fixture)
+}
+
+fn invalid_target_path(
+    program: &ValidatedPublicProgram,
+    tasks: &TopologyTasks,
+) -> Result<String, TopologyExecutionError> {
+    program
+        .requests()
+        .find_map(|request| match request {
+            PublicRequestShape::DependencyEdit(edit) => edit
+                .edits
+                .first()
+                .map(|mutation| tasks.reference_path(mutation.target)),
+            _ => None,
+        })
+        .ok_or_else(|| TopologyExecutionError::Program("invalid row has no edit target".into()))
+}
+
+fn execute_invalid_edit(
+    scenario: &mut LifecycleScenario,
+    program: &ValidatedPublicProgram,
+    tasks: &TopologyTasks,
+    pre: &CapturedPublicReadback,
+) -> Result<ToolCallWireRecord, TopologyExecutionError> {
+    let edit = program
+        .requests()
+        .find_map(|request| match request {
+            PublicRequestShape::DependencyEdit(edit) => Some(edit),
+            _ => None,
+        })
+        .ok_or_else(|| TopologyExecutionError::Program("invalid row has no edit request".into()))?;
+    let target = edit
+        .edits
+        .first()
+        .ok_or_else(|| TopologyExecutionError::Program("invalid row has empty edit".into()))?
+        .target;
+    let generation = if edit.semantic == CaseSemantic::Neg10 {
+        0
+    } else {
+        let identity = tasks.identity(target)?;
+        pre.state
+            .assignments
+            .get(&identity)
+            .ok_or_else(|| TopologyExecutionError::Oracle("target assignment is absent".into()))?
+            .generation
+    };
+    apply_dependency_edit_direct(
+        scenario,
+        tasks,
+        &edit.edits,
+        Some(generation),
+        edit.document,
+    )
+}
+
+fn accept_public_task(
+    scenario: &mut LifecycleScenario,
+    case_id: &str,
+) -> Result<(), TopologyExecutionError> {
+    let worker = scenario.next("P01").map_err(fixture)?;
+    scenario.prompt(&worker).map_err(fixture)?;
+    let task = worker.path.rsplit('/').next().unwrap_or("task");
+    scenario
+        .commit_implementation(
+            &Path::new("tests")
+                .join("conformance-fixture")
+                .join(format!("{case_id}-{task}.txt")),
+            &format!("{case_id} implementation\n"),
+            &format!("implement {case_id} {task}"),
+        )
+        .map_err(fixture)?;
+    scenario.verify(&worker).map_err(fixture)?;
+    scenario.submit(&worker, "completed").map_err(fixture)?;
+    let review = scenario.next("P01").map_err(fixture)?;
+    scenario.prompt(&review).map_err(fixture)?;
+    scenario.verify(&review).map_err(fixture)?;
+    scenario.submit(&review, "completed").map_err(fixture)?;
+    scenario.submit(&review, "accepted").map_err(fixture)?;
+    Ok(())
+}
+
+fn publish_replacement_candidate(
+    scenario: &mut LifecycleScenario,
+) -> Result<(), TopologyExecutionError> {
+    let path = "P01/I01/S01/C01/T04";
+    let document = scenario.document(path).map_err(fixture)?;
+    let content = document.get("structuredContent").ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("candidate document omitted content".into())
+    })?;
+    let generation = required_u64(content, "/generation")?;
+    let section_id = required_array(content, "/sections")?
+        .iter()
+        .find(|section| section.get("kind").and_then(Value::as_str) == Some("objective"))
+        .and_then(|section| section.get("section_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            TopologyExecutionError::PublicReadback("candidate objective is absent".into())
+        })?;
+    scenario
+        .replace_objective(
+            path,
+            generation,
+            section_id,
+            "Replacement candidate objective.",
+        )
+        .map_err(fixture)?;
+    scenario
+        .publish_revision(path, generation + 1)
+        .map_err(fixture)?;
+    let revisions = revision_paths("P01", 4, 1)
+        .into_iter()
+        .map(|revision| {
+            if revision.starts_with(&format!("{path}/V")) {
+                format!("{path}/V{:02}", generation + 1)
+            } else {
+                revision
+            }
+        })
+        .collect::<Vec<_>>();
+    scenario
+        .publish_snapshot("P01", &revisions)
+        .map_err(fixture)
 }
 
 fn apply_public_edits(
@@ -3210,6 +3774,12 @@ fn captured_bindings(
     tasks: &TopologyTasks,
     label: &str,
 ) -> Result<CapturedBindings, TopologyExecutionError> {
+    let (requested_generation, observed_generation) =
+        if program.descriptor().semantic == CaseSemantic::Neg10 {
+            (0, 1)
+        } else {
+            (1, 1)
+        };
     let accepted = pre.state.planning.accepted_snapshot.clone();
     let accepted_id = pre
         .state
@@ -3258,8 +3828,14 @@ fn captured_bindings(
                 CaptureSlot::TaskFourPath,
                 CapturedValue::Text(tasks.paths[3].clone()),
             ),
-            (CaptureSlot::RequestedGeneration, CapturedValue::Number(1)),
-            (CaptureSlot::ObservedGeneration, CapturedValue::Number(1)),
+            (
+                CaptureSlot::RequestedGeneration,
+                CapturedValue::Number(requested_generation),
+            ),
+            (
+                CaptureSlot::ObservedGeneration,
+                CapturedValue::Number(observed_generation),
+            ),
             (CaptureSlot::ContextKey, CapturedValue::Text(accepted_id)),
             (
                 CaptureSlot::ContextDigest,
@@ -3287,6 +3863,12 @@ fn schematic_bindings(
     tasks: &TopologyTasks,
     label: &str,
 ) -> Result<CapturedBindings, TopologyExecutionError> {
+    let (requested_generation, observed_generation) =
+        if program.descriptor().semantic == CaseSemantic::Neg10 {
+            (0, 1)
+        } else {
+            (1, 1)
+        };
     CapturedBindings::try_new(
         program,
         [
@@ -3318,8 +3900,14 @@ fn schematic_bindings(
                 CaptureSlot::TaskFourPath,
                 CapturedValue::Text(tasks.paths[3].clone()),
             ),
-            (CaptureSlot::RequestedGeneration, CapturedValue::Number(1)),
-            (CaptureSlot::ObservedGeneration, CapturedValue::Number(1)),
+            (
+                CaptureSlot::RequestedGeneration,
+                CapturedValue::Number(requested_generation),
+            ),
+            (
+                CaptureSlot::ObservedGeneration,
+                CapturedValue::Number(observed_generation),
+            ),
             (
                 CaptureSlot::ContextKey,
                 CapturedValue::Text("relation:accepted-snapshot-id".into()),
@@ -3554,7 +4142,13 @@ fn captured_readback(
             // runner advances this independently before transport and never derives
             // it from the following status response.
             lifecycle_revision,
-            stage: required_str(scope, "/lifecycle_stage")?.to_owned(),
+            stage: match (
+                required_str(scope, "/lifecycle_stage")?,
+                candidate_snapshot.is_some(),
+            ) {
+                ("planning_review", true) => "replanning_review".to_owned(),
+                (stage, _) => stage.to_owned(),
+            },
             task_paths,
             task_lifecycle,
             immediate_review_lifecycle: review_lifecycle,
@@ -3639,14 +4233,27 @@ fn strict_status_content(value: &Value) -> Result<StrictStatusContent, TopologyE
             "status scope or Git aggregation identity is malformed".into(),
         ));
     }
+    let has_candidate = !scope.planning.candidate.is_none();
+    let has_interrupted_stage = !scope.planning.interrupted_stage.is_none();
+    let candidate_state_is_coherent = if has_candidate {
+        has_interrupted_stage
+            && scope.lifecycle_stage == "planning_review"
+            && scope
+                .planning
+                .interrupted_stage
+                .as_ref()
+                .map(String::as_str)
+                == Some("implementation")
+    } else {
+        !has_interrupted_stage
+    };
     if scope.planning.accepted.is_none()
-        || !scope.planning.candidate.is_none()
-        || !scope.planning.interrupted_stage.is_none()
+        || !candidate_state_is_coherent
         || !scope.generated_operation.is_none()
         || !scope.publication.is_none()
     {
         return Err(TopologyExecutionError::PublicReadback(
-            "topology status violated accepted-only planning/operation nullability".into(),
+            "topology status violated planning/operation nullability or candidate coherence".into(),
         ));
     }
     if scope

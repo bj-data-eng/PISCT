@@ -86,6 +86,7 @@ pub(super) enum LifecycleError {
     },
     ReplanningUnavailable(LifecycleStage),
     PlanningCandidateActive(HierarchyPath),
+    InvalidDependencyEdit(String),
     UnknownFinding(String),
     IncompleteVerificationGate,
     AuthorizationDenied(String),
@@ -159,6 +160,9 @@ impl fmt::Display for LifecycleError {
                 formatter,
                 "project '{path}' already has a planning candidate under review"
             ),
+            Self::InvalidDependencyEdit(reason) => {
+                write!(formatter, "dependency edit is invalid: {reason}")
+            }
             Self::UnknownFinding(id) => {
                 write!(formatter, "finding '{id}' does not exist or is closed")
             }
@@ -668,6 +672,52 @@ pub(super) async fn read_role_events(
         });
     }
     Ok(events)
+}
+
+#[cfg(test)]
+pub(super) async fn corrupt_latest_dependency_event_for_test(
+    database: &Database,
+) -> Result<(), LifecycleError> {
+    let connection = database.connect()?;
+    let mut rows = connection
+        .sql_query(
+            "SELECT sequence, payload_json
+             FROM coordination_role_events
+             WHERE command_kind = 'dependencies_edited'
+             ORDER BY sequence DESC LIMIT 1",
+            Vec::<Value>::new(),
+        )
+        .await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        LifecycleError::Corrupt("test fixture has no dependency event to corrupt".into())
+    })?;
+    let sequence = from_i64(row.get::<i64>(0)?)?;
+    let mut payload = serde_json::from_str::<RoleEventPayload>(&row.get::<String>(1)?)?;
+    let RoleEventPayload::DependenciesEdited { action } = &mut payload else {
+        return Err(LifecycleError::Corrupt(
+            "test fixture selected a non-dependency event".into(),
+        ));
+    };
+    action.dependencies.push(action.target_path.clone());
+    let payload_json = serde_json::to_string(&payload)?;
+    let command_digest = sha256::digest_hex(payload_json.as_bytes());
+    connection
+        .sql_execute_batch("DROP TRIGGER coordination_role_events_no_update;")
+        .await?;
+    connection
+        .sql_execute(
+            "UPDATE coordination_role_events
+             SET command_json = ?, payload_json = ?, command_digest = ?
+             WHERE sequence = ?",
+            vec![
+                Value::Text(payload_json.clone()),
+                Value::Text(payload_json),
+                Value::Text(command_digest),
+                Value::Integer(to_i64(sequence)?),
+            ],
+        )
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2160,49 +2210,74 @@ impl CoordinationStore {
         removals: Vec<HierarchyPath>,
     ) -> Result<u64, LifecycleError> {
         let _planning_transition = self.planning_transition_guard().await;
-        let connection = self.database.connect()?;
-        let mut action = latest_action(&connection, workspace_id, path).await?;
-        if action.generation != generation {
-            return Err(LifecycleError::StaleGeneration {
-                expected: action.generation,
-                observed: generation,
-            });
-        }
-        if action.action != StoredActionKind::Implement
-            || !matches!(
-                action.state,
-                StoredAssignmentState::Pending | StoredAssignmentState::Returned
-            )
-        {
-            return Err(LifecycleError::Corrupt(
-                "dependencies may change only on pending or returned implementation work".into(),
-            ));
-        }
-        require_action_mutation_allowed(&connection, &action).await?;
-        let mut dependencies = action.dependencies.into_iter().collect::<BTreeSet<_>>();
-        for dependency in removals {
-            dependencies.remove(&dependency);
-        }
-        for dependency in additions {
-            if dependency == *path || project_of(&dependency) != action.project_path {
-                return Err(LifecycleError::Corrupt(
-                    "dependency must be a different task in the same project".into(),
-                ));
-            }
-            dependencies.insert(dependency);
-        }
-        action.dependencies = dependencies.into_iter().collect();
-        let payload = RoleEventPayload::DependenciesEdited {
-            action: action.clone(),
-        };
-        self.append_role_event(
-            workspace_id,
-            "dependencies_edited",
-            path,
-            &payload,
-            &payload,
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = begin_role_event_mutation(
+            &mut connection,
+            MutationClassification::LifecycleDependenciesEdited,
         )
-        .await
+        .await?;
+        let result = edit_action_dependencies_in_transaction(
+            &transaction,
+            workspace_id,
+            path,
+            generation,
+            additions,
+            removals,
+        )
+        .await;
+        match result {
+            Ok(cursor) => {
+                transaction.commit().await?;
+                Ok(cursor)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) async fn edit_document_and_action_dependencies(
+        &self,
+        workspace_id: &WorkspaceId,
+        document_command: &NormalizedCommand,
+        path: &HierarchyPath,
+        generation: u64,
+        additions: Vec<HierarchyPath>,
+        removals: Vec<HierarchyPath>,
+    ) -> Result<u64, LifecycleError> {
+        let _planning_transition = self.planning_transition_guard().await;
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = begin_role_event_mutation(
+            &mut connection,
+            MutationClassification::LifecycleDependenciesEdited,
+        )
+        .await?;
+        let result = async {
+            execute_in_transaction(&transaction, document_command).await?;
+            edit_action_dependencies_in_transaction(
+                &transaction,
+                workspace_id,
+                path,
+                generation,
+                additions,
+                removals,
+            )
+            .await
+        }
+        .await;
+        match result {
+            Ok(cursor) => {
+                transaction.commit().await?;
+                Ok(cursor)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
     }
 
     pub(super) async fn reopen_accepted(
@@ -3025,6 +3100,168 @@ async fn begin_role_event_mutation<'connection>(
     .map_err(LifecycleError::Backend)
 }
 
+async fn edit_action_dependencies_in_transaction(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    path: &HierarchyPath,
+    generation: u64,
+    additions: Vec<HierarchyPath>,
+    removals: Vec<HierarchyPath>,
+) -> Result<u64, LifecycleError> {
+    let mut action = latest_action(connection, workspace_id, path).await?;
+    if action.generation != generation {
+        return Err(LifecycleError::StaleGeneration {
+            expected: action.generation,
+            observed: generation,
+        });
+    }
+    if action.action != StoredActionKind::Implement
+        || !matches!(
+            action.state,
+            StoredAssignmentState::Pending | StoredAssignmentState::Returned
+        )
+    {
+        return Err(LifecycleError::InvalidDependencyEdit(
+            "dependencies may change only on pending or returned implementation work".into(),
+        ));
+    }
+    require_action_mutation_allowed(connection, &action).await?;
+
+    let mut graph =
+        current_implementation_dependency_graph(connection, workspace_id, &action.project_path)
+            .await?;
+    validate_dependency_graph(&graph).map_err(LifecycleError::Corrupt)?;
+    let current = graph.get_mut(path).ok_or_else(|| {
+        LifecycleError::Corrupt("dependency target has no current implementation action".into())
+    })?;
+    for dependency in removals.into_iter().collect::<BTreeSet<_>>() {
+        current.remove(&dependency);
+    }
+    for dependency in additions.into_iter().collect::<BTreeSet<_>>() {
+        current.insert(dependency);
+    }
+    validate_dependency_graph(&graph).map_err(LifecycleError::InvalidDependencyEdit)?;
+
+    action.dependencies = graph
+        .remove(path)
+        .ok_or_else(|| LifecycleError::Corrupt("validated dependency target disappeared".into()))?
+        .into_iter()
+        .collect();
+    let payload = RoleEventPayload::DependenciesEdited { action };
+    append_role_event_in_transaction(
+        connection,
+        workspace_id,
+        "dependencies_edited",
+        path,
+        &payload,
+        &payload,
+    )
+    .await
+}
+
+async fn current_implementation_dependency_graph(
+    connection: &Connection,
+    workspace_id: &WorkspaceId,
+    project_path: &HierarchyPath,
+) -> Result<BTreeMap<HierarchyPath, BTreeSet<HierarchyPath>>, LifecycleError> {
+    let actions = read_actions_bounded(connection, workspace_id, project_path).await?;
+    let mut graph = BTreeMap::new();
+    for action in actions
+        .into_iter()
+        .filter(|action| action.action == StoredActionKind::Implement)
+    {
+        if graph
+            .insert(
+                action.target_path.clone(),
+                action.dependencies.into_iter().collect(),
+            )
+            .is_some()
+        {
+            return Err(LifecycleError::Corrupt(format!(
+                "project '{project_path}' has multiple current implementation actions for one task"
+            )));
+        }
+    }
+    Ok(graph)
+}
+
+fn validate_dependency_graph(
+    graph: &BTreeMap<HierarchyPath, BTreeSet<HierarchyPath>>,
+) -> Result<(), String> {
+    if graph.len() > OBSERVABILITY_ACTION_LIMIT {
+        return Err(format!(
+            "dependency graph exceeds the {OBSERVABILITY_ACTION_LIMIT}-task bound"
+        ));
+    }
+    let mut edge_count = 0_usize;
+    let mut indegree = graph
+        .keys()
+        .cloned()
+        .map(|path| (path, 0_usize))
+        .collect::<BTreeMap<_, _>>();
+    let mut dependents = BTreeMap::<HierarchyPath, BTreeSet<HierarchyPath>>::new();
+    for (target, dependencies) in graph {
+        if target.kind() != super::path::EntityKind::Task {
+            return Err(format!("dependency target '{target}' is not a task"));
+        }
+        edge_count = edge_count
+            .checked_add(dependencies.len())
+            .ok_or_else(|| "dependency edge count overflow".to_owned())?;
+        if edge_count > OBSERVABILITY_DEPENDENCY_LIMIT {
+            return Err(format!(
+                "dependency graph exceeds the {OBSERVABILITY_DEPENDENCY_LIMIT}-edge bound"
+            ));
+        }
+        for dependency in dependencies {
+            if dependency.kind() != super::path::EntityKind::Task {
+                return Err(format!("dependency '{dependency}' is not a task"));
+            }
+            if dependency == target {
+                return Err(format!("task '{target}' cannot depend on itself"));
+            }
+            if project_of(dependency) != project_of(target) {
+                return Err(format!(
+                    "dependency '{dependency}' is outside target project '{}'",
+                    project_of(target)
+                ));
+            }
+            if !graph.contains_key(dependency) {
+                return Err(format!(
+                    "dependency '{dependency}' has no current implementation task"
+                ));
+            }
+            *indegree.get_mut(target).expect("graph target initialized") += 1;
+            dependents
+                .entry(dependency.clone())
+                .or_default()
+                .insert(target.clone());
+        }
+    }
+    let mut ready = indegree
+        .iter()
+        .filter_map(|(path, degree)| (*degree == 0).then_some(path.clone()))
+        .collect::<BTreeSet<_>>();
+    let mut visited = 0_usize;
+    while let Some(path) = ready.pop_first() {
+        visited += 1;
+        if let Some(children) = dependents.get(&path) {
+            for child in children {
+                let degree = indegree
+                    .get_mut(child)
+                    .expect("dependent graph target initialized");
+                *degree -= 1;
+                if *degree == 0 {
+                    ready.insert(child.clone());
+                }
+            }
+        }
+    }
+    if visited != graph.len() {
+        return Err("dependency graph contains a cycle".into());
+    }
+    Ok(())
+}
+
 async fn append_role_event_in_transaction<C: Serialize>(
     connection: &Connection,
     workspace_id: &WorkspaceId,
@@ -3453,6 +3690,34 @@ async fn apply_role_payload(
         RoleEventPayload::DependenciesEdited { action } => {
             let current = active_action_by_id(connection, workspace_id, &action.action_id).await?;
             require_action_mutation_allowed(connection, &current).await?;
+            if current.workspace_id != action.workspace_id
+                || current.project_path != action.project_path
+                || current.target_path != action.target_path
+                || current.generation != action.generation
+                || current.role != action.role
+                || current.action != action.action
+                || current.stage != action.stage
+                || current.state != action.state
+                || current.precedence != action.precedence
+                || current.assignment_id != action.assignment_id
+                || current.planning_snapshot_id != action.planning_snapshot_id
+                || current.planning_snapshot_digest != action.planning_snapshot_digest
+            {
+                return Err(LifecycleError::Corrupt(
+                    "dependency event changed non-dependency action state".into(),
+                ));
+            }
+            let mut graph = current_implementation_dependency_graph(
+                connection,
+                workspace_id,
+                &action.project_path,
+            )
+            .await?;
+            graph.insert(
+                action.target_path.clone(),
+                action.dependencies.iter().cloned().collect(),
+            );
+            validate_dependency_graph(&graph).map_err(LifecycleError::Corrupt)?;
             upsert_action(connection, action, event_sequence).await?;
         }
         RoleEventPayload::AcceptedReopened {

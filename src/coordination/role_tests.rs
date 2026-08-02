@@ -25,7 +25,8 @@ use super::{
     git_store::GitCheckoutRequest,
     lifecycle::{
         FrozenAssignmentContext, LifecycleError, StoredActionKind,
-        assignment_authority_context_digest, dependency_edges_from_body, read_role_events,
+        assignment_authority_context_digest, corrupt_latest_dependency_event_for_test,
+        dependency_edges_from_body, read_role_events,
     },
     mcp::CoordinationService,
     path::{HierarchyPath, RevisionPath},
@@ -161,6 +162,96 @@ fn committed_sequence_dependencies_are_parser_exact() {
             (task(6), task(5)),
             (task(7), task(6)),
         ])
+    );
+}
+
+#[tokio::test]
+async fn p04_c05_t04_dependency_validation_is_order_independent_and_has_no_rejected_effect() {
+    let task = |index: u8| {
+        HierarchyPath::parse(&format!("P02/I01/S01/C01/T{index:02}")).expect("canonical task path")
+    };
+    let permutations = [vec![task(2), task(3)], vec![task(3), task(2)]];
+    let mut errors = Vec::new();
+    for additions in permutations {
+        let (store, workspace_id, project, repository) = lifecycle_store_with_task_count(3).await;
+        accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+        let action = store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("pending first implementation");
+        assert_eq!(action.target_path, task(1));
+        let status_before = store
+            .lifecycle_status(&workspace_id, &project)
+            .await
+            .expect("status before rejected cycle");
+        let event_count_before = role_event_count(&store).await;
+        let error = store
+            .edit_action_dependencies(
+                &workspace_id,
+                &action.target_path,
+                action.generation,
+                additions,
+                Vec::new(),
+            )
+            .await
+            .expect_err("cycle must be rejected");
+        assert!(matches!(error, LifecycleError::InvalidDependencyEdit(_)));
+        errors.push(error.to_string());
+        assert_eq!(role_event_count(&store).await, event_count_before);
+        assert_eq!(
+            store
+                .lifecycle_status(&workspace_id, &project)
+                .await
+                .expect("status after rejected cycle"),
+            status_before
+        );
+    }
+    assert_eq!(errors[0], errors[1]);
+}
+
+#[tokio::test]
+async fn p04_c05_t04_dependency_replay_accepts_valid_events_and_rejects_corrupt_graphs() {
+    let (store, workspace_id, project, repository) = lifecycle_store_with_task_count(3).await;
+    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
+    let target = HierarchyPath::parse("P02/I01/S01/C01/T03").expect("target task");
+    let prerequisite = HierarchyPath::parse("P02/I01/S01/C01/T01").expect("prerequisite task");
+    store
+        .edit_action_dependencies(&workspace_id, &target, 1, vec![prerequisite], Vec::new())
+        .await
+        .expect("valid dependency event");
+    let valid_status = store
+        .lifecycle_status(&workspace_id, &project)
+        .await
+        .expect("status after valid dependency event");
+    store
+        .rebuild_projections()
+        .await
+        .expect("valid dependency event replay");
+    assert_eq!(
+        store
+            .lifecycle_status(&workspace_id, &project)
+            .await
+            .expect("status after valid replay"),
+        valid_status
+    );
+
+    corrupt_latest_dependency_event_for_test(&store.database)
+        .await
+        .expect("semantic dependency-event corruption");
+    let error = store
+        .rebuild_projections()
+        .await
+        .expect_err("self-dependent persisted graph must fail replay");
+    assert!(
+        error.to_string().contains("cannot depend on itself"),
+        "unexpected replay error: {error}"
+    );
+    assert_eq!(
+        store
+            .lifecycle_status(&workspace_id, &project)
+            .await
+            .expect("failed replay rolls back projection changes"),
+        valid_status
     );
 }
 

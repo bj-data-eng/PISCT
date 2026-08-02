@@ -17,8 +17,8 @@ use super::{
     },
     lifecycle::project_of,
     mcp::{
-        ToolError, document_view, invalid, lifecycle_error, parse_document_address, parse_path,
-        tool_error,
+        ToolError, dependency_edit_error, document_view, invalid, lifecycle_error,
+        parse_document_address, parse_path, tool_error,
     },
     path::HierarchyPath,
     role::{
@@ -380,7 +380,9 @@ impl CoordinationCommandBoundary {
             .into_iter()
             .map(DependencyMutationDecision::select)
             .collect::<Vec<_>>();
-        if !document_decisions.is_empty() {
+        let document_command = if document_decisions.is_empty() {
+            None
+        } else {
             let operations = document_decisions
                 .into_iter()
                 .map(DocumentMutationDecision::into_operation)
@@ -392,26 +394,53 @@ impl CoordinationCommandBoundary {
                 .core_workspace_cursor(workspace_id)
                 .await
                 .map_err(tool_error)?;
-            let command = NormalizedCommand::EditDocument(NormalizedEditDocument::new(
-                CommandId::generate(),
-                workspace_id.to_owned(),
-                core_cursor,
-                path.clone(),
-                batch,
-            ));
-            self.store
-                .execute(&command)
-                .await
-                .map_err(super::mcp::command_error)?;
-        }
-        if !dependency_decisions.is_empty() {
-            self.edit_dependencies(
-                workspace_id,
-                &path,
-                expected_generation,
-                dependency_decisions,
-            )
-            .await?;
+            Some(NormalizedCommand::EditDocument(
+                NormalizedEditDocument::new(
+                    CommandId::generate(),
+                    workspace_id.to_owned(),
+                    core_cursor,
+                    path.clone(),
+                    batch,
+                ),
+            ))
+        };
+        let (additions, removals) = dependency_paths(dependency_decisions)?;
+        match (
+            document_command.as_ref(),
+            additions.is_empty() && removals.is_empty(),
+        ) {
+            (Some(command), true) => {
+                self.store
+                    .execute(command)
+                    .await
+                    .map_err(super::mcp::command_error)?;
+            }
+            (Some(command), false) => {
+                self.store
+                    .edit_document_and_action_dependencies(
+                        workspace_id,
+                        command,
+                        &path,
+                        expected_generation,
+                        additions,
+                        removals,
+                    )
+                    .await
+                    .map_err(|error| dependency_edit_error(error, &path))?;
+            }
+            (None, false) => {
+                self.store
+                    .edit_action_dependencies(
+                        workspace_id,
+                        &path,
+                        expected_generation,
+                        additions,
+                        removals,
+                    )
+                    .await
+                    .map_err(|error| dependency_edit_error(error, &path))?;
+            }
+            (None, true) => unreachable!("empty edit batch rejected before normalization"),
         }
         let cursor = self
             .store
@@ -669,32 +698,24 @@ impl CoordinationCommandBoundary {
         }
         Ok(())
     }
+}
 
-    async fn edit_dependencies(
-        &self,
-        workspace_id: &WorkspaceId,
-        path: &HierarchyPath,
-        generation: u64,
-        decisions: Vec<DependencyMutationDecision>,
-    ) -> Result<(), ToolError> {
-        let mut additions = Vec::new();
-        let mut removals = Vec::new();
-        for decision in decisions {
-            match decision {
-                DependencyMutationDecision::Add(depends_on) => {
-                    additions.push(parse_path(&depends_on)?);
-                }
-                DependencyMutationDecision::Remove(depends_on) => {
-                    removals.push(parse_path(&depends_on)?);
-                }
+fn dependency_paths(
+    decisions: Vec<DependencyMutationDecision>,
+) -> Result<(Vec<HierarchyPath>, Vec<HierarchyPath>), ToolError> {
+    let mut additions = Vec::new();
+    let mut removals = Vec::new();
+    for decision in decisions {
+        match decision {
+            DependencyMutationDecision::Add(depends_on) => {
+                additions.push(parse_path(&depends_on)?);
+            }
+            DependencyMutationDecision::Remove(depends_on) => {
+                removals.push(parse_path(&depends_on)?);
             }
         }
-        self.store
-            .edit_action_dependencies(workspace_id, path, generation, additions, removals)
-            .await
-            .map_err(tool_error)?;
-        Ok(())
     }
+    Ok((additions, removals))
 }
 
 #[cfg(test)]

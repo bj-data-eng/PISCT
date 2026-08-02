@@ -3593,6 +3593,50 @@ pub(super) fn lifecycle_error(error: LifecycleError) -> ToolError {
     }
 }
 
+pub(super) fn dependency_edit_error(error: LifecycleError, path: &HierarchyPath) -> ToolError {
+    match error {
+        LifecycleError::StaleGeneration { expected, observed } => create_failure(
+            "stale_generation",
+            format!("assignment generation is stale: requested {observed}, current {expected}"),
+            true,
+            Some(path),
+            Some(observed),
+            Some(expected),
+            (None, None),
+        ),
+        LifecycleError::Store(error) => create_store_error(error, Some(path), None, None),
+        error @ LifecycleError::Backend(_) => create_failure(
+            "backend_error",
+            error,
+            true,
+            Some(path),
+            None,
+            None,
+            (None, None),
+        ),
+        error @ (LifecycleError::Corrupt(_)
+        | LifecycleError::Serialize(_)
+        | LifecycleError::Model(_)) => create_failure(
+            "corrupt_ledger",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            (None, None),
+        ),
+        error => create_failure(
+            "coordination_rejected",
+            error,
+            false,
+            Some(path),
+            None,
+            None,
+            (None, None),
+        ),
+    }
+}
+
 pub(super) fn store_error(error: CoordinationStoreError) -> ToolError {
     match error {
         error @ CoordinationStoreError::Backend(_) => ToolError::Domain(ToolFailure {

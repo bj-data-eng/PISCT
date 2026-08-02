@@ -72,11 +72,13 @@ impl PreparedObservationExpectation {
         self.expected_result
     }
 
-    fn expected_edges(&self) -> &BTreeSet<super::dependency_replanning_matrix::DependencyEdge> {
+    pub(super) fn expected_edges(
+        &self,
+    ) -> &BTreeSet<super::dependency_replanning_matrix::DependencyEdge> {
         &self.expected_edges
     }
 
-    fn expected_eligible(&self) -> &[TaskIdentity] {
+    pub(super) fn expected_eligible(&self) -> &[TaskIdentity] {
         &self.expected_eligible
     }
 }
@@ -98,6 +100,9 @@ struct PendingObservation {
 #[derive(Debug, Clone)]
 enum ExpectedPreReadback {
     Exact(Box<NormalizedPublicReadback>),
+    DeferredExact {
+        materialized: Option<Box<NormalizedPublicReadback>>,
+    },
     Relational {
         deterministic_schema: Box<NormalizedPublicReadback>,
         materialized: Option<Box<NormalizedPublicReadback>>,
@@ -107,6 +112,9 @@ enum ExpectedPreReadback {
 #[derive(Debug, Clone)]
 enum ExpectedPostReadback {
     Exact(Box<NormalizedPublicReadback>),
+    DeferredExact {
+        materialized: Option<Box<NormalizedPublicReadback>>,
+    },
     Relational {
         deterministic_schema: Box<NormalizedPublicReadback>,
         required_relations: BTreeSet<ObservationRelation>,
@@ -434,6 +442,114 @@ impl PreparedObservationClosure {
         Ok(())
     }
 
+    pub(super) fn prepare_deferred_exact(
+        &mut self,
+        program: &ValidatedPublicProgram,
+        oracle: PreparedObservationExpectation,
+        schematic_bindings: &CapturedBindings,
+    ) -> Result<(), ObservationError> {
+        match self.state {
+            ClosureState::Pending(_) => return Err(ObservationError::AlreadyPrepared),
+            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
+                return Err(ObservationError::IntentConsumed);
+            }
+            ClosureState::Vacant => {}
+        }
+        if oracle.case_id() != program.case_id()
+            || oracle.expected_result() != program.expected_result()
+        {
+            return Err(ObservationError::OracleMismatch);
+        }
+        let pending = PendingObservation {
+            program: program.clone(),
+            token: program.token(),
+            expected_workspace: None,
+            expected_client: schematic_bindings
+                .text(CaptureSlot::PrimaryClient)
+                .to_owned(),
+            expected_target: schematic_bindings
+                .text(CaptureSlot::PrimaryTarget)
+                .to_owned(),
+            expected_result: Some(expected_result(program, schematic_bindings)),
+            expected_pre_readback: ExpectedPreReadback::DeferredExact { materialized: None },
+            expected_post_readback: ExpectedPostReadback::DeferredExact { materialized: None },
+            expected_cleanup: None,
+            oracle,
+        };
+        let mut phase = self
+            .phase_gate
+            .phase
+            .lock()
+            .map_err(|_| ObservationError::GatePoisoned)?;
+        self.state = ClosureState::Pending(Box::new(pending));
+        #[cfg(test)]
+        self.phase_gate
+            .notify_test_hook(ObservationGateTestPoint::TransitionStateUpdated);
+        *phase = ObservationClosurePhase::Pending;
+        Ok(())
+    }
+
+    pub(super) fn bind_deferred_exact(
+        &mut self,
+        bindings: &CapturedBindings,
+        oracle_pre_state: &OracleDependencyGraph,
+        expected_pre: CapturedPublicReadback,
+        expected_post: CapturedPublicReadback,
+    ) -> Result<(), ObservationError> {
+        let pending = match &mut self.state {
+            ClosureState::Pending(pending) => pending,
+            ClosureState::Vacant => return Err(ObservationError::NotPrepared),
+            ClosureState::Committed(_) | ClosureState::ConsumedForTransportTest => {
+                return Err(ObservationError::IntentConsumed);
+            }
+        };
+        let expected_pre = expected_pre
+            .normalize()
+            .map_err(ObservationError::CaptureNormalization)?;
+        let expected_post = expected_post
+            .normalize()
+            .map_err(ObservationError::CaptureNormalization)?;
+        let ExpectedPreReadback::DeferredExact {
+            materialized: pre_slot,
+        } = &mut pending.expected_pre_readback
+        else {
+            return Err(ObservationError::RelationalSchemaMismatch);
+        };
+        let ExpectedPostReadback::DeferredExact {
+            materialized: post_slot,
+        } = &mut pending.expected_post_readback
+        else {
+            return Err(ObservationError::RelationalSchemaMismatch);
+        };
+        if pre_slot.is_some()
+            || post_slot.is_some()
+            || pending.expected_workspace.is_some()
+            || pending.expected_cleanup.is_some()
+            || expected_pre.owner != pending.program.materialized_readback_owner(bindings)
+            || expected_post.owner != expected_pre.owner
+            || pending.expected_result.as_ref()
+                != Some(&expected_result(&pending.program, bindings))
+            || expected_pre.state.dependencies != *oracle_pre_state.edges()
+            || expected_pre.state.eligible != oracle_pre_state.eligible_tasks()
+            || expected_post.state.dependencies != *pending.oracle.expected_edges()
+            || expected_post.state.eligible != pending.oracle.expected_eligible()
+        {
+            return Err(ObservationError::RelationalSchemaMismatch);
+        }
+        if pending.program.expected_result() != ExpectedResult::Success
+            && expected_pre != expected_post
+        {
+            return Err(ObservationError::RejectedEffect);
+        }
+        pending.expected_workspace = Some(bindings.text(CaptureSlot::Workspace).to_owned());
+        pending.expected_cleanup = Some(CleanupReport::expected(
+            &pending.program.materialized_cleanup_owner(bindings),
+        ));
+        *pre_slot = Some(Box::new(expected_pre));
+        *post_slot = Some(Box::new(expected_post));
+        Ok(())
+    }
+
     pub(super) fn bind_relational_pre(
         &mut self,
         bindings: &CapturedBindings,
@@ -562,7 +678,18 @@ impl PreparedObservationClosure {
             ExpectedPreReadback::Relational {
                 materialized: None, ..
             } => return Err(ObservationError::UnboundRelation),
+            ExpectedPreReadback::DeferredExact {
+                materialized: Some(expected),
+            } if evidence.pre_readback != **expected => {
+                return Err(ObservationError::ReadbackMismatch);
+            }
+            ExpectedPreReadback::DeferredExact { materialized: None } => {
+                return Err(ObservationError::UnboundRelation);
+            }
             ExpectedPreReadback::Exact(_)
+            | ExpectedPreReadback::DeferredExact {
+                materialized: Some(_),
+            }
             | ExpectedPreReadback::Relational {
                 materialized: Some(_),
                 ..
@@ -581,7 +708,18 @@ impl PreparedObservationClosure {
             ExpectedPostReadback::Relational {
                 materialized: None, ..
             } => return Err(ObservationError::UnboundRelation),
+            ExpectedPostReadback::DeferredExact {
+                materialized: Some(expected),
+            } if evidence.post_readback != **expected => {
+                return Err(ObservationError::ReadbackMismatch);
+            }
+            ExpectedPostReadback::DeferredExact { materialized: None } => {
+                return Err(ObservationError::UnboundRelation);
+            }
             ExpectedPostReadback::Exact(_)
+            | ExpectedPostReadback::DeferredExact {
+                materialized: Some(_),
+            }
             | ExpectedPostReadback::Relational {
                 materialized: Some(_),
                 ..

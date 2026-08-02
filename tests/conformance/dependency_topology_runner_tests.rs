@@ -1,9 +1,27 @@
 use super::dependency_topology_runner::{
-    TopologyExpectationMutation, execute_reviewed_topology,
+    TopologyExpectationMutation, execute_reviewed_invalid_topology, execute_reviewed_topology,
     execute_topology_after_consuming_observation_for_test,
     execute_topology_with_actual_mutation_for_test,
     execute_topology_with_unbound_relation_for_test, execute_topology_without_observation_for_test,
 };
+
+#[test]
+fn p04_c05_t04_invalid_topology_rows_produce_one_real_authoritative_receipt_each() {
+    let receipts = execute_reviewed_invalid_topology()
+        .expect("NEG-01 through NEG-14 require real stdio execution evidence");
+
+    assert_eq!(receipts.len(), 14);
+    assert_eq!(
+        receipts
+            .iter()
+            .map(|receipt| receipt.case_id())
+            .collect::<Vec<_>>(),
+        [
+            "NEG-01", "NEG-02", "NEG-03", "NEG-04", "NEG-05", "NEG-06", "NEG-07", "NEG-08",
+            "NEG-09", "NEG-10", "NEG-11", "NEG-12", "NEG-13", "NEG-14",
+        ]
+    );
+}
 
 fn assert_actual_mutation_rejected(mutation: TopologyExpectationMutation) {
     let error = match execute_topology_with_actual_mutation_for_test(mutation) {
