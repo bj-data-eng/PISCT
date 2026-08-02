@@ -102,8 +102,8 @@ or certify a public effect.
 The cycle-owned organizational supplement is
 `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv`,
 SHA-256
-`a1dab724b11ca538273157e1236e7d019586414812e75bc32e520088617d7c7c`.
-It contains one header plus 47 case rows: T03 owns 10, T04 owns 12, T05 owns 7,
+`54d487309805e88625226e1d6312e2612a149225161d0e924289eff60d9ac22d`.
+It contains one header plus 49 case rows: T03 owns 10, T04 owns 14, T05 owns 7,
 T06 owns 9, T07 owns 5, and T08 owns 4. T01 and T02 build the typed authority and
 execution seam consumed by those rows.
 
@@ -114,7 +114,9 @@ readback mapping. Its parser must require:
 
 1. exact UTF-8/LF bytes, one header, eight nonempty columns, and one final
    newline;
-2. unique sorted case IDs whose prefixes match their closed family;
+2. unique case IDs in canonical task/family block order `TOP-01..TOP-10`,
+   `NEG-01..NEG-14`, `RPL-01..RPL-07`, `REC-01..REC-09`, `RES-01..RES-05`,
+   then `COV-01..COV-04`, with ascending numeric suffixes inside each block;
 3. an owner in T03-T08 and the exact per-task counts above;
 4. closed result tokens `success`, `coordination_rejected`,
    `stale_generation`, `authorization_denied`, or `retryable backend failure`;
@@ -127,6 +129,16 @@ A production test report may link a row to executed receipts; it cannot rewrite
 or dynamically widen the row.
 
 ## 5. Tasks
+
+Every T01-T08 task runs its task-specific commands plus this exact task gate:
+
+```sh
+cargo fmt --check
+cargo test --offline --locked --all-targets
+cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
+git diff --check
+git fsck --full
+```
 
 ### T01 Freeze The Typed Matrix And Independent Graph Oracle
 
@@ -143,15 +155,12 @@ or dynamically widen the row.
   order, duplicate ID, owner/count, result token, missing family, self/cycle,
   unknown/non-task/cross-project, duplicate-set, and source-order mutations each
   fail closed.
-- Acceptance: all 47 rows parse once; the six owning-task counts and five result
+- Acceptance: all 49 rows parse once; the six owning-task counts and five result
   tokens are exact; graph equality is order-independent; batch validation is
   atomic; readiness requires accepted immediate reviews; the model imports no
   production lifecycle semantics and starts no process.
 - Commands:
-  `cargo test --offline --locked --test mcp_conformance p04_c05_t01_ -- --nocapture`;
-  `cargo fmt --check`;
-  `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
-  `git diff --check`.
+  `cargo test --offline --locked --test mcp_conformance p04_c05_t01_ -- --nocapture`.
 - Dependency: reviewed C05 plan and companion digest.
 - Intended commit: `test(conformance): freeze dependency replanning matrix`.
 
@@ -175,10 +184,7 @@ or dynamically widen the row.
   success and rejection receipts commit the oracle only after exact result and
   effect/no-effect readback; fixtures leave no process or database residue.
 - Commands:
-  `cargo test --offline --locked --test mcp_conformance p04_c05_t02_ -- --nocapture`;
-  `cargo fmt --check`;
-  `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
-  `git diff --check`.
+  `cargo test --offline --locked --test mcp_conformance p04_c05_t02_ -- --nocapture`.
 - Dependency: task-clean T01.
 - Intended commit: `test(conformance): build dependency replanning programs`.
 
@@ -200,17 +206,14 @@ or dynamically widen the row.
   selection and sorted dependency readback are byte-stable.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t03_ -- --nocapture`;
-  `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`;
-  `cargo fmt --check`;
-  `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
-  `git diff --check`.
+  `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`.
 - Dependency: task-clean T02.
 - Intended commit: `test(conformance): execute dependency topology matrix`.
 
 ### T04 Reject Invalid Graphs And Close Error Mapping
 
 - Task ID: `P04-I01-S02-C05-T04`
-- Files/area: NEG-01 through NEG-12 tests and public programs;
+- Files/area: NEG-01 through NEG-14 tests and public programs;
   `src/coordination/lifecycle.rs`, `command_boundary.rs`, `mcp.rs`, or owned
   semantic error types only when RED proves current production divergence.
 - Outcome: preserve successful set semantics for duplicate/repeated add and
@@ -220,18 +223,18 @@ or dynamically widen the row.
   classes and normalized no-effect readback.
 - RED evidence: independent public cases reproduce missing target/cycle checks,
   any `corrupt_ledger` classification of authored input, missing stale generation
-  fields, partial batch write, duplicate edge, or effect on a rejected request.
-- Acceptance: all twelve rows close; graph validation is source-order invariant
-  and bounded by current task/edge inventories; one invalid operation rolls back
-  the complete batch; replay accepts successful events and rejects corrupted
-  persisted graphs; no public schema or tool inventory changes.
+  fields, partial batch write in either document/dependency failure ordering,
+  duplicate edge, or effect on a rejected request.
+- Acceptance: all fourteen rows close; graph validation is source-order invariant
+  and bounded by current task/edge inventories; one `coordinator_edit` request is
+  atomic across document and dependency mutations. Valid-document/invalid-edge
+  and invalid-document/valid-edge batches both reject with unchanged document,
+  graph, readiness, lifecycle revision, and allocation cursor. Replay accepts
+  successful events and rejects corrupted persisted graphs; no public schema or
+  tool inventory changes.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t04_ -- --nocapture`;
-  `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`;
-  `cargo fmt --check`;
-  `cargo test --offline --locked --all-targets`;
-  `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
-  `git diff --check`.
+  `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`.
 - Dependency: task-clean T03.
 - Intended commit: `fix(coordination): validate dependency graph edits`.
 
@@ -254,10 +257,7 @@ or dynamically widen the row.
   returned and restarted planning select deterministically.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t05_ -- --nocapture`;
-  `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`;
-  `cargo fmt --check`;
-  `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
-  `git diff --check`.
+  `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`.
 - Dependency: task-clean T04.
 - Intended commit: `test(conformance): close active replanning returns`.
 
@@ -279,11 +279,7 @@ or dynamically widen the row.
   inside the closure, and added/removed tasks seed or disappear exactly once.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t06_ -- --nocapture`;
-  `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`;
-  `cargo fmt --check`;
-  `cargo test --offline --locked --all-targets`;
-  `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
-  `git diff --check`.
+  `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`.
 - Dependency: task-clean T05.
 - Intended commit: `test(conformance): prove replanning reconciliation`.
 
@@ -305,11 +301,7 @@ or dynamically widen the row.
   oracle state and cleanup reports zero live processes.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t07_ -- --nocapture`;
-  `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`;
-  `cargo fmt --check`;
-  `cargo test --offline --locked --all-targets`;
-  `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
-  `git diff --check`.
+  `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`.
 - Dependency: task-clean T06.
 - Intended commit: `test(conformance): close replanning resumption`.
 
@@ -318,7 +310,7 @@ or dynamically widen the row.
 - Task ID: `P04-I01-S02-C05-T08`
 - Files/area: COV-01 through COV-04, coverage/operation/scenario registries,
   stable reports, `README.md`, `docs/conformance.md`, and `plans/README.md`.
-- Outcome: link all 47 rows to executed receipt or exact negative/no-effect
+- Outcome: link all 49 rows to executed receipt or exact negative/no-effect
   evidence, register one comprehensive imperative overlay without replacing
   mandatory fast rows, document the exact row/rerun contract, remove stale C05
   planning language, and freeze C06 inputs without creating its detailed plan.
@@ -333,11 +325,7 @@ or dynamically widen the row.
   `cargo test --offline --locked --test mcp_conformance p04_c05_t08_ -- --nocapture`;
   `cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`;
   `cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`;
-  `cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture`;
-  `cargo fmt --check`;
-  `cargo test --offline --locked --all-targets`;
-  `cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings`;
-  `git diff --check`.
+  `cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture`.
 - Dependency: task-clean T07.
 - Intended commit: `test(conformance): close dependency replanning coverage`.
 
@@ -363,7 +351,7 @@ read-only and use current planning revisions plus exact ordered ranges.
 
 ## 7. Completion
 
-C05 is complete only when all 47 matrix rows are closed through independent
+C05 is complete only when all 49 matrix rows are closed through independent
 prepared expectations, real public execution, exact normalized result and
 readback, and stable receipt/report evidence; every T01-T08 review and the exact
 cycle holistic review are clean; no active fixture/process/resource remains;

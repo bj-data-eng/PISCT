@@ -13,7 +13,7 @@ The standalone P04 packet is the only active planning authority.
 | `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | complete | `9001ee145bc93636c1600470cd02f19bd3c111e77401982823cf544b9f3f1b14` | `8d588fff59d6c72c4adebd821d2c616cc5f92a54` |
 | `plans/cycles/p04-server-owned-hierarchy-c04-generated-lifecycle-model-cases.md` | complete | `fe72fddd0cd30279c0d012ec9fd4daaa58192d4c7969d691fb9d1520e86f02a7` | `3368e1fcf6687820f27cb97f46545a9a4c9e8062` |
 | `plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md` | draft | pending review | pending review |
-| `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv` | draft companion matrix | `a1dab724b11ca538273157e1236e7d019586414812e75bc32e520088617d7c7c` | pending review |
+| `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv` | draft companion matrix | `54d487309805e88625226e1d6312e2612a149225161d0e924289eff60d9ac22d` | pending review |
 
 `C04 Generated Lifecycle Model Cases` received a clean holistic verdict, was
 published, and was remotely read back at
@@ -21,7 +21,7 @@ published, and was remotely read back at
 types, pair report, template capabilities, receipt schema, and filters while
 leaving dependency topology and active replanning to C05. The current cycle is
 `C05 Replanning And Dependency Topology` at that exact base; its next action is
-review of the draft plan and 47-row companion matrix. No C05 implementation or
+review of the draft plan and 49-row companion matrix. No C05 implementation or
 later detailed cycle plan exists.
 
 ## 2. Historical Evidence
