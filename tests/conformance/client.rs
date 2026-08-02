@@ -14,6 +14,7 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
+    dependency_replanning_observation::{ObservationClosurePhase, ObservationPhaseGate},
     error::{Diagnostics, FailureClass, HarnessError},
     metrics::ScenarioMetrics,
     protocol::{
@@ -37,6 +38,8 @@ struct ClientState {
     metrics: ScenarioMetrics,
     spawned_at: Instant,
     startup_recorded: AtomicBool,
+    observation_phase_gate: Mutex<Option<ObservationPhaseGate>>,
+    tool_call_sequence: Mutex<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +86,39 @@ impl ToolCallWireRecord {
 }
 
 impl McpClient {
+    pub(super) fn install_observation_phase_gate(
+        &self,
+        gate: ObservationPhaseGate,
+    ) -> Result<(), HarnessError> {
+        if self.state.metrics.snapshot().tool_call_count != 0 {
+            return Err(self.error(
+                FailureClass::Harness,
+                "observation phase gate must be installed before the first tool call",
+            ));
+        }
+        let mut installed = self
+            .state
+            .observation_phase_gate
+            .lock()
+            .expect("observation phase gate slot lock");
+        if installed.is_some() {
+            return Err(self.error(
+                FailureClass::Harness,
+                "observation phase gate was already installed",
+            ));
+        }
+        *installed = Some(gate);
+        Ok(())
+    }
+
+    pub(super) fn tool_call_sequence(&self) -> Vec<String> {
+        self.state
+            .tool_call_sequence
+            .lock()
+            .expect("tool call sequence lock")
+            .clone()
+    }
+
     pub(crate) fn initialize(&self) -> Result<Value, HarnessError> {
         let initialized = self.request(
             "initialize",
@@ -239,8 +275,14 @@ impl McpClient {
                 .expect("tool params object")
                 .insert("_meta".into(), metadata);
         }
+        self.require_pending_observation()?;
         let request = self.begin_request("tools/call", params)?;
         self.state.metrics.record_tool_call();
+        self.state
+            .tool_call_sequence
+            .lock()
+            .expect("tool call sequence lock")
+            .push(name.to_owned());
         Ok(PendingToolCall {
             name: name.to_owned(),
             arguments,
@@ -371,6 +413,26 @@ impl McpClient {
         Ok(())
     }
 
+    fn require_pending_observation(&self) -> Result<(), HarnessError> {
+        let gate = self
+            .state
+            .observation_phase_gate
+            .lock()
+            .expect("observation phase gate slot lock")
+            .clone();
+        let Some(gate) = gate else {
+            return Ok(());
+        };
+        let phase = gate.phase();
+        if phase != ObservationClosurePhase::Pending {
+            return Err(self.error(
+                FailureClass::Harness,
+                format!("topology observation closure is {phase:?}; tools/call requires Pending"),
+            ));
+        }
+        Ok(())
+    }
+
     fn terminal_error(&self) -> Option<HarnessError> {
         self.state
             .terminal_error
@@ -424,6 +486,8 @@ pub(super) fn start_client_transport(
         metrics,
         spawned_at,
         startup_recorded: AtomicBool::new(false),
+        observation_phase_gate: Mutex::new(None),
+        tool_call_sequence: Mutex::new(Vec::new()),
     });
     let stdout_thread = spawn_stdout_reader(
         stdout,
@@ -639,6 +703,8 @@ mod tests {
                 metrics: ScenarioMetrics::new(),
                 spawned_at: Instant::now(),
                 startup_recorded: AtomicBool::new(false),
+                observation_phase_gate: Mutex::new(None),
+                tool_call_sequence: Mutex::new(Vec::new()),
             }),
         };
         let (held_sender, receiver) = mpsc::sync_channel(1);

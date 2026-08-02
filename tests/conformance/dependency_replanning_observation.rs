@@ -17,7 +17,10 @@ use super::{
         PublicResultEnvelope,
     },
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
 
 #[derive(Debug, Clone)]
 pub(super) struct PreparedObservationExpectation {
@@ -139,9 +142,10 @@ enum ClosureState {
     ConsumedForTransportTest,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct PreparedObservationClosure {
     state: ClosureState,
+    phase_gate: ObservationPhaseGate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,26 +156,52 @@ pub(super) enum ObservationClosurePhase {
     Consumed,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct ObservationPhaseGate {
+    phase: Arc<Mutex<ObservationClosurePhase>>,
+}
+
+impl ObservationPhaseGate {
+    pub(super) fn phase(&self) -> ObservationClosurePhase {
+        *self.phase.lock().expect("observation phase gate lock")
+    }
+
+    fn transition_to(&self, phase: ObservationClosurePhase) {
+        *self.phase.lock().expect("observation phase gate lock") = phase;
+    }
+}
+
 impl PreparedObservationClosure {
-    pub(super) const fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             state: ClosureState::Vacant,
+            phase_gate: ObservationPhaseGate {
+                phase: Arc::new(Mutex::new(ObservationClosurePhase::Vacant)),
+            },
         }
     }
 
-    pub(super) const fn phase(&self) -> ObservationClosurePhase {
-        match &self.state {
+    pub(super) fn phase(&self) -> ObservationClosurePhase {
+        let phase = match &self.state {
             ClosureState::Vacant => ObservationClosurePhase::Vacant,
             ClosureState::Pending(_) => ObservationClosurePhase::Pending,
             ClosureState::Committed(_) => ObservationClosurePhase::Committed,
             ClosureState::ConsumedForTransportTest => ObservationClosurePhase::Consumed,
-        }
+        };
+        debug_assert_eq!(phase, self.phase_gate.phase());
+        phase
+    }
+
+    pub(super) fn phase_gate(&self) -> ObservationPhaseGate {
+        self.phase_gate.clone()
     }
 
     pub(super) fn consume_for_transport_test(&mut self) -> Result<(), ObservationError> {
         match self.state {
             ClosureState::Pending(_) => {
                 self.state = ClosureState::ConsumedForTransportTest;
+                self.phase_gate
+                    .transition_to(ObservationClosurePhase::Consumed);
                 Ok(())
             }
             ClosureState::Vacant => Err(ObservationError::NotPrepared),
@@ -260,6 +290,8 @@ impl PreparedObservationClosure {
             expected_cleanup: Some(expected_cleanup),
             oracle,
         }));
+        self.phase_gate
+            .transition_to(ObservationClosurePhase::Pending);
         Ok(())
     }
 
@@ -323,6 +355,8 @@ impl PreparedObservationClosure {
             expected_cleanup: None,
             oracle,
         }));
+        self.phase_gate
+            .transition_to(ObservationClosurePhase::Pending);
         Ok(())
     }
 
@@ -485,6 +519,8 @@ impl PreparedObservationClosure {
         let _committed_oracle_case = pending.oracle.case_id();
         let receipt = AuthoritativeTestReceipt::commit(&pending.program, evidence);
         self.state = ClosureState::Committed(Box::new(receipt));
+        self.phase_gate
+            .transition_to(ObservationClosurePhase::Committed);
         match &self.state {
             ClosureState::Committed(receipt) => Ok(receipt),
             _ => unreachable!("observation just committed"),

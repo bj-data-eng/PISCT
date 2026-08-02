@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::{
     client::{McpClient, PendingToolCall, ToolCallOutcome, ToolCallWireRecord},
+    dependency_replanning_observation::ObservationPhaseGate,
     error::{FailureClass, HarnessError},
     fixture::ScenarioFixture,
     metrics::ScenarioMetrics,
@@ -361,6 +362,19 @@ impl LifecycleScenario {
 
     pub(crate) fn tool_call_count(&self) -> u64 {
         self.metrics.snapshot().tool_call_count
+    }
+
+    pub(super) fn install_observation_phase_gate(
+        &mut self,
+        gate: ObservationPhaseGate,
+    ) -> Result<(), String> {
+        self.client
+            .install_observation_phase_gate(gate)
+            .map_err(|error| self.decorate(error.to_string()))
+    }
+
+    pub(super) fn tool_call_sequence(&self) -> Vec<String> {
+        self.client.tool_call_sequence()
     }
 
     pub(crate) fn begin_call(

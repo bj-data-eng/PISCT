@@ -320,11 +320,12 @@ pub(super) enum TopologyExpectationMutation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct TopologyTransportGateEvidence {
     pub(super) phase: ObservationClosurePhase,
-    pub(super) committed_receipt: bool,
-    pub(super) tool_calls_before: u64,
-    pub(super) tool_calls_after: u64,
-    pub(super) sequence_before: Vec<&'static str>,
-    pub(super) sequence_after: Vec<&'static str>,
+    pub(super) committed_receipt: Option<()>,
+    pub(super) tool_call_count: u64,
+    pub(super) adapter_sequence: Vec<&'static str>,
+    pub(super) wire_sequence: Vec<String>,
+    pub(super) spawned_processes: usize,
+    pub(super) database_residue: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -501,7 +502,7 @@ struct TopologyTasks {
     paths: [String; 4],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct PreparedTopologyIntent {
     case_id: String,
     program_id: super::dependency_replanning_program::ProgramId,
@@ -1121,8 +1122,23 @@ pub(super) fn execute_topology_with_unbound_relation_for_test()
 }
 
 #[cfg(test)]
+pub(super) fn execute_topology_without_observation_for_test()
+-> Result<TopologyTransportGateEvidence, TopologyExecutionError> {
+    execute_topology_setup_gate_probe(TopologyExpectationMutation::OmittedObservationClosure)
+}
+
+#[cfg(test)]
 pub(super) fn execute_topology_after_consuming_observation_for_test()
 -> Result<TopologyTransportGateEvidence, TopologyExecutionError> {
+    execute_topology_setup_gate_probe(
+        TopologyExpectationMutation::ConsumeObservationBeforeNextTransport,
+    )
+}
+
+#[cfg(test)]
+fn execute_topology_setup_gate_probe(
+    mutation: TopologyExpectationMutation,
+) -> Result<TopologyTransportGateEvidence, TopologyExecutionError> {
     let matrix = DependencyReplanningMatrix::parse(MATRIX)
         .map_err(|error| TopologyExecutionError::Matrix(format!("{error:?}")))?;
     let programs = DependencyReplanningPrograms::lower(&matrix)
@@ -1135,17 +1151,35 @@ pub(super) fn execute_topology_after_consuming_observation_for_test()
     let program = programs
         .program("TOP-02")
         .ok_or_else(|| TopologyExecutionError::Program("TOP-02 program is absent".into()))?;
-    match TopologyCaseExecution::start(
-        case,
-        program,
-        Some(TopologyExpectationMutation::ConsumeObservationBeforeNextTransport),
-    ) {
+    match TopologyCaseExecution::start(case, program, Some(mutation)) {
         Err(TopologyExecutionError::TransportGateProbe(evidence)) => Ok(evidence),
-        Ok(_) => Err(TopologyExecutionError::Receipt(
-            "consumed observation unexpectedly permitted another public transport".into(),
-        )),
+        Ok(_) => Err(TopologyExecutionError::Receipt(format!(
+            "{mutation:?} unexpectedly permitted topology fixture establishment"
+        ))),
         Err(error) => Err(error),
     }
+}
+
+fn finish_setup_gate_probe(
+    scenario: LifecycleScenario,
+    receipt_intent: &PreparedTopologyIntent,
+    transport: &ClosureGatedTopologyTransport,
+) -> Result<TopologyTransportGateEvidence, TopologyExecutionError> {
+    let phase = receipt_intent.observation.phase();
+    let committed_receipt = receipt_intent.observation.committed_receipt().map(|_| ());
+    let tool_call_count = scenario.tool_call_count();
+    let wire_sequence = scenario.tool_call_sequence();
+    let adapter_sequence = transport.sequence.clone();
+    let cleanup = scenario.finish_with_cleanup_report().map_err(fixture)?;
+    Ok(TopologyTransportGateEvidence {
+        phase,
+        committed_receipt,
+        tool_call_count,
+        adapter_sequence,
+        wire_sequence,
+        spawned_processes: cleanup.spawned_processes,
+        database_residue: cleanup.database_residue,
+    })
 }
 
 impl<'a> TopologyCaseExecution<'a> {
@@ -1155,29 +1189,6 @@ impl<'a> TopologyCaseExecution<'a> {
         evidence_mutation: Option<TopologyExpectationMutation>,
     ) -> Result<Self, TopologyExecutionError> {
         let label = format!("p04-c05-t03-{}", case.id().as_str().to_lowercase());
-        let mut scenario = LifecycleScenario::new(&label, RERUN).map_err(fixture)?;
-        let author = scenario
-            .start("P01", &format!("{} topology fixture", case.id().as_str()))
-            .map_err(fixture)?;
-        author_four_task_project(&mut scenario).map_err(fixture)?;
-        scenario.submit(&author, "completed").map_err(fixture)?;
-        scenario.submit(&author, "accepted").map_err(fixture)?;
-        let planning_review = scenario.next("P01").map_err(fixture)?;
-        require_action(
-            &planning_review,
-            "P01",
-            "reviewer",
-            "review",
-            "planning_review",
-        )?;
-        scenario.prompt(&planning_review).map_err(fixture)?;
-        scenario
-            .submit(&planning_review, "completed")
-            .map_err(fixture)?;
-        scenario
-            .submit(&planning_review, "accepted")
-            .map_err(fixture)?;
-
         let tasks = TopologyTasks::new();
         let mut oracle = OracleDependencyGraph::try_new(tasks.project, tasks.identities)
             .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
@@ -1233,6 +1244,57 @@ impl<'a> TopologyCaseExecution<'a> {
             )?;
         }
         let mut transport = ClosureGatedTopologyTransport::default();
+        let mut scenario = LifecycleScenario::new(&label, RERUN).map_err(fixture)?;
+        scenario
+            .install_observation_phase_gate(receipt_intent.observation.phase_gate())
+            .map_err(fixture)?;
+        if evidence_mutation
+            == Some(TopologyExpectationMutation::ConsumeObservationBeforeNextTransport)
+        {
+            receipt_intent
+                .observation
+                .consume_for_transport_test()
+                .map_err(|error| TopologyExecutionError::Receipt(format!("{error:?}")))?;
+        }
+        let author_result =
+            scenario.start("P01", &format!("{} topology fixture", case.id().as_str()));
+        if matches!(
+            evidence_mutation,
+            Some(
+                TopologyExpectationMutation::OmittedObservationClosure
+                    | TopologyExpectationMutation::ConsumeObservationBeforeNextTransport
+            )
+        ) {
+            let error = author_result.expect_err(
+                "non-pending observation closure unexpectedly permitted fixture establishment",
+            );
+            if !error.contains("tools/call requires Pending") {
+                return Err(fixture(error));
+            }
+            return Err(TopologyExecutionError::TransportGateProbe(
+                finish_setup_gate_probe(scenario, &receipt_intent, &transport)?,
+            ));
+        }
+        let author = author_result.map_err(fixture)?;
+        author_four_task_project(&mut scenario).map_err(fixture)?;
+        scenario.submit(&author, "completed").map_err(fixture)?;
+        scenario.submit(&author, "accepted").map_err(fixture)?;
+        let planning_review = scenario.next("P01").map_err(fixture)?;
+        require_action(
+            &planning_review,
+            "P01",
+            "reviewer",
+            "review",
+            "planning_review",
+        )?;
+        scenario.prompt(&planning_review).map_err(fixture)?;
+        scenario
+            .submit(&planning_review, "completed")
+            .map_err(fixture)?;
+        scenario
+            .submit(&planning_review, "accepted")
+            .map_err(fixture)?;
+
         let status_expectation =
             PreparedTransportExpectation::success(PublicOperation::CoordinatorStatus, "P01");
         let initial_status_record =
@@ -1266,45 +1328,6 @@ impl<'a> TopologyCaseExecution<'a> {
             &initial_readback.state.git_evidence.status_digest,
         );
         receipt_intent.bind_observation_pre(&bindings, expected_pre_readback.clone())?;
-        if evidence_mutation
-            == Some(TopologyExpectationMutation::ConsumeObservationBeforeNextTransport)
-        {
-            receipt_intent
-                .observation
-                .consume_for_transport_test()
-                .map_err(|error| TopologyExecutionError::Receipt(format!("{error:?}")))?;
-            let phase = receipt_intent.observation.phase();
-            let committed_receipt = receipt_intent.observation.committed_receipt().is_some();
-            let tool_calls_before = scenario.tool_call_count();
-            let sequence_before = transport.sequence.clone();
-            let rejection =
-                transport.record(&receipt_intent, PublicOperation::CoordinatorStatus, || {
-                    scenario.status_recorded("P01")
-                });
-            if !matches!(
-                rejection,
-                Err(
-                    TopologyExecutionError::ObservationNotPendingBeforeTransport {
-                        phase: ObservationClosurePhase::Consumed,
-                        committed_receipt: false,
-                    }
-                )
-            ) {
-                return Err(TopologyExecutionError::Receipt(format!(
-                    "consumed observation produced unexpected transport result: {rejection:?}"
-                )));
-            }
-            let evidence = TopologyTransportGateEvidence {
-                phase,
-                committed_receipt,
-                tool_calls_before,
-                tool_calls_after: scenario.tool_call_count(),
-                sequence_before,
-                sequence_after: transport.sequence.clone(),
-            };
-            scenario.finish().map_err(fixture)?;
-            return Err(TopologyExecutionError::TransportGateProbe(evidence));
-        }
         let pre_readback = if program.descriptor().semantic == CaseSemantic::Top07 {
             apply_public_edits(
                 &mut transport,

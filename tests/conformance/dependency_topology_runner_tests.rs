@@ -2,7 +2,7 @@ use super::dependency_topology_runner::{
     TopologyExpectationMutation, execute_reviewed_topology,
     execute_topology_after_consuming_observation_for_test,
     execute_topology_with_actual_mutation_for_test,
-    execute_topology_with_unbound_relation_for_test,
+    execute_topology_with_unbound_relation_for_test, execute_topology_without_observation_for_test,
 };
 
 fn assert_actual_mutation_rejected(mutation: TopologyExpectationMutation) {
@@ -90,18 +90,19 @@ fn p04_c05_t03_actual_assignment_context_gate_git_and_cleanup_mutations_fail_bef
 
 #[test]
 fn p04_c05_t03_first_transport_requires_installed_pending_observation_closure() {
-    let error = execute_topology_with_actual_mutation_for_test(
-        TopologyExpectationMutation::OmittedObservationClosure,
-    )
-    .expect_err("the first recorded status must be gated by the real observation closure");
+    let evidence = execute_topology_without_observation_for_test()
+        .expect("the real runner must reject fixture establishment without an observation closure");
 
-    assert!(matches!(
-        error,
-        super::dependency_topology_runner::TopologyExecutionError::ObservationNotPendingBeforeTransport {
-            phase: super::dependency_replanning_observation::ObservationClosurePhase::Vacant,
-            committed_receipt: false,
-        }
-    ));
+    assert_eq!(
+        evidence.phase,
+        super::dependency_replanning_observation::ObservationClosurePhase::Vacant
+    );
+    assert!(evidence.committed_receipt.is_none());
+    assert_eq!(evidence.tool_call_count, 0);
+    assert!(evidence.adapter_sequence.is_empty());
+    assert!(evidence.wire_sequence.is_empty());
+    assert_eq!(evidence.spawned_processes, 0);
+    assert_eq!(evidence.database_residue, 0);
 }
 
 #[test]
@@ -113,10 +114,12 @@ fn p04_c05_t03_consumed_observation_rejects_next_transport_before_client_send() 
         evidence.phase,
         super::dependency_replanning_observation::ObservationClosurePhase::Consumed
     );
-    assert!(!evidence.committed_receipt);
-    assert_eq!(evidence.tool_calls_before, evidence.tool_calls_after);
-    assert_eq!(evidence.sequence_before, evidence.sequence_after);
-    assert_eq!(evidence.sequence_before, ["coordinator_status"]);
+    assert!(evidence.committed_receipt.is_none());
+    assert_eq!(evidence.tool_call_count, 0);
+    assert!(evidence.adapter_sequence.is_empty());
+    assert!(evidence.wire_sequence.is_empty());
+    assert_eq!(evidence.spawned_processes, 0);
+    assert_eq!(evidence.database_residue, 0);
 }
 
 #[test]
