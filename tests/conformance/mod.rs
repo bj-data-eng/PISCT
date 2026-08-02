@@ -1,6 +1,7 @@
 mod client;
 mod contract;
 mod coverage_registry;
+mod dependency_replanning_matrix;
 mod error;
 mod fixture;
 mod generated_lifecycle_compatibility;

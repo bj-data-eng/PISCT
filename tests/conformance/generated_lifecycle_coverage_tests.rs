@@ -125,16 +125,17 @@ fn p04_c04_t08_seed_prefix_filter_and_exact_rerun_are_documented() {
 }
 
 #[test]
-fn p04_c04_t08_planning_index_records_post_task_gate_and_frozen_c05_input() {
+fn p04_c05_t01_planning_index_records_published_c04_and_frozen_c05_inputs() {
     let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
     let normalized = index.split_whitespace().collect::<Vec<_>>().join(" ");
     for required in [
         "fe72fddd0cd30279c0d012ec9fd4daaa58192d4c7969d691fb9d1520e86f02a7",
-        "implementation and T01-T08 are complete",
-        "C05 inputs are frozen",
-        "Final checks and holistic review remain pending",
-        "C04 has not been published or remotely read back",
-        "No C05 cycle plan exists",
+        "was published, and was remotely read back at `e6f8f4851717615f40efd8254289a152df97f078`",
+        "93e85aff3d13eea78b4a43747d009a6e9586e32a745dbde2a6df55c85ea094ff",
+        "54d487309805e88625226e1d6312e2612a149225161d0e924289eff60d9ac22d",
+        "| in progress |",
+        "T01 is the current action",
+        "No C05 implementation commit or later detailed cycle plan exists",
     ] {
         assert!(
             normalized.contains(required),
@@ -142,9 +143,9 @@ fn p04_c04_t08_planning_index_records_post_task_gate_and_frozen_c05_input() {
         );
     }
     for stale in [
-        "current action is",
-        "current action is\n`T08",
-        "next action is T01",
+        "C04 has not been published or remotely read back",
+        "No C05 cycle plan exists",
+        "Final checks and holistic review remain pending",
     ] {
         assert!(!index.contains(stale), "planning index retained {stale}");
     }
