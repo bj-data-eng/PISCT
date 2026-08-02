@@ -11,17 +11,18 @@ The standalone P04 packet is the only active planning authority.
 | `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | complete | `1fc37bce7280e5cc27ba27b4763ddf35a2ad7763e409a5c7cd208ed51a42bf2a` | `624f4a8f8bd89914a84dea5c63b78d411b3ac0e1` |
 | `plans/cycles/p04-server-owned-hierarchy-c02-declarative-harness-foundation.md` | complete | `0f00faac02fba94f693edfffbf5388524b0c0ca2caa1289e734e39d6caf99e7e` | `5f70414b33c713830cfa83eb2d2e1152423b6671` |
 | `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | complete | `9001ee145bc93636c1600470cd02f19bd3c111e77401982823cf544b9f3f1b14` | `8d588fff59d6c72c4adebd821d2c616cc5f92a54` |
-| `plans/cycles/p04-server-owned-hierarchy-c04-generated-lifecycle-model-cases.md` | implementation complete; final review pending | `fe72fddd0cd30279c0d012ec9fd4daaa58192d4c7969d691fb9d1520e86f02a7` | `3368e1fcf6687820f27cb97f46545a9a4c9e8062` |
+| `plans/cycles/p04-server-owned-hierarchy-c04-generated-lifecycle-model-cases.md` | complete | `fe72fddd0cd30279c0d012ec9fd4daaa58192d4c7969d691fb9d1520e86f02a7` | `3368e1fcf6687820f27cb97f46545a9a4c9e8062` |
+| `plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md` | draft | pending review | pending review |
+| `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv` | draft companion matrix | `a1dab724b11ca538273157e1236e7d019586414812e75bc32e520088617d7c7c` | pending review |
 
-`C03 Independent Oracle And Canonical Lifecycle` received a clean holistic
-verdict, was fast-forwarded to local `main`, published, and remotely read back at
-`f859a97a0cc90278a7b3aca9780653f1635a2d47`; its temporary worktree and branch
-were removed. The current cycle is `C04 Generated Lifecycle Model Cases` at that
-exact base. C04 implementation and T01-T08 are complete. C05 inputs are frozen
-as the exact generated types, pair report, template capabilities, receipt schema,
-filters, and still-open dependency/replanning rows. Final checks and holistic
-review remain pending; C04 has not been published or remotely read back. No C05
-cycle plan exists, and no later detailed cycle plan exists.
+`C04 Generated Lifecycle Model Cases` received a clean holistic verdict, was
+published, and was remotely read back at
+`e6f8f4851717615f40efd8254289a152df97f078`. Its handoff freezes the generated
+types, pair report, template capabilities, receipt schema, and filters while
+leaving dependency topology and active replanning to C05. The current cycle is
+`C05 Replanning And Dependency Topology` at that exact base; its next action is
+review of the draft plan and 47-row companion matrix. No C05 implementation or
+later detailed cycle plan exists.
 
 ## 2. Historical Evidence
 
