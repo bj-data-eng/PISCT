@@ -39,7 +39,11 @@ cargo test --offline --locked --test mcp_conformance comprehensive \
 const STRESS_COMMAND: &str = "SURGEIST_CONFORMANCE_SCENARIO=legacy-stress-seventeen-processes \
 cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture";
 
-const IMPERATIVE_OVERLAYS: [ImperativeScenario; 5] = [
+const IMPERATIVE_OVERLAYS: [ImperativeScenario; 6] = [
+    ImperativeScenario {
+        id: super::generated_lifecycle_runner::GENERATED_SCENARIO_ID,
+        minimum_tier: super::scenario_model::Tier::Comprehensive,
+    },
     ImperativeScenario {
         id: "legacy-comprehensive-observability",
         minimum_tier: super::scenario_model::Tier::Comprehensive,
@@ -150,6 +154,15 @@ fn run_validated_foundation(authority: &ValidatedDispatch) {
 
 fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
     match id {
+        super::generated_lifecycle_runner::GENERATED_SCENARIO_ID => {
+            let report = super::generated_lifecycle_runner::run_from_environment()
+                .unwrap_or_else(|error| panic!("{error}"));
+            eprintln!(
+                "GENERATED_LIFECYCLE_COMPLETE seed={} executed_cases={}",
+                super::generated_lifecycle_model::FrozenSeed::from_compatibility().as_str(),
+                report.executed_cases()
+            );
+        }
         "legacy-fast-production-boundary" => {
             run_legacy_fast_production_boundary();
             protocol_parser_rejects_non_json_and_non_rpc_stdout();
@@ -226,6 +239,44 @@ mod t04_fast_wiring_tests {
             foundation_body.find("run_t04_catalog_coverage(authority)")
                 < foundation_body.find("run_t05_mutation_boundary_characterization(authority)"),
             "T04 catalog coverage must precede T05 mutation characterization"
+        );
+    }
+}
+
+#[cfg(test)]
+mod t07_generated_registry_tests {
+    use super::*;
+
+    #[test]
+    fn p04_c04_t07_registry_contains_one_comprehensive_generated_entry() {
+        assert_eq!(
+            IMPERATIVE_OVERLAYS
+                .iter()
+                .filter(|entry| entry.id
+                    == super::super::generated_lifecycle_runner::GENERATED_SCENARIO_ID)
+                .count(),
+            1
+        );
+        let registry = ScenarioRegistry::checked_in(&IMPERATIVE_OVERLAYS)
+            .expect("validated generated registry entry");
+        assert_eq!(
+            registry
+                .select(
+                    RunnerTier::Comprehensive,
+                    Some(super::super::generated_lifecycle_runner::GENERATED_SCENARIO_ID),
+                )
+                .expect("generated comprehensive selection")
+                .len(),
+            1
+        );
+        assert!(
+            registry
+                .select(
+                    RunnerTier::Fast,
+                    Some(super::super::generated_lifecycle_runner::GENERATED_SCENARIO_ID),
+                )
+                .is_err(),
+            "generated lifecycle matrix entered the fast tier"
         );
     }
 }

@@ -651,6 +651,7 @@ struct StaticAssignmentFact {
     workspace: String,
     path: String,
     action_kind: ActionKind,
+    action_label: &'static str,
     generation: u64,
     path_reference: String,
     generation_reference: String,
@@ -665,13 +666,17 @@ impl StaticAssignmentFact {
             && !self.generation_reference.is_empty()
             && !self.context_reference.is_empty()
             && matches!(
-                self.action_kind,
-                ActionKind::Author
-                    | ActionKind::PlanningReview
-                    | ActionKind::Implement
-                    | ActionKind::TaskReview
-                    | ActionKind::Correct
-                    | ActionKind::HolisticReview
+                self.action_label,
+                "author"
+                    | "planning_review"
+                    | "implement"
+                    | "task_review"
+                    | "correct"
+                    | "holistic_review"
+                    | "initiative_sprawl_review"
+                    | "semver_classification"
+                    | "generated_planning_snapshot"
+                    | "authorized_publication"
             )
             && self.generation > 0
     }
@@ -720,6 +725,10 @@ impl StaticReferenceLedger {
             workspace: workspace.to_owned(),
             path: action.path().normalized().to_owned(),
             action_kind: action.kind(),
+            action_label: action.publication_assignment().map_or_else(
+                || action_kind_label(action.kind()),
+                publication_assignment_label,
+            ),
             generation: action.generation(),
             path_reference: path.id().to_owned(),
             generation_reference: generation.id().to_owned(),
@@ -804,13 +813,61 @@ struct StaticCase {
     lowering_arguments: Value,
     selected_action: Option<OracleAction>,
     authority_mode: AuthorityMode,
+    assignment_facts: Vec<StaticAssignmentFact>,
 }
 
 fn derive_static_case(prefix: &ValidatedScenario, call_id: &str) -> Option<StaticCase> {
+    derive_static_case_in_workspace(prefix, call_id, "fixture-workspace/matrix")
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct GeneratedAssignmentKeyInput {
+    pub(super) repository: String,
+    pub(super) path: String,
+    pub(super) action: &'static str,
+    pub(super) generation: u64,
+    pub(super) context_reference: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct GeneratedOracleInputs {
+    pub(super) oracle: LifecycleOracle,
+    pub(super) assignment_keys: Vec<GeneratedAssignmentKeyInput>,
+    pub(super) authority_mode: AuthorityMode,
+}
+
+pub(super) fn generated_oracle_before_execution(
+    prefix: &ValidatedScenario,
+    call_id: &str,
+    fixture_workspace: &str,
+) -> Option<GeneratedOracleInputs> {
+    derive_static_case_in_workspace(prefix, call_id, fixture_workspace).map(|case| {
+        GeneratedOracleInputs {
+            oracle: case.before,
+            authority_mode: case.authority_mode,
+            assignment_keys: case
+                .assignment_facts
+                .into_iter()
+                .map(|fact| GeneratedAssignmentKeyInput {
+                    repository: fact.workspace,
+                    path: fact.path,
+                    action: fact.action_label,
+                    generation: fact.generation,
+                    context_reference: fact.context_reference,
+                })
+                .collect(),
+        }
+    })
+}
+
+fn derive_static_case_in_workspace(
+    prefix: &ValidatedScenario,
+    call_id: &str,
+    fixture_workspace: &str,
+) -> Option<StaticCase> {
     let repository = prefix.document().repositories().first()?;
     let authority = prefix.import_authority(repository.id()).cloned();
-    let mut oracle =
-        LifecycleOracle::initial_for_fixture_authority("fixture-workspace/matrix", authority);
+    let mut oracle = LifecycleOracle::initial_for_fixture_authority(fixture_workspace, authority);
     let mut execution_bindings = BTreeMap::<String, Vec<String>>::new();
     let mut reference_ledger = StaticReferenceLedger::default();
     for step in prefix.document().steps() {
@@ -862,6 +919,7 @@ fn derive_static_case(prefix: &ValidatedScenario, call_id: &str) -> Option<Stati
                 lowering_arguments: arguments,
                 selected_action,
                 authority_mode,
+                assignment_facts: reference_ledger.assignments.clone(),
             });
         }
         if contract.expected() == ExpectedResult::Success
@@ -889,6 +947,26 @@ fn derive_static_case(prefix: &ValidatedScenario, call_id: &str) -> Option<Stati
         )?;
     }
     None
+}
+
+const fn action_kind_label(kind: ActionKind) -> &'static str {
+    match kind {
+        ActionKind::Author => "author",
+        ActionKind::PlanningReview => "planning_review",
+        ActionKind::Implement => "implement",
+        ActionKind::TaskReview => "task_review",
+        ActionKind::Correct => "correct",
+        ActionKind::HolisticReview => "holistic_review",
+    }
+}
+
+const fn publication_assignment_label(assignment: PublicationAssignment) -> &'static str {
+    match assignment {
+        PublicationAssignment::InitiativeSprawlReview => "initiative_sprawl_review",
+        PublicationAssignment::SemverClassification => "semver_classification",
+        PublicationAssignment::GeneratedPlanningSnapshot => "generated_planning_snapshot",
+        PublicationAssignment::AuthorizedPublication => "authorized_publication",
+    }
 }
 
 fn client_workspace<'a>(prefix: &'a ValidatedScenario, client_id: &str) -> Option<&'a str> {

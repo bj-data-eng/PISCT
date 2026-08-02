@@ -83,6 +83,10 @@ impl CapabilityCell {
         self.client
     }
 
+    pub(super) const fn authority_mode(self) -> AuthorityMode {
+        self.authority_mode
+    }
+
     pub(super) const fn path(self) -> &'static str {
         self.path
     }

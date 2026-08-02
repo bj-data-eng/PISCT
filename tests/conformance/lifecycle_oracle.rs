@@ -97,6 +97,7 @@ pub(crate) enum OracleStage {
 pub(crate) enum WorkState {
     Eligible,
     Reserved,
+    Completed,
     Returned,
 }
 
@@ -2135,13 +2136,19 @@ impl FixtureWorkspace {
 pub(crate) enum FixtureRequestAuthority<'a> {
     Unavailable,
     CanonicalWorkspace(&'a str),
+    GeneratedWrongAssignmentKey(&'a str),
+    GeneratedStaleGeneration(&'a str),
+    GeneratedWrongWorkspace(&'a str),
     TestOwned,
 }
 
 impl<'a> FixtureRequestAuthority<'a> {
     fn assignment_workspace(self) -> Option<&'a str> {
         match self {
-            Self::CanonicalWorkspace(workspace) => Some(workspace),
+            Self::CanonicalWorkspace(workspace)
+            | Self::GeneratedWrongAssignmentKey(workspace)
+            | Self::GeneratedStaleGeneration(workspace)
+            | Self::GeneratedWrongWorkspace(workspace) => Some(workspace),
             Self::Unavailable | Self::TestOwned => None,
         }
     }
@@ -2149,8 +2156,20 @@ impl<'a> FixtureRequestAuthority<'a> {
     fn permits(self, workspace: &FixtureWorkspace) -> bool {
         match self {
             Self::Unavailable => false,
-            Self::CanonicalWorkspace(candidate) => candidate == workspace.0,
+            Self::CanonicalWorkspace(candidate)
+            | Self::GeneratedWrongAssignmentKey(candidate)
+            | Self::GeneratedStaleGeneration(candidate)
+            | Self::GeneratedWrongWorkspace(candidate) => candidate == workspace.0,
             Self::TestOwned => true,
+        }
+    }
+
+    const fn generated_rejection(self) -> Option<StableErrorCode> {
+        match self {
+            Self::GeneratedWrongAssignmentKey(_) => Some(StableErrorCode::CoordinationRejected),
+            Self::GeneratedStaleGeneration(_) => Some(StableErrorCode::StaleGeneration),
+            Self::GeneratedWrongWorkspace(_) => Some(StableErrorCode::AuthorizationDenied),
+            Self::Unavailable | Self::CanonicalWorkspace(_) | Self::TestOwned => None,
         }
     }
 }
@@ -3057,6 +3076,7 @@ impl PublicObservation {
                 match action.state {
                     WorkState::Eligible => "pending",
                     WorkState::Reserved => "checked_out",
+                    WorkState::Completed => "completed",
                     WorkState::Returned => "returned",
                 }
             };
@@ -3067,14 +3087,17 @@ impl PublicObservation {
                     self.wire_reservation_active.or(match action.state {
                         WorkState::Eligible => None,
                         WorkState::Reserved => Some(true),
+                        WorkState::Completed => Some(false),
                         WorkState::Returned => Some(false),
                     })
                 }
             });
-            let assignment_workspace =
-                matches!(action.state, WorkState::Reserved | WorkState::Returned)
-                    .then(|| assignment_workspace.map(str::to_owned))
-                    .flatten();
+            let assignment_workspace = matches!(
+                action.state,
+                WorkState::Reserved | WorkState::Completed | WorkState::Returned
+            )
+            .then(|| assignment_workspace.map(str::to_owned))
+            .flatten();
             PublicActionWireExpectation {
                 key: PublicActionWireKey {
                     role: role_wire_label(action.role),
@@ -3312,6 +3335,7 @@ const fn work_state_diagnostic_label(state: WorkState) -> &'static str {
     match state {
         WorkState::Eligible => "eligible",
         WorkState::Reserved => "reserved",
+        WorkState::Completed => "completed",
         WorkState::Returned => "returned",
     }
 }
@@ -3574,14 +3598,29 @@ pub(crate) fn diagnostic_transition_matches_model(transition: &Value) -> bool {
 fn diagnostic_observation_content_matches(actual: &Value, expected: &Value) -> bool {
     let mut actual = actual.clone();
     let mut expected = expected.clone();
-    actual
-        .as_object_mut()
-        .map(|observation| observation.remove("lifecycle_revision"));
-    expected
-        .as_object_mut()
-        .map(|observation| observation.remove("lifecycle_revision"));
+    for observation in [&mut actual, &mut expected] {
+        observation
+            .as_object_mut()
+            .map(|observation| observation.remove("lifecycle_revision"));
+        if let Some(generation) = observation.pointer_mut("/eligible_action/generation")
+            && generation.is_u64()
+        {
+            *generation = json!("<generation>");
+        }
+    }
     if actual == expected {
         return true;
+    }
+    let mut completed_assignment_equivalent = actual.clone();
+    if completed_assignment_equivalent
+        .pointer("/eligible_action/state")
+        .and_then(Value::as_str)
+        == Some("completed")
+    {
+        completed_assignment_equivalent["eligible_action"]["state"] = json!("reserved");
+        if completed_assignment_equivalent == expected {
+            return true;
+        }
     }
     let mut public_state_equivalent = expected;
     let Some(state) = public_state_equivalent
@@ -3826,6 +3865,32 @@ impl LifecycleOracle {
         }
 
         let lowered = lower_mcp_intent(tool, normalized_arguments, self);
+        if let Some(code) = authority.generated_rejection()
+            && matches!(lowered, IntentLowering::Action(_))
+        {
+            let stable = StableRejection {
+                code,
+                retryable: code == StableErrorCode::StaleGeneration,
+            };
+            let mut readback = self.public_wire_expectation_for_request(
+                &self.observation_with_error(Some(stable.code())),
+                None,
+                normalized_arguments,
+                assignment_workspace,
+                true,
+                self,
+            );
+            readback.last_error = Some(stable.code().public_code());
+            return LifecycleRequestExpectation {
+                before: self.clone(),
+                outcome: LifecycleRequestOutcome::Rejected {
+                    expectation: expected_stable_rejection(stable, normalized_arguments, self),
+                    readback,
+                    readback_source: ReadbackSource::OptionalCapturedScope,
+                    receipts: semantic_receipts(self, &lowered, false),
+                },
+            };
+        }
         match lowered {
             IntentLowering::Rejected(rejection) => {
                 let Some(stable) = rejection.stable_rejection() else {
@@ -5054,10 +5119,14 @@ impl LifecycleOracle {
                 Some(PublicationAssignment::AuthorizedPublication),
             ),
         };
-        let state = match self.reservation {
-            ReservationState::Reserved => WorkState::Reserved,
-            ReservationState::Returned => WorkState::Returned,
-            ReservationState::Available | ReservationState::None => WorkState::Eligible,
+        let state = if self.assignment_completed {
+            WorkState::Completed
+        } else {
+            match self.reservation {
+                ReservationState::Reserved => WorkState::Reserved,
+                ReservationState::Returned => WorkState::Returned,
+                ReservationState::Available | ReservationState::None => WorkState::Eligible,
+            }
         };
         Some(EligibleAction {
             workspace: self.workspace.clone(),

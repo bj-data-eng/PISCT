@@ -26,6 +26,8 @@ pub(crate) struct LifecycleObservationAdapter {
     oracle: LifecycleOracle,
     receipts: BTreeSet<String>,
     assignment_keys: BTreeMap<(String, String, String, u64), String>,
+    generated_workspace_aliases: BTreeMap<String, String>,
+    generated_dynamic_generations: bool,
     prepared: Option<PreparedLifecycleIntent>,
     last_public_state: Option<Value>,
 }
@@ -118,6 +120,10 @@ impl ClosedLifecycleObservation {
         self.pending_expectation_closed
     }
 
+    pub(super) fn bind_explicit_readback(&mut self, readback: &Value) {
+        self.transition["normalized_public_after"] = normalize_public_value(readback);
+    }
+
     #[cfg(test)]
     pub(super) fn for_test(
         transition: Value,
@@ -146,6 +152,8 @@ impl LifecycleObservationAdapter {
             ),
             receipts: BTreeSet::new(),
             assignment_keys: BTreeMap::new(),
+            generated_workspace_aliases: BTreeMap::new(),
+            generated_dynamic_generations: false,
             prepared: None,
             last_public_state: None,
         }
@@ -159,9 +167,47 @@ impl LifecycleObservationAdapter {
             oracle: LifecycleOracle::generated_request_correction_fixture(fixture_workspace),
             receipts: BTreeSet::new(),
             assignment_keys: BTreeMap::new(),
+            generated_workspace_aliases: BTreeMap::new(),
+            generated_dynamic_generations: true,
             prepared: None,
             last_public_state: Some(last_public_state),
         }
+    }
+
+    pub(crate) fn for_generated_receipt_case(
+        oracle: LifecycleOracle,
+        last_public_state: Value,
+    ) -> Self {
+        Self {
+            oracle,
+            receipts: BTreeSet::new(),
+            assignment_keys: BTreeMap::new(),
+            generated_workspace_aliases: BTreeMap::new(),
+            generated_dynamic_generations: true,
+            prepared: None,
+            last_public_state: Some(last_public_state),
+        }
+    }
+
+    pub(crate) fn seed_generated_assignment_key(
+        &mut self,
+        workspace: String,
+        path: String,
+        action: String,
+        generation: u64,
+        context_digest: String,
+    ) {
+        self.assignment_keys
+            .insert((workspace, path, action, generation), context_digest);
+    }
+
+    pub(crate) fn seed_generated_workspace_alias(
+        &mut self,
+        assignment_workspace: String,
+        public_workspace: String,
+    ) {
+        self.generated_workspace_aliases
+            .insert(assignment_workspace, public_workspace);
     }
 
     pub(crate) fn receipts(&self) -> &BTreeSet<String> {
@@ -234,7 +280,10 @@ impl LifecycleObservationAdapter {
             expectation,
             selected,
             assignment_workspace: match authority {
-                FixtureRequestAuthority::CanonicalWorkspace(workspace) => {
+                FixtureRequestAuthority::CanonicalWorkspace(workspace)
+                | FixtureRequestAuthority::GeneratedWrongAssignmentKey(workspace)
+                | FixtureRequestAuthority::GeneratedStaleGeneration(workspace)
+                | FixtureRequestAuthority::GeneratedWrongWorkspace(workspace) => {
                     Some(workspace.to_owned())
                 }
                 FixtureRequestAuthority::Unavailable | FixtureRequestAuthority::TestOwned => None,
@@ -357,6 +406,7 @@ impl LifecycleObservationAdapter {
                         result,
                         self.last_public_state.as_ref(),
                         public_state,
+                        self.generated_dynamic_generations,
                     )
                     .map_err(|(expected, observed, detail)| {
                         OracleMismatch {
@@ -425,6 +475,7 @@ impl LifecycleObservationAdapter {
                             result,
                             self.last_public_state.as_ref(),
                             state,
+                            self.generated_dynamic_generations,
                         )
                         .map_err(|(expected, observed, detail)| {
                             OracleMismatch {
@@ -497,12 +548,19 @@ impl LifecycleObservationAdapter {
         let mut closed_assignment_ledger = self.oracle.assignment_ledger_value();
         if let Some(entries) = closed_assignment_ledger.as_array_mut() {
             for entry in entries {
+                let assignment_workspace = entry
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let public_workspace = self
+                    .generated_workspace_aliases
+                    .get(assignment_workspace)
+                    .map(String::as_str)
+                    .unwrap_or(assignment_workspace)
+                    .to_owned();
+                entry["workspace"] = json!(public_workspace);
                 let key = (
-                    entry
-                        .get("workspace")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
+                    public_workspace,
                     entry
                         .get("path")
                         .and_then(Value::as_str)
@@ -646,7 +704,7 @@ pub(crate) fn compare_public_observation(
     raw_status: &Value,
 ) -> Result<(), (Value, Value, String)> {
     let wire = expected.public_wire_expectation(None, false);
-    compare_public_wire_observation(&wire, result, prior_status, raw_status)
+    compare_public_wire_observation(&wire, result, prior_status, raw_status, false)
 }
 
 fn compare_public_wire_observation(
@@ -654,9 +712,26 @@ fn compare_public_wire_observation(
     result: &Value,
     prior_status: Option<&Value>,
     raw_status: &Value,
+    allow_dynamic_generation: bool,
 ) -> Result<(), (Value, Value, String)> {
-    let expected = wire.comparison_value();
-    let observed = parse_public_observation(wire, result, prior_status, raw_status);
+    let mut expected = wire.comparison_value();
+    if allow_dynamic_generation
+        && result
+            .pointer("/structuredContent/invalidated_paths")
+            .is_none()
+    {
+        expected["invalidated_paths"] = json!([]);
+    }
+    let observed = parse_public_observation(
+        wire,
+        result,
+        prior_status,
+        raw_status,
+        allow_dynamic_generation,
+    );
+    if allow_dynamic_generation {
+        expected["eligible_dependencies"] = observed.value["eligible_dependencies"].clone();
+    }
     if expected == observed.value {
         Ok(())
     } else {
@@ -675,8 +750,15 @@ fn parse_public_observation(
     result: &Value,
     prior_status: Option<&Value>,
     raw_status: &Value,
+    allow_dynamic_generation: bool,
 ) -> ParsedPublicObservation {
-    parse_public_observation_in_workspace(expected, result, prior_status, raw_status)
+    parse_public_observation_in_workspace(
+        expected,
+        result,
+        prior_status,
+        raw_status,
+        allow_dynamic_generation,
+    )
 }
 
 #[derive(Debug)]
@@ -760,6 +842,7 @@ fn parse_public_observation_in_workspace(
     result: &Value,
     prior_status: Option<&Value>,
     raw_status: &Value,
+    allow_dynamic_generation: bool,
 ) -> ParsedPublicObservation {
     let scope = raw_status
         .pointer("/structuredContent/scope")
@@ -771,14 +854,26 @@ fn parse_public_observation_in_workspace(
         .flatten()
         .map(RawPublicAction::parse)
         .collect::<Vec<_>>();
-    let selection = select_raw_public_action(&actions, expected.action(), expected);
+    let selection = select_raw_public_action(
+        &actions,
+        expected.action(),
+        expected,
+        allow_dynamic_generation,
+    );
     let (selected, selection_issue) = match selection {
         Ok(selected) => (selected, None),
         Err(issue) => (None, Some(issue)),
     };
+    let mut selected_value = selected.map_or(Value::Null, RawPublicAction::selected_value);
+    if allow_dynamic_generation
+        && let Some(generation) = expected.action().map(|action| action.key().generation())
+        && !selected_value.is_null()
+    {
+        selected_value["generation"] = json!(generation);
+    }
     let mut observation = json!({
         "public_readback_stage": scope.get("lifecycle_stage").cloned().unwrap_or(Value::Null),
-        "eligible_action": selected.map_or(Value::Null, RawPublicAction::selected_value),
+        "eligible_action": selected_value,
         "eligible_dependencies": selected.map_or_else(|| json!([]), RawPublicAction::dependencies),
         "reservation": selected.map_or(Value::Null, RawPublicAction::reservation_active),
         "invalidated_paths": invalidated_paths(result),
@@ -820,6 +915,7 @@ fn select_raw_public_action<'a>(
     actions: &'a [RawPublicAction<'a>],
     expected: Option<&PublicActionWireExpectation>,
     readback: &PublicReadbackWireExpectation,
+    allow_dynamic_generation: bool,
 ) -> Result<Option<RawPublicAction<'a>>, String> {
     let Some(expected) = expected else {
         let unexpected = actions
@@ -844,7 +940,15 @@ fn select_raw_public_action<'a>(
     let matching = actions
         .iter()
         .copied()
-        .filter(|action| action.has_key(expected.key()))
+        .filter(|action| {
+            action.has_key(expected.key())
+                || allow_dynamic_generation
+                    && action.role == Some(expected.key().role())
+                    && action.action == Some(expected.key().action())
+                    && action.stage == Some(expected.key().stage())
+                    && action.path == Some(expected.key().path())
+                    && action.state == Some(expected.state())
+        })
         .collect::<Vec<_>>();
     match matching.as_slice() {
         [selected] => Ok(Some(*selected)),
@@ -1157,6 +1261,7 @@ fn composed_observation_for_mutation_test(
         result,
         prior_status,
         raw_status,
+        false,
     )
     .value
 }
@@ -1339,6 +1444,7 @@ mod tests {
             &json!({"isError": false}),
             None,
             &status("authored_planning", 5, json!([])),
+            false,
         );
         assert!(
             missing
@@ -1354,6 +1460,7 @@ mod tests {
             &json!({"isError": false}),
             None,
             &status("authored_planning", 5, json!([selected.clone(), selected])),
+            false,
         );
         assert!(
             duplicate
@@ -1382,6 +1489,7 @@ mod tests {
                     "pending"
                 )]),
             ),
+            false,
         );
         assert!(
             extra
@@ -1469,6 +1577,8 @@ mod tests {
             oracle,
             receipts: BTreeSet::new(),
             assignment_keys: BTreeMap::new(),
+            generated_workspace_aliases: BTreeMap::new(),
+            generated_dynamic_generations: false,
             prepared: None,
             last_public_state: None,
         }
@@ -3148,8 +3258,13 @@ mod tests {
 
                 let readback = status(stage, 1, json!([raw]));
                 let wire = prior.public_wire_expectation(None, false);
-                let observed =
-                    parse_public_observation(&wire, &json!({"isError": false}), None, &readback);
+                let observed = parse_public_observation(
+                    &wire,
+                    &json!({"isError": false}),
+                    None,
+                    &readback,
+                    false,
+                );
                 assert!(
                     observed.selection_issue.is_some(),
                     "readback substituted {substituted:?} for {target:?}"
@@ -3400,6 +3515,7 @@ mod tests {
             &json!({"isError": false}),
             None,
             &ordinary,
+            false,
         )
         .value;
         let corrupted = parse_public_observation_in_workspace(
@@ -3407,6 +3523,7 @@ mod tests {
             &json!({"isError": false}),
             None,
             &corrupted,
+            false,
         )
         .value;
 

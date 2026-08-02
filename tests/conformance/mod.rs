@@ -18,6 +18,9 @@ mod generated_lifecycle_observation_tests;
 mod generated_lifecycle_receipt;
 #[cfg(test)]
 mod generated_lifecycle_receipt_tests;
+mod generated_lifecycle_runner;
+#[cfg(test)]
+mod generated_lifecycle_runner_tests;
 mod generated_lifecycle_templates;
 #[cfg(test)]
 mod generated_lifecycle_templates_tests;

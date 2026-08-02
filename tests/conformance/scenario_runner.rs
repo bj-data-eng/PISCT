@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     fs,
@@ -14,7 +15,8 @@ use super::{
     client::{McpClient, PendingToolCall},
     error::{FailureClass, HarnessError},
     fixture::ScenarioFixture,
-    generated_lifecycle_model::ExecutedLifecycleReceipt,
+    generated_lifecycle_compatibility::generated_oracle_before_execution,
+    generated_lifecycle_model::{AuthorityMode, ExecutedLifecycleReceipt},
     generated_lifecycle_receipt::{
         GeneratedReceiptCapture, GeneratedReceiptSelection, request_target,
     },
@@ -241,6 +243,7 @@ struct ScenarioRuntime<'a> {
     oracle_adapter: Option<LifecycleObservationAdapter>,
     generated_receipt_capture: Option<GeneratedReceiptCapture>,
     generated_planning_finding: Option<GeneratedPlanningFinding>,
+    public_workspaces: RefCell<BTreeMap<String, String>>,
 }
 
 #[cfg(test)]
@@ -303,13 +306,35 @@ pub(super) fn run_validated_scenario_for_generated_test(
     run_validated_scenario(validated, ParallelFinishOrder::Declared)
 }
 
-#[cfg(test)]
 pub(super) fn run_validated_scenario_for_generated_receipt_test(
     validated: &ValidatedScenario,
     selection: GeneratedReceiptSelection,
 ) -> Result<ScenarioRunReport, String> {
     let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
     runtime.generated_receipt_capture = Some(GeneratedReceiptCapture::new(selection));
+    if let Err(error) = runtime.execute() {
+        runtime.fixture.retain_on_failure();
+        let _ = runtime.stop_gracefully();
+        return Err(error);
+    }
+    runtime.finish()
+}
+
+pub(super) fn run_validated_scenario_with_open_planning_finding_for_generated_receipt_test(
+    validated: &ValidatedScenario,
+    selection: GeneratedReceiptSelection,
+    before_step: &str,
+    finding_id: &str,
+    path: &str,
+) -> Result<ScenarioRunReport, String> {
+    let mut runtime = ScenarioRuntime::new(validated, ParallelFinishOrder::Declared)?;
+    runtime.generated_receipt_capture = Some(GeneratedReceiptCapture::new(selection));
+    runtime.generated_planning_finding = Some(GeneratedPlanningFinding {
+        before_step: before_step.to_owned(),
+        finding_id: finding_id.to_owned(),
+        path: path.to_owned(),
+        activate_request_correction_oracle: false,
+    });
     if let Err(error) = runtime.execute() {
         runtime.fixture.retain_on_failure();
         let _ = runtime.stop_gracefully();
@@ -509,6 +534,7 @@ impl<'a> ScenarioRuntime<'a> {
             oracle_adapter,
             generated_receipt_capture: None,
             generated_planning_finding: None,
+            public_workspaces: RefCell::new(BTreeMap::new()),
         })
     }
 
@@ -742,6 +768,32 @@ impl<'a> ScenarioRuntime<'a> {
                 )
             })?;
         let before = self.capture_before_state(&call)?;
+        let generated_target = self
+            .generated_receipt_capture
+            .as_ref()
+            .is_some_and(|capture| capture.is_target_step(&call.id));
+        let generated_state_observer = self
+            .generated_receipt_capture
+            .as_ref()
+            .and_then(|capture| capture.state_observer_client(&call.id))
+            .unwrap_or(call.client.as_str())
+            .to_owned();
+        let generated_public_before = if generated_target {
+            let target = request_target(&arguments);
+            let target = target.as_str().ok_or_else(|| {
+                format!(
+                    "generated receipt target {} is not a canonical path",
+                    call.id
+                )
+            })?;
+            match self.public_status_at(&generated_state_observer, Some(target)) {
+                Ok(status) => Some(status),
+                Err(_) if call.tool == "coordinator_start" => before.clone(),
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
         let has_fixture_authority = self
             .clients
             .get(&call.client)
@@ -752,10 +804,83 @@ impl<'a> ScenarioRuntime<'a> {
             .get(&repository)
             .map(|repository| repository.assignment_workspace.as_str())
             .ok_or_else(|| format!("runtime repository {repository:?} is missing"))?;
-        let oracle_authority = if has_fixture_authority {
-            FixtureRequestAuthority::CanonicalWorkspace(assignment_workspace)
-        } else {
-            FixtureRequestAuthority::Unavailable
+        if generated_target {
+            self.oracle_adapter = None;
+        }
+        let generated_oracle_activated = generated_target;
+        let mut generated_authority_mode = None;
+        if generated_oracle_activated {
+            let inputs =
+                generated_oracle_before_execution(self.validated, &call.id, assignment_workspace)
+                    .ok_or_else(|| {
+                    format!(
+                        "generated receipt target {} has no authoritative oracle pre-state",
+                        call.id
+                    )
+                })?;
+            let mut adapter = LifecycleObservationAdapter::for_generated_receipt_case(
+                inputs.oracle,
+                generated_public_before.clone().unwrap_or(Value::Null),
+            );
+            generated_authority_mode = Some(inputs.authority_mode);
+            let generated_actor_public_workspace =
+                self.public_workspace_for_client(&call.client)?;
+            adapter.seed_generated_workspace_alias(
+                assignment_workspace.to_owned(),
+                generated_actor_public_workspace.to_owned(),
+            );
+            for input in inputs.assignment_keys {
+                let workspace = self.public_workspace_for_repository(&input.repository)?;
+                let repository_assignment_workspace = self
+                    .repositories
+                    .get(&input.repository)
+                    .map(|repository| repository.assignment_workspace.clone())
+                    .ok_or_else(|| {
+                        format!(
+                            "generated oracle assignment repository {:?} is missing",
+                            input.repository
+                        )
+                    })?;
+                let context_digest = self
+                    .captures
+                    .get(&input.context_reference)
+                    .map_err(|error| error.to_string())?
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        format!(
+                            "generated oracle assignment context {:?} is not text",
+                            input.context_reference
+                        )
+                    })?;
+                adapter.seed_generated_workspace_alias(
+                    repository_assignment_workspace,
+                    workspace.clone(),
+                );
+                adapter.seed_generated_assignment_key(
+                    workspace,
+                    input.path,
+                    input.action.to_owned(),
+                    input.generation,
+                    context_digest,
+                );
+            }
+            self.oracle_adapter = Some(adapter);
+        }
+        let oracle_authority = match generated_authority_mode {
+            Some(AuthorityMode::WrongAssignmentKey) => {
+                FixtureRequestAuthority::GeneratedWrongAssignmentKey(assignment_workspace)
+            }
+            Some(AuthorityMode::StaleGeneration) => {
+                FixtureRequestAuthority::GeneratedStaleGeneration(assignment_workspace)
+            }
+            Some(AuthorityMode::WrongWorkspace) => {
+                FixtureRequestAuthority::GeneratedWrongWorkspace(assignment_workspace)
+            }
+            Some(AuthorityMode::Authorized) | None if has_fixture_authority => {
+                FixtureRequestAuthority::CanonicalWorkspace(assignment_workspace)
+            }
+            Some(AuthorityMode::Authorized) | None => FixtureRequestAuthority::Unavailable,
         };
         let request = json!({
             "method":"tools/call",
@@ -781,26 +906,23 @@ impl<'a> ScenarioRuntime<'a> {
                 request.get("arguments").unwrap_or(&Value::Null),
             )
         });
+        let generated_client_workspace = generated_target
+            .then(|| self.public_workspace_for_client(&call.client))
+            .transpose()?;
         if let Some(capture) = &mut self.generated_receipt_capture
             && capture.is_target_step(&call.id)
         {
-            let client_workspace =
-                before
-                    .as_ref()
-                    .and_then(public_workspace_key)
-                    .ok_or_else(|| {
-                        "generated receipt target has no public client workspace provenance"
-                            .to_owned()
-                    })?;
             capture
                 .prepare_target(
                     &call.id,
                     &call.client,
                     &call.tool,
                     request.get("arguments").unwrap_or(&Value::Null),
-                    client_workspace,
+                    generated_client_workspace
+                        .as_deref()
+                        .expect("generated target workspace was resolved"),
                     &request_target(request.get("arguments").unwrap_or(&Value::Null)),
-                    before.as_ref().unwrap_or(&Value::Null),
+                    generated_public_before.as_ref().unwrap_or(&Value::Null),
                     prepared_receipt_intent,
                 )
                 .map_err(|error| format!("generated receipt preparation failed: {error:?}"))?;
@@ -810,9 +932,13 @@ impl<'a> ScenarioRuntime<'a> {
         } else {
             client.call_tool(&call.tool, arguments, Some(metadata))
         };
-        self.complete_call(
+        let completed = self.complete_call(
             index, call, request, repository, before, result, source, false,
-        )
+        )?;
+        if generated_target {
+            self.oracle_adapter = None;
+        }
+        Ok(completed)
     }
 
     fn begin_parallel(
@@ -1122,7 +1248,13 @@ impl<'a> ScenarioRuntime<'a> {
         if matches!(call.state_effect, StateEffect::None) {
             return Ok(None);
         }
-        self.public_status(&call.client).map(Some)
+        let observer = self
+            .generated_receipt_capture
+            .as_ref()
+            .and_then(|capture| capture.state_observer_client(&call.id))
+            .unwrap_or(call.client.as_str())
+            .to_owned();
+        self.public_status(&observer).map(Some)
     }
 
     fn capture_after_state(
@@ -1136,7 +1268,13 @@ impl<'a> ScenarioRuntime<'a> {
         let (after, cursor_after) = match &call.state_effect {
             StateEffect::None => return Ok(None),
             StateEffect::Unchanged | StateEffect::CursorDelta { .. } => {
-                let after = self.public_status(&call.client)?;
+                let observer = self
+                    .generated_receipt_capture
+                    .as_ref()
+                    .and_then(|capture| capture.state_observer_client(&call.id))
+                    .unwrap_or(call.client.as_str())
+                    .to_owned();
+                let after = self.public_status(&observer)?;
                 let cursor_after = public_cursor(&after);
                 (after, cursor_after)
             }
@@ -1199,6 +1337,10 @@ impl<'a> ScenarioRuntime<'a> {
     }
 
     fn public_status(&self, client_id: &str) -> Result<Value, String> {
+        self.public_status_at(client_id, None)
+    }
+
+    fn public_status_at(&self, client_id: &str, path: Option<&str>) -> Result<Value, String> {
         let declaration = self
             .clients
             .get(client_id)
@@ -1216,13 +1358,58 @@ impl<'a> ScenarioRuntime<'a> {
                     format!("client {client_id:?} needs a canonical same-repository state observer")
                 })?
         };
-        self.active_client()
+        let arguments = path.map_or_else(
+            || json!({"format":"json"}),
+            |path| json!({"path":path,"format":"json"}),
+        );
+        let result = self
+            .active_client()
             .call_tool(
                 "coordinator_status",
-                json!({"format":"json"}),
+                arguments,
                 Some(observer.metadata.clone()),
             )
-            .map_err(|error| format!("public state readback failed: {error}"))
+            .map_err(|error| format!("public state readback failed: {error}"))?;
+        if let Some(workspace) = public_workspace_key(&result) {
+            let mut cache = self.public_workspaces.borrow_mut();
+            cache.insert(client_id.to_owned(), workspace.to_owned());
+            cache.insert(observer.repository.clone(), workspace.to_owned());
+        }
+        Ok(result)
+    }
+
+    fn public_workspace_for_client(&self, client_id: &str) -> Result<String, String> {
+        if let Some(workspace) = self.public_workspaces.borrow().get(client_id) {
+            return Ok(workspace.clone());
+        }
+        let status = self.public_status(client_id)?;
+        public_workspace_key(&status)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("runtime client {client_id:?} has no public provenance"))
+    }
+
+    fn public_workspace_for_repository(&self, repository: &str) -> Result<String, String> {
+        if let Some(workspace) = self.public_workspaces.borrow().get(repository) {
+            return Ok(workspace.clone());
+        }
+        let client = self
+            .clients
+            .iter()
+            .find(|(_, client)| {
+                client.repository == repository
+                    && client.metadata_mode == WorkspaceMetadataMode::Canonical
+            })
+            .map(|(id, _)| id.as_str())
+            .ok_or_else(|| {
+                format!(
+                    "generated oracle assignment repository {repository:?} has no canonical client"
+                )
+            })?;
+        self.public_workspace_for_client(client).map_err(|_| {
+            format!(
+                "generated oracle assignment repository {repository:?} has no public provenance"
+            )
+        })
     }
 
     fn client_context(&self, id: &str) -> Result<(McpClient, Value, String), String> {

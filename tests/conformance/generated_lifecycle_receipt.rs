@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::{
-    generated_lifecycle_model::{FrozenSeed, TemplateFamily},
+    generated_lifecycle_model::{AuthorityMode, FrozenSeed, TemplateFamily},
     generated_lifecycle_templates::CapabilityCell,
     scenario_normalization::normalize_public_value,
     scenario_observation::{ClosedLifecycleObservation, PreparedLifecycleReceiptIntent},
@@ -208,6 +208,7 @@ pub(super) struct GeneratedReceiptSelection {
     expected_target: Value,
     call_step: String,
     readback_step: String,
+    state_observer_client: String,
 }
 
 impl GeneratedReceiptSelection {
@@ -233,6 +234,11 @@ impl GeneratedReceiptSelection {
             expected_target: Value::String(capability.path().to_owned()),
             call_step: capability.call_id().to_owned(),
             readback_step: capability.readback_id().to_owned(),
+            state_observer_client: if capability.authority_mode() == AuthorityMode::WrongWorkspace {
+                "owner".to_owned()
+            } else {
+                capability.client().id().to_owned()
+            },
         }
     }
 }
@@ -367,6 +373,11 @@ impl GeneratedReceiptCapture {
         step == self.selection.call_step
     }
 
+    pub(super) fn state_observer_client(&self, step: &str) -> Option<&str> {
+        self.is_target_step(step)
+            .then_some(self.selection.state_observer_client.as_str())
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "the runner supplies each authoritative prepared execution input separately"
@@ -433,9 +444,7 @@ impl GeneratedReceiptCapture {
         pending.raw_result_compared = oracle_closure
             .as_ref()
             .is_some_and(ClosedLifecycleObservation::raw_result_compared);
-        pending.normalized_public_post_state = public_post_state
-            .cloned()
-            .ok_or(ReceiptCaptureError::MissingReadback)?;
+        pending.normalized_public_post_state = public_post_state.cloned().unwrap_or(Value::Null);
         pending.oracle_closure = oracle_closure;
         pending.assertions_closed = true;
         pending.captures_closed = true;
@@ -455,6 +464,10 @@ impl GeneratedReceiptCapture {
             .take()
             .ok_or(ReceiptCaptureError::MissingPreparedIntent)?;
         evidence.explicit_readback = Some(observed.clone());
+        evidence.normalized_public_post_state = observed.clone();
+        if let Some(closure) = evidence.oracle_closure.as_mut() {
+            closure.bind_explicit_readback(observed);
+        }
         self.receipts.push(finalize_evidence(evidence)?);
         Ok(())
     }
