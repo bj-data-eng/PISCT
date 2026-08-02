@@ -2321,6 +2321,7 @@ pub(crate) struct PublicObservation {
     stage: OracleStage,
     lifecycle_revision: u64,
     eligible_action: Option<EligibleAction>,
+    generated_one_task_prefix: bool,
     task_one: TaskObservation,
     task_two: TaskObservation,
     task_two_readiness: TaskReadiness,
@@ -2402,6 +2403,10 @@ impl PublicActionWireExpectation {
         self.state
     }
 
+    pub(crate) fn dependencies(&self) -> &[String] {
+        &self.dependencies
+    }
+
     pub(crate) fn assignment_workspace(&self) -> Option<&str> {
         self.assignment_workspace.as_deref()
     }
@@ -2412,6 +2417,7 @@ pub(crate) struct PublicReadbackWireExpectation {
     lifecycle_stage: Option<&'static str>,
     action: Option<PublicActionWireExpectation>,
     selectable_action_states: &'static [&'static str],
+    action_scope_exclusive: bool,
     last_error: Option<&'static str>,
     invalidated_paths: Vec<&'static str>,
     cursor_before: Option<u64>,
@@ -2470,6 +2476,10 @@ impl PublicReadbackWireExpectation {
         raw_state.is_some_and(|state| self.selectable_action_states.contains(&state))
     }
 
+    pub(crate) const fn action_scope_exclusive(&self) -> bool {
+        self.action_scope_exclusive
+    }
+
     pub(crate) fn value(&self) -> Value {
         json!({
             "lifecycle_stage": self.lifecycle_stage,
@@ -2516,6 +2526,7 @@ impl PublicReadbackWireExpectation {
             lifecycle_stage: None,
             action: None,
             selectable_action_states: &[],
+            action_scope_exclusive: false,
             last_error: None,
             invalidated_paths: Vec::new(),
             cursor_before: None,
@@ -2785,6 +2796,7 @@ impl LifecycleRequestExpectation {
         if let Some(action) = readback.action.as_mut() {
             action.key.generation = generation;
         }
+        readback.action_scope_exclusive = true;
         readback.invalidated_paths.clear();
     }
 }
@@ -3182,6 +3194,7 @@ impl PublicObservation {
             lifecycle_stage: Some(self.public_readback_stage()),
             action,
             selectable_action_states: &["pending", "checked_out", "completed", "returned"],
+            action_scope_exclusive: false,
             last_error: self.last_error.map(StableErrorCode::public_code),
             invalidated_paths: self
                 .invalidation
@@ -3210,6 +3223,11 @@ impl PublicObservation {
             )
         }) {
             Some((Path::TaskTwo, ActionKind::Implement | ActionKind::Correct, _)) => {
+                &[Path::TaskOne]
+            }
+            Some((Path::Cycle, ActionKind::HolisticReview, _))
+                if self.generated_one_task_prefix =>
+            {
                 &[Path::TaskOne]
             }
             Some((Path::Cycle, ActionKind::HolisticReview, _)) => &[Path::TaskOne, Path::TaskTwo],
@@ -3314,7 +3332,9 @@ impl PublicObservation {
             FixtureMutation::Invalidation => {
                 self.invalidation = match self.invalidation {
                     Invalidation::None => Invalidation::TaskTwo,
-                    Invalidation::TaskTwo | Invalidation::TaskOneAndDependent => Invalidation::None,
+                    Invalidation::TaskOne
+                    | Invalidation::TaskTwo
+                    | Invalidation::TaskOneAndDependent => Invalidation::None,
                 };
             }
             FixtureMutation::StableError => {
@@ -3629,8 +3649,11 @@ pub(crate) fn diagnostic_transition_matches_model(transition: &Value) -> bool {
         return false;
     };
 
+    let generated_one_task_invalidation = LifecycleOracle::generated_one_task_correction_fixture()
+        .matrix_case(LifecycleAction::InvalidateFrom(Path::TaskOne));
     LifecycleOracle::closed_action_matrix()
         .into_iter()
+        .chain(std::iter::once(generated_one_task_invalidation))
         .filter(|case| {
             diagnostic_observation_content_matches(
                 before,
@@ -4397,6 +4420,50 @@ impl LifecycleOracle {
         oracle
     }
 
+    pub(crate) fn into_generated_one_task_correction_prestate(self) -> Option<Self> {
+        (self.allocation_cursor == Some(5)
+            && self.has_generated_one_task_prefix()
+            && self.project_origin == Some(ProjectOrigin::Imported)
+            && self.state == LifecycleState::Work(Work::HolisticReview)
+            && self.reservation == ReservationState::Available
+            && !self.assignment_completed
+            && self.task_one == TaskProgress::ReviewAccepted
+            && self.task_two == TaskProgress::Pending
+            && self.invalidation == Invalidation::None
+            && !self.publication_attested)
+            .then_some(self)
+    }
+
+    fn generated_one_task_correction_fixture() -> Self {
+        let mut oracle = Self::fixture(
+            LifecycleState::Work(Work::HolisticReview),
+            ReservationState::Available,
+            TaskProgress::ReviewAccepted,
+            TaskProgress::Pending,
+        );
+        oracle.allocation_cursor = Some(5);
+        oracle.allocated_paths = BTreeSet::from([
+            Path::Project,
+            Path::Initiative,
+            Path::Sequence,
+            Path::Cycle,
+            Path::TaskOne,
+        ]);
+        oracle.project_origin = Some(ProjectOrigin::Imported);
+        oracle
+    }
+
+    fn has_generated_one_task_prefix(&self) -> bool {
+        self.allocated_paths
+            == BTreeSet::from([
+                Path::Project,
+                Path::Initiative,
+                Path::Sequence,
+                Path::Cycle,
+                Path::TaskOne,
+            ])
+    }
+
     pub(crate) fn reachable_reservation_histories() -> Vec<(ReservationState, Vec<WorkState>)> {
         ReservationHistory::reachable()
             .into_iter()
@@ -4589,6 +4656,7 @@ impl LifecycleOracle {
                         let mut next = self.clone();
                         next.task_one = TaskProgress::ImplementationAccepted;
                         next.invalidation = match next.invalidation {
+                            Invalidation::TaskOne => Invalidation::None,
                             Invalidation::TaskOneAndDependent => Invalidation::TaskTwo,
                             other => other,
                         };
@@ -4621,10 +4689,12 @@ impl LifecycleOracle {
                     LifecycleState::Work(Work::TaskOneReview) => {
                         let mut next = self.clone();
                         next.task_one = TaskProgress::ReviewAccepted;
-                        next.expected_matrix_advance(
-                            LifecycleState::Work(Work::TaskTwoImplementation),
-                            PublicResult::ReviewAccepted,
-                        )
+                        let next_state = if next.has_generated_one_task_prefix() {
+                            LifecycleState::Work(Work::HolisticReview)
+                        } else {
+                            LifecycleState::Work(Work::TaskTwoImplementation)
+                        };
+                        next.expected_matrix_advance(next_state, PublicResult::ReviewAccepted)
                     }
                     LifecycleState::Work(Work::TaskTwoReview) => {
                         let mut next = self.clone();
@@ -4693,7 +4763,11 @@ impl LifecycleOracle {
                 next.publication_attested = false;
                 next.task_one = TaskProgress::Pending;
                 next.task_two = TaskProgress::Pending;
-                next.invalidation = Invalidation::TaskOneAndDependent;
+                next.invalidation = if next.has_generated_one_task_prefix() {
+                    Invalidation::TaskOne
+                } else {
+                    Invalidation::TaskOneAndDependent
+                };
                 next.expected_matrix_advance(
                     LifecycleState::Work(Work::TaskOneCorrection),
                     PublicResult::AssignmentsInvalidated,
@@ -4905,6 +4979,7 @@ impl LifecycleOracle {
             LifecycleState::Work(Work::TaskOneImplementation | Work::TaskOneCorrection) => {
                 self.task_one = TaskProgress::ImplementationAccepted;
                 self.invalidation = match self.invalidation {
+                    Invalidation::TaskOne => Invalidation::None,
                     Invalidation::TaskOneAndDependent => Invalidation::TaskTwo,
                     other => other,
                 };
@@ -4936,10 +5011,12 @@ impl LifecycleOracle {
             ),
             LifecycleState::Work(Work::TaskOneReview) => {
                 self.task_one = TaskProgress::ReviewAccepted;
-                self.advance_to(
-                    LifecycleState::Work(Work::TaskTwoImplementation),
-                    PublicResult::ReviewAccepted,
-                )
+                let next_state = if self.has_generated_one_task_prefix() {
+                    LifecycleState::Work(Work::HolisticReview)
+                } else {
+                    LifecycleState::Work(Work::TaskTwoImplementation)
+                };
+                self.advance_to(next_state, PublicResult::ReviewAccepted)
             }
             LifecycleState::Work(Work::TaskTwoReview) => {
                 self.task_two = TaskProgress::ReviewAccepted;
@@ -5013,7 +5090,11 @@ impl LifecycleOracle {
                 self.publication_attested = false;
                 self.task_one = TaskProgress::Pending;
                 self.task_two = TaskProgress::Pending;
-                self.invalidation = Invalidation::TaskOneAndDependent;
+                self.invalidation = if self.has_generated_one_task_prefix() {
+                    Invalidation::TaskOne
+                } else {
+                    Invalidation::TaskOneAndDependent
+                };
                 self.advance_to(
                     LifecycleState::Work(Work::TaskOneCorrection),
                     PublicResult::AssignmentsInvalidated,
@@ -5091,6 +5172,7 @@ impl LifecycleOracle {
             stage: self.stage(),
             lifecycle_revision: self.lifecycle_revision,
             eligible_action: self.current_action(),
+            generated_one_task_prefix: self.has_generated_one_task_prefix(),
             task_one: self.task_one.observation(),
             task_two: self.task_two.observation(),
             task_two_readiness: self.task_two_readiness(),
@@ -5418,6 +5500,7 @@ impl TaskProgress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Invalidation {
     None,
+    TaskOne,
     TaskTwo,
     TaskOneAndDependent,
 }
@@ -5466,6 +5549,7 @@ impl Invalidation {
     fn paths(self) -> &'static [Path] {
         match self {
             Self::None => &[],
+            Self::TaskOne => &[Path::TaskOne],
             Self::TaskTwo => &[Path::TaskTwo],
             Self::TaskOneAndDependent => &[Path::TaskOne, Path::TaskTwo],
         }

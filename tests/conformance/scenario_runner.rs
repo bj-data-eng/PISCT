@@ -262,6 +262,7 @@ struct GeneratedPlanningFinding {
 pub(super) enum GeneratedObservationMutation {
     ShiftGeneration,
     ReplaceDependencies,
+    RetainInvalidatedTaskReview,
 }
 
 #[cfg(test)]
@@ -291,6 +292,41 @@ impl GeneratedObservationMutation {
                         }
                     }
                 }
+            }
+            Self::RetainInvalidatedTaskReview => {
+                let Some(actions) = observed
+                    .pointer_mut("/structuredContent/scope/actions")
+                    .and_then(Value::as_array_mut)
+                else {
+                    return;
+                };
+                let Some(corrective) = actions.iter().find(|action| {
+                    action.get("path").and_then(Value::as_str) == Some("P01/I01/S01/C01/T01")
+                        && action.get("action").and_then(Value::as_str) == Some("implement")
+                        && action.get("stage").and_then(Value::as_str) == Some("implementation")
+                        && action.get("state").and_then(Value::as_str) == Some("pending")
+                        && action
+                            .get("generation")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|generation| generation > 1)
+                }) else {
+                    return;
+                };
+                let mut retained = corrective.clone();
+                retained["action"] = json!("review");
+                retained["assignment"] = Value::Null;
+                retained["generation"] = json!(
+                    retained["generation"]
+                        .as_u64()
+                        .expect("selected corrective generation")
+                        .saturating_sub(1)
+                );
+                retained["persisted_gate"] = Value::Null;
+                retained["reservation"] = Value::Null;
+                retained["role"] = json!("reviewer");
+                retained["stage"] = json!("task_review");
+                retained["state"] = json!("accepted");
+                actions.push(retained);
             }
         }
     }

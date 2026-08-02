@@ -909,6 +909,22 @@ fn select_raw_public_action<'a>(
         .filter(|action| action.has_key(expected.key()))
         .collect::<Vec<_>>();
     match matching.as_slice() {
+        [selected] if readback.action_scope_exclusive() => {
+            let replacement_is_exact = actions.len() == 1
+                && selected.dependencies() == json!(expected.dependencies())
+                && ["assignment", "persisted_gate", "reservation"]
+                    .into_iter()
+                    .all(|key| selected.source.get(key).is_some_and(Value::is_null));
+            if replacement_is_exact {
+                Ok(Some(*selected))
+            } else {
+                Err(format!(
+                    "oracle-owned invalidation closure retained or misstated active action rows: expected={} observed_keys={}",
+                    expected.value(),
+                    Value::Array(actions.iter().map(|action| action.key_value()).collect())
+                ))
+            }
+        }
         [selected] => Ok(Some(*selected)),
         [] => Err(format!(
             "oracle-owned raw action key is missing: expected={} observed_keys={}",

@@ -2299,7 +2299,7 @@ const CORRECTION_CAPABILITIES: [CapabilityCell; 4] = [
     CapabilityCell {
         action: LifecycleAction::Invalidate,
         role: Role::Coordinator,
-        stage: Stage::Implementation,
+        stage: Stage::HolisticReview,
         path_kind: PathKind::FirstTask,
         authority_mode: AuthorityMode::Authorized,
         result_class: ResultClass::Success,

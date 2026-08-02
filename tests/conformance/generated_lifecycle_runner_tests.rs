@@ -373,3 +373,30 @@ fn p04_c04_t07_real_receipt_path_rejects_generation_dependency_and_invalidation_
         "missing authoritative invalidation reached receipt credit"
     );
 }
+
+#[test]
+fn p04_c04_t07_reopened_task_rejects_retained_accepted_action_before_receipt_credit() {
+    let covering = derive_generated_covering().expect("generated covering");
+    let invalidation_prefix = covering
+        .selected()
+        .iter()
+        .position(|selected| {
+            selected.case().prefix().id() == "generated-correction-invalidation-prefix-04"
+        })
+        .map(|index| index + 1)
+        .expect("selected invalidation witness");
+
+    let error = run_with_production_observation_mutation_for_test(
+        invalidation_prefix,
+        GeneratedObservationMutation::RetainInvalidatedTaskReview,
+    )
+    .expect_err("retained accepted task review must prevent receipt credit");
+    assert!(
+        matches!(error, GeneratedRunError::Executor(_)),
+        "retained accepted task review reached receipt credit: {error}"
+    );
+    assert!(
+        error.to_string().contains("oracle divergence"),
+        "retained accepted task review was not rejected before receipt construction: {error}"
+    );
+}

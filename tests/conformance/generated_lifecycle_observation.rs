@@ -422,13 +422,7 @@ fn derive_stage(semantic: &Value) -> Result<Stage, ReceiptMismatch> {
         return Err(ReceiptMismatch::Stage);
     }
     let public = unique_public_stage(pre_value).ok_or(ReceiptMismatch::Stage)?;
-    let invalidate_bridge = stage == Stage::Implementation
-        && public == "holistic_cycle_review"
-        && semantic
-            .pointer("/normalized_request_arguments/correction/operation")
-            .and_then(Value::as_str)
-            == Some("reopen_accepted");
-    if !public_stage_matches(stage, public) && !invalidate_bridge {
+    if !public_stage_matches(stage, public) {
         return Err(ReceiptMismatch::Stage);
     }
     if pre
@@ -1450,7 +1444,6 @@ fn validate_public_scope(
         ],
         &[],
     ) || scope.get("lifecycle_stage") != oracle.get("public_readback_stage")
-        && !generated_invalidation_stage_bridge(scope, oracle, target)
         || scope.get("scope").and_then(Value::as_str) != Some(target)
     {
         return Err(ReceiptMismatch::Closure);
@@ -1469,30 +1462,19 @@ fn validate_public_scope(
             .and_then(Value::as_str)
             .is_some_and(|path| path == target || path.starts_with(&format!("{target}/")))
     });
+    let invalidation_closure = oracle
+        .get("invalidated_paths")
+        .and_then(Value::as_array)
+        .is_some_and(|paths| paths.iter().any(|path| path.as_str() == Some(target)));
     validate_public_actions(
         scope.get("actions"),
         expected_in_scope,
         oracle.get("eligible_dependencies"),
         oracle.get("stage").and_then(Value::as_str) == Some("published")
             || expected_action.is_some() && expected_in_scope.is_none(),
+        invalidation_closure,
     )?;
     validate_public_snapshot_links(scope)
-}
-
-fn generated_invalidation_stage_bridge(
-    scope: &serde_json::Map<String, Value>,
-    oracle: &serde_json::Map<String, Value>,
-    target: &str,
-) -> bool {
-    scope.get("lifecycle_stage").and_then(Value::as_str) == Some("holistic_cycle_review")
-        && oracle.get("public_readback_stage").and_then(Value::as_str) == Some("implementation")
-        && target == OraclePath::TaskOne.normalized()
-        && oracle
-            .get("eligible_action")
-            .and_then(Value::as_object)
-            .and_then(|action| action.get("path"))
-            .and_then(Value::as_str)
-            == Some(OraclePath::TaskTwo.normalized())
 }
 
 fn nonempty_string(value: Option<&Value>) -> bool {
@@ -1907,8 +1889,9 @@ fn validate_public_snapshot_links(
 fn validate_public_actions(
     actions: Option<&Value>,
     expected: Option<&Value>,
-    _expected_dependencies: Option<&Value>,
+    expected_dependencies: Option<&Value>,
     historical_complete: bool,
+    invalidation_closure: bool,
 ) -> Result<(), ReceiptMismatch> {
     let actions = actions
         .and_then(Value::as_array)
@@ -2035,7 +2018,7 @@ fn validate_public_actions(
             .map(|(_, action)| action.clone())
             .collect(),
     );
-    validate_public_actions(Some(&historical), None, None, true)?;
+    validate_public_actions(Some(&historical), None, None, !invalidation_closure, false)?;
     let action = object(&actions[*current_index], ReceiptMismatch::Closure)?;
     if !exact_keys(
         action,
@@ -2071,8 +2054,13 @@ fn validate_public_actions(
                         .is_none()
                 })
             })
+        || invalidation_closure && action.get("dependencies") != expected_dependencies
         || action.get("action").and_then(Value::as_str) != Some(expected_action)
         || action.get("stage").and_then(Value::as_str) != Some(expected_stage)
+        || invalidation_closure
+            && ["assignment", "persisted_gate", "reservation"]
+                .into_iter()
+                .any(|key| action.get(key).is_none_or(|value| !value.is_null()))
     {
         return Err(ReceiptMismatch::Closure);
     }

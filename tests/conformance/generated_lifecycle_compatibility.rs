@@ -895,7 +895,19 @@ fn derive_static_case_in_workspace(
                 owners.push(request_workspace.clone());
             }
         }
-        let before = oracle.clone();
+        let before = if contract.expected() == ExpectedResult::Success
+            && contract.tool() == "admin_correct"
+            && arguments
+                .pointer("/correction/operation")
+                .and_then(Value::as_str)
+                == Some("reopen_accepted")
+        {
+            oracle
+                .clone()
+                .into_generated_one_task_correction_prestate()?
+        } else {
+            oracle.clone()
+        };
         let lowered = lower_mcp_intent(contract.tool(), &arguments, &before);
         if step.id() == call_id {
             let selected_action = explicit_lifecycle_action(&lowered);

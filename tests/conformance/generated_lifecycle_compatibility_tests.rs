@@ -184,7 +184,7 @@ fn p04_c04_t03_exact_target_mutation_fails_target_predicate() {
         .author([
             AxisValue::LifecycleAction(LifecycleAction::Invalidate),
             AxisValue::Role(Role::Coordinator),
-            AxisValue::Stage(Stage::Implementation),
+            AxisValue::Stage(Stage::HolisticReview),
             AxisValue::PathKind(PathKind::FirstTask),
             AxisValue::AuthorityMode(AuthorityMode::Authorized),
             AxisValue::ResultClass(ResultClass::Success),
