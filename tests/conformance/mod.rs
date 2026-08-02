@@ -2,6 +2,11 @@ mod client;
 mod contract;
 mod coverage_registry;
 mod dependency_replanning_matrix;
+mod dependency_replanning_observation;
+mod dependency_replanning_program;
+#[cfg(test)]
+mod dependency_replanning_program_tests;
+mod dependency_replanning_receipt;
 mod error;
 mod fixture;
 mod generated_lifecycle_compatibility;
