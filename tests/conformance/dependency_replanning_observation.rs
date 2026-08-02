@@ -159,15 +159,71 @@ pub(super) enum ObservationClosurePhase {
 #[derive(Debug, Clone)]
 pub(super) struct ObservationPhaseGate {
     phase: Arc<Mutex<ObservationClosurePhase>>,
+    #[cfg(test)]
+    test_hook: Arc<Mutex<Option<ObservationGateTestHook>>>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ObservationGateTestPoint {
+    TransitionStateUpdated,
+    AdmissionGranted,
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+struct ObservationGateTestHook(Arc<dyn Fn(ObservationGateTestPoint) + Send + Sync + 'static>);
+
+#[cfg(test)]
+impl std::fmt::Debug for ObservationGateTestHook {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ObservationGateTestHook(..)")
+    }
 }
 
 impl ObservationPhaseGate {
     pub(super) fn phase(&self) -> ObservationClosurePhase {
-        *self.phase.lock().expect("observation phase gate lock")
+        self.phase
+            .lock()
+            .map(|phase| *phase)
+            .unwrap_or(ObservationClosurePhase::Consumed)
     }
 
-    fn transition_to(&self, phase: ObservationClosurePhase) {
-        *self.phase.lock().expect("observation phase gate lock") = phase;
+    pub(super) fn with_pending_admission<T>(
+        &self,
+        admitted: impl FnOnce() -> T,
+    ) -> Result<T, ObservationAdmissionError> {
+        let phase = self
+            .phase
+            .lock()
+            .map_err(|_| ObservationAdmissionError::Poisoned)?;
+        if *phase != ObservationClosurePhase::Pending {
+            return Err(ObservationAdmissionError::NotPending(*phase));
+        }
+        #[cfg(test)]
+        self.notify_test_hook(ObservationGateTestPoint::AdmissionGranted);
+        Ok(admitted())
+    }
+
+    #[cfg(test)]
+    pub(super) fn install_test_hook(
+        &self,
+        hook: impl Fn(ObservationGateTestPoint) + Send + Sync + 'static,
+    ) {
+        *self.test_hook.lock().expect("observation test hook lock") =
+            Some(ObservationGateTestHook(Arc::new(hook)));
+    }
+
+    #[cfg(test)]
+    pub(super) fn notify_test_hook(&self, point: ObservationGateTestPoint) {
+        let hook = self
+            .test_hook
+            .lock()
+            .expect("observation test hook lock")
+            .clone();
+        if let Some(hook) = hook {
+            (hook.0)(point);
+        }
     }
 }
 
@@ -177,19 +233,14 @@ impl PreparedObservationClosure {
             state: ClosureState::Vacant,
             phase_gate: ObservationPhaseGate {
                 phase: Arc::new(Mutex::new(ObservationClosurePhase::Vacant)),
+                #[cfg(test)]
+                test_hook: Arc::new(Mutex::new(None)),
             },
         }
     }
 
     pub(super) fn phase(&self) -> ObservationClosurePhase {
-        let phase = match &self.state {
-            ClosureState::Vacant => ObservationClosurePhase::Vacant,
-            ClosureState::Pending(_) => ObservationClosurePhase::Pending,
-            ClosureState::Committed(_) => ObservationClosurePhase::Committed,
-            ClosureState::ConsumedForTransportTest => ObservationClosurePhase::Consumed,
-        };
-        debug_assert_eq!(phase, self.phase_gate.phase());
-        phase
+        self.phase_gate.phase()
     }
 
     pub(super) fn phase_gate(&self) -> ObservationPhaseGate {
@@ -199,9 +250,16 @@ impl PreparedObservationClosure {
     pub(super) fn consume_for_transport_test(&mut self) -> Result<(), ObservationError> {
         match self.state {
             ClosureState::Pending(_) => {
+                let mut phase = self
+                    .phase_gate
+                    .phase
+                    .lock()
+                    .map_err(|_| ObservationError::GatePoisoned)?;
                 self.state = ClosureState::ConsumedForTransportTest;
+                #[cfg(test)]
                 self.phase_gate
-                    .transition_to(ObservationClosurePhase::Consumed);
+                    .notify_test_hook(ObservationGateTestPoint::TransitionStateUpdated);
+                *phase = ObservationClosurePhase::Consumed;
                 Ok(())
             }
             ClosureState::Vacant => Err(ObservationError::NotPrepared),
@@ -278,7 +336,7 @@ impl PreparedObservationClosure {
         };
         let expected_cleanup =
             CleanupReport::expected(&program.materialized_cleanup_owner(bindings));
-        self.state = ClosureState::Pending(Box::new(PendingObservation {
+        let pending = PendingObservation {
             program: program.clone(),
             token: program.token(),
             expected_workspace: Some(bindings.text(CaptureSlot::Workspace).to_owned()),
@@ -289,9 +347,17 @@ impl PreparedObservationClosure {
             expected_post_readback: ExpectedPostReadback::Exact(Box::new(expected_post_readback)),
             expected_cleanup: Some(expected_cleanup),
             oracle,
-        }));
+        };
+        let mut phase = self
+            .phase_gate
+            .phase
+            .lock()
+            .map_err(|_| ObservationError::GatePoisoned)?;
+        self.state = ClosureState::Pending(Box::new(pending));
+        #[cfg(test)]
         self.phase_gate
-            .transition_to(ObservationClosurePhase::Pending);
+            .notify_test_hook(ObservationGateTestPoint::TransitionStateUpdated);
+        *phase = ObservationClosurePhase::Pending;
         Ok(())
     }
 
@@ -336,7 +402,7 @@ impl PreparedObservationClosure {
         {
             return Err(ObservationError::OracleMismatch);
         }
-        self.state = ClosureState::Pending(Box::new(PendingObservation {
+        let pending = PendingObservation {
             program: program.clone(),
             token: program.token(),
             expected_workspace: None,
@@ -354,9 +420,17 @@ impl PreparedObservationClosure {
             },
             expected_cleanup: None,
             oracle,
-        }));
+        };
+        let mut phase = self
+            .phase_gate
+            .phase
+            .lock()
+            .map_err(|_| ObservationError::GatePoisoned)?;
+        self.state = ClosureState::Pending(Box::new(pending));
+        #[cfg(test)]
         self.phase_gate
-            .transition_to(ObservationClosurePhase::Pending);
+            .notify_test_hook(ObservationGateTestPoint::TransitionStateUpdated);
+        *phase = ObservationClosurePhase::Pending;
         Ok(())
     }
 
@@ -518,9 +592,16 @@ impl PreparedObservationClosure {
         }
         let _committed_oracle_case = pending.oracle.case_id();
         let receipt = AuthoritativeTestReceipt::commit(&pending.program, evidence);
+        let mut phase = self
+            .phase_gate
+            .phase
+            .lock()
+            .map_err(|_| ObservationError::GatePoisoned)?;
         self.state = ClosureState::Committed(Box::new(receipt));
+        #[cfg(test)]
         self.phase_gate
-            .transition_to(ObservationClosurePhase::Committed);
+            .notify_test_hook(ObservationGateTestPoint::TransitionStateUpdated);
+        *phase = ObservationClosurePhase::Committed;
         match &self.state {
             ClosureState::Committed(receipt) => Ok(receipt),
             _ => unreachable!("observation just committed"),
@@ -1129,4 +1210,11 @@ pub(super) enum ObservationError {
     RelationRebound,
     RelationalSchemaMismatch,
     CaptureNormalization(CaptureNormalizationError),
+    GatePoisoned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ObservationAdmissionError {
+    NotPending(ObservationClosurePhase),
+    Poisoned,
 }

@@ -1,4 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Barrier, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+
+use serde_json::json;
 
 use super::{
     dependency_replanning_matrix::{
@@ -6,7 +13,8 @@ use super::{
         MatrixCase, OracleDependencyGraph, ProjectIdentity, TaskIdentity,
     },
     dependency_replanning_observation::{
-        ObservationError, PreparedObservationClosure, PreparedObservationExpectation,
+        ObservationClosurePhase, ObservationError, ObservationGateTestPoint,
+        PreparedObservationClosure, PreparedObservationExpectation,
     },
     dependency_replanning_program::{
         AssignmentReference, BasisState, BindingError, CaptureSlot, CapturedBindings,
@@ -22,6 +30,7 @@ use super::{
         NormalizedActionState, NormalizedFindingState, NormalizedGitEvidenceState,
         NormalizedGitOperationState, NormalizedStage, ObservationEvidence, PublicResultClass,
     },
+    lifecycle::LifecycleScenario,
 };
 
 const MATRIX: &[u8] = include_bytes!(concat!(
@@ -1698,6 +1707,33 @@ fn prepared(fixture: &Fixture) -> PreparedObservationClosure {
 }
 
 #[derive(Debug, Clone, Copy)]
+enum ConcurrentClosureTransition {
+    Consumed,
+    Committed,
+}
+
+impl ConcurrentClosureTransition {
+    const fn phase(self) -> ObservationClosurePhase {
+        match self {
+            Self::Consumed => ObservationClosurePhase::Consumed,
+            Self::Committed => ObservationClosurePhase::Committed,
+        }
+    }
+}
+
+fn run_closure_transition(
+    closure: &Mutex<PreparedObservationClosure>,
+    transition: ConcurrentClosureTransition,
+    evidence: ObservationEvidence,
+) -> Result<(), ObservationError> {
+    let mut closure = closure.lock().expect("prepared closure lock");
+    match transition {
+        ConcurrentClosureTransition::Consumed => closure.consume_for_transport_test(),
+        ConcurrentClosureTransition::Committed => closure.observe(evidence).map(|_| ()),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 enum ClosureAxis {
     Preserved,
     Invalidated,
@@ -2667,6 +2703,217 @@ fn p04_c05_t02_prepare_rejects_a_mismatched_program_without_installing_intent() 
         closure.observe(fixture.evidence),
         Err(ObservationError::NotPrepared)
     );
+}
+
+#[test]
+fn p04_c05_t03_transition_wins_gate_before_cloned_call_and_rejects_without_wire_effects() {
+    for transition in [
+        ConcurrentClosureTransition::Consumed,
+        ConcurrentClosureTransition::Committed,
+    ] {
+        let fixture = fixture("TOP-02");
+        let closure = Arc::new(Mutex::new(prepared(&fixture)));
+        let gate = closure.lock().expect("prepared closure lock").phase_gate();
+        let transition_reached = Arc::new(Barrier::new(2));
+        let release_transition = Arc::new(Barrier::new(2));
+        let (admission_sender, admission_receiver) = mpsc::sync_channel(1);
+        gate.install_test_hook({
+            let transition_reached = Arc::clone(&transition_reached);
+            let release_transition = Arc::clone(&release_transition);
+            move |point| match point {
+                ObservationGateTestPoint::TransitionStateUpdated => {
+                    transition_reached.wait();
+                    release_transition.wait();
+                }
+                ObservationGateTestPoint::AdmissionGranted => {
+                    let _ = admission_sender.try_send(());
+                }
+            }
+        });
+
+        let label = format!("p04-c05-t03-transition-wins-{transition:?}");
+        let mut scenario =
+            LifecycleScenario::new(&label, "p04_c05_t03_").expect("concurrency fixture starts");
+        scenario
+            .install_observation_phase_gate(gate)
+            .expect("pending observation gate installs");
+        let client = scenario.client_for_test();
+        let caller = client.clone();
+        let metadata = scenario.metadata_for_test();
+        let requests_before = scenario.request_count();
+        let tools_before = scenario.tool_call_count();
+        let sequence_before = scenario.tool_call_sequence();
+
+        let transition_closure = Arc::clone(&closure);
+        let evidence = fixture.evidence.clone();
+        let transition_thread = thread::spawn(move || {
+            run_closure_transition(&transition_closure, transition, evidence)
+        });
+        transition_reached.wait();
+
+        let (call_sender, call_receiver) = mpsc::sync_channel(1);
+        let call_thread = thread::spawn(move || {
+            let result = caller.begin_tool_call(
+                "coordinator_status",
+                json!({"format": "json"}),
+                Some(metadata),
+            );
+            call_sender.send(result).expect("return cloned call result");
+        });
+        let admitted_before_transition = admission_receiver
+            .recv_timeout(Duration::from_millis(250))
+            .is_ok();
+
+        release_transition.wait();
+        transition_thread
+            .join()
+            .expect("transition thread joins")
+            .expect("closure transition succeeds");
+        let call_result = call_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("blocked cloned call returns after transition");
+        call_thread.join().expect("call thread joins");
+        let call_error = match call_result {
+            Ok(pending) => {
+                let _ = client.finish_tool_call(pending);
+                None
+            }
+            Err(error) => Some(error),
+        };
+
+        let closure = closure.lock().expect("prepared closure lock");
+        let phase = closure.phase();
+        let has_receipt = closure.committed_receipt().is_some();
+        drop(closure);
+        let requests_after = scenario.request_count();
+        let tools_after = scenario.tool_call_count();
+        let sequence_after = scenario.tool_call_sequence();
+        scenario.finish().expect("concurrency fixture cleans up");
+
+        assert!(
+            !admitted_before_transition,
+            "{transition:?} published local closure state before excluding cloned admission"
+        );
+        let error = call_error.expect("post-transition cloned call must reject");
+        assert!(error.detail.contains("tools/call requires Pending"));
+        assert_eq!(phase, transition.phase());
+        assert_eq!(
+            has_receipt,
+            matches!(transition, ConcurrentClosureTransition::Committed)
+        );
+        assert_eq!(requests_after, requests_before);
+        assert_eq!(tools_after, tools_before);
+        assert_eq!(sequence_after, sequence_before);
+    }
+}
+
+#[test]
+fn p04_c05_t03_admitted_cloned_call_holds_gate_through_send_and_recording() {
+    for transition in [
+        ConcurrentClosureTransition::Consumed,
+        ConcurrentClosureTransition::Committed,
+    ] {
+        let fixture = fixture("TOP-02");
+        let closure = Arc::new(Mutex::new(prepared(&fixture)));
+        let gate = closure.lock().expect("prepared closure lock").phase_gate();
+        let admission_reached = Arc::new(Barrier::new(2));
+        let release_admission = Arc::new(Barrier::new(2));
+        let (transition_sender, transition_receiver) = mpsc::sync_channel(1);
+        gate.install_test_hook({
+            let admission_reached = Arc::clone(&admission_reached);
+            let release_admission = Arc::clone(&release_admission);
+            move |point| match point {
+                ObservationGateTestPoint::AdmissionGranted => {
+                    admission_reached.wait();
+                    release_admission.wait();
+                }
+                ObservationGateTestPoint::TransitionStateUpdated => {
+                    let _ = transition_sender.try_send(());
+                }
+            }
+        });
+
+        let label = format!("p04-c05-t03-admission-wins-{transition:?}");
+        let mut scenario =
+            LifecycleScenario::new(&label, "p04_c05_t03_").expect("concurrency fixture starts");
+        scenario
+            .install_observation_phase_gate(gate)
+            .expect("pending observation gate installs");
+        let client = scenario.client_for_test();
+        let caller = client.clone();
+        let metadata = scenario.metadata_for_test();
+        let requests_before = scenario.request_count();
+        let tools_before = scenario.tool_call_count();
+        let sequence_before = scenario.tool_call_sequence();
+
+        let (call_sender, call_receiver) = mpsc::sync_channel(1);
+        let call_thread = thread::spawn(move || {
+            let result = caller.begin_tool_call(
+                "coordinator_status",
+                json!({"format": "json"}),
+                Some(metadata),
+            );
+            call_sender
+                .send(result)
+                .expect("return admitted call result");
+        });
+        admission_reached.wait();
+
+        let transition_closure = Arc::clone(&closure);
+        let evidence = fixture.evidence.clone();
+        let transition_thread = thread::spawn(move || {
+            run_closure_transition(&transition_closure, transition, evidence)
+        });
+        let transition_overtook_admission = transition_receiver
+            .recv_timeout(Duration::from_millis(250))
+            .is_ok();
+
+        release_admission.wait();
+        let pending = call_receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("admitted call returns after hook release")
+            .expect("admitted call sends successfully");
+        call_thread.join().expect("call thread joins");
+        transition_thread
+            .join()
+            .expect("transition thread joins")
+            .expect("closure transition succeeds");
+        client
+            .finish_tool_call(pending)
+            .expect("admitted call receives its response");
+
+        let rejected = client
+            .begin_tool_call(
+                "coordinator_status",
+                json!({"format": "json"}),
+                Some(scenario.metadata_for_test()),
+            )
+            .expect_err("next cloned call rejects after transition");
+        let closure = closure.lock().expect("prepared closure lock");
+        let phase = closure.phase();
+        let has_receipt = closure.committed_receipt().is_some();
+        drop(closure);
+        let requests_after = scenario.request_count();
+        let tools_after = scenario.tool_call_count();
+        let sequence_after = scenario.tool_call_sequence();
+        scenario.finish().expect("concurrency fixture cleans up");
+
+        assert!(
+            !transition_overtook_admission,
+            "{transition:?} completed while an admitted call was still sending/recording"
+        );
+        assert!(rejected.detail.contains("tools/call requires Pending"));
+        assert_eq!(phase, transition.phase());
+        assert_eq!(
+            has_receipt,
+            matches!(transition, ConcurrentClosureTransition::Committed)
+        );
+        assert_eq!(requests_after, requests_before + 1);
+        assert_eq!(tools_after, tools_before + 1);
+        let mut expected_sequence = sequence_before;
+        expected_sequence.push("coordinator_status".to_owned());
+        assert_eq!(sequence_after, expected_sequence);
+    }
 }
 
 #[test]

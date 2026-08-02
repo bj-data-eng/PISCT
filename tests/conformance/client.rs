@@ -14,7 +14,7 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
-    dependency_replanning_observation::{ObservationClosurePhase, ObservationPhaseGate},
+    dependency_replanning_observation::{ObservationAdmissionError, ObservationPhaseGate},
     error::{Diagnostics, FailureClass, HarnessError},
     metrics::ScenarioMetrics,
     protocol::{
@@ -96,11 +96,12 @@ impl McpClient {
                 "observation phase gate must be installed before the first tool call",
             ));
         }
-        let mut installed = self
-            .state
-            .observation_phase_gate
-            .lock()
-            .expect("observation phase gate slot lock");
+        let mut installed = self.state.observation_phase_gate.lock().map_err(|_| {
+            self.error(
+                FailureClass::Harness,
+                "observation phase gate slot is poisoned and cannot accept installation",
+            )
+        })?;
         if installed.is_some() {
             return Err(self.error(
                 FailureClass::Harness,
@@ -275,7 +276,21 @@ impl McpClient {
                 .expect("tool params object")
                 .insert("_meta".into(), metadata);
         }
-        self.require_pending_observation()?;
+        let observation_gate = self.observation_phase_gate()?;
+        if let Some(gate) = observation_gate {
+            return gate
+                .with_pending_admission(|| self.begin_admitted_tool_call(name, arguments, params))
+                .map_err(|error| self.observation_admission_error(error))?;
+        }
+        self.begin_admitted_tool_call(name, arguments, params)
+    }
+
+    fn begin_admitted_tool_call(
+        &self,
+        name: &str,
+        arguments: Value,
+        params: Value,
+    ) -> Result<PendingToolCall, HarnessError> {
         let request = self.begin_request("tools/call", params)?;
         self.state.metrics.record_tool_call();
         self.state
@@ -413,24 +428,30 @@ impl McpClient {
         Ok(())
     }
 
-    fn require_pending_observation(&self) -> Result<(), HarnessError> {
-        let gate = self
-            .state
+    fn observation_phase_gate(&self) -> Result<Option<ObservationPhaseGate>, HarnessError> {
+        self.state
             .observation_phase_gate
             .lock()
-            .expect("observation phase gate slot lock")
-            .clone();
-        let Some(gate) = gate else {
-            return Ok(());
+            .map(|gate| gate.clone())
+            .map_err(|_| {
+                self.error(
+                    FailureClass::Harness,
+                    "observation phase gate slot is poisoned; tools/call requires Pending",
+                )
+            })
+    }
+
+    fn observation_admission_error(&self, error: ObservationAdmissionError) -> HarnessError {
+        let detail = match error {
+            ObservationAdmissionError::NotPending(phase) => {
+                format!("topology observation closure is {phase:?}; tools/call requires Pending")
+            }
+            ObservationAdmissionError::Poisoned => {
+                "topology observation closure gate is poisoned; tools/call requires Pending"
+                    .to_owned()
+            }
         };
-        let phase = gate.phase();
-        if phase != ObservationClosurePhase::Pending {
-            return Err(self.error(
-                FailureClass::Harness,
-                format!("topology observation closure is {phase:?}; tools/call requires Pending"),
-            ));
-        }
-        Ok(())
+        self.error(FailureClass::Harness, detail)
     }
 
     fn terminal_error(&self) -> Option<HarnessError> {
