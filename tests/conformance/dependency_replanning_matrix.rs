@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 const MATRIX_HEADER: &str = "case_id\towner_task\tfamily\tgraph_or_transition\trequest\tprecondition\texpected_result\trequired_readback";
+pub(super) const P04_C05_T01_REVIEWED_MATRIX_SHA256: &str =
+    "54d487309805e88625226e1d6312e2612a149225161d0e924289eff60d9ac22d";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum OwnerTask {
@@ -254,6 +256,10 @@ pub(super) enum MatrixParseError {
         actual: usize,
     },
     MissingResult(ExpectedResult),
+    DigestMismatch {
+        expected: &'static str,
+        actual: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -371,6 +377,16 @@ impl DependencyReplanningMatrix {
             if !matrix.result_counts().contains_key(&result) {
                 return Err(MatrixParseError::MissingResult(result));
             }
+        }
+        let digest = super::sha256::digest_hex(bytes);
+        let actual = digest
+            .strip_prefix("sha256:")
+            .expect("shared digest utility returns a tagged SHA-256");
+        if actual != P04_C05_T01_REVIEWED_MATRIX_SHA256 {
+            return Err(MatrixParseError::DigestMismatch {
+                expected: P04_C05_T01_REVIEWED_MATRIX_SHA256,
+                actual: actual.to_owned(),
+            });
         }
         Ok(matrix)
     }
@@ -1199,6 +1215,30 @@ mod tests {
             DependencyReplanningMatrix::parse(reordered.as_bytes()),
             Err(MatrixParseError::CanonicalOrder { .. })
         ));
+    }
+
+    #[test]
+    fn p04_c05_t01_matrix_parser_rejects_semantic_and_sentinel_mutations() {
+        let mutations = [
+            mutate_once(MATRIX, "no dependencies", "changed topology semantics"),
+            mutate_once(MATRIX, "read next action", "*"),
+            mutate_once(MATRIX, "four pending tasks", "fallback"),
+            mutate_once(
+                MATRIX,
+                "first task is eligible and dependency lists are empty",
+                "skipped case",
+            ),
+        ];
+
+        for mutation in mutations {
+            assert!(matches!(
+                DependencyReplanningMatrix::parse(&mutation),
+                Err(MatrixParseError::DigestMismatch {
+                    expected: P04_C05_T01_REVIEWED_MATRIX_SHA256,
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

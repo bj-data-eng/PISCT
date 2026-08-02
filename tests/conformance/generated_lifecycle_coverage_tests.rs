@@ -127,12 +127,25 @@ fn p04_c04_t08_seed_prefix_filter_and_exact_rerun_are_documented() {
 #[test]
 fn p04_c05_t01_planning_index_records_published_c04_and_frozen_c05_inputs() {
     let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    let matrix = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv"
+    ));
+    let computed_matrix_digest = super::sha256::digest_hex(matrix);
+    let computed_matrix_digest = computed_matrix_digest
+        .strip_prefix("sha256:")
+        .expect("shared digest utility returns a tagged SHA-256");
+    assert_eq!(
+        computed_matrix_digest,
+        super::dependency_replanning_matrix::P04_C05_T01_REVIEWED_MATRIX_SHA256,
+        "reviewed C05 matrix digest drifted from the included TSV bytes"
+    );
     let normalized = index.split_whitespace().collect::<Vec<_>>().join(" ");
     for required in [
         "fe72fddd0cd30279c0d012ec9fd4daaa58192d4c7969d691fb9d1520e86f02a7",
         "was published, and was remotely read back at `e6f8f4851717615f40efd8254289a152df97f078`",
         "93e85aff3d13eea78b4a43747d009a6e9586e32a745dbde2a6df55c85ea094ff",
-        "54d487309805e88625226e1d6312e2612a149225161d0e924289eff60d9ac22d",
+        computed_matrix_digest,
         "| in progress |",
         "T01 is the current action",
         "No C05 implementation commit or later detailed cycle plan exists",
