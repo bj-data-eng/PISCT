@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    dependency_replanning_matrix::{DependencyEdge, ExpectedResult, TaskIdentity},
+    dependency_replanning_matrix::{DependencyEdge, TaskIdentity},
     dependency_replanning_program::{
-        CaptureSlot, CapturedBindings, CleanupExpectation, ProgramId, ProgramToken,
-        PublicOperation, ReadbackOwner, ValidatedPublicProgram,
+        CleanupExpectation, ProgramId, ProgramToken, PublicOperation, ReadbackOwner,
+        ValidatedPublicProgram,
     },
 };
 
@@ -25,29 +25,11 @@ pub(super) struct PublicResultEnvelope {
     pub(super) class: PublicResultClass,
 }
 
-impl PublicResultEnvelope {
-    pub(super) fn expected(program: &ValidatedPublicProgram, bindings: &CapturedBindings) -> Self {
-        let operations = program.result_operations();
-        let class = match program.expected_result() {
-            ExpectedResult::Success => PublicResultClass::Success,
-            ExpectedResult::CoordinationRejected => PublicResultClass::CoordinationRejected,
-            ExpectedResult::StaleGeneration => PublicResultClass::StaleGeneration {
-                expected: bindings.number(CaptureSlot::RequestedGeneration),
-                observed: bindings.number(CaptureSlot::ObservedGeneration),
-            },
-            ExpectedResult::AuthorizationDenied => PublicResultClass::AuthorizationDenied,
-            ExpectedResult::RetryableBackendFailure => PublicResultClass::RetryableBackendFailure,
-        };
-        Self {
-            operation_names: operations
-                .iter()
-                .map(|operation| operation.tool().to_owned())
-                .collect(),
-            operations,
-            target: bindings.text(CaptureSlot::PrimaryTarget).to_owned(),
-            class,
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CapturedTransportResult {
+    pub(super) operation_names: Vec<String>,
+    pub(super) target: String,
+    pub(super) class: PublicResultClass,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,77 +127,63 @@ pub(super) struct NormalizedPublicState {
     pub(super) publication: Option<NormalizedGitOperationState>,
 }
 
-impl NormalizedPublicState {
-    pub(super) fn fixture(
-        bindings: &CapturedBindings,
-        tasks: [TaskIdentity; 4],
-        dependencies: BTreeSet<DependencyEdge>,
-        eligible: Vec<TaskIdentity>,
-    ) -> Self {
-        let task_slots = [
-            CaptureSlot::TaskOnePath,
-            CaptureSlot::TaskTwoPath,
-            CaptureSlot::TaskThreePath,
-            CaptureSlot::TaskFourPath,
-        ];
-        let task_paths = tasks
-            .into_iter()
-            .zip(task_slots)
-            .map(|(task, slot)| (task, bindings.text(slot).to_owned()))
-            .collect::<BTreeMap<_, _>>();
-        let assignment = NormalizedAssignmentState {
-            assignment: bindings.text(CaptureSlot::Assignment).to_owned(),
-            generation: bindings.number(CaptureSlot::ObservedGeneration),
-            context_key: bindings.text(CaptureSlot::ContextKey).to_owned(),
-            context_digest: bindings.text(CaptureSlot::ContextDigest).to_owned(),
-            role: "worker".into(),
-            action: "implement".into(),
-            stage: NormalizedStage::Implementation,
-            state: NormalizedActionState::Pending,
-            dependencies: Vec::new(),
-            reservation_owner: None,
-            persisted_gate_digest: None,
-        };
-        Self {
-            registered: true,
-            workspace: bindings.text(CaptureSlot::Workspace).to_owned(),
-            project_paths: vec!["P01".into()],
-            target: bindings.text(CaptureSlot::PrimaryTarget).to_owned(),
-            allocation_cursor: bindings.number(CaptureSlot::AllocationCursor),
-            lifecycle_revision: bindings.number(CaptureSlot::LifecycleRevision),
-            stage: NormalizedStage::Implementation,
-            task_paths,
-            dependencies,
-            eligible,
-            assignments: BTreeMap::from([(tasks[0], assignment)]),
-            planning: NormalizedPlanningState {
-                accepted_snapshot: bindings.text(CaptureSlot::AcceptedSnapshot).to_owned(),
-                candidate_snapshot: Some(bindings.text(CaptureSlot::CandidateSnapshot).to_owned()),
-                basis_digest: bindings.text(CaptureSlot::ContextDigest).to_owned(),
-                interrupted_stage: None,
-            },
-            reservations: BTreeSet::new(),
-            evidence_digests: BTreeMap::from([(
-                tasks[0],
-                bindings.text(CaptureSlot::ContextDigest).to_owned(),
-            )]),
-            findings: Vec::new(),
-            git_evidence: NormalizedGitEvidenceState {
-                repository_head: "commit:fixture-head".into(),
-                status_digest: "sha256:fixture-status".into(),
-                commits: Vec::new(),
-                spans: Vec::new(),
-            },
-            generated_operation: None,
-            publication: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NormalizedPublicReadback {
     pub(super) owner: ReadbackOwner,
     pub(super) state: NormalizedPublicState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CapturedAssignmentState {
+    pub(super) assignment: String,
+    pub(super) generation: u64,
+    pub(super) context_key: String,
+    pub(super) context_digest: String,
+    pub(super) role: String,
+    pub(super) action: String,
+    pub(super) stage: String,
+    pub(super) state: String,
+    pub(super) dependencies: Vec<String>,
+    pub(super) reservation_owner: Option<String>,
+    pub(super) persisted_gate_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CapturedPlanningState {
+    pub(super) accepted_snapshot: String,
+    pub(super) candidate_snapshot: Option<String>,
+    pub(super) basis_digest: String,
+    pub(super) interrupted_stage: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CapturedPublicState {
+    pub(super) registered: bool,
+    pub(super) workspace: String,
+    pub(super) project_paths: Vec<String>,
+    pub(super) target: String,
+    pub(super) allocation_cursor: u64,
+    pub(super) lifecycle_revision: u64,
+    pub(super) stage: String,
+    pub(super) task_paths: BTreeMap<TaskIdentity, String>,
+    pub(super) dependencies: BTreeSet<DependencyEdge>,
+    pub(super) eligible: Vec<TaskIdentity>,
+    pub(super) assignments: BTreeMap<TaskIdentity, CapturedAssignmentState>,
+    pub(super) planning: CapturedPlanningState,
+    pub(super) reservations: BTreeSet<TaskIdentity>,
+    pub(super) evidence_digests: BTreeMap<TaskIdentity, String>,
+    pub(super) findings: Vec<NormalizedFindingState>,
+    pub(super) git_evidence: NormalizedGitEvidenceState,
+    pub(super) generated_operation: Option<NormalizedGitOperationState>,
+    pub(super) publication: Option<NormalizedGitOperationState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CapturedPublicReadback {
+    pub(super) client: String,
+    pub(super) workspace: String,
+    pub(super) target: String,
+    pub(super) state: CapturedPublicState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,10 +213,153 @@ pub(super) struct ObservationEvidence {
     pub(super) workspace: String,
     pub(super) client: String,
     pub(super) target: String,
+    pub(super) result: CapturedTransportResult,
+    pub(super) pre_readback: CapturedPublicReadback,
+    pub(super) post_readback: CapturedPublicReadback,
+    pub(super) cleanup: CleanupReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NormalizedObservationEvidence {
+    pub(super) execution_id: String,
+    pub(super) case_id: String,
+    pub(super) program_token: ProgramToken,
+    pub(super) workspace: String,
+    pub(super) client: String,
+    pub(super) target: String,
     pub(super) result: PublicResultEnvelope,
     pub(super) pre_readback: NormalizedPublicReadback,
     pub(super) post_readback: NormalizedPublicReadback,
     pub(super) cleanup: CleanupReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CaptureNormalizationError {
+    Operation(String),
+    Stage(String),
+    ActionState(String),
+}
+
+impl ObservationEvidence {
+    pub(super) fn normalize(
+        self,
+    ) -> Result<NormalizedObservationEvidence, CaptureNormalizationError> {
+        let operations = self
+            .result
+            .operation_names
+            .iter()
+            .map(|name| {
+                PublicOperation::from_tool(name)
+                    .ok_or_else(|| CaptureNormalizationError::Operation(name.clone()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(NormalizedObservationEvidence {
+            execution_id: self.execution_id,
+            case_id: self.case_id,
+            program_token: self.program_token,
+            workspace: self.workspace,
+            client: self.client,
+            target: self.target,
+            result: PublicResultEnvelope {
+                operations,
+                operation_names: self.result.operation_names,
+                target: self.result.target,
+                class: self.result.class,
+            },
+            pre_readback: self.pre_readback.normalize()?,
+            post_readback: self.post_readback.normalize()?,
+            cleanup: self.cleanup,
+        })
+    }
+}
+
+impl CapturedPublicReadback {
+    fn normalize(self) -> Result<NormalizedPublicReadback, CaptureNormalizationError> {
+        let assignments = self
+            .state
+            .assignments
+            .into_iter()
+            .map(|(task, assignment)| {
+                Ok((
+                    task,
+                    NormalizedAssignmentState {
+                        assignment: assignment.assignment,
+                        generation: assignment.generation,
+                        context_key: assignment.context_key,
+                        context_digest: assignment.context_digest,
+                        role: assignment.role,
+                        action: assignment.action,
+                        stage: parse_stage(&assignment.stage)?,
+                        state: parse_action_state(&assignment.state)?,
+                        dependencies: assignment.dependencies,
+                        reservation_owner: assignment.reservation_owner,
+                        persisted_gate_digest: assignment.persisted_gate_digest,
+                    },
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>, CaptureNormalizationError>>()?;
+        Ok(NormalizedPublicReadback {
+            owner: ReadbackOwner {
+                client: self.client,
+                workspace: self.workspace,
+                target: self.target,
+            },
+            state: NormalizedPublicState {
+                registered: self.state.registered,
+                workspace: self.state.workspace,
+                project_paths: self.state.project_paths,
+                target: self.state.target,
+                allocation_cursor: self.state.allocation_cursor,
+                lifecycle_revision: self.state.lifecycle_revision,
+                stage: parse_stage(&self.state.stage)?,
+                task_paths: self.state.task_paths,
+                dependencies: self.state.dependencies,
+                eligible: self.state.eligible,
+                assignments,
+                planning: NormalizedPlanningState {
+                    accepted_snapshot: self.state.planning.accepted_snapshot,
+                    candidate_snapshot: self.state.planning.candidate_snapshot,
+                    basis_digest: self.state.planning.basis_digest,
+                    interrupted_stage: self
+                        .state
+                        .planning
+                        .interrupted_stage
+                        .as_deref()
+                        .map(parse_stage)
+                        .transpose()?,
+                },
+                reservations: self.state.reservations,
+                evidence_digests: self.state.evidence_digests,
+                findings: self.state.findings,
+                git_evidence: self.state.git_evidence,
+                generated_operation: self.state.generated_operation,
+                publication: self.state.publication,
+            },
+        })
+    }
+}
+
+fn parse_stage(stage: &str) -> Result<NormalizedStage, CaptureNormalizationError> {
+    match stage {
+        "planning" => Ok(NormalizedStage::Planning),
+        "implementation" => Ok(NormalizedStage::Implementation),
+        "immediate_review" => Ok(NormalizedStage::ImmediateReview),
+        "replanning_review" => Ok(NormalizedStage::ReplanningReview),
+        "interrupted" => Ok(NormalizedStage::Interrupted),
+        "complete" => Ok(NormalizedStage::Complete),
+        _ => Err(CaptureNormalizationError::Stage(stage.to_owned())),
+    }
+}
+
+fn parse_action_state(state: &str) -> Result<NormalizedActionState, CaptureNormalizationError> {
+    match state {
+        "pending" => Ok(NormalizedActionState::Pending),
+        "reserved" => Ok(NormalizedActionState::Reserved),
+        "accepted" => Ok(NormalizedActionState::Accepted),
+        "invalidated" => Ok(NormalizedActionState::Invalidated),
+        "returned" => Ok(NormalizedActionState::Pending),
+        _ => Err(CaptureNormalizationError::ActionState(state.to_owned())),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,7 +378,10 @@ pub(super) struct AuthoritativeTestReceipt {
 }
 
 impl AuthoritativeTestReceipt {
-    pub(super) fn commit(program: &ValidatedPublicProgram, evidence: ObservationEvidence) -> Self {
+    pub(super) fn commit(
+        program: &ValidatedPublicProgram,
+        evidence: NormalizedObservationEvidence,
+    ) -> Self {
         Self {
             execution_id: evidence.execution_id,
             case_id: evidence.case_id,

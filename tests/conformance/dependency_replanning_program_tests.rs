@@ -1,21 +1,24 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     dependency_replanning_matrix::{
         CoordinationIdentity, CycleIdentity, DependencyEdit, DependencyReplanningMatrix,
-        ExpectedResult, MatrixCase, OracleDependencyGraph, PreparedOracleExpectation,
-        ProjectIdentity, TaskIdentity,
+        MatrixCase, OracleDependencyGraph, PreparedOracleExpectation, ProjectIdentity,
+        TaskIdentity,
     },
     dependency_replanning_observation::{ObservationError, PreparedObservationClosure},
     dependency_replanning_program::{
-        BindingError, CaptureSlot, CapturedBindings, CapturedValue, DependencyReplanningPrograms,
-        ProgramValidationError, PublicOperation, PublicRequestShape, ValidatedPublicProgram,
-        authored_program_for_test,
+        AssignmentReference, BasisState, BindingError, CaptureSlot, CapturedBindings,
+        CapturedValue, CaseSemantic, DependencyMutationKind, DependencyReplanningPrograms,
+        DescriptorActionState, DocumentMutation, ProgramValidationError, PublicOperation,
+        PublicRequestShape, ReviewLifecycleState, TaskLifecycleState, TaskReference,
+        ValidatedPublicProgram, authored_program_for_test,
     },
     dependency_replanning_receipt::{
-        CleanupReport, NormalizedActionState, NormalizedFindingState, NormalizedGitOperationState,
-        NormalizedPublicReadback, NormalizedPublicState, NormalizedStage, ObservationEvidence,
-        PublicResultClass, PublicResultEnvelope,
+        CapturedAssignmentState, CapturedPlanningState, CapturedPublicReadback,
+        CapturedPublicState, CapturedTransportResult, CleanupReport, NormalizedActionState,
+        NormalizedFindingState, NormalizedGitEvidenceState, NormalizedGitOperationState,
+        NormalizedStage, ObservationEvidence, PublicResultClass,
     },
 };
 
@@ -122,21 +125,23 @@ fn remove(target: u16, prerequisite: u16) -> DependencyEdit {
 
 fn oracle_fixture(case: &MatrixCase) -> (OracleDependencyGraph, PreparedOracleExpectation) {
     let mut oracle = graph();
-    let (pre_edits, request_edits) = match case.id().as_str().as_str() {
-        "TOP-02" => (vec![], vec![add(2, 1)]),
-        "TOP-03" => (vec![], vec![add(2, 1), add(3, 2)]),
-        "TOP-04" => (vec![], vec![add(3, 2), add(3, 1)]),
-        "TOP-05" => (vec![], vec![add(2, 1), add(3, 1)]),
-        "TOP-06" => (vec![], vec![add(2, 1), add(4, 3)]),
-        "TOP-07" => (vec![add(2, 1)], vec![remove(2, 1)]),
-        "TOP-08" => (vec![], vec![]),
-        "TOP-09" => (vec![], vec![add(4, 3), add(4, 1), add(4, 2)]),
-        "NEG-01" => (vec![], vec![add(2, 1), add(2, 1)]),
-        "NEG-02" => (vec![add(2, 1)], vec![add(2, 1)]),
-        "NEG-03" => (vec![], vec![remove(2, 1)]),
-        "NEG-04" => (vec![], vec![add(1, 1)]),
-        "NEG-05" => (vec![add(1, 2)], vec![add(2, 1)]),
-        "NEG-06" => (vec![add(1, 2), add(2, 3)], vec![add(3, 1)]),
+    let (pre_edits, request_edits, external_no_effect) = match case.id().as_str().as_str() {
+        "TOP-01" => (vec![], vec![], false),
+        "TOP-02" => (vec![], vec![add(2, 1)], false),
+        "TOP-03" => (vec![], vec![add(2, 1), add(3, 2)], false),
+        "TOP-04" => (vec![], vec![add(3, 2), add(3, 1)], false),
+        "TOP-05" => (vec![], vec![add(2, 1), add(3, 1)], false),
+        "TOP-06" => (vec![], vec![add(2, 1), add(4, 3)], false),
+        "TOP-07" => (vec![add(2, 1)], vec![remove(2, 1)], false),
+        "TOP-08" => (vec![], vec![], false),
+        "TOP-09" => (vec![], vec![add(4, 3), add(4, 1), add(4, 2)], false),
+        "TOP-10" => (vec![], vec![], false),
+        "NEG-01" => (vec![], vec![add(2, 1), add(2, 1)], false),
+        "NEG-02" => (vec![add(2, 1)], vec![add(2, 1)], false),
+        "NEG-03" => (vec![], vec![remove(2, 1)], false),
+        "NEG-04" => (vec![], vec![add(1, 1)], false),
+        "NEG-05" => (vec![add(1, 2)], vec![add(2, 1)], false),
+        "NEG-06" => (vec![add(1, 2), add(2, 3)], vec![add(3, 1)], false),
         "NEG-07" => (
             vec![],
             vec![DependencyEdit::add(
@@ -145,6 +150,7 @@ fn oracle_fixture(case: &MatrixCase) -> (OracleDependencyGraph, PreparedOracleEx
                     TaskIdentity::new(project(), 1, 2, 5, 99).expect("unknown task identity"),
                 ),
             )],
+            false,
         ),
         "NEG-08" => (
             vec![],
@@ -154,6 +160,7 @@ fn oracle_fixture(case: &MatrixCase) -> (OracleDependencyGraph, PreparedOracleEx
                     CycleIdentity::new(project(), 1, 2, 5).expect("cycle identity"),
                 ),
             )],
+            false,
         ),
         "NEG-09" => (
             vec![],
@@ -170,30 +177,484 @@ fn oracle_fixture(case: &MatrixCase) -> (OracleDependencyGraph, PreparedOracleEx
                     .expect("foreign task"),
                 ),
             )],
+            false,
         ),
-        "NEG-10" => (vec![], vec![]),
-        id if case.expected_result() == ExpectedResult::CoordinationRejected => {
-            let _ = id;
-            (vec![], vec![add(1, 1)])
-        }
-        _ => (vec![], vec![]),
+        "NEG-10" => (vec![], vec![], true),
+        "NEG-11" => (vec![], vec![], true),
+        "NEG-12" => (vec![], vec![], true),
+        "NEG-13" => (vec![], vec![add(1, 1)], false),
+        "NEG-14" => (vec![], vec![], true),
+        "RPL-01" => (vec![], vec![], false),
+        "RPL-02" => (vec![], vec![], true),
+        "RPL-03" => (vec![], vec![], true),
+        "RPL-04" => (vec![], vec![], false),
+        "RPL-05" => (vec![], vec![], false),
+        "RPL-06" => (vec![], vec![], false),
+        "RPL-07" => (vec![], vec![], false),
+        "REC-01" => (vec![], vec![], false),
+        "REC-02" => (vec![], vec![], false),
+        "REC-03" => (vec![], vec![], false),
+        "REC-04" => (vec![], vec![], false),
+        "REC-05" => (vec![], vec![], false),
+        "REC-06" => (vec![], vec![], false),
+        "REC-07" => (vec![], vec![], false),
+        "REC-08" => (vec![], vec![], true),
+        "REC-09" => (vec![], vec![], false),
+        "RES-01" => (vec![], vec![], false),
+        "RES-02" => (vec![], vec![], false),
+        "RES-03" => (vec![], vec![], true),
+        "RES-04" => (vec![], vec![], true),
+        "RES-05" => (vec![], vec![], false),
+        "COV-01" => (vec![], vec![], false),
+        "COV-02" => (vec![], vec![], false),
+        "COV-03" => (vec![], vec![], false),
+        "COV-04" => (vec![], vec![], false),
+        unknown => panic!("matrix parser admitted unknown case {unknown}"),
     };
     oracle
         .apply_proposed_batch(&pre_edits)
         .expect("authored oracle pre-state");
-    let expectation = oracle
-        .prepare_batch_expectation(case, &request_edits)
-        .expect("authored result and independent oracle pre-state agree");
+    let expectation = if external_no_effect {
+        oracle.prepare_external_no_effect_expectation(case)
+    } else {
+        oracle.prepare_batch_expectation(case, &request_edits)
+    }
+    .expect("authored result and independent oracle pre-state agree");
     (oracle, expectation)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum CapturedLifecycleKind {
+    Pending,
+    Stale,
+    CheckedOut,
+    CandidateReview,
+    CandidateReturned,
+    CorrectedReview,
+    PromotedPending,
+    PromotedPreserved,
+    PromotedInvalidated,
+    Complete,
+}
+
+fn captured_lifecycle_kinds(case_id: &str) -> (CapturedLifecycleKind, CapturedLifecycleKind) {
+    use CapturedLifecycleKind as Kind;
+    match case_id {
+        "TOP-01" => (Kind::Pending, Kind::Pending),
+        "TOP-02" => (Kind::Pending, Kind::Pending),
+        "TOP-03" => (Kind::Pending, Kind::Pending),
+        "TOP-04" => (Kind::Pending, Kind::Pending),
+        "TOP-05" => (Kind::Pending, Kind::Pending),
+        "TOP-06" => (Kind::Pending, Kind::Pending),
+        "TOP-07" => (Kind::Pending, Kind::Pending),
+        "TOP-08" => (Kind::Pending, Kind::Pending),
+        "TOP-09" => (Kind::Pending, Kind::Pending),
+        "TOP-10" => (Kind::Pending, Kind::Pending),
+        "NEG-01" => (Kind::Pending, Kind::Pending),
+        "NEG-02" => (Kind::Pending, Kind::Pending),
+        "NEG-03" => (Kind::Pending, Kind::Pending),
+        "NEG-04" => (Kind::Pending, Kind::Pending),
+        "NEG-05" => (Kind::Pending, Kind::Pending),
+        "NEG-06" => (Kind::Pending, Kind::Pending),
+        "NEG-07" => (Kind::Pending, Kind::Pending),
+        "NEG-08" => (Kind::Pending, Kind::Pending),
+        "NEG-09" => (Kind::Pending, Kind::Pending),
+        "NEG-10" => (Kind::Stale, Kind::Stale),
+        "NEG-11" => (Kind::CheckedOut, Kind::CheckedOut),
+        "NEG-12" => (Kind::CandidateReview, Kind::CandidateReview),
+        "NEG-13" => (Kind::Pending, Kind::Pending),
+        "NEG-14" => (Kind::Pending, Kind::Pending),
+        "RPL-01" => (Kind::CheckedOut, Kind::CandidateReview),
+        "RPL-02" => (Kind::CandidateReview, Kind::CandidateReview),
+        "RPL-03" => (Kind::CandidateReview, Kind::CandidateReview),
+        "RPL-04" => (Kind::CandidateReview, Kind::CandidateReturned),
+        "RPL-05" => (Kind::CandidateReturned, Kind::CandidateReturned),
+        "RPL-06" => (Kind::CandidateReturned, Kind::CorrectedReview),
+        "RPL-07" => (Kind::CorrectedReview, Kind::CorrectedReview),
+        "REC-01" => (Kind::CorrectedReview, Kind::PromotedPreserved),
+        "REC-02" => (Kind::CorrectedReview, Kind::PromotedInvalidated),
+        "REC-03" => (Kind::CorrectedReview, Kind::PromotedInvalidated),
+        "REC-04" => (Kind::CorrectedReview, Kind::PromotedInvalidated),
+        "REC-05" => (Kind::CorrectedReview, Kind::PromotedPending),
+        "REC-06" => (Kind::CorrectedReview, Kind::PromotedInvalidated),
+        "REC-07" => (Kind::CorrectedReview, Kind::PromotedInvalidated),
+        "REC-08" => (Kind::PromotedInvalidated, Kind::PromotedInvalidated),
+        "REC-09" => (Kind::CorrectedReview, Kind::PromotedPending),
+        "RES-01" => (Kind::CandidateReturned, Kind::CandidateReturned),
+        "RES-02" => (Kind::PromotedPending, Kind::PromotedPending),
+        "RES-03" => (Kind::CheckedOut, Kind::CheckedOut),
+        "RES-04" => (Kind::CorrectedReview, Kind::CorrectedReview),
+        "RES-05" => (Kind::CandidateReturned, Kind::PromotedPending),
+        "COV-01" => (Kind::Complete, Kind::Complete),
+        "COV-02" => (Kind::Complete, Kind::Complete),
+        "COV-03" => (Kind::Complete, Kind::Complete),
+        "COV-04" => (Kind::Complete, Kind::Complete),
+        unknown => panic!("no captured lifecycle row for {unknown}"),
+    }
+}
+
+fn captured_edges(
+    case_id: &str,
+    post: bool,
+) -> BTreeSet<super::dependency_replanning_matrix::DependencyEdge> {
+    use super::dependency_replanning_matrix::DependencyEdge;
+    let pairs: &[(u16, u16)] = match (case_id, post) {
+        ("TOP-02", false) => &[],
+        ("TOP-02", true) => &[(2, 1)],
+        ("TOP-03", false) => &[],
+        ("TOP-03", true) => &[(2, 1), (3, 2)],
+        ("TOP-04", false) => &[],
+        ("TOP-04", true) => &[(3, 1), (3, 2)],
+        ("TOP-05", false) => &[],
+        ("TOP-05", true) => &[(2, 1), (3, 1)],
+        ("TOP-06", false) => &[],
+        ("TOP-06", true) => &[(2, 1), (4, 3)],
+        ("TOP-07", false) => &[(2, 1)],
+        ("TOP-07", true) => &[],
+        ("TOP-09", false) => &[],
+        ("TOP-09", true) => &[(4, 1), (4, 2), (4, 3)],
+        ("NEG-01", false) => &[],
+        ("NEG-01", true) => &[(2, 1)],
+        ("NEG-02", _) => &[(2, 1)],
+        ("NEG-05", _) => &[(1, 2)],
+        ("NEG-06", _) => &[(1, 2), (2, 3)],
+        ("TOP-01", _)
+        | ("TOP-08", _)
+        | ("TOP-10", _)
+        | ("NEG-03", _)
+        | ("NEG-04", _)
+        | ("NEG-07", _)
+        | ("NEG-08", _)
+        | ("NEG-09", _)
+        | ("NEG-10", _)
+        | ("NEG-11", _)
+        | ("NEG-12", _)
+        | ("NEG-13", _)
+        | ("NEG-14", _)
+        | ("RPL-01", _)
+        | ("RPL-02", _)
+        | ("RPL-03", _)
+        | ("RPL-04", _)
+        | ("RPL-05", _)
+        | ("RPL-06", _)
+        | ("RPL-07", _)
+        | ("REC-01", _)
+        | ("REC-02", _)
+        | ("REC-03", _)
+        | ("REC-04", _)
+        | ("REC-05", _)
+        | ("REC-06", _)
+        | ("REC-07", _)
+        | ("REC-08", _)
+        | ("REC-09", _)
+        | ("RES-01", _)
+        | ("RES-02", _)
+        | ("RES-03", _)
+        | ("RES-04", _)
+        | ("RES-05", _)
+        | ("COV-01", _)
+        | ("COV-02", _)
+        | ("COV-03", _)
+        | ("COV-04", _) => &[],
+        (unknown, _) => panic!("no captured graph row for {unknown}"),
+    };
+    pairs
+        .iter()
+        .map(|(target, prerequisite)| DependencyEdge::new(task(*target), task(*prerequisite)))
+        .collect()
+}
+
+fn captured_result_operations(case_id: &str) -> Vec<&'static str> {
+    match case_id {
+        "TOP-01" => vec!["coordinator_next"],
+        "TOP-02" => vec!["coordinator_submit"],
+        "TOP-03" => vec!["coordinator_submit"],
+        "TOP-04" => vec!["coordinator_submit"],
+        "TOP-05" => vec!["coordinator_submit"],
+        "TOP-06" => vec!["coordinator_submit"],
+        "TOP-07" => vec!["coordinator_next"],
+        "TOP-08" => vec!["coordinator_next"],
+        "TOP-09" => vec!["coordinator_submit"],
+        "TOP-10" => vec!["coordinator_next"],
+        "NEG-01" | "NEG-02" | "NEG-03" | "NEG-04" | "NEG-05" | "NEG-06" | "NEG-07" | "NEG-08"
+        | "NEG-09" | "NEG-10" | "NEG-11" | "NEG-12" | "NEG-13" | "NEG-14" => {
+            vec!["coordinator_edit"]
+        }
+        "RPL-01" => vec!["coordinator_next"],
+        "RPL-02" => vec![
+            "coordinator_next",
+            "coordinator_prompt",
+            "coordinator_verify",
+            "coordinator_submit",
+            "admin_correct",
+            "coordinator_edit",
+        ],
+        "RPL-03" => vec!["coordinator_publish"],
+        "RPL-04" => vec!["coordinator_submit"],
+        "RPL-05" => vec!["coordinator_prompt"],
+        "RPL-06" => vec!["coordinator_prompt"],
+        "RPL-07" => vec!["coordinator_prompt"],
+        "REC-01" | "REC-02" | "REC-03" | "REC-04" | "REC-05" | "REC-06" | "REC-07" | "REC-09" => {
+            vec!["coordinator_submit"]
+        }
+        "REC-08" => vec!["coordinator_submit"],
+        "RES-01" | "RES-02" => vec!["coordinator_status"],
+        "RES-03" | "RES-04" => vec!["coordinator_publish"],
+        "RES-05" => vec!["coordinator_publish"],
+        "COV-01" | "COV-02" | "COV-04" => vec!["coordinator_status"],
+        "COV-03" => vec!["coordinator_next"],
+        unknown => panic!("no captured result row for {unknown}"),
+    }
+}
+
+fn captured_result_class(case_id: &str, bindings: &CapturedBindings) -> PublicResultClass {
+    match case_id {
+        "NEG-04" | "NEG-05" | "NEG-06" | "NEG-07" | "NEG-08" | "NEG-09" | "NEG-11" | "NEG-12"
+        | "NEG-13" | "NEG-14" | "RPL-02" | "RPL-03" => PublicResultClass::CoordinationRejected,
+        "NEG-10" => PublicResultClass::StaleGeneration {
+            expected: bindings.number(CaptureSlot::RequestedGeneration),
+            observed: bindings.number(CaptureSlot::ObservedGeneration),
+        },
+        "REC-08" => PublicResultClass::AuthorizationDenied,
+        "RES-03" | "RES-04" => PublicResultClass::RetryableBackendFailure,
+        "TOP-01" | "TOP-02" | "TOP-03" | "TOP-04" | "TOP-05" | "TOP-06" | "TOP-07" | "TOP-08"
+        | "TOP-09" | "TOP-10" | "NEG-01" | "NEG-02" | "NEG-03" | "RPL-01" | "RPL-04" | "RPL-05"
+        | "RPL-06" | "RPL-07" | "REC-01" | "REC-02" | "REC-03" | "REC-04" | "REC-05" | "REC-06"
+        | "REC-07" | "REC-09" | "RES-01" | "RES-02" | "RES-05" | "COV-01" | "COV-02" | "COV-03"
+        | "COV-04" => PublicResultClass::Success,
+        unknown => panic!("no captured result class for {unknown}"),
+    }
+}
+
+fn lifecycle_capture(
+    kind: CapturedLifecycleKind,
+    bindings: &CapturedBindings,
+) -> (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    u64,
+    bool,
+    Vec<TaskIdentity>,
+    Vec<TaskIdentity>,
+) {
+    let observed = bindings.number(CaptureSlot::ObservedGeneration);
+    match kind {
+        CapturedLifecycleKind::Pending => (
+            "implementation",
+            "pending",
+            "worker",
+            "implement",
+            bindings.number(CaptureSlot::RequestedGeneration),
+            false,
+            vec![],
+            vec![],
+        ),
+        CapturedLifecycleKind::Stale => (
+            "implementation",
+            "pending",
+            "worker",
+            "implement",
+            observed,
+            false,
+            vec![],
+            vec![],
+        ),
+        CapturedLifecycleKind::CheckedOut => (
+            "implementation",
+            "reserved",
+            "worker",
+            "implement",
+            observed,
+            false,
+            vec![task(1)],
+            vec![task(1)],
+        ),
+        CapturedLifecycleKind::CandidateReview => (
+            "replanning_review",
+            "reserved",
+            "reviewer",
+            "review_planning",
+            observed,
+            true,
+            vec![task(1)],
+            vec![task(1)],
+        ),
+        CapturedLifecycleKind::CandidateReturned => (
+            "interrupted",
+            "returned",
+            "author",
+            "revise_planning",
+            observed,
+            true,
+            vec![],
+            vec![task(1)],
+        ),
+        CapturedLifecycleKind::CorrectedReview => (
+            "replanning_review",
+            "reserved",
+            "reviewer",
+            "review_planning",
+            observed + 1,
+            true,
+            vec![],
+            vec![task(1)],
+        ),
+        CapturedLifecycleKind::PromotedPending => (
+            "implementation",
+            "pending",
+            "worker",
+            "implement",
+            observed + 1,
+            false,
+            vec![],
+            vec![task(1)],
+        ),
+        CapturedLifecycleKind::PromotedPreserved => (
+            "implementation",
+            "reserved",
+            "worker",
+            "implement",
+            observed,
+            false,
+            vec![task(1)],
+            vec![task(1), task(3)],
+        ),
+        CapturedLifecycleKind::PromotedInvalidated => (
+            "implementation",
+            "invalidated",
+            "worker",
+            "invalidated_implementation",
+            observed + 1,
+            false,
+            vec![],
+            vec![],
+        ),
+        CapturedLifecycleKind::Complete => (
+            "complete",
+            "accepted",
+            "worker",
+            "implement",
+            observed,
+            false,
+            vec![],
+            vec![],
+        ),
+    }
+}
+
+fn captured_revision_delta(case_id: &str, post: bool) -> u64 {
+    if !post {
+        return 0;
+    }
+    match case_id {
+        "TOP-02" | "TOP-03" | "TOP-04" | "TOP-05" | "TOP-06" | "TOP-07" | "TOP-09" | "NEG-01"
+        | "RPL-01" | "RPL-04" | "RPL-05" | "RPL-06" | "RPL-07" | "REC-01" | "REC-02" | "REC-03"
+        | "REC-04" | "REC-05" | "REC-06" | "REC-07" | "REC-09" => 1,
+        "RES-05" => 2,
+        "TOP-01" | "TOP-08" | "TOP-10" | "NEG-02" | "NEG-03" | "NEG-04" | "NEG-05" | "NEG-06"
+        | "NEG-07" | "NEG-08" | "NEG-09" | "NEG-10" | "NEG-11" | "NEG-12" | "NEG-13" | "NEG-14"
+        | "RPL-02" | "RPL-03" | "REC-08" | "RES-01" | "RES-02" | "RES-03" | "RES-04" | "COV-01"
+        | "COV-02" | "COV-03" | "COV-04" => 0,
+        unknown => panic!("no captured revision row for {unknown}"),
+    }
+}
+
+fn captured_state(case_id: &str, post: bool, bindings: &CapturedBindings) -> CapturedPublicState {
+    let kinds = captured_lifecycle_kinds(case_id);
+    let kind = if post { kinds.1 } else { kinds.0 };
+    let (stage, state, role, action, generation, candidate, reservations, evidence) =
+        lifecycle_capture(kind, bindings);
+    let revision_delta = captured_revision_delta(case_id, post);
+    let edges = captured_edges(case_id, post);
+    let blocked = edges
+        .iter()
+        .map(|edge| edge.target())
+        .collect::<BTreeSet<_>>();
+    let eligible = [task(1), task(2), task(3), task(4)]
+        .into_iter()
+        .filter(|task| !blocked.contains(task))
+        .collect();
+    CapturedPublicState {
+        registered: true,
+        workspace: bindings.text(CaptureSlot::Workspace).to_owned(),
+        project_paths: vec!["P01".into()],
+        target: bindings.text(CaptureSlot::PrimaryTarget).to_owned(),
+        allocation_cursor: bindings.number(CaptureSlot::AllocationCursor),
+        lifecycle_revision: bindings.number(CaptureSlot::LifecycleRevision) + revision_delta,
+        stage: stage.into(),
+        task_paths: BTreeMap::from([
+            (task(1), bindings.text(CaptureSlot::TaskOnePath).to_owned()),
+            (task(2), bindings.text(CaptureSlot::TaskTwoPath).to_owned()),
+            (
+                task(3),
+                bindings.text(CaptureSlot::TaskThreePath).to_owned(),
+            ),
+            (task(4), bindings.text(CaptureSlot::TaskFourPath).to_owned()),
+        ]),
+        dependencies: edges,
+        eligible,
+        assignments: BTreeMap::from([(
+            task(1),
+            CapturedAssignmentState {
+                assignment: bindings.text(CaptureSlot::Assignment).to_owned(),
+                generation,
+                context_key: bindings.text(CaptureSlot::ContextKey).to_owned(),
+                context_digest: bindings.text(CaptureSlot::ContextDigest).to_owned(),
+                role: role.into(),
+                action: action.into(),
+                stage: stage.into(),
+                state: state.into(),
+                dependencies: Vec::new(),
+                reservation_owner: (state == "reserved")
+                    .then(|| bindings.text(CaptureSlot::PrimaryClient).to_owned()),
+                persisted_gate_digest: None,
+            },
+        )]),
+        planning: CapturedPlanningState {
+            accepted_snapshot: bindings.text(CaptureSlot::AcceptedSnapshot).to_owned(),
+            candidate_snapshot: candidate
+                .then(|| bindings.text(CaptureSlot::CandidateSnapshot).to_owned()),
+            basis_digest: bindings.text(CaptureSlot::ContextDigest).to_owned(),
+            interrupted_stage: (stage == "interrupted").then(|| "implementation".into()),
+        },
+        reservations: reservations.into_iter().collect(),
+        evidence_digests: evidence
+            .into_iter()
+            .map(|task| (task, bindings.text(CaptureSlot::ContextDigest).to_owned()))
+            .collect(),
+        findings: Vec::new(),
+        git_evidence: NormalizedGitEvidenceState {
+            repository_head: "commit:fixture-head".into(),
+            status_digest: "sha256:fixture-status".into(),
+            commits: Vec::new(),
+            spans: Vec::new(),
+        },
+        generated_operation: None,
+        publication: None,
+    }
+}
+
+fn captured_readback(
+    case_id: &str,
+    post: bool,
+    bindings: &CapturedBindings,
+) -> CapturedPublicReadback {
+    CapturedPublicReadback {
+        client: bindings.text(CaptureSlot::PrimaryClient).to_owned(),
+        workspace: bindings.text(CaptureSlot::Workspace).to_owned(),
+        target: bindings.text(CaptureSlot::PrimaryTarget).to_owned(),
+        state: captured_state(case_id, post, bindings),
+    }
 }
 
 #[derive(Debug, Clone)]
 struct Fixture {
     program: ValidatedPublicProgram,
     bindings: CapturedBindings,
+    oracle_pre: OracleDependencyGraph,
     oracle: PreparedOracleExpectation,
-    pre: NormalizedPublicState,
-    post: NormalizedPublicState,
     evidence: ObservationEvidence,
 }
 
@@ -205,24 +666,8 @@ fn fixture(case_id: &str) -> Fixture {
         .expect("known matrix case")
         .clone();
     let case = matrix.case(case_id).expect("known matrix row");
-    let (graph, oracle) = oracle_fixture(case);
+    let (oracle_pre, oracle) = oracle_fixture(case);
     let bindings = bindings(&program);
-    let pre = NormalizedPublicState::fixture(
-        &bindings,
-        [task(1), task(2), task(3), task(4)],
-        graph.edges().clone(),
-        graph.eligible_tasks(),
-    );
-    let mut post = NormalizedPublicState::fixture(
-        &bindings,
-        [task(1), task(2), task(3), task(4)],
-        oracle.expected_edges().clone(),
-        oracle.expected_eligible().to_vec(),
-    );
-    if program.expected_result() != ExpectedResult::Success {
-        post = pre.clone();
-    }
-    let owner = program.materialized_readback_owner(&bindings);
     let cleanup = CleanupReport::expected(&program.materialized_cleanup_owner(&bindings));
     let evidence = ObservationEvidence {
         execution_id: format!("execution:{case_id}"),
@@ -231,23 +676,23 @@ fn fixture(case_id: &str) -> Fixture {
         workspace: bindings.text(CaptureSlot::Workspace).to_owned(),
         client: bindings.text(CaptureSlot::PrimaryClient).to_owned(),
         target: bindings.text(CaptureSlot::PrimaryTarget).to_owned(),
-        result: PublicResultEnvelope::expected(&program, &bindings),
-        pre_readback: NormalizedPublicReadback {
-            owner: owner.clone(),
-            state: pre.clone(),
+        result: CapturedTransportResult {
+            operation_names: captured_result_operations(case_id)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            target: bindings.text(CaptureSlot::PrimaryTarget).to_owned(),
+            class: captured_result_class(case_id, &bindings),
         },
-        post_readback: NormalizedPublicReadback {
-            owner,
-            state: post.clone(),
-        },
+        pre_readback: captured_readback(case_id, false, &bindings),
+        post_readback: captured_readback(case_id, true, &bindings),
         cleanup,
     };
     Fixture {
         program,
         bindings,
+        oracle_pre,
         oracle,
-        pre,
-        post,
         evidence,
     }
 }
@@ -257,10 +702,9 @@ fn prepared(fixture: &Fixture) -> PreparedObservationClosure {
     closure
         .prepare(
             &fixture.program,
+            &fixture.oracle_pre,
             fixture.oracle.clone(),
             &fixture.bindings,
-            fixture.pre.clone(),
-            fixture.post.clone(),
         )
         .expect("fixture prepares before execution");
     closure
@@ -280,7 +724,29 @@ fn p04_c05_t02_every_matrix_row_has_one_fresh_validated_public_program_and_readb
             .len(),
         49
     );
+    assert_eq!(
+        catalog
+            .programs()
+            .iter()
+            .map(|program| program.descriptor().semantic)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        49,
+        "the catalog preserves one closed semantic identity per authored row"
+    );
     for program in catalog.programs() {
+        let descriptor = program.descriptor();
+        assert_eq!(descriptor.semantic, descriptor.precondition.semantic);
+        assert_eq!(descriptor.semantic, descriptor.transition.semantic);
+        assert_eq!(descriptor.semantic, descriptor.readback.semantic);
+        assert_eq!(
+            descriptor.requests,
+            program
+                .requests()
+                .take(descriptor.requests.len())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(descriptor.readback.axes.len(), 20);
         assert_eq!(
             program
                 .operations()
@@ -346,6 +812,194 @@ fn p04_c05_t02_every_matrix_row_has_one_fresh_validated_public_program_and_readb
             .count(),
         24,
         "nine topology edit calls, fourteen invalid-topology calls, and one frozen replanning edit"
+    );
+}
+
+#[test]
+fn p04_c05_t02_swapped_or_family_replaced_descriptors_fail_before_execution() {
+    let matrix = matrix();
+    for (case_id, replacement_id) in [
+        ("TOP-02", "TOP-03"),
+        ("NEG-11", "NEG-12"),
+        ("RPL-04", "RPL-05"),
+        ("REC-02", "REC-03"),
+        ("RES-03", "RES-04"),
+        ("COV-01", "COV-02"),
+    ] {
+        let case = matrix.case(case_id).expect("case");
+        let replacement = matrix.case(replacement_id).expect("replacement");
+        let mut authored = authored_program_for_test(case, 1);
+        authored.replace_descriptor_for_test(replacement);
+        assert_eq!(
+            authored.validate(),
+            Err(ProgramValidationError::DescriptorMismatch)
+        );
+    }
+
+    for (case_id, replacement_id) in [
+        ("RPL-04", "RPL-05"),
+        ("REC-01", "REC-02"),
+        ("RES-01", "RES-02"),
+        ("COV-03", "COV-04"),
+    ] {
+        let case = matrix.case(case_id).expect("case");
+        let replacement = matrix.case(replacement_id).expect("replacement");
+        let mut precondition = authored_program_for_test(case, 1);
+        precondition.replace_precondition_for_test(replacement);
+        assert_eq!(
+            precondition.validate(),
+            Err(ProgramValidationError::DescriptorMismatch)
+        );
+        let mut requests = authored_program_for_test(case, 1);
+        requests.replace_requests_for_test(replacement);
+        assert_eq!(
+            requests.validate(),
+            Err(ProgramValidationError::DescriptorMismatch)
+        );
+        let mut readback = authored_program_for_test(case, 1);
+        readback.replace_readback_for_test(replacement);
+        assert_eq!(
+            readback.validate(),
+            Err(ProgramValidationError::DescriptorMismatch)
+        );
+        let mut captured_request = authored_program_for_test(case, 1);
+        captured_request.replace_first_step_request_for_test(replacement);
+        assert_eq!(
+            captured_request.validate(),
+            Err(ProgramValidationError::DescriptorMismatch)
+        );
+    }
+
+    let mut dependency_payload =
+        authored_program_for_test(matrix.case("TOP-02").expect("TOP-02"), 1);
+    dependency_payload.replace_first_step_request_for_test(matrix.case("NEG-02").expect("NEG-02"));
+    assert_eq!(
+        dependency_payload.validate(),
+        Err(ProgramValidationError::DescriptorMismatch)
+    );
+}
+
+#[test]
+fn p04_c05_t02_neg_11_through_14_keep_exact_distinct_prestate_and_batches() {
+    let matrix = matrix();
+    let programs = DependencyReplanningPrograms::lower(&matrix).expect("catalog");
+    let neg11 = programs.program("NEG-11").expect("NEG-11").descriptor();
+    assert_eq!(neg11.semantic, CaseSemantic::Neg11);
+    assert_eq!(neg11.precondition.lifecycle.basis, BasisState::AcceptedOnly);
+    assert_eq!(
+        neg11.precondition.lifecycle.action,
+        DescriptorActionState::Reserved
+    );
+    assert_eq!(
+        neg11.precondition.lifecycle.assignment,
+        AssignmentReference::Active
+    );
+    assert_eq!(
+        neg11.precondition.lifecycle.task_states[&TaskReference::Two],
+        TaskLifecycleState::Accepted
+    );
+    assert_eq!(
+        neg11.precondition.lifecycle.review_states[&TaskReference::Two],
+        ReviewLifecycleState::Accepted
+    );
+
+    let neg12 = programs.program("NEG-12").expect("NEG-12").descriptor();
+    assert_eq!(neg12.semantic, CaseSemantic::Neg12);
+    assert_eq!(
+        neg12.precondition.lifecycle.basis,
+        BasisState::CandidateUnderReview
+    );
+    assert_eq!(
+        neg12.precondition.lifecycle.assignment,
+        AssignmentReference::PlanningReview
+    );
+
+    let PublicRequestShape::DependencyEdit(neg13) = &programs
+        .program("NEG-13")
+        .expect("NEG-13")
+        .descriptor()
+        .requests[0]
+    else {
+        panic!("NEG-13 must be an edit")
+    };
+    assert_eq!(neg13.document, Some(DocumentMutation::InsertValidSection));
+    assert_eq!(neg13.edits.len(), 1);
+    assert_eq!(neg13.edits[0].kind, DependencyMutationKind::Add);
+    assert_eq!(neg13.edits[0].target, TaskReference::One);
+    assert_eq!(neg13.edits[0].prerequisite, TaskReference::One);
+
+    let PublicRequestShape::DependencyEdit(neg14) = &programs
+        .program("NEG-14")
+        .expect("NEG-14")
+        .descriptor()
+        .requests[0]
+    else {
+        panic!("NEG-14 must be an edit")
+    };
+    assert_eq!(
+        neg14.document,
+        Some(DocumentMutation::ReplaceUnknownSection)
+    );
+    assert_eq!(neg14.edits.len(), 1);
+    assert_eq!(neg14.edits[0].target, TaskReference::Two);
+    assert_eq!(neg14.edits[0].prerequisite, TaskReference::One);
+    assert_ne!(neg13, neg14);
+}
+
+#[test]
+fn p04_c05_t02_reconciliation_descriptors_close_exact_preservation_and_invalidation_sets() {
+    let matrix = matrix();
+    let programs = DependencyReplanningPrograms::lower(&matrix).expect("catalog");
+    let rec03 = &programs
+        .program("REC-03")
+        .expect("REC-03")
+        .descriptor()
+        .transition;
+    assert_eq!(
+        rec03.invalidated,
+        BTreeSet::from([TaskReference::One, TaskReference::Two, TaskReference::Three])
+    );
+    assert_eq!(rec03.reseeded, rec03.invalidated);
+
+    let rec04 = &programs
+        .program("REC-04")
+        .expect("REC-04")
+        .descriptor()
+        .transition;
+    assert_eq!(rec04.preserved, BTreeSet::from([TaskReference::Four]));
+    assert_eq!(
+        rec04.invalidated,
+        BTreeSet::from([TaskReference::One, TaskReference::Two, TaskReference::Three])
+    );
+
+    let rec05 = &programs
+        .program("REC-05")
+        .expect("REC-05")
+        .descriptor()
+        .transition;
+    assert_eq!(rec05.added, BTreeSet::from([TaskReference::Four]));
+    assert_eq!(rec05.reseeded, BTreeSet::from([TaskReference::Four]));
+
+    let rec06 = &programs
+        .program("REC-06")
+        .expect("REC-06")
+        .descriptor()
+        .transition;
+    assert_eq!(rec06.removed, BTreeSet::from([TaskReference::One]));
+    let rec07 = &programs
+        .program("REC-07")
+        .expect("REC-07")
+        .descriptor()
+        .transition;
+    assert_eq!(rec07.released, BTreeSet::from([TaskReference::One]));
+    let rec09 = &programs
+        .program("REC-09")
+        .expect("REC-09")
+        .descriptor()
+        .transition;
+    assert_eq!(
+        rec09.evidence_invalidated,
+        BTreeSet::from([TaskReference::One])
     );
 }
 
@@ -515,19 +1169,17 @@ fn p04_c05_t02_every_row_prepares_one_typed_pending_expectation_before_transport
         closure
             .prepare(
                 &fixture.program,
+                &fixture.oracle_pre,
                 fixture.oracle.clone(),
                 &fixture.bindings,
-                fixture.pre.clone(),
-                fixture.post.clone(),
             )
             .unwrap_or_else(|error| panic!("{} failed preparation: {error:?}", case.id().as_str()));
         assert_eq!(
             closure.prepare(
                 &fixture.program,
-                fixture.oracle,
+                &fixture.oracle_pre,
+                fixture.oracle.clone(),
                 &fixture.bindings,
-                fixture.pre,
-                fixture.post,
             ),
             Err(ObservationError::AlreadyPrepared)
         );
@@ -543,10 +1195,9 @@ fn p04_c05_t02_prepare_rejects_a_mismatched_program_without_installing_intent() 
     assert_eq!(
         closure.prepare(
             &fixture.program,
-            foreign.oracle,
+            &foreign.oracle_pre,
+            foreign.oracle.clone(),
             &fixture.bindings,
-            fixture.pre,
-            fixture.post,
         ),
         Err(ObservationError::CaseMismatch)
     );
@@ -563,6 +1214,10 @@ fn p04_c05_t02_success_and_rejection_commit_exactly_one_authoritative_receipt() 
         let fixture = fixture(case_id);
         let mut closure = prepared(&fixture);
         let evidence = fixture.evidence.clone();
+        let normalized = evidence
+            .clone()
+            .normalize()
+            .expect("captured evidence normalizes");
         let receipt = closure
             .observe(evidence.clone())
             .expect("exact observation");
@@ -572,9 +1227,9 @@ fn p04_c05_t02_success_and_rejection_commit_exactly_one_authoritative_receipt() 
         assert_eq!(receipt.workspace(), evidence.workspace);
         assert_eq!(receipt.client(), evidence.client);
         assert_eq!(receipt.target(), evidence.target);
-        assert_eq!(receipt.result(), &evidence.result);
-        assert_eq!(receipt.pre_readback(), &evidence.pre_readback);
-        assert_eq!(receipt.post_readback(), &evidence.post_readback);
+        assert_eq!(receipt.result(), &normalized.result);
+        assert_eq!(receipt.pre_readback(), &normalized.pre_readback);
+        assert_eq!(receipt.post_readback(), &normalized.post_readback);
         assert_eq!(
             receipt.required_readback(),
             fixture.program.required_readback()
@@ -587,10 +1242,9 @@ fn p04_c05_t02_success_and_rejection_commit_exactly_one_authoritative_receipt() 
         assert_eq!(
             closure.prepare(
                 &fixture.program,
-                fixture.oracle,
+                &fixture.oracle_pre,
+                fixture.oracle.clone(),
                 &fixture.bindings,
-                fixture.pre,
-                fixture.post,
             ),
             Err(ObservationError::IntentConsumed)
         );
@@ -685,7 +1339,7 @@ fn p04_c05_t02_observation_rejects_identity_result_readback_and_cleanup_mutation
         (
             {
                 let mut evidence = fixture.evidence.clone();
-                evidence.post_readback.owner.client = "wrong-observer".into();
+                evidence.post_readback.client = "wrong-observer".into();
                 evidence
             },
             ObservationError::ReadbackMismatch,
@@ -762,7 +1416,7 @@ fn p04_c05_t02_joint_nested_normalized_readback_divergence_cannot_self_certify()
             .get_mut(&task(1))
             .expect("fixture assignment");
         assignment.context_digest = "sha256:forged".into();
-        assignment.state = NormalizedActionState::Accepted;
+        assignment.state = "accepted".into();
         readback
             .state
             .evidence_digests
@@ -800,18 +1454,12 @@ fn p04_c05_t02_joint_nested_normalized_readback_divergence_cannot_self_certify()
 #[test]
 fn p04_c05_t02_rejection_preparation_requires_exact_full_no_effect_state() {
     let fixture = fixture("NEG-04");
-    let mut changed_post = fixture.post.clone();
-    changed_post.lifecycle_revision += 1;
-    let mut closure = PreparedObservationClosure::new();
+    let mut evidence = fixture.evidence.clone();
+    evidence.post_readback.state.lifecycle_revision += 1;
+    let mut closure = prepared(&fixture);
     assert_eq!(
-        closure.prepare(
-            &fixture.program,
-            fixture.oracle,
-            &fixture.bindings,
-            fixture.pre,
-            changed_post,
-        ),
-        Err(ObservationError::RejectedEffect)
+        closure.observe(evidence),
+        Err(ObservationError::ReadbackMismatch)
     );
     assert!(closure.committed_receipt().is_none());
 }
@@ -838,4 +1486,23 @@ fn p04_c05_t02_fixtures_are_typed_in_memory_descriptions_with_no_process_or_data
     let fixture = fixture("RES-05");
     assert_eq!(fixture.evidence.cleanup.spawned_processes, 0);
     assert_eq!(fixture.evidence.cleanup.database_residue, 0);
+}
+
+#[test]
+fn p04_c05_t02_expectation_and_observation_sources_are_independent() {
+    let receipt_source = include_str!("dependency_replanning_receipt.rs");
+    let test_source = include_str!("dependency_replanning_program_tests.rs");
+
+    assert!(
+        !receipt_source.contains("PublicResultEnvelope::expected"),
+        "captured transport results must not be manufactured from the expected program"
+    );
+    assert!(
+        !test_source.contains(&["NormalizedPublicState", "fixture"].join("::")),
+        "captured readback must come from a separate explicit observation source"
+    );
+    assert!(
+        !test_source.contains(&["id if case", "expected_result()"].join(".")),
+        "every matrix row needs a closed row-specific precondition and edit descriptor"
+    );
 }

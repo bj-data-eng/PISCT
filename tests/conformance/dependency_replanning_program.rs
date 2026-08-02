@@ -44,6 +44,20 @@ impl PublicOperation {
             Self::CoordinatorStatus => PublicCapability::ReadNormalizedStatus,
         }
     }
+
+    pub(super) fn from_tool(tool: &str) -> Option<Self> {
+        match tool {
+            "coordinator_edit" => Some(Self::CoordinatorEdit),
+            "coordinator_publish" => Some(Self::CoordinatorPublishPlanning),
+            "coordinator_next" => Some(Self::CoordinatorNext),
+            "coordinator_prompt" => Some(Self::CoordinatorPrompt),
+            "coordinator_verify" => Some(Self::CoordinatorVerify),
+            "coordinator_submit" => Some(Self::CoordinatorSubmit),
+            "admin_correct" => Some(Self::AdminCorrect),
+            "coordinator_status" => Some(Self::CoordinatorStatus),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -89,31 +103,417 @@ pub(super) enum SubmitOutcome {
     Rejected,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CaseSemantic {
+    Top01,
+    Top02,
+    Top03,
+    Top04,
+    Top05,
+    Top06,
+    Top07,
+    Top08,
+    Top09,
+    Top10,
+    Neg01,
+    Neg02,
+    Neg03,
+    Neg04,
+    Neg05,
+    Neg06,
+    Neg07,
+    Neg08,
+    Neg09,
+    Neg10,
+    Neg11,
+    Neg12,
+    Neg13,
+    Neg14,
+    Rpl01,
+    Rpl02,
+    Rpl03,
+    Rpl04,
+    Rpl05,
+    Rpl06,
+    Rpl07,
+    Rec01,
+    Rec02,
+    Rec03,
+    Rec04,
+    Rec05,
+    Rec06,
+    Rec07,
+    Rec08,
+    Rec09,
+    Res01,
+    Res02,
+    Res03,
+    Res04,
+    Res05,
+    Cov01,
+    Cov02,
+    Cov03,
+    Cov04,
+}
+
+impl CaseSemantic {
+    fn from_case_id(case_id: CaseId) -> Self {
+        match case_id.as_str().as_str() {
+            "TOP-01" => Self::Top01,
+            "TOP-02" => Self::Top02,
+            "TOP-03" => Self::Top03,
+            "TOP-04" => Self::Top04,
+            "TOP-05" => Self::Top05,
+            "TOP-06" => Self::Top06,
+            "TOP-07" => Self::Top07,
+            "TOP-08" => Self::Top08,
+            "TOP-09" => Self::Top09,
+            "TOP-10" => Self::Top10,
+            "NEG-01" => Self::Neg01,
+            "NEG-02" => Self::Neg02,
+            "NEG-03" => Self::Neg03,
+            "NEG-04" => Self::Neg04,
+            "NEG-05" => Self::Neg05,
+            "NEG-06" => Self::Neg06,
+            "NEG-07" => Self::Neg07,
+            "NEG-08" => Self::Neg08,
+            "NEG-09" => Self::Neg09,
+            "NEG-10" => Self::Neg10,
+            "NEG-11" => Self::Neg11,
+            "NEG-12" => Self::Neg12,
+            "NEG-13" => Self::Neg13,
+            "NEG-14" => Self::Neg14,
+            "RPL-01" => Self::Rpl01,
+            "RPL-02" => Self::Rpl02,
+            "RPL-03" => Self::Rpl03,
+            "RPL-04" => Self::Rpl04,
+            "RPL-05" => Self::Rpl05,
+            "RPL-06" => Self::Rpl06,
+            "RPL-07" => Self::Rpl07,
+            "REC-01" => Self::Rec01,
+            "REC-02" => Self::Rec02,
+            "REC-03" => Self::Rec03,
+            "REC-04" => Self::Rec04,
+            "REC-05" => Self::Rec05,
+            "REC-06" => Self::Rec06,
+            "REC-07" => Self::Rec07,
+            "REC-08" => Self::Rec08,
+            "REC-09" => Self::Rec09,
+            "RES-01" => Self::Res01,
+            "RES-02" => Self::Res02,
+            "RES-03" => Self::Res03,
+            "RES-04" => Self::Res04,
+            "RES-05" => Self::Res05,
+            "COV-01" => Self::Cov01,
+            "COV-02" => Self::Cov02,
+            "COV-03" => Self::Cov03,
+            "COV-04" => Self::Cov04,
+            unknown => panic!("matrix parser admitted undeclared case {unknown}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TaskReference {
+    One,
+    Two,
+    Three,
+    Four,
+    Unknown,
+    ForeignOne,
+    Cycle,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GenerationReference {
+    Requested,
+    Observed,
+    Next,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SnapshotReference {
+    Accepted,
+    Candidate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AssignmentReference {
+    Active,
+    ReturnedAuthor,
+    PlanningReview,
+    Invalidated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DependencyMutationKind {
+    Add,
+    Remove,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DependencyMutation {
+    pub(super) kind: DependencyMutationKind,
+    pub(super) target: TaskReference,
+    pub(super) prerequisite: TaskReference,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DocumentMutation {
+    InsertValidSection,
+    ReplaceUnknownSection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DependencyEditRequest {
+    pub(super) semantic: CaseSemantic,
+    pub(super) shape: DependencyRequestShape,
+    pub(super) generation: GenerationReference,
+    pub(super) edits: Vec<DependencyMutation>,
+    pub(super) document: Option<DocumentMutation>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CorrectionDirective {
+    AttemptFrozen,
+    ReturnAndReseedAuthor,
+    ReturnAndReseedReview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PublicRequestShape {
-    DependencyEdit(DependencyRequestShape),
-    PlanningPublication,
-    NextAction,
-    RolePrompt,
-    RoleVerification,
-    RoleSubmission(SubmitOutcome),
-    AssignmentCorrection,
-    FullStatusReadback,
+    DependencyEdit(DependencyEditRequest),
+    PlanningPublication {
+        semantic: CaseSemantic,
+        accepted: SnapshotReference,
+        candidate: SnapshotReference,
+    },
+    NextAction {
+        semantic: CaseSemantic,
+        generation: GenerationReference,
+    },
+    RolePrompt {
+        semantic: CaseSemantic,
+        assignment: AssignmentReference,
+        generation: GenerationReference,
+    },
+    RoleVerification {
+        semantic: CaseSemantic,
+        assignment: AssignmentReference,
+        generation: GenerationReference,
+    },
+    RoleSubmission {
+        semantic: CaseSemantic,
+        assignment: AssignmentReference,
+        generation: GenerationReference,
+        outcome: SubmitOutcome,
+    },
+    AssignmentCorrection {
+        semantic: CaseSemantic,
+        assignment: AssignmentReference,
+        generation: GenerationReference,
+        directive: CorrectionDirective,
+    },
+    FullStatusReadback {
+        semantic: CaseSemantic,
+    },
 }
 
 impl PublicRequestShape {
-    const fn operation(self) -> PublicOperation {
+    const fn operation(&self) -> PublicOperation {
         match self {
             Self::DependencyEdit(_) => PublicOperation::CoordinatorEdit,
-            Self::PlanningPublication => PublicOperation::CoordinatorPublishPlanning,
-            Self::NextAction => PublicOperation::CoordinatorNext,
-            Self::RolePrompt => PublicOperation::CoordinatorPrompt,
-            Self::RoleVerification => PublicOperation::CoordinatorVerify,
-            Self::RoleSubmission(_) => PublicOperation::CoordinatorSubmit,
-            Self::AssignmentCorrection => PublicOperation::AdminCorrect,
-            Self::FullStatusReadback => PublicOperation::CoordinatorStatus,
+            Self::PlanningPublication { .. } => PublicOperation::CoordinatorPublishPlanning,
+            Self::NextAction { .. } => PublicOperation::CoordinatorNext,
+            Self::RolePrompt { .. } => PublicOperation::CoordinatorPrompt,
+            Self::RoleVerification { .. } => PublicOperation::CoordinatorVerify,
+            Self::RoleSubmission { .. } => PublicOperation::CoordinatorSubmit,
+            Self::AssignmentCorrection { .. } => PublicOperation::AdminCorrect,
+            Self::FullStatusReadback { .. } => PublicOperation::CoordinatorStatus,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DescriptorStage {
+    Planning,
+    Implementation,
+    ReplanningReview,
+    Interrupted,
+    Complete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DescriptorActionState {
+    Pending,
+    Reserved,
+    Returned,
+    Accepted,
+    Invalidated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BasisState {
+    AcceptedOnly,
+    CandidateUnderReview,
+    CandidateReturned,
+    CorrectedCandidate,
+    Promoted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TaskLifecycleState {
+    Pending,
+    CheckedOut,
+    Completed,
+    Accepted,
+    Returned,
+    Invalidated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReviewLifecycleState {
+    NotStarted,
+    Pending,
+    CheckedOut,
+    Accepted,
+    Invalidated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ContextReference {
+    Accepted,
+    Candidate,
+    Returned,
+    Promoted,
+    Stale,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LifecycleDescriptor {
+    pub(super) stage: DescriptorStage,
+    pub(super) basis: BasisState,
+    pub(super) action: DescriptorActionState,
+    pub(super) assignment: AssignmentReference,
+    pub(super) generation: GenerationReference,
+    pub(super) context: ContextReference,
+    pub(super) task_states: BTreeMap<TaskReference, TaskLifecycleState>,
+    pub(super) review_states: BTreeMap<TaskReference, ReviewLifecycleState>,
+    pub(super) reservations: BTreeSet<TaskReference>,
+    pub(super) evidence: BTreeSet<TaskReference>,
+    pub(super) cursor_delta: i8,
+    pub(super) revision_delta: i8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ReadbackAxis {
+    Registration,
+    Ownership,
+    ProjectPaths,
+    Cursor,
+    Revision,
+    Stage,
+    Tasks,
+    Graph,
+    Readiness,
+    Assignments,
+    AcceptedBasis,
+    CandidateBasis,
+    Generations,
+    Context,
+    Reservations,
+    Evidence,
+    Findings,
+    GitEvidence,
+    GeneratedOperation,
+    Publication,
+}
+
+impl ReadbackAxis {
+    const ALL: [Self; 20] = [
+        Self::Registration,
+        Self::Ownership,
+        Self::ProjectPaths,
+        Self::Cursor,
+        Self::Revision,
+        Self::Stage,
+        Self::Tasks,
+        Self::Graph,
+        Self::Readiness,
+        Self::Assignments,
+        Self::AcceptedBasis,
+        Self::CandidateBasis,
+        Self::Generations,
+        Self::Context,
+        Self::Reservations,
+        Self::Evidence,
+        Self::Findings,
+        Self::GitEvidence,
+        Self::GeneratedOperation,
+        Self::Publication,
+    ];
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CasePrecondition {
+    pub(super) semantic: CaseSemantic,
+    pub(super) lifecycle: LifecycleDescriptor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TransitionEffect {
+    NoEffect,
+    GraphEdit,
+    ReadinessAdvance,
+    CandidatePublished,
+    CandidateRejected,
+    AssignmentReseeded,
+    CandidateCorrected,
+    CandidateAccepted,
+    Preservation,
+    Invalidation,
+    ReservationRelease,
+    EvidenceInvalidation,
+    ProjectionRebuilt,
+    TransactionRolledBack,
+    ProcessResumed,
+    CoverageValidated,
+    ReportRendered,
+    TierExecuted,
+    HandoffFrozen,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ExpectedTransition {
+    pub(super) semantic: CaseSemantic,
+    pub(super) effect: TransitionEffect,
+    pub(super) post: LifecycleDescriptor,
+    pub(super) preserved: BTreeSet<TaskReference>,
+    pub(super) invalidated: BTreeSet<TaskReference>,
+    pub(super) released: BTreeSet<TaskReference>,
+    pub(super) evidence_invalidated: BTreeSet<TaskReference>,
+    pub(super) added: BTreeSet<TaskReference>,
+    pub(super) removed: BTreeSet<TaskReference>,
+    pub(super) reseeded: BTreeSet<TaskReference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReadbackDescription {
+    pub(super) semantic: CaseSemantic,
+    pub(super) client: CaptureSlot,
+    pub(super) workspace: CaptureSlot,
+    pub(super) target: CaptureSlot,
+    pub(super) axes: BTreeSet<ReadbackAxis>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CaseDescriptor {
+    pub(super) semantic: CaseSemantic,
+    pub(super) precondition: CasePrecondition,
+    pub(super) requests: Vec<PublicRequestShape>,
+    pub(super) expected_results: Vec<ExpectedResult>,
+    pub(super) transition: ExpectedTransition,
+    pub(super) readback: ReadbackDescription,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -321,11 +721,12 @@ struct PublicStep {
 }
 
 impl PublicStep {
-    fn new(case_id: CaseId, ordinal: u8, operation: PublicOperation, owns_readback: bool) -> Self {
+    fn new(ordinal: u8, request: PublicRequestShape, owns_readback: bool) -> Self {
+        let operation = request.operation();
         Self {
             ordinal,
             operation,
-            request: request_shape_for_case(case_id, ordinal, operation),
+            request,
             client: CaptureSlot::PrimaryClient,
             workspace: CaptureSlot::Workspace,
             target: CaptureSlot::PrimaryTarget,
@@ -355,6 +756,7 @@ pub(super) struct ValidatedPublicProgram {
     steps: Vec<PublicStep>,
     result_step_ordinals: Vec<u8>,
     cleanup: CleanupPlan,
+    descriptor: CaseDescriptor,
 }
 
 impl ValidatedPublicProgram {
@@ -390,7 +792,11 @@ impl ValidatedPublicProgram {
     }
 
     pub(super) fn requests(&self) -> impl Iterator<Item = PublicRequestShape> + '_ {
-        self.steps.iter().map(|step| step.request)
+        self.steps.iter().map(|step| step.request.clone())
+    }
+
+    pub(super) const fn descriptor(&self) -> &CaseDescriptor {
+        &self.descriptor
     }
 
     pub(super) fn result_operations(&self) -> Vec<PublicOperation> {
@@ -459,23 +865,28 @@ pub(super) struct AuthoredPublicProgram {
     steps: Vec<PublicStep>,
     result_step_ordinals: Vec<u8>,
     cleanup: Vec<CleanupPlan>,
+    descriptor: CaseDescriptor,
 }
 
 impl AuthoredPublicProgram {
     fn lower(case: &MatrixCase, fixture_ordinal: usize) -> Self {
-        let operations = operations_for_case(case.id());
+        let descriptor = descriptor_for_case(case.id());
+        let requests = descriptor.requests.clone();
+        let operations = requests
+            .iter()
+            .map(PublicRequestShape::operation)
+            .collect::<Vec<_>>();
         let result_step_ordinals = result_operation_indexes(case.id(), &operations)
             .into_iter()
             .map(|index| u8::try_from(index + 1).expect("bounded program result ordinal"))
             .collect();
-        let mut steps = operations
+        let mut steps = requests
             .into_iter()
             .enumerate()
-            .map(|(index, operation)| {
+            .map(|(index, request)| {
                 PublicStep::new(
-                    case.id(),
                     u8::try_from(index + 1).expect("bounded public step ordinal"),
-                    operation,
+                    request,
                     false,
                 )
             })
@@ -485,9 +896,8 @@ impl AuthoredPublicProgram {
             .is_none_or(|step| step.operation != PublicOperation::CoordinatorStatus)
         {
             steps.push(PublicStep::new(
-                case.id(),
                 u8::try_from(steps.len() + 1).expect("bounded status ordinal"),
-                PublicOperation::CoordinatorStatus,
+                status(descriptor.semantic),
                 true,
             ));
         } else if let Some(step) = steps.last_mut() {
@@ -521,6 +931,7 @@ impl AuthoredPublicProgram {
                 expected_spawned_processes: 0,
                 expected_database_residue: 0,
             }],
+            descriptor,
         }
     }
 
@@ -536,7 +947,39 @@ impl AuthoredPublicProgram {
                 return Err(ProgramValidationError::RequestOperationMismatch);
             }
         }
-        let authored_operations = operations_for_case(self.case_id);
+        let canonical_descriptor = descriptor_for_case(self.case_id);
+        if self.descriptor != canonical_descriptor {
+            return Err(ProgramValidationError::DescriptorMismatch);
+        }
+        let mut expected_requests = canonical_descriptor.requests.clone();
+        if expected_requests
+            .last()
+            .is_none_or(|request| request.operation() != PublicOperation::CoordinatorStatus)
+        {
+            expected_requests.push(status(canonical_descriptor.semantic));
+        }
+        if self
+            .steps
+            .iter()
+            .map(|step| step.request.clone())
+            .collect::<Vec<_>>()
+            != expected_requests
+        {
+            return Err(ProgramValidationError::DescriptorMismatch);
+        }
+        if self.expected_result
+            != *canonical_descriptor
+                .expected_results
+                .last()
+                .expect("closed descriptor has a result")
+        {
+            return Err(ProgramValidationError::DescriptorMismatch);
+        }
+        let authored_operations = canonical_descriptor
+            .requests
+            .iter()
+            .map(PublicRequestShape::operation)
+            .collect::<Vec<_>>();
         let expected_result_ordinals = result_operation_indexes(self.case_id, &authored_operations)
             .into_iter()
             .map(|index| u8::try_from(index + 1).expect("bounded expected result ordinal"))
@@ -665,6 +1108,7 @@ impl AuthoredPublicProgram {
             steps: self.steps,
             result_step_ordinals: self.result_step_ordinals,
             cleanup: cleanup.clone(),
+            descriptor: self.descriptor,
         })
     }
 
@@ -727,6 +1171,32 @@ impl AuthoredPublicProgram {
             cleanup.expected_spawned_processes = 1;
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn replace_descriptor_for_test(&mut self, replacement: &MatrixCase) {
+        self.descriptor = descriptor_for_case(replacement.id());
+    }
+
+    #[cfg(test)]
+    pub(super) fn replace_precondition_for_test(&mut self, replacement: &MatrixCase) {
+        self.descriptor.precondition = descriptor_for_case(replacement.id()).precondition;
+    }
+
+    #[cfg(test)]
+    pub(super) fn replace_requests_for_test(&mut self, replacement: &MatrixCase) {
+        self.descriptor.requests = descriptor_for_case(replacement.id()).requests;
+    }
+
+    #[cfg(test)]
+    pub(super) fn replace_readback_for_test(&mut self, replacement: &MatrixCase) {
+        self.descriptor.readback = descriptor_for_case(replacement.id()).readback;
+    }
+
+    #[cfg(test)]
+    pub(super) fn replace_first_step_request_for_test(&mut self, replacement: &MatrixCase) {
+        self.steps[0].request = descriptor_for_case(replacement.id()).requests[0].clone();
+        self.steps[0].operation = self.steps[0].request.operation();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -746,6 +1216,7 @@ pub(super) enum ProgramValidationError {
     ReadbackOperation,
     CleanupOwnerCount(usize),
     CleanupContract,
+    DescriptorMismatch,
 }
 
 #[derive(Debug)]
@@ -857,135 +1328,1462 @@ fn operation_required_captures(operation: PublicOperation) -> BTreeSet<CaptureSl
     common.iter().chain(specific).copied().collect()
 }
 
-fn operations_for_case(case_id: CaseId) -> Vec<PublicOperation> {
-    use PublicOperation as Operation;
-
-    match case_id.as_str().as_str() {
-        "TOP-01" | "TOP-10" => vec![Operation::CoordinatorNext],
-        "TOP-02" | "TOP-03" | "TOP-04" | "TOP-05" | "TOP-06" | "TOP-09" => vec![
-            Operation::CoordinatorEdit,
-            Operation::CoordinatorNext,
-            Operation::CoordinatorPrompt,
-            Operation::CoordinatorSubmit,
-        ],
-        "TOP-07" => vec![Operation::CoordinatorEdit, Operation::CoordinatorNext],
-        "TOP-08" => vec![
-            Operation::CoordinatorEdit,
-            Operation::CoordinatorEdit,
-            Operation::CoordinatorNext,
-        ],
-        "NEG-01" | "NEG-02" | "NEG-03" | "NEG-04" | "NEG-05" | "NEG-06" | "NEG-07" | "NEG-08"
-        | "NEG-09" | "NEG-10" | "NEG-11" | "NEG-12" | "NEG-13" | "NEG-14" => {
-            vec![Operation::CoordinatorEdit]
-        }
-        "RPL-01" => vec![
-            Operation::CoordinatorPublishPlanning,
-            Operation::CoordinatorNext,
-        ],
-        "RPL-02" => vec![
-            Operation::CoordinatorNext,
-            Operation::CoordinatorPrompt,
-            Operation::CoordinatorVerify,
-            Operation::CoordinatorSubmit,
-            Operation::AdminCorrect,
-            Operation::CoordinatorEdit,
-        ],
-        "RPL-03" => vec![
-            Operation::CoordinatorPublishPlanning,
-            Operation::CoordinatorPublishPlanning,
-        ],
-        "RPL-04" => vec![
-            Operation::CoordinatorNext,
-            Operation::CoordinatorPrompt,
-            Operation::CoordinatorSubmit,
-        ],
-        "RPL-05" | "RPL-07" => vec![
-            Operation::AdminCorrect,
-            Operation::CoordinatorNext,
-            Operation::CoordinatorPrompt,
-        ],
-        "RPL-06" => vec![
-            Operation::CoordinatorPublishPlanning,
-            Operation::CoordinatorNext,
-            Operation::CoordinatorPrompt,
-        ],
-        "REC-08" => vec![Operation::CoordinatorSubmit],
-        "REC-01" | "REC-02" | "REC-03" | "REC-04" | "REC-05" | "REC-06" | "REC-07" | "REC-09" => {
-            vec![
-                Operation::CoordinatorPublishPlanning,
-                Operation::CoordinatorNext,
-                Operation::CoordinatorPrompt,
-                Operation::CoordinatorSubmit,
-            ]
-        }
-        "RES-01" | "RES-02" => vec![Operation::CoordinatorStatus],
-        "RES-03" | "RES-04" => vec![Operation::CoordinatorPublishPlanning],
-        "RES-05" => vec![
-            Operation::AdminCorrect,
-            Operation::CoordinatorNext,
-            Operation::CoordinatorPrompt,
-            Operation::CoordinatorSubmit,
-            Operation::CoordinatorPublishPlanning,
-        ],
-        "COV-01" | "COV-02" | "COV-04" => vec![Operation::CoordinatorStatus],
-        "COV-03" => vec![Operation::CoordinatorNext],
-        unknown => panic!("matrix parser admitted undeclared case {unknown}"),
-    }
-}
-
 fn result_operation_indexes(case_id: CaseId, operations: &[PublicOperation]) -> Vec<usize> {
-    match case_id.as_str().as_str() {
-        "RPL-02" => (0..operations.len()).collect(),
-        _ => vec![operations.len() - 1],
+    match CaseSemantic::from_case_id(case_id) {
+        CaseSemantic::Rpl02 => (0..operations.len()).collect(),
+        CaseSemantic::Top01
+        | CaseSemantic::Top02
+        | CaseSemantic::Top03
+        | CaseSemantic::Top04
+        | CaseSemantic::Top05
+        | CaseSemantic::Top06
+        | CaseSemantic::Top07
+        | CaseSemantic::Top08
+        | CaseSemantic::Top09
+        | CaseSemantic::Top10
+        | CaseSemantic::Neg01
+        | CaseSemantic::Neg02
+        | CaseSemantic::Neg03
+        | CaseSemantic::Neg04
+        | CaseSemantic::Neg05
+        | CaseSemantic::Neg06
+        | CaseSemantic::Neg07
+        | CaseSemantic::Neg08
+        | CaseSemantic::Neg09
+        | CaseSemantic::Neg10
+        | CaseSemantic::Neg11
+        | CaseSemantic::Neg12
+        | CaseSemantic::Neg13
+        | CaseSemantic::Neg14
+        | CaseSemantic::Rpl01
+        | CaseSemantic::Rpl03
+        | CaseSemantic::Rpl04
+        | CaseSemantic::Rpl05
+        | CaseSemantic::Rpl06
+        | CaseSemantic::Rpl07
+        | CaseSemantic::Rec01
+        | CaseSemantic::Rec02
+        | CaseSemantic::Rec03
+        | CaseSemantic::Rec04
+        | CaseSemantic::Rec05
+        | CaseSemantic::Rec06
+        | CaseSemantic::Rec07
+        | CaseSemantic::Rec08
+        | CaseSemantic::Rec09
+        | CaseSemantic::Res01
+        | CaseSemantic::Res02
+        | CaseSemantic::Res03
+        | CaseSemantic::Res04
+        | CaseSemantic::Res05
+        | CaseSemantic::Cov01
+        | CaseSemantic::Cov02
+        | CaseSemantic::Cov03
+        | CaseSemantic::Cov04 => vec![operations.len() - 1],
     }
 }
 
-fn request_shape_for_case(
-    case_id: CaseId,
-    ordinal: u8,
-    operation: PublicOperation,
-) -> PublicRequestShape {
-    use DependencyRequestShape as Edit;
-    use PublicOperation as Operation;
-    use PublicRequestShape as Request;
+fn mutation(
+    kind: DependencyMutationKind,
+    target: TaskReference,
+    prerequisite: TaskReference,
+) -> DependencyMutation {
+    DependencyMutation {
+        kind,
+        target,
+        prerequisite,
+    }
+}
 
-    match operation {
-        Operation::CoordinatorEdit => Request::DependencyEdit(match case_id.as_str().as_str() {
-            "TOP-02" => Edit::AddSingle,
-            "TOP-03" => Edit::AddChain,
-            "TOP-04" => Edit::AddFanInReverse,
-            "TOP-05" => Edit::AddFanOut,
-            "TOP-06" => Edit::AddIndependentBranches,
-            "TOP-07" => Edit::RemoveSingle,
-            "TOP-08" if ordinal == 1 => Edit::AddSingle,
-            "TOP-08" => Edit::RemoveSingle,
-            "TOP-09" => Edit::AddThreeReverseOrder,
-            "NEG-01" => Edit::DuplicateAdd,
-            "NEG-02" => Edit::RepeatedAdd,
-            "NEG-03" => Edit::AbsentRemove,
-            "NEG-04" => Edit::SelfEdge,
-            "NEG-05" => Edit::TwoNodeCycle,
-            "NEG-06" => Edit::LongCycle,
-            "NEG-07" => Edit::UnknownTask,
-            "NEG-08" => Edit::NonTask,
-            "NEG-09" => Edit::CrossProject,
-            "NEG-10" => Edit::StaleGeneration,
-            "NEG-11" => Edit::IneligibleTarget,
-            "NEG-12" | "RPL-02" => Edit::CandidateFrozen,
-            "NEG-13" => Edit::ValidDocumentWithInvalidDependency,
-            "NEG-14" => Edit::InvalidDocumentWithValidDependency,
-            unknown => panic!("case {unknown} does not own coordinator_edit"),
-        }),
-        Operation::CoordinatorPublishPlanning => Request::PlanningPublication,
-        Operation::CoordinatorNext => Request::NextAction,
-        Operation::CoordinatorPrompt => Request::RolePrompt,
-        Operation::CoordinatorVerify => Request::RoleVerification,
-        Operation::CoordinatorSubmit => Request::RoleSubmission(if case_id.as_str() == "RPL-04" {
-            SubmitOutcome::Rejected
-        } else {
-            SubmitOutcome::Completed
-        }),
-        Operation::AdminCorrect => Request::AssignmentCorrection,
-        Operation::CoordinatorStatus => Request::FullStatusReadback,
+fn edit(
+    semantic: CaseSemantic,
+    shape: DependencyRequestShape,
+    generation: GenerationReference,
+    edits: Vec<DependencyMutation>,
+    document: Option<DocumentMutation>,
+) -> PublicRequestShape {
+    PublicRequestShape::DependencyEdit(DependencyEditRequest {
+        semantic,
+        shape,
+        generation,
+        edits,
+        document,
+    })
+}
+
+fn publish(semantic: CaseSemantic) -> PublicRequestShape {
+    PublicRequestShape::PlanningPublication {
+        semantic,
+        accepted: SnapshotReference::Accepted,
+        candidate: SnapshotReference::Candidate,
+    }
+}
+
+fn next(semantic: CaseSemantic) -> PublicRequestShape {
+    PublicRequestShape::NextAction {
+        semantic,
+        generation: GenerationReference::Next,
+    }
+}
+
+fn prompt(semantic: CaseSemantic, assignment: AssignmentReference) -> PublicRequestShape {
+    PublicRequestShape::RolePrompt {
+        semantic,
+        assignment,
+        generation: GenerationReference::Observed,
+    }
+}
+
+fn verify(semantic: CaseSemantic, assignment: AssignmentReference) -> PublicRequestShape {
+    PublicRequestShape::RoleVerification {
+        semantic,
+        assignment,
+        generation: GenerationReference::Observed,
+    }
+}
+
+fn submit(
+    semantic: CaseSemantic,
+    assignment: AssignmentReference,
+    outcome: SubmitOutcome,
+) -> PublicRequestShape {
+    PublicRequestShape::RoleSubmission {
+        semantic,
+        assignment,
+        generation: GenerationReference::Observed,
+        outcome,
+    }
+}
+
+fn correct(
+    semantic: CaseSemantic,
+    assignment: AssignmentReference,
+    directive: CorrectionDirective,
+) -> PublicRequestShape {
+    PublicRequestShape::AssignmentCorrection {
+        semantic,
+        assignment,
+        generation: GenerationReference::Observed,
+        directive,
+    }
+}
+
+fn status(semantic: CaseSemantic) -> PublicRequestShape {
+    PublicRequestShape::FullStatusReadback { semantic }
+}
+
+fn dependency_requests(semantic: CaseSemantic) -> Vec<PublicRequestShape> {
+    use DependencyMutationKind::{Add, Remove};
+    use DependencyRequestShape as Shape;
+    use TaskReference::{Cycle, ForeignOne, Four, One, Three, Two, Unknown};
+    let requested = GenerationReference::Requested;
+    match semantic {
+        CaseSemantic::Top02 => vec![edit(
+            semantic,
+            Shape::AddSingle,
+            requested,
+            vec![mutation(Add, Two, One)],
+            None,
+        )],
+        CaseSemantic::Top03 => vec![edit(
+            semantic,
+            Shape::AddChain,
+            requested,
+            vec![mutation(Add, Two, One), mutation(Add, Three, Two)],
+            None,
+        )],
+        CaseSemantic::Top04 => vec![edit(
+            semantic,
+            Shape::AddFanInReverse,
+            requested,
+            vec![mutation(Add, Three, Two), mutation(Add, Three, One)],
+            None,
+        )],
+        CaseSemantic::Top05 => vec![edit(
+            semantic,
+            Shape::AddFanOut,
+            requested,
+            vec![mutation(Add, Two, One), mutation(Add, Three, One)],
+            None,
+        )],
+        CaseSemantic::Top06 => vec![edit(
+            semantic,
+            Shape::AddIndependentBranches,
+            requested,
+            vec![mutation(Add, Two, One), mutation(Add, Four, Three)],
+            None,
+        )],
+        CaseSemantic::Top07 => vec![edit(
+            semantic,
+            Shape::RemoveSingle,
+            requested,
+            vec![mutation(Remove, Two, One)],
+            None,
+        )],
+        CaseSemantic::Top08 => vec![
+            edit(
+                semantic,
+                Shape::AddSingle,
+                requested,
+                vec![mutation(Add, Two, One)],
+                None,
+            ),
+            edit(
+                semantic,
+                Shape::RemoveSingle,
+                requested,
+                vec![mutation(Remove, Two, One)],
+                None,
+            ),
+        ],
+        CaseSemantic::Top09 => vec![edit(
+            semantic,
+            Shape::AddThreeReverseOrder,
+            requested,
+            vec![
+                mutation(Add, Four, Three),
+                mutation(Add, Four, One),
+                mutation(Add, Four, Two),
+            ],
+            None,
+        )],
+        CaseSemantic::Neg01 => vec![edit(
+            semantic,
+            Shape::DuplicateAdd,
+            requested,
+            vec![mutation(Add, Two, One), mutation(Add, Two, One)],
+            None,
+        )],
+        CaseSemantic::Neg02 => vec![edit(
+            semantic,
+            Shape::RepeatedAdd,
+            requested,
+            vec![mutation(Add, Two, One)],
+            None,
+        )],
+        CaseSemantic::Neg03 => vec![edit(
+            semantic,
+            Shape::AbsentRemove,
+            requested,
+            vec![mutation(Remove, Two, One)],
+            None,
+        )],
+        CaseSemantic::Neg04 => vec![edit(
+            semantic,
+            Shape::SelfEdge,
+            requested,
+            vec![mutation(Add, One, One)],
+            None,
+        )],
+        CaseSemantic::Neg05 => vec![edit(
+            semantic,
+            Shape::TwoNodeCycle,
+            requested,
+            vec![mutation(Add, Two, One)],
+            None,
+        )],
+        CaseSemantic::Neg06 => vec![edit(
+            semantic,
+            Shape::LongCycle,
+            requested,
+            vec![mutation(Add, Three, One)],
+            None,
+        )],
+        CaseSemantic::Neg07 => vec![edit(
+            semantic,
+            Shape::UnknownTask,
+            requested,
+            vec![mutation(Add, Two, Unknown)],
+            None,
+        )],
+        CaseSemantic::Neg08 => vec![edit(
+            semantic,
+            Shape::NonTask,
+            requested,
+            vec![mutation(Add, Two, Cycle)],
+            None,
+        )],
+        CaseSemantic::Neg09 => vec![edit(
+            semantic,
+            Shape::CrossProject,
+            requested,
+            vec![mutation(Add, Two, ForeignOne)],
+            None,
+        )],
+        CaseSemantic::Neg10 => vec![edit(
+            semantic,
+            Shape::StaleGeneration,
+            GenerationReference::Requested,
+            vec![mutation(Add, Two, One)],
+            None,
+        )],
+        CaseSemantic::Neg11 => vec![edit(
+            semantic,
+            Shape::IneligibleTarget,
+            requested,
+            vec![mutation(Add, Two, One)],
+            None,
+        )],
+        CaseSemantic::Neg12 | CaseSemantic::Rpl02 => vec![edit(
+            semantic,
+            Shape::CandidateFrozen,
+            requested,
+            vec![mutation(Add, Two, One)],
+            None,
+        )],
+        CaseSemantic::Neg13 => vec![edit(
+            semantic,
+            Shape::ValidDocumentWithInvalidDependency,
+            requested,
+            vec![mutation(Add, One, One)],
+            Some(DocumentMutation::InsertValidSection),
+        )],
+        CaseSemantic::Neg14 => vec![edit(
+            semantic,
+            Shape::InvalidDocumentWithValidDependency,
+            requested,
+            vec![mutation(Add, Two, One)],
+            Some(DocumentMutation::ReplaceUnknownSection),
+        )],
+        _ => panic!("non-dependency semantic passed to dependency_requests: {semantic:?}"),
+    }
+}
+
+fn requests_for_semantic(semantic: CaseSemantic) -> Vec<PublicRequestShape> {
+    let active = AssignmentReference::Active;
+    let review = AssignmentReference::PlanningReview;
+    let returned = AssignmentReference::ReturnedAuthor;
+    match semantic {
+        CaseSemantic::Top01 => vec![next(semantic)],
+        CaseSemantic::Top02 => [
+            dependency_requests(semantic),
+            vec![
+                next(semantic),
+                prompt(semantic, active),
+                submit(semantic, active, SubmitOutcome::Completed),
+            ],
+        ]
+        .concat(),
+        CaseSemantic::Top03 => [
+            dependency_requests(semantic),
+            vec![
+                next(semantic),
+                prompt(semantic, active),
+                submit(semantic, active, SubmitOutcome::Completed),
+            ],
+        ]
+        .concat(),
+        CaseSemantic::Top04 => [
+            dependency_requests(semantic),
+            vec![
+                next(semantic),
+                prompt(semantic, active),
+                submit(semantic, active, SubmitOutcome::Completed),
+            ],
+        ]
+        .concat(),
+        CaseSemantic::Top05 => [
+            dependency_requests(semantic),
+            vec![
+                next(semantic),
+                prompt(semantic, active),
+                submit(semantic, active, SubmitOutcome::Completed),
+            ],
+        ]
+        .concat(),
+        CaseSemantic::Top06 => [
+            dependency_requests(semantic),
+            vec![
+                next(semantic),
+                prompt(semantic, active),
+                submit(semantic, active, SubmitOutcome::Completed),
+            ],
+        ]
+        .concat(),
+        CaseSemantic::Top07 => [dependency_requests(semantic), vec![next(semantic)]].concat(),
+        CaseSemantic::Top08 => [dependency_requests(semantic), vec![next(semantic)]].concat(),
+        CaseSemantic::Top09 => [
+            dependency_requests(semantic),
+            vec![
+                next(semantic),
+                prompt(semantic, active),
+                submit(semantic, active, SubmitOutcome::Completed),
+            ],
+        ]
+        .concat(),
+        CaseSemantic::Top10 => vec![next(semantic)],
+        CaseSemantic::Neg01 => dependency_requests(semantic),
+        CaseSemantic::Neg02 => dependency_requests(semantic),
+        CaseSemantic::Neg03 => dependency_requests(semantic),
+        CaseSemantic::Neg04 => dependency_requests(semantic),
+        CaseSemantic::Neg05 => dependency_requests(semantic),
+        CaseSemantic::Neg06 => dependency_requests(semantic),
+        CaseSemantic::Neg07 => dependency_requests(semantic),
+        CaseSemantic::Neg08 => dependency_requests(semantic),
+        CaseSemantic::Neg09 => dependency_requests(semantic),
+        CaseSemantic::Neg10 => dependency_requests(semantic),
+        CaseSemantic::Neg11 => dependency_requests(semantic),
+        CaseSemantic::Neg12 => dependency_requests(semantic),
+        CaseSemantic::Neg13 => dependency_requests(semantic),
+        CaseSemantic::Neg14 => dependency_requests(semantic),
+        CaseSemantic::Rpl01 => vec![publish(semantic), next(semantic)],
+        CaseSemantic::Rpl02 => vec![
+            next(semantic),
+            prompt(semantic, active),
+            verify(semantic, active),
+            submit(semantic, active, SubmitOutcome::Completed),
+            correct(semantic, active, CorrectionDirective::AttemptFrozen),
+            dependency_requests(semantic).remove(0),
+        ],
+        CaseSemantic::Rpl03 => vec![publish(semantic), publish(semantic)],
+        CaseSemantic::Rpl04 => vec![
+            next(semantic),
+            prompt(semantic, review),
+            submit(semantic, review, SubmitOutcome::Rejected),
+        ],
+        CaseSemantic::Rpl05 => vec![
+            correct(
+                semantic,
+                returned,
+                CorrectionDirective::ReturnAndReseedAuthor,
+            ),
+            next(semantic),
+            prompt(semantic, returned),
+        ],
+        CaseSemantic::Rpl06 => vec![publish(semantic), next(semantic), prompt(semantic, review)],
+        CaseSemantic::Rpl07 => vec![
+            correct(semantic, review, CorrectionDirective::ReturnAndReseedReview),
+            next(semantic),
+            prompt(semantic, review),
+        ],
+        CaseSemantic::Rec01 => vec![
+            publish(semantic),
+            next(semantic),
+            prompt(semantic, review),
+            submit(semantic, review, SubmitOutcome::Completed),
+        ],
+        CaseSemantic::Rec02 => vec![
+            publish(semantic),
+            next(semantic),
+            prompt(semantic, review),
+            submit(semantic, review, SubmitOutcome::Completed),
+        ],
+        CaseSemantic::Rec03 => vec![
+            publish(semantic),
+            next(semantic),
+            prompt(semantic, review),
+            submit(semantic, review, SubmitOutcome::Completed),
+        ],
+        CaseSemantic::Rec04 => vec![
+            publish(semantic),
+            next(semantic),
+            prompt(semantic, review),
+            submit(semantic, review, SubmitOutcome::Completed),
+        ],
+        CaseSemantic::Rec05 => vec![
+            publish(semantic),
+            next(semantic),
+            prompt(semantic, review),
+            submit(semantic, review, SubmitOutcome::Completed),
+        ],
+        CaseSemantic::Rec06 => vec![
+            publish(semantic),
+            next(semantic),
+            prompt(semantic, review),
+            submit(semantic, review, SubmitOutcome::Completed),
+        ],
+        CaseSemantic::Rec07 => vec![
+            publish(semantic),
+            next(semantic),
+            prompt(semantic, review),
+            submit(semantic, review, SubmitOutcome::Completed),
+        ],
+        CaseSemantic::Rec08 => vec![submit(
+            semantic,
+            AssignmentReference::Invalidated,
+            SubmitOutcome::Completed,
+        )],
+        CaseSemantic::Rec09 => vec![
+            publish(semantic),
+            next(semantic),
+            prompt(semantic, review),
+            submit(semantic, review, SubmitOutcome::Completed),
+        ],
+        CaseSemantic::Res01 => vec![status(semantic)],
+        CaseSemantic::Res02 => vec![status(semantic)],
+        CaseSemantic::Res03 => vec![publish(semantic)],
+        CaseSemantic::Res04 => vec![publish(semantic)],
+        CaseSemantic::Res05 => vec![
+            correct(
+                semantic,
+                returned,
+                CorrectionDirective::ReturnAndReseedAuthor,
+            ),
+            next(semantic),
+            prompt(semantic, returned),
+            submit(semantic, returned, SubmitOutcome::Completed),
+            publish(semantic),
+        ],
+        CaseSemantic::Cov01 => vec![status(semantic)],
+        CaseSemantic::Cov02 => vec![status(semantic)],
+        CaseSemantic::Cov03 => vec![next(semantic)],
+        CaseSemantic::Cov04 => vec![status(semantic)],
+    }
+}
+
+fn lifecycle_for_semantic(
+    semantic: CaseSemantic,
+) -> (LifecycleDescriptor, LifecycleDescriptor, TransitionEffect) {
+    use AssignmentReference::{Active, Invalidated, PlanningReview, ReturnedAuthor};
+    use BasisState::{
+        AcceptedOnly, CandidateReturned, CandidateUnderReview, CorrectedCandidate, Promoted,
+    };
+    use DescriptorActionState::{
+        Accepted, Invalidated as ActionInvalidated, Pending, Reserved, Returned,
+    };
+    use DescriptorStage::{Complete, Implementation, Interrupted, Planning, ReplanningReview};
+    use GenerationReference::{Next, Observed, Requested};
+    use TaskReference::{One, Three};
+    let lifecycle = |stage: DescriptorStage,
+                     basis: BasisState,
+                     action: DescriptorActionState,
+                     assignment: AssignmentReference,
+                     generation: GenerationReference,
+                     reserved: &[TaskReference],
+                     evidence: &[TaskReference],
+                     cursor_delta: i8,
+                     revision_delta: i8| {
+        let context = match basis {
+            BasisState::AcceptedOnly => ContextReference::Accepted,
+            BasisState::CandidateUnderReview | BasisState::CorrectedCandidate => {
+                ContextReference::Candidate
+            }
+            BasisState::CandidateReturned => ContextReference::Returned,
+            BasisState::Promoted => ContextReference::Promoted,
+        };
+        let mut task_states = [
+            TaskReference::One,
+            TaskReference::Two,
+            TaskReference::Three,
+            TaskReference::Four,
+        ]
+        .into_iter()
+        .map(|task| (task, TaskLifecycleState::Pending))
+        .collect::<BTreeMap<_, _>>();
+        let mut review_states = [
+            TaskReference::One,
+            TaskReference::Two,
+            TaskReference::Three,
+            TaskReference::Four,
+        ]
+        .into_iter()
+        .map(|task| (task, ReviewLifecycleState::NotStarted))
+        .collect::<BTreeMap<_, _>>();
+        match action {
+            DescriptorActionState::Pending => {}
+            DescriptorActionState::Reserved => {
+                task_states.insert(TaskReference::One, TaskLifecycleState::CheckedOut);
+            }
+            DescriptorActionState::Returned => {
+                task_states.insert(TaskReference::One, TaskLifecycleState::Returned);
+            }
+            DescriptorActionState::Accepted => {
+                task_states.insert(TaskReference::One, TaskLifecycleState::Completed);
+                review_states.insert(TaskReference::One, ReviewLifecycleState::Accepted);
+            }
+            DescriptorActionState::Invalidated => {
+                task_states.insert(TaskReference::One, TaskLifecycleState::Invalidated);
+                review_states.insert(TaskReference::One, ReviewLifecycleState::Invalidated);
+            }
+        }
+        if stage == DescriptorStage::ReplanningReview {
+            review_states.insert(
+                TaskReference::One,
+                if action == DescriptorActionState::Reserved {
+                    ReviewLifecycleState::CheckedOut
+                } else {
+                    ReviewLifecycleState::Pending
+                },
+            );
+        }
+        LifecycleDescriptor {
+            stage,
+            basis,
+            action,
+            assignment,
+            generation,
+            context,
+            task_states,
+            review_states,
+            reservations: reserved.iter().copied().collect(),
+            evidence: evidence.iter().copied().collect(),
+            cursor_delta,
+            revision_delta,
+        }
+    };
+    let pending = || {
+        lifecycle(
+            Implementation,
+            AcceptedOnly,
+            Pending,
+            Active,
+            Requested,
+            &[],
+            &[],
+            0,
+            0,
+        )
+    };
+    let graph = |effect| {
+        let pre = pending();
+        let mut post = pre.clone();
+        post.revision_delta = 1;
+        (pre, post, effect)
+    };
+    let no_effect = || {
+        let pre = pending();
+        (pre.clone(), pre, TransitionEffect::NoEffect)
+    };
+    match semantic {
+        CaseSemantic::Top01 => no_effect(),
+        CaseSemantic::Top02 => graph(TransitionEffect::ReadinessAdvance),
+        CaseSemantic::Top03 => graph(TransitionEffect::ReadinessAdvance),
+        CaseSemantic::Top04 => graph(TransitionEffect::GraphEdit),
+        CaseSemantic::Top05 => graph(TransitionEffect::ReadinessAdvance),
+        CaseSemantic::Top06 => graph(TransitionEffect::ReadinessAdvance),
+        CaseSemantic::Top07 => graph(TransitionEffect::ReadinessAdvance),
+        CaseSemantic::Top08 => no_effect(),
+        CaseSemantic::Top09 => graph(TransitionEffect::GraphEdit),
+        CaseSemantic::Top10 => no_effect(),
+        CaseSemantic::Neg01 => graph(TransitionEffect::GraphEdit),
+        CaseSemantic::Neg02 => no_effect(),
+        CaseSemantic::Neg03 => no_effect(),
+        CaseSemantic::Neg04 => no_effect(),
+        CaseSemantic::Neg05 => no_effect(),
+        CaseSemantic::Neg06 => no_effect(),
+        CaseSemantic::Neg07 => no_effect(),
+        CaseSemantic::Neg08 => no_effect(),
+        CaseSemantic::Neg09 => no_effect(),
+        CaseSemantic::Neg10 => {
+            let mut pre = lifecycle(
+                Implementation,
+                AcceptedOnly,
+                Pending,
+                Active,
+                Observed,
+                &[],
+                &[],
+                0,
+                0,
+            );
+            pre.context = ContextReference::Stale;
+            (pre.clone(), pre, TransitionEffect::NoEffect)
+        }
+        CaseSemantic::Neg11 => {
+            let mut pre = lifecycle(
+                Implementation,
+                AcceptedOnly,
+                Reserved,
+                Active,
+                Observed,
+                &[One],
+                &[],
+                0,
+                0,
+            );
+            pre.task_states
+                .insert(TaskReference::Two, TaskLifecycleState::Accepted);
+            pre.review_states
+                .insert(TaskReference::Two, ReviewLifecycleState::Accepted);
+            (pre.clone(), pre, TransitionEffect::NoEffect)
+        }
+        CaseSemantic::Neg12 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CandidateUnderReview,
+                Reserved,
+                PlanningReview,
+                Observed,
+                &[One],
+                &[One],
+                0,
+                0,
+            );
+            (pre.clone(), pre, TransitionEffect::NoEffect)
+        }
+        CaseSemantic::Neg13 => no_effect(),
+        CaseSemantic::Neg14 => no_effect(),
+        CaseSemantic::Rpl01 => {
+            let pre = lifecycle(
+                Implementation,
+                AcceptedOnly,
+                Reserved,
+                Active,
+                Observed,
+                &[One],
+                &[One],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                ReplanningReview,
+                CandidateUnderReview,
+                Pending,
+                PlanningReview,
+                Next,
+                &[One],
+                &[One],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::CandidatePublished)
+        }
+        CaseSemantic::Rpl02 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CandidateUnderReview,
+                Reserved,
+                PlanningReview,
+                Observed,
+                &[One],
+                &[One],
+                0,
+                0,
+            );
+            (pre.clone(), pre, TransitionEffect::NoEffect)
+        }
+        CaseSemantic::Rpl03 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CandidateUnderReview,
+                Pending,
+                PlanningReview,
+                Observed,
+                &[],
+                &[One],
+                0,
+                0,
+            );
+            (pre.clone(), pre, TransitionEffect::NoEffect)
+        }
+        CaseSemantic::Rpl04 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CandidateUnderReview,
+                Reserved,
+                PlanningReview,
+                Observed,
+                &[One],
+                &[One],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                Interrupted,
+                CandidateReturned,
+                Returned,
+                ReturnedAuthor,
+                Observed,
+                &[],
+                &[One],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::CandidateRejected)
+        }
+        CaseSemantic::Rpl05 => {
+            let pre = lifecycle(
+                Interrupted,
+                CandidateReturned,
+                Returned,
+                ReturnedAuthor,
+                Observed,
+                &[],
+                &[One],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                Interrupted,
+                CandidateReturned,
+                Reserved,
+                ReturnedAuthor,
+                Next,
+                &[],
+                &[One],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::AssignmentReseeded)
+        }
+        CaseSemantic::Rpl06 => {
+            let pre = lifecycle(
+                Interrupted,
+                CandidateReturned,
+                Accepted,
+                ReturnedAuthor,
+                Observed,
+                &[],
+                &[One],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                ReplanningReview,
+                CorrectedCandidate,
+                Reserved,
+                PlanningReview,
+                Next,
+                &[],
+                &[One],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::CandidateCorrected)
+        }
+        CaseSemantic::Rpl07 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CorrectedCandidate,
+                Returned,
+                PlanningReview,
+                Observed,
+                &[],
+                &[One],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                ReplanningReview,
+                CorrectedCandidate,
+                Reserved,
+                PlanningReview,
+                Next,
+                &[],
+                &[One],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::AssignmentReseeded)
+        }
+        CaseSemantic::Rec01 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CorrectedCandidate,
+                Reserved,
+                PlanningReview,
+                Observed,
+                &[One],
+                &[One, Three],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                Implementation,
+                Promoted,
+                Reserved,
+                Active,
+                Observed,
+                &[One],
+                &[One, Three],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::Preservation)
+        }
+        CaseSemantic::Rec02 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CorrectedCandidate,
+                Reserved,
+                PlanningReview,
+                Observed,
+                &[One],
+                &[One],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                Implementation,
+                Promoted,
+                Pending,
+                Invalidated,
+                Next,
+                &[],
+                &[],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::Invalidation)
+        }
+        CaseSemantic::Rec03 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CorrectedCandidate,
+                Reserved,
+                PlanningReview,
+                Observed,
+                &[One],
+                &[One],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                Implementation,
+                Promoted,
+                Pending,
+                Invalidated,
+                Next,
+                &[],
+                &[],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::Invalidation)
+        }
+        CaseSemantic::Rec04 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CorrectedCandidate,
+                Reserved,
+                PlanningReview,
+                Observed,
+                &[One],
+                &[One, Three],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                Planning,
+                Promoted,
+                Pending,
+                Invalidated,
+                Next,
+                &[],
+                &[],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::Invalidation)
+        }
+        CaseSemantic::Rec05 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CorrectedCandidate,
+                Reserved,
+                PlanningReview,
+                Observed,
+                &[],
+                &[One],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                Implementation,
+                Promoted,
+                Pending,
+                Active,
+                Next,
+                &[],
+                &[One],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::CandidateAccepted)
+        }
+        CaseSemantic::Rec06 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CorrectedCandidate,
+                Reserved,
+                PlanningReview,
+                Observed,
+                &[One],
+                &[One],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                Implementation,
+                Promoted,
+                ActionInvalidated,
+                Invalidated,
+                Next,
+                &[],
+                &[],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::Invalidation)
+        }
+        CaseSemantic::Rec07 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CorrectedCandidate,
+                Reserved,
+                PlanningReview,
+                Observed,
+                &[One],
+                &[One],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                Implementation,
+                Promoted,
+                Pending,
+                Invalidated,
+                Next,
+                &[],
+                &[],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::ReservationRelease)
+        }
+        CaseSemantic::Rec08 => {
+            let pre = lifecycle(
+                Implementation,
+                Promoted,
+                ActionInvalidated,
+                Invalidated,
+                Observed,
+                &[],
+                &[],
+                0,
+                0,
+            );
+            (pre.clone(), pre, TransitionEffect::NoEffect)
+        }
+        CaseSemantic::Rec09 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CorrectedCandidate,
+                Reserved,
+                PlanningReview,
+                Observed,
+                &[],
+                &[One, Three],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                Implementation,
+                Promoted,
+                Pending,
+                Active,
+                Next,
+                &[],
+                &[Three],
+                0,
+                1,
+            );
+            (pre, post, TransitionEffect::EvidenceInvalidation)
+        }
+        CaseSemantic::Res01 => {
+            let pre = lifecycle(
+                Interrupted,
+                CandidateReturned,
+                Returned,
+                ReturnedAuthor,
+                Observed,
+                &[],
+                &[One],
+                0,
+                0,
+            );
+            (pre.clone(), pre, TransitionEffect::ProjectionRebuilt)
+        }
+        CaseSemantic::Res02 => {
+            let pre = lifecycle(
+                Implementation,
+                Promoted,
+                Pending,
+                Active,
+                Next,
+                &[Three],
+                &[Three],
+                0,
+                0,
+            );
+            (pre.clone(), pre, TransitionEffect::ProjectionRebuilt)
+        }
+        CaseSemantic::Res03 => {
+            let pre = lifecycle(
+                Implementation,
+                AcceptedOnly,
+                Reserved,
+                Active,
+                Observed,
+                &[One],
+                &[One],
+                0,
+                0,
+            );
+            (pre.clone(), pre, TransitionEffect::TransactionRolledBack)
+        }
+        CaseSemantic::Res04 => {
+            let pre = lifecycle(
+                ReplanningReview,
+                CorrectedCandidate,
+                Accepted,
+                PlanningReview,
+                Observed,
+                &[One],
+                &[One],
+                0,
+                0,
+            );
+            (pre.clone(), pre, TransitionEffect::TransactionRolledBack)
+        }
+        CaseSemantic::Res05 => {
+            let pre = lifecycle(
+                Interrupted,
+                CandidateReturned,
+                Returned,
+                ReturnedAuthor,
+                Observed,
+                &[],
+                &[One],
+                0,
+                0,
+            );
+            let post = lifecycle(
+                Implementation,
+                Promoted,
+                Pending,
+                Active,
+                Next,
+                &[],
+                &[One],
+                0,
+                2,
+            );
+            (pre, post, TransitionEffect::ProcessResumed)
+        }
+        CaseSemantic::Cov01 => {
+            let pre = lifecycle(
+                Complete,
+                Promoted,
+                Accepted,
+                Active,
+                Observed,
+                &[],
+                &[],
+                0,
+                0,
+            );
+            (pre.clone(), pre, TransitionEffect::CoverageValidated)
+        }
+        CaseSemantic::Cov02 => {
+            let pre = lifecycle(
+                Complete,
+                Promoted,
+                Accepted,
+                Active,
+                Observed,
+                &[],
+                &[],
+                0,
+                0,
+            );
+            (pre.clone(), pre, TransitionEffect::ReportRendered)
+        }
+        CaseSemantic::Cov03 => {
+            let pre = lifecycle(
+                Complete,
+                Promoted,
+                Accepted,
+                Active,
+                Observed,
+                &[],
+                &[],
+                0,
+                0,
+            );
+            (pre.clone(), pre, TransitionEffect::TierExecuted)
+        }
+        CaseSemantic::Cov04 => {
+            let pre = lifecycle(
+                Complete,
+                Promoted,
+                Accepted,
+                Active,
+                Observed,
+                &[],
+                &[],
+                0,
+                0,
+            );
+            (pre.clone(), pre, TransitionEffect::HandoffFrozen)
+        }
+    }
+}
+
+fn expected_results(semantic: CaseSemantic, request_count: usize) -> Vec<ExpectedResult> {
+    let result = match semantic {
+        CaseSemantic::Neg04
+        | CaseSemantic::Neg05
+        | CaseSemantic::Neg06
+        | CaseSemantic::Neg07
+        | CaseSemantic::Neg08
+        | CaseSemantic::Neg09
+        | CaseSemantic::Neg11
+        | CaseSemantic::Neg12
+        | CaseSemantic::Neg13
+        | CaseSemantic::Neg14
+        | CaseSemantic::Rpl02
+        | CaseSemantic::Rpl03 => ExpectedResult::CoordinationRejected,
+        CaseSemantic::Neg10 => ExpectedResult::StaleGeneration,
+        CaseSemantic::Rec08 => ExpectedResult::AuthorizationDenied,
+        CaseSemantic::Res03 | CaseSemantic::Res04 => ExpectedResult::RetryableBackendFailure,
+        CaseSemantic::Top01
+        | CaseSemantic::Top02
+        | CaseSemantic::Top03
+        | CaseSemantic::Top04
+        | CaseSemantic::Top05
+        | CaseSemantic::Top06
+        | CaseSemantic::Top07
+        | CaseSemantic::Top08
+        | CaseSemantic::Top09
+        | CaseSemantic::Top10
+        | CaseSemantic::Neg01
+        | CaseSemantic::Neg02
+        | CaseSemantic::Neg03
+        | CaseSemantic::Rpl01
+        | CaseSemantic::Rpl04
+        | CaseSemantic::Rpl05
+        | CaseSemantic::Rpl06
+        | CaseSemantic::Rpl07
+        | CaseSemantic::Rec01
+        | CaseSemantic::Rec02
+        | CaseSemantic::Rec03
+        | CaseSemantic::Rec04
+        | CaseSemantic::Rec05
+        | CaseSemantic::Rec06
+        | CaseSemantic::Rec07
+        | CaseSemantic::Rec09
+        | CaseSemantic::Res01
+        | CaseSemantic::Res02
+        | CaseSemantic::Res05
+        | CaseSemantic::Cov01
+        | CaseSemantic::Cov02
+        | CaseSemantic::Cov03
+        | CaseSemantic::Cov04 => ExpectedResult::Success,
+    };
+    if semantic == CaseSemantic::Rpl02 {
+        vec![result; request_count]
+    } else {
+        vec![result]
+    }
+}
+
+type TransitionSets = (
+    BTreeSet<TaskReference>,
+    BTreeSet<TaskReference>,
+    BTreeSet<TaskReference>,
+    BTreeSet<TaskReference>,
+    BTreeSet<TaskReference>,
+    BTreeSet<TaskReference>,
+    BTreeSet<TaskReference>,
+);
+
+fn transition_sets(semantic: CaseSemantic) -> TransitionSets {
+    use TaskReference::{Four, One, Three, Two};
+    let set = |tasks: &[TaskReference]| tasks.iter().copied().collect::<BTreeSet<_>>();
+    let empty = || BTreeSet::new();
+    match semantic {
+        CaseSemantic::Rpl04 => (
+            empty(),
+            empty(),
+            set(&[One]),
+            empty(),
+            empty(),
+            empty(),
+            set(&[One]),
+        ),
+        CaseSemantic::Rpl05 | CaseSemantic::Rpl07 => (
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            set(&[One]),
+        ),
+        CaseSemantic::Rec01 => (
+            set(&[Three]),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+        ),
+        CaseSemantic::Rec02 => (
+            empty(),
+            set(&[One]),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            set(&[One]),
+        ),
+        CaseSemantic::Rec03 => (
+            empty(),
+            set(&[One, Two, Three]),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            set(&[One, Two, Three]),
+        ),
+        CaseSemantic::Rec04 => (
+            set(&[Four]),
+            set(&[One, Two, Three]),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            set(&[One, Two, Three]),
+        ),
+        CaseSemantic::Rec05 => (
+            set(&[One, Two, Three]),
+            empty(),
+            empty(),
+            empty(),
+            set(&[Four]),
+            empty(),
+            set(&[Four]),
+        ),
+        CaseSemantic::Rec06 => (
+            set(&[Two, Three, Four]),
+            set(&[One]),
+            empty(),
+            empty(),
+            empty(),
+            set(&[One]),
+            empty(),
+        ),
+        CaseSemantic::Rec07 => (
+            set(&[Three]),
+            set(&[One]),
+            set(&[One]),
+            empty(),
+            empty(),
+            empty(),
+            set(&[One]),
+        ),
+        CaseSemantic::Rec08 => (
+            set(&[One, Two, Three, Four]),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+        ),
+        CaseSemantic::Rec09 => (
+            set(&[One, Two, Three, Four]),
+            empty(),
+            empty(),
+            set(&[One]),
+            empty(),
+            empty(),
+            empty(),
+        ),
+        CaseSemantic::Res01 | CaseSemantic::Res02 | CaseSemantic::Res03 | CaseSemantic::Res04 => (
+            set(&[One, Two, Three, Four]),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+        ),
+        CaseSemantic::Res05 => (
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            set(&[One]),
+        ),
+        CaseSemantic::Top01
+        | CaseSemantic::Top02
+        | CaseSemantic::Top03
+        | CaseSemantic::Top04
+        | CaseSemantic::Top05
+        | CaseSemantic::Top06
+        | CaseSemantic::Top07
+        | CaseSemantic::Top08
+        | CaseSemantic::Top09
+        | CaseSemantic::Top10
+        | CaseSemantic::Neg01
+        | CaseSemantic::Neg02
+        | CaseSemantic::Neg03
+        | CaseSemantic::Neg04
+        | CaseSemantic::Neg05
+        | CaseSemantic::Neg06
+        | CaseSemantic::Neg07
+        | CaseSemantic::Neg08
+        | CaseSemantic::Neg09
+        | CaseSemantic::Neg10
+        | CaseSemantic::Neg11
+        | CaseSemantic::Neg12
+        | CaseSemantic::Neg13
+        | CaseSemantic::Neg14
+        | CaseSemantic::Rpl01
+        | CaseSemantic::Rpl02
+        | CaseSemantic::Rpl03
+        | CaseSemantic::Rpl06
+        | CaseSemantic::Cov01
+        | CaseSemantic::Cov02
+        | CaseSemantic::Cov03
+        | CaseSemantic::Cov04 => (
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+        ),
+    }
+}
+
+fn descriptor_for_case(case_id: CaseId) -> CaseDescriptor {
+    let semantic = CaseSemantic::from_case_id(case_id);
+    let requests = requests_for_semantic(semantic);
+    let (pre, post, effect) = lifecycle_for_semantic(semantic);
+    let (preserved, invalidated, released, evidence_invalidated, added, removed, reseeded) =
+        transition_sets(semantic);
+    CaseDescriptor {
+        semantic,
+        precondition: CasePrecondition {
+            semantic,
+            lifecycle: pre,
+        },
+        expected_results: expected_results(semantic, requests.len()),
+        transition: ExpectedTransition {
+            semantic,
+            effect,
+            post,
+            preserved,
+            invalidated,
+            released,
+            evidence_invalidated,
+            added,
+            removed,
+            reseeded,
+        },
+        readback: ReadbackDescription {
+            semantic,
+            client: CaptureSlot::PrimaryClient,
+            workspace: CaptureSlot::Workspace,
+            target: CaptureSlot::PrimaryTarget,
+            axes: ReadbackAxis::ALL.into_iter().collect(),
+        },
+        requests,
     }
 }
