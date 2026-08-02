@@ -12,17 +12,17 @@ The standalone P04 packet is the only active planning authority.
 | `plans/cycles/p04-server-owned-hierarchy-c02-declarative-harness-foundation.md` | complete | `0f00faac02fba94f693edfffbf5388524b0c0ca2caa1289e734e39d6caf99e7e` | `5f70414b33c713830cfa83eb2d2e1152423b6671` |
 | `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | complete | `9001ee145bc93636c1600470cd02f19bd3c111e77401982823cf544b9f3f1b14` | `8d588fff59d6c72c4adebd821d2c616cc5f92a54` |
 | `plans/cycles/p04-server-owned-hierarchy-c04-generated-lifecycle-model-cases.md` | complete | `fe72fddd0cd30279c0d012ec9fd4daaa58192d4c7969d691fb9d1520e86f02a7` | `3368e1fcf6687820f27cb97f46545a9a4c9e8062` |
-| `plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md` | draft | pending review | pending review |
-| `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv` | draft companion matrix | `54d487309805e88625226e1d6312e2612a149225161d0e924289eff60d9ac22d` | pending review |
+| `plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md` | in progress | `93e85aff3d13eea78b4a43747d009a6e9586e32a745dbde2a6df55c85ea094ff` | `283c95bfd4baf975a6e72dacd675629dafb40670` |
+| `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv` | reviewed companion matrix | `54d487309805e88625226e1d6312e2612a149225161d0e924289eff60d9ac22d` | `283c95bfd4baf975a6e72dacd675629dafb40670` |
 
 `C04 Generated Lifecycle Model Cases` received a clean holistic verdict, was
 published, and was remotely read back at
 `e6f8f4851717615f40efd8254289a152df97f078`. Its handoff freezes the generated
 types, pair report, template capabilities, receipt schema, and filters while
 leaving dependency topology and active replanning to C05. The current cycle is
-`C05 Replanning And Dependency Topology` at that exact base; its next action is
-review of the draft plan and 49-row companion matrix. No C05 implementation or
-later detailed cycle plan exists.
+`C05 Replanning And Dependency Topology` at that exact base. Its 49-row matrix
+and 397-line cycle plan received a clean planning review; T01 is the current
+action. No C05 implementation commit or later detailed cycle plan exists.
 
 ## 2. Historical Evidence
 
