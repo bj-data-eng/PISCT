@@ -6,6 +6,58 @@ use super::dependency_replanning_matrix::{
 
 const MAX_PUBLIC_STEPS: usize = 12;
 
+const AUTHORED_MATRIX_ROWS: [&str; 49] = [
+    "TOP-01\tT03\ttopology\tno dependencies\tread next action\tfour pending tasks\tsuccess\tfirst task is eligible and dependency lists are empty",
+    "TOP-02\tT03\ttopology\tchain T02->T01\tadd T01 to T02\tboth tasks pending\tsuccess\tT02 is blocked until T01 implementation and immediate review are accepted",
+    "TOP-03\tT03\ttopology\tchain T03->T02->T01\tadd two ordered edges\tthree tasks pending\tsuccess\teligibility advances T01 then T02 then T03 only after each immediate review",
+    "TOP-04\tT03\ttopology\tfan-in T03->{T01,T02}\tadd T02 and T01 in reverse request order\tthree tasks pending\tsuccess\tstored dependencies are canonical and T03 waits for both accepted reviews",
+    "TOP-05\tT03\ttopology\tfan-out {T02,T03}->T01\tadd the shared prerequisite to two tasks\tthree tasks pending\tsuccess\tT02 and T03 become eligible in numeric order after T01 review",
+    "TOP-06\tT03\ttopology\tindependent branches T02->T01 and T04->T03\tadd two disjoint edges\tfour tasks pending\tsuccess\tT01 and T03 are independently eligible in numeric order",
+    "TOP-07\tT03\ttopology\tremove blocking edge\tremove T01 from T02\tT02 is pending and blocked by T01\tsuccess\tT02 becomes eligible without changing allocation cursor",
+    "TOP-08\tT03\ttopology\tadd then remove same edge\tadd T01 to T02 then remove it\tboth tasks pending\tsuccess\tfinal graph and readiness equal the no-dependency baseline",
+    "TOP-09\tT03\ttopology\tcanonical dependency order\tadd T03 T01 T02 to T04 in one batch\tfour tasks pending\tsuccess\treadback sorts dependencies by canonical numeric path",
+    "TOP-10\tT03\ttopology\tcanonical eligible order\tread next action\tmultiple independent eligible tasks\tsuccess\tselection follows lifecycle precedence then numeric path order",
+    "NEG-01\tT04\tinvalid topology\tduplicate add in one batch\tadd T01 twice to T02\tboth tasks pending\tsuccess\tone canonical edge exists and readiness changes once",
+    "NEG-02\tT04\tinvalid topology\trepeated existing add\tadd existing T01 edge to T02\tT02 already depends on T01\tsuccess\tgraph is unchanged and contains no duplicate edge",
+    "NEG-03\tT04\tinvalid topology\tabsent remove\tremove T01 from T02\tT02 has no dependencies\tsuccess\tgraph and readiness remain unchanged",
+    "NEG-04\tT04\tinvalid topology\tself edge\tadd T01 to T01\tT01 pending\tcoordination_rejected\tfull status and allocation cursor have no effect",
+    "NEG-05\tT04\tinvalid topology\ttwo-node cycle\tadd T01 to T02\tT01 already depends on T02\tcoordination_rejected\tprior graph readiness lifecycle revision and cursor are unchanged",
+    "NEG-06\tT04\tinvalid topology\tlong cycle\tadd T01 to T03\tT01->T02 and T02->T03 already exist\tcoordination_rejected\tprior graph readiness lifecycle revision and cursor are unchanged",
+    "NEG-07\tT04\tinvalid topology\tunknown target\tadd unknown same-project task to T02\tT02 pending\tcoordination_rejected\tfull status and allocation cursor have no effect",
+    "NEG-08\tT04\tinvalid topology\tnon-task target\tadd cycle path to T02\tT02 pending\tcoordination_rejected\tfull status and allocation cursor have no effect",
+    "NEG-09\tT04\tinvalid topology\tcross-project target\tadd P02 task to P01 task\tboth projects exist\tcoordination_rejected\tboth project readbacks and cursors have no effect",
+    "NEG-10\tT04\tinvalid topology\tstale generation\tadd valid edge with old generation\ttarget has newer generation\tstale_generation\texpected and observed generation plus exact no-effect readback",
+    "NEG-11\tT04\tinvalid topology\tineligible target state\tadd valid edge to checked-out completed or accepted implementation\timplementation is not pending or returned\tcoordination_rejected\tassignment graph readiness and cursor have no effect",
+    "NEG-12\tT04\tinvalid topology\tactive candidate freeze\tadd valid edge while replacement snapshot is under review\tplanning candidate active\tcoordination_rejected\taccepted graph candidate basis assignments and cursor have no effect",
+    "NEG-13\tT04\tinvalid topology\tmixed batch dependency failure\tinsert valid document section and add self edge\tT01 pending with unchanged document\tcoordination_rejected\tdocument graph readiness lifecycle revision and allocation cursor have no effect",
+    "NEG-14\tT04\tinvalid topology\tmixed batch document failure\treplace unknown document section and add valid T01 edge to T02\tboth tasks pending with no dependency\tcoordination_rejected\tdocument graph readiness lifecycle revision and allocation cursor have no effect",
+    "RPL-01\tT05\treplanning\tactive proposal\tpublish replacement snapshot during implementation\taccepted snapshot and active assignments\tsuccess\tcandidate basis and one planning-review action appear atomically",
+    "RPL-02\tT05\treplanning\tcandidate freeze\tattempt next mutation submit verify correction and dependency edit\tcandidate under review\tcoordination_rejected\teach operation has exact public no-effect readback",
+    "RPL-03\tT05\treplanning\tnested proposal\tpublish a second candidate\tone candidate is active\tcoordination_rejected\tcandidate basis review action and lifecycle stage are unchanged",
+    "RPL-04\tT05\treplanning\treview rejection\tsubmit planning review as rejected\tcandidate review checked out\tsuccess\taccepted basis remains candidate returns to authoring and implementation is interrupted",
+    "RPL-05\tT05\treplanning\treturned author resumption\treturn and reseed replacement author\tcandidate returned for correction\tsuccess\texact retry retains key and reseed advances generation without changing accepted basis",
+    "RPL-06\tT05\treplanning\trevised candidate after rejection\tpublish corrected snapshot and reserve review\treturned author completed\tsuccess\tone new review action closes the corrected candidate basis",
+    "RPL-07\tT05\treplanning\treview assignment return\treturn and reserve planning-review assignment\tcandidate review pending or checked out\tsuccess\texact retry retains assignment and reseed advances only its generation",
+    "REC-01\tT06\treconciliation\tindependent preservation\taccept candidate changing T01\tT03 independent of T01\tsuccess\tT03 action assignment and generation are preserved",
+    "REC-02\tT06\treconciliation\tdirect task replacement\taccept candidate changing T01\tT01 has accepted or active work\tsuccess\tT01 work and immediate review invalidate and replacement generation advances",
+    "REC-03\tT06\treconciliation\tdependency closure\taccept candidate changing T01\tT02 depends transitively on T01\tsuccess\tT01 and the full dependent closure invalidate and reseed in canonical order",
+    "REC-04\tT06\treconciliation\tancestor closure\taccept candidate changing cycle or sequence revision\tmultiple descendant tasks exist\tsuccess\tall affected descendants invalidate while unrelated branches remain",
+    "REC-05\tT06\treconciliation\tadded task\taccept candidate containing new task\tprior accepted snapshot lacks task\tsuccess\tnew pending implementation action is seeded without disturbing preserved work",
+    "REC-06\tT06\treconciliation\tremoved task\taccept candidate omitting task\tprior task has lifecycle actions\tsuccess\tremoved task actions invalidate and no replacement action is seeded",
+    "REC-07\tT06\treconciliation\tactive reservation release\taccept candidate invalidating checked-out work\tGit reservation is active\tsuccess\treservation releases atomically and replacement generation advances",
+    "REC-08\tT06\treconciliation\tstale authority after promotion\tuse invalidated assignment key and generation\tcandidate accepted and replacement exists\tauthorization_denied\tnew action and accepted basis remain unchanged",
+    "REC-09\tT06\treconciliation\tplanning evidence invalidation\taccept candidate changing reviewed revision\tcurrent findings and review evidence bind old revision\tsuccess\tonly superseded planning findings and evidence cease to be current",
+    "RES-01\tT07\tresumption\treturned candidate rebuild\trebuild projections after review rejection\tcandidate returned for authoring\tsuccess\taccepted candidate interrupted stage and replacement author bytes are identical",
+    "RES-02\tT07\tresumption\taccepted reconciliation rebuild\trebuild projections after promotion\tmixed preserved invalidated and replacement actions\tsuccess\tgraph readiness actions generations reservations and evidence bytes are identical",
+    "RES-03\tT07\tresumption\tproposal rollback\tforce pre-commit failure during proposal\tactive implementation\tretryable backend failure\tno candidate review action lifecycle or cursor residue",
+    "RES-04\tT07\tresumption\tpromotion rollback\tforce pre-commit failure during acceptance\tcompleted planning review\tretryable backend failure\tcandidate review reservations findings and accepted basis remain retryable",
+    "RES-05\tT07\tresumption\tpost-restart continuation\tcontinue returned then corrected candidate through public stdio\tfresh process over retained store\tsuccess\tsame deterministic next action and normalized readback as uninterrupted execution",
+    "COV-01\tT08\tcoverage\tmatrix ownership\tvalidate this TSV\tall rows loaded\tsuccess\tevery row is unique task-owned and executed or explicitly negative-proved",
+    "COV-02\tT08\tcoverage\treport stability\trender topology and replanning coverage\tall cases executed\tsuccess\treport is sorted byte-stable and receipt/readback linked",
+    "COV-03\tT08\tcoverage\ttier authority\trun comprehensive scenario and mandatory fast rows\tregistry validated\tsuccess\tC05 evidence supplements and cannot replace mandatory fast coverage",
+    "COV-04\tT08\tcoverage\tC06 handoff\tfreeze dependency and replanning vocabulary\tC05 gates clean\tsuccess\tno C06 document matrix or detailed C06 plan is created before publication",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum PublicOperation {
     CoordinatorEdit,
@@ -210,6 +262,10 @@ impl CaseSemantic {
             "COV-04" => Self::Cov04,
             unknown => panic!("matrix parser admitted undeclared case {unknown}"),
         }
+    }
+
+    const fn authored_row_index(self) -> usize {
+        self as usize
     }
 }
 
@@ -509,6 +565,7 @@ pub(super) struct ReadbackDescription {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CaseDescriptor {
     pub(super) semantic: CaseSemantic,
+    pub(super) authored_row: &'static str,
     pub(super) precondition: CasePrecondition,
     pub(super) requests: Vec<PublicRequestShape>,
     pub(super) expected_results: Vec<ExpectedResult>,
@@ -869,8 +926,11 @@ pub(super) struct AuthoredPublicProgram {
 }
 
 impl AuthoredPublicProgram {
-    fn lower(case: &MatrixCase, fixture_ordinal: usize) -> Self {
+    fn lower(case: &MatrixCase, fixture_ordinal: usize) -> Result<Self, ProgramValidationError> {
         let descriptor = descriptor_for_case(case.id());
+        if !case.matches_authored_row(descriptor.authored_row) {
+            return Err(ProgramValidationError::DescriptorMismatch);
+        }
         let requests = descriptor.requests.clone();
         let operations = requests
             .iter()
@@ -909,7 +969,7 @@ impl AuthoredPublicProgram {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        Self {
+        Ok(Self {
             case_id: case.id(),
             id: ProgramId(format!("p04-c05-t02-{}", case.id().as_str())),
             fixture_identity: format!(
@@ -932,7 +992,7 @@ impl AuthoredPublicProgram {
                 expected_database_residue: 0,
             }],
             descriptor,
-        }
+        })
     }
 
     pub(super) fn validate(self) -> Result<ValidatedPublicProgram, ProgramValidationError> {
@@ -1232,6 +1292,10 @@ impl DependencyReplanningPrograms {
         let mut fixtures = BTreeSet::new();
         for (index, case) in matrix.cases().iter().enumerate() {
             let program = AuthoredPublicProgram::lower(case, index + 1)
+                .map_err(|error| ProgramCatalogError::InvalidProgram {
+                    case: case.id(),
+                    error,
+                })?
                 .validate()
                 .map_err(|error| ProgramCatalogError::InvalidProgram {
                     case: case.id(),
@@ -1282,6 +1346,14 @@ pub(super) fn authored_program_for_test(
     case: &MatrixCase,
     fixture_ordinal: usize,
 ) -> AuthoredPublicProgram {
+    AuthoredPublicProgram::lower(case, fixture_ordinal).expect("canonical authored matrix row")
+}
+
+#[cfg(test)]
+pub(super) fn try_authored_program_for_test(
+    case: &MatrixCase,
+    fixture_ordinal: usize,
+) -> Result<AuthoredPublicProgram, ProgramValidationError> {
     AuthoredPublicProgram::lower(case, fixture_ordinal)
 }
 
@@ -2760,6 +2832,7 @@ fn descriptor_for_case(case_id: CaseId) -> CaseDescriptor {
         transition_sets(semantic);
     CaseDescriptor {
         semantic,
+        authored_row: AUTHORED_MATRIX_ROWS[semantic.authored_row_index()],
         precondition: CasePrecondition {
             semantic,
             lifecycle: pre,

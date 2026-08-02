@@ -4,15 +4,16 @@ use super::{
         TaskIdentity,
     },
     dependency_replanning_program::{
-        AssignmentReference, BasisState, CaptureSlot, CapturedBindings, DescriptorActionState,
-        DescriptorStage, GenerationReference, LifecycleDescriptor, ProgramToken, TaskReference,
+        AssignmentReference, BasisState, CaptureSlot, CapturedBindings, ContextReference,
+        DescriptorActionState, DescriptorStage, ExpectedTransition, GenerationReference,
+        LifecycleDescriptor, ProgramToken, ReviewLifecycleState, TaskLifecycleState, TaskReference,
         ValidatedPublicProgram,
     },
     dependency_replanning_receipt::{
         AuthoritativeTestReceipt, CaptureNormalizationError, CleanupReport, NormalizedActionState,
         NormalizedAssignmentState, NormalizedGitEvidenceState, NormalizedPlanningState,
-        NormalizedPublicReadback, NormalizedPublicState, NormalizedStage, ObservationEvidence,
-        PublicResultClass, PublicResultEnvelope,
+        NormalizedPublicReadback, NormalizedPublicState, NormalizedReconciliationState,
+        NormalizedStage, ObservationEvidence, PublicResultClass, PublicResultEnvelope,
     },
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,19 +72,31 @@ impl PreparedObservationClosure {
         let expected_pre_state = expected_state(
             bindings,
             &program.descriptor().precondition.lifecycle,
+            Some(&program.descriptor().transition),
+            None,
+            false,
             oracle_pre_state.edges().clone(),
             oracle_pre_state.eligible_tasks(),
         );
         let expected_post_state = expected_state(
             bindings,
             &program.descriptor().transition.post,
+            Some(&program.descriptor().transition),
+            Some(&program.descriptor().precondition.lifecycle),
+            true,
             oracle.expected_edges().clone(),
             oracle.expected_eligible().to_vec(),
         );
         validate_pre_state_bindings(bindings, &expected_pre_state)?;
         validate_stable_post_bindings(bindings, &expected_post_state)?;
+        let expected_eligible_from_oracle = oracle
+            .expected_eligible()
+            .iter()
+            .copied()
+            .filter(|task| expected_post_state.task_paths.contains_key(task))
+            .collect::<Vec<_>>();
         if expected_post_state.dependencies != *oracle.expected_edges()
-            || expected_post_state.eligible != oracle.expected_eligible()
+            || expected_post_state.eligible != expected_eligible_from_oracle
         {
             return Err(ObservationError::OracleMismatch);
         }
@@ -205,6 +218,9 @@ fn expected_result(
 fn expected_state(
     bindings: &CapturedBindings,
     lifecycle: &LifecycleDescriptor,
+    transition: Option<&ExpectedTransition>,
+    pre_lifecycle: Option<&LifecycleDescriptor>,
+    post: bool,
     dependencies: BTreeSet<super::dependency_replanning_matrix::DependencyEdge>,
     eligible: Vec<TaskIdentity>,
 ) -> NormalizedPublicState {
@@ -217,56 +233,136 @@ fn expected_state(
         CaptureSlot::TaskThreePath,
         CaptureSlot::TaskFourPath,
     ];
-    let task_paths = tasks
-        .into_iter()
-        .zip(task_slots)
-        .map(|(task, slot)| (task, bindings.text(slot).to_owned()))
-        .collect();
-    let generation = match lifecycle.generation {
-        GenerationReference::Requested => bindings.number(CaptureSlot::RequestedGeneration),
-        GenerationReference::Observed => bindings.number(CaptureSlot::ObservedGeneration),
-        GenerationReference::Next => bindings.number(CaptureSlot::ObservedGeneration) + 1,
-    };
-    let stage = normalized_stage(lifecycle.stage);
-    let assignment_state = match lifecycle.action {
-        DescriptorActionState::Pending | DescriptorActionState::Returned => {
-            NormalizedActionState::Pending
+    let all_references = [
+        TaskReference::One,
+        TaskReference::Two,
+        TaskReference::Three,
+        TaskReference::Four,
+    ];
+    let mut members = all_references.into_iter().collect::<BTreeSet<_>>();
+    if let Some(transition) = transition {
+        if post {
+            members.retain(|reference| !transition.removed.contains(reference));
+        } else {
+            members.retain(|reference| !transition.added.contains(reference));
         }
-        DescriptorActionState::Reserved => NormalizedActionState::Reserved,
-        DescriptorActionState::Accepted => NormalizedActionState::Accepted,
-        DescriptorActionState::Invalidated => NormalizedActionState::Invalidated,
-    };
-    let (role, action) = match lifecycle.assignment {
-        AssignmentReference::Active => ("worker", "implement"),
-        AssignmentReference::ReturnedAuthor => ("author", "revise_planning"),
-        AssignmentReference::PlanningReview => ("reviewer", "review_planning"),
-        AssignmentReference::Invalidated => ("worker", "invalidated_implementation"),
-    };
-    let assignment = NormalizedAssignmentState {
-        assignment: bindings.text(CaptureSlot::Assignment).to_owned(),
-        generation,
-        context_key: bindings.text(CaptureSlot::ContextKey).to_owned(),
-        context_digest: bindings.text(CaptureSlot::ContextDigest).to_owned(),
-        role: role.into(),
-        action: action.into(),
-        stage,
-        state: assignment_state,
-        dependencies: Vec::new(),
-        reservation_owner: (assignment_state == NormalizedActionState::Reserved)
-            .then(|| bindings.text(CaptureSlot::PrimaryClient).to_owned()),
-        persisted_gate_digest: None,
-    };
-    let reservations = lifecycle
+    }
+    let task_paths = all_references
+        .into_iter()
+        .zip(tasks)
+        .zip(task_slots)
+        .filter(|((reference, _), _)| members.contains(reference))
+        .map(|((_, task), slot)| (task, bindings.text(slot).to_owned()))
+        .collect::<BTreeMap<_, _>>();
+    let stage = normalized_stage(lifecycle.stage);
+    let mut task_lifecycle = lifecycle
+        .task_states
+        .iter()
+        .filter(|(reference, _)| members.contains(reference))
+        .filter_map(|(reference, state)| {
+            task_for_reference(*reference, tasks).map(|task| (task, *state))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut immediate_review_lifecycle = lifecycle
+        .review_states
+        .iter()
+        .filter(|(reference, _)| members.contains(reference))
+        .filter_map(|(reference, state)| {
+            task_for_reference(*reference, tasks).map(|task| (task, *state))
+        })
+        .collect::<BTreeMap<_, _>>();
+    if post && let Some(transition) = transition {
+        for reference in &transition.invalidated {
+            let Some(task) = task_for_reference(*reference, tasks) else {
+                continue;
+            };
+            if transition.removed.contains(reference) {
+                task_lifecycle.remove(&task);
+                immediate_review_lifecycle.remove(&task);
+            } else if transition.reseeded.contains(reference) {
+                task_lifecycle.insert(task, TaskLifecycleState::Pending);
+                immediate_review_lifecycle.insert(task, ReviewLifecycleState::NotStarted);
+            } else {
+                task_lifecycle.insert(task, TaskLifecycleState::Invalidated);
+                immediate_review_lifecycle.insert(task, ReviewLifecycleState::Invalidated);
+            }
+        }
+        for reference in &transition.added {
+            if let Some(task) = task_for_reference(*reference, tasks) {
+                task_lifecycle.insert(task, TaskLifecycleState::Pending);
+                immediate_review_lifecycle.insert(task, ReviewLifecycleState::NotStarted);
+            }
+        }
+        if let Some(pre_lifecycle) = pre_lifecycle {
+            for reference in &transition.preserved {
+                if let Some(task) = task_for_reference(*reference, tasks) {
+                    task_lifecycle.insert(task, pre_lifecycle.task_states[reference]);
+                    immediate_review_lifecycle.insert(task, pre_lifecycle.review_states[reference]);
+                }
+            }
+        }
+    }
+    let assignments = members
+        .iter()
+        .filter_map(|reference| {
+            let task = task_for_reference(*reference, tasks)?;
+            let source = if post
+                && transition.is_some_and(|transition| transition.preserved.contains(reference))
+            {
+                pre_lifecycle.unwrap_or(lifecycle)
+            } else {
+                lifecycle
+            };
+            Some((
+                task,
+                expected_assignment(
+                    *reference,
+                    task,
+                    source,
+                    ExpectedAssignmentContext {
+                        transition,
+                        post,
+                        dependencies: &dependencies,
+                        task_paths: &task_paths,
+                        bindings,
+                    },
+                ),
+            ))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut reservations = lifecycle
         .reservations
         .iter()
         .filter_map(|reference| task_for_reference(*reference, tasks))
-        .collect();
-    let evidence_digests = lifecycle
+        .collect::<BTreeSet<_>>();
+    let mut evidence_digests = lifecycle
         .evidence
         .iter()
         .filter_map(|reference| task_for_reference(*reference, tasks))
         .map(|task| (task, bindings.text(CaptureSlot::ContextDigest).to_owned()))
-        .collect();
+        .collect::<BTreeMap<_, _>>();
+    if post && let Some(transition) = transition {
+        for reference in transition.released.iter().chain(&transition.invalidated) {
+            if let Some(task) = task_for_reference(*reference, tasks) {
+                reservations.remove(&task);
+            }
+        }
+        for reference in transition
+            .evidence_invalidated
+            .iter()
+            .chain(&transition.invalidated)
+        {
+            if let Some(task) = task_for_reference(*reference, tasks) {
+                evidence_digests.remove(&task);
+            }
+        }
+        for reference in &transition.removed {
+            if let Some(task) = task_for_reference(*reference, tasks) {
+                reservations.remove(&task);
+                evidence_digests.remove(&task);
+            }
+        }
+    }
     let candidate_snapshot = match lifecycle.basis {
         BasisState::AcceptedOnly | BasisState::Promoted => None,
         BasisState::CandidateUnderReview
@@ -275,6 +371,10 @@ fn expected_state(
             Some(bindings.text(CaptureSlot::CandidateSnapshot).to_owned())
         }
     };
+    let eligible = eligible
+        .into_iter()
+        .filter(|task| task_paths.contains_key(task))
+        .collect();
     NormalizedPublicState {
         registered: true,
         workspace: bindings.text(CaptureSlot::Workspace).to_owned(),
@@ -290,9 +390,11 @@ fn expected_state(
             .expect("bounded revision delta"),
         stage,
         task_paths,
+        task_lifecycle,
+        immediate_review_lifecycle,
         dependencies,
         eligible,
-        assignments: BTreeMap::from([(tasks[0], assignment)]),
+        assignments,
         planning: NormalizedPlanningState {
             accepted_snapshot: bindings.text(CaptureSlot::AcceptedSnapshot).to_owned(),
             candidate_snapshot,
@@ -302,6 +404,7 @@ fn expected_state(
         },
         reservations,
         evidence_digests,
+        reconciliation: expected_reconciliation(transition, tasks),
         findings: Vec::new(),
         git_evidence: NormalizedGitEvidenceState {
             repository_head: "commit:fixture-head".into(),
@@ -311,6 +414,187 @@ fn expected_state(
         },
         generated_operation: None,
         publication: None,
+    }
+}
+
+struct ExpectedAssignmentContext<'a> {
+    transition: Option<&'a ExpectedTransition>,
+    post: bool,
+    dependencies: &'a BTreeSet<super::dependency_replanning_matrix::DependencyEdge>,
+    task_paths: &'a BTreeMap<TaskIdentity, String>,
+    bindings: &'a CapturedBindings,
+}
+
+fn expected_assignment(
+    reference: TaskReference,
+    task: TaskIdentity,
+    lifecycle: &LifecycleDescriptor,
+    context: ExpectedAssignmentContext<'_>,
+) -> NormalizedAssignmentState {
+    let ExpectedAssignmentContext {
+        transition,
+        post,
+        dependencies,
+        task_paths,
+        bindings,
+    } = context;
+    let reseeded =
+        post && transition.is_some_and(|transition| transition.reseeded.contains(&reference));
+    let replacement = reseeded
+        && transition.is_some_and(|transition| {
+            transition.invalidated.contains(&reference) || transition.added.contains(&reference)
+        });
+    let invalidated = post
+        && transition.is_some_and(|transition| {
+            transition.invalidated.contains(&reference) && !transition.reseeded.contains(&reference)
+        });
+    let generation = if reseeded {
+        bindings.number(CaptureSlot::ObservedGeneration) + 1
+    } else {
+        generation_value(lifecycle.generation, bindings)
+    };
+    let (role, action, assignment_stage, state, context) = if replacement {
+        (
+            "worker",
+            "implement",
+            NormalizedStage::Implementation,
+            NormalizedActionState::Pending,
+            ContextReference::Promoted,
+        )
+    } else if invalidated {
+        (
+            "worker",
+            "invalidated_implementation",
+            NormalizedStage::Implementation,
+            NormalizedActionState::Invalidated,
+            ContextReference::Stale,
+        )
+    } else if reference == TaskReference::One {
+        let (role, action) = match lifecycle.assignment {
+            AssignmentReference::Active => ("worker", "implement"),
+            AssignmentReference::ReturnedAuthor => ("author", "revise_planning"),
+            AssignmentReference::PlanningReview => ("reviewer", "review_planning"),
+            AssignmentReference::Invalidated => ("worker", "invalidated_implementation"),
+        };
+        (
+            role,
+            action,
+            normalized_stage(lifecycle.stage),
+            normalized_action(lifecycle.action),
+            lifecycle.context,
+        )
+    } else {
+        (
+            "worker",
+            "implement",
+            NormalizedStage::Implementation,
+            task_action_state(lifecycle.task_states[&reference]),
+            lifecycle.context,
+        )
+    };
+    let suffix = task_suffix(reference);
+    let context = context_label(context);
+    let dependency_paths = dependencies
+        .iter()
+        .filter(|edge| edge.target() == task)
+        .filter_map(|edge| task_paths.get(&edge.prerequisite()).cloned())
+        .collect();
+    NormalizedAssignmentState {
+        assignment: format!(
+            "{}:{suffix}:g{generation}",
+            bindings.text(CaptureSlot::Assignment)
+        ),
+        generation,
+        context_key: format!(
+            "{}:{suffix}:{context}",
+            bindings.text(CaptureSlot::ContextKey)
+        ),
+        context_digest: format!(
+            "{}:{suffix}:{context}",
+            bindings.text(CaptureSlot::ContextDigest)
+        ),
+        role: role.into(),
+        action: action.into(),
+        stage: assignment_stage,
+        state,
+        dependencies: dependency_paths,
+        reservation_owner: (state == NormalizedActionState::Reserved)
+            .then(|| bindings.text(CaptureSlot::PrimaryClient).to_owned()),
+        persisted_gate_digest: None,
+    }
+}
+
+fn expected_reconciliation(
+    transition: Option<&ExpectedTransition>,
+    tasks: [TaskIdentity; 4],
+) -> NormalizedReconciliationState {
+    let map = |references: Option<&BTreeSet<TaskReference>>| {
+        references
+            .into_iter()
+            .flatten()
+            .filter_map(|reference| task_for_reference(*reference, tasks))
+            .collect::<BTreeSet<_>>()
+    };
+    NormalizedReconciliationState {
+        preserved: map(transition.map(|value| &value.preserved)),
+        invalidated: map(transition.map(|value| &value.invalidated)),
+        released: map(transition.map(|value| &value.released)),
+        evidence_invalidated: map(transition.map(|value| &value.evidence_invalidated)),
+        added: map(transition.map(|value| &value.added)),
+        removed: map(transition.map(|value| &value.removed)),
+        reseeded: map(transition.map(|value| &value.reseeded)),
+    }
+}
+
+fn generation_value(reference: GenerationReference, bindings: &CapturedBindings) -> u64 {
+    match reference {
+        GenerationReference::Requested => bindings.number(CaptureSlot::RequestedGeneration),
+        GenerationReference::Observed => bindings.number(CaptureSlot::ObservedGeneration),
+        GenerationReference::Next => bindings.number(CaptureSlot::ObservedGeneration) + 1,
+    }
+}
+
+fn normalized_action(action: DescriptorActionState) -> NormalizedActionState {
+    match action {
+        DescriptorActionState::Pending | DescriptorActionState::Returned => {
+            NormalizedActionState::Pending
+        }
+        DescriptorActionState::Reserved => NormalizedActionState::Reserved,
+        DescriptorActionState::Accepted => NormalizedActionState::Accepted,
+        DescriptorActionState::Invalidated => NormalizedActionState::Invalidated,
+    }
+}
+
+fn task_action_state(state: TaskLifecycleState) -> NormalizedActionState {
+    match state {
+        TaskLifecycleState::Pending | TaskLifecycleState::Returned => {
+            NormalizedActionState::Pending
+        }
+        TaskLifecycleState::CheckedOut => NormalizedActionState::Reserved,
+        TaskLifecycleState::Completed | TaskLifecycleState::Accepted => {
+            NormalizedActionState::Accepted
+        }
+        TaskLifecycleState::Invalidated => NormalizedActionState::Invalidated,
+    }
+}
+
+const fn task_suffix(reference: TaskReference) -> &'static str {
+    match reference {
+        TaskReference::One => "T01",
+        TaskReference::Two => "T02",
+        TaskReference::Three => "T03",
+        TaskReference::Four => "T04",
+        TaskReference::Unknown | TaskReference::ForeignOne | TaskReference::Cycle => "invalid",
+    }
+}
+
+const fn context_label(context: ContextReference) -> &'static str {
+    match context {
+        ContextReference::Accepted => "accepted",
+        ContextReference::Candidate => "candidate",
+        ContextReference::Returned => "returned",
+        ContextReference::Promoted => "promoted",
+        ContextReference::Stale => "stale",
     }
 }
 
@@ -352,37 +636,35 @@ fn validate_pre_state_bindings(
     {
         return Err(ObservationError::CaptureBindingMismatch);
     }
-    let task_slots = [
-        CaptureSlot::TaskOnePath,
-        CaptureSlot::TaskTwoPath,
-        CaptureSlot::TaskThreePath,
-        CaptureSlot::TaskFourPath,
-    ];
-    if state.task_paths.len() != task_slots.len()
-        || !state
-            .task_paths
-            .values()
-            .zip(task_slots)
-            .all(|(path, slot)| path == bindings.text(slot))
+    if !task_paths_match_bindings(bindings, &state.task_paths)
+        || state.assignments.keys().ne(state.task_paths.keys())
+        || state.task_lifecycle.keys().ne(state.task_paths.keys())
+        || state
+            .immediate_review_lifecycle
+            .keys()
+            .ne(state.task_paths.keys())
     {
         return Err(ObservationError::CaptureBindingMismatch);
     }
-    let assignment = state
-        .assignments
-        .values()
-        .next()
-        .ok_or(ObservationError::CaptureBindingMismatch)?;
-    if assignment.assignment != bindings.text(CaptureSlot::Assignment)
-        || ![
-            bindings.number(CaptureSlot::RequestedGeneration),
-            bindings.number(CaptureSlot::ObservedGeneration),
-            bindings.number(CaptureSlot::ObservedGeneration) + 1,
-        ]
-        .contains(&assignment.generation)
-        || assignment.context_key != bindings.text(CaptureSlot::ContextKey)
-        || assignment.context_digest != bindings.text(CaptureSlot::ContextDigest)
-    {
-        return Err(ObservationError::CaptureBindingMismatch);
+    for assignment in state.assignments.values() {
+        if !assignment
+            .assignment
+            .starts_with(bindings.text(CaptureSlot::Assignment))
+            || ![
+                bindings.number(CaptureSlot::RequestedGeneration),
+                bindings.number(CaptureSlot::ObservedGeneration),
+                bindings.number(CaptureSlot::ObservedGeneration) + 1,
+            ]
+            .contains(&assignment.generation)
+            || !assignment
+                .context_key
+                .starts_with(bindings.text(CaptureSlot::ContextKey))
+            || !assignment
+                .context_digest
+                .starts_with(bindings.text(CaptureSlot::ContextDigest))
+        {
+            return Err(ObservationError::CaptureBindingMismatch);
+        }
     }
     Ok(())
 }
@@ -396,25 +678,45 @@ fn validate_stable_post_bindings(
     {
         return Err(ObservationError::CaptureBindingMismatch);
     }
-    let expected_paths = [
-        CaptureSlot::TaskOnePath,
-        CaptureSlot::TaskTwoPath,
-        CaptureSlot::TaskThreePath,
-        CaptureSlot::TaskFourPath,
-    ]
-    .into_iter()
-    .map(|slot| bindings.text(slot))
-    .collect::<Vec<_>>();
-    if state.task_paths.len() != expected_paths.len()
+    if !task_paths_match_bindings(bindings, &state.task_paths)
+        || state.assignments.keys().ne(state.task_paths.keys())
+        || state.task_lifecycle.keys().ne(state.task_paths.keys())
         || state
-            .task_paths
-            .values()
-            .map(String::as_str)
-            .ne(expected_paths)
+            .immediate_review_lifecycle
+            .keys()
+            .ne(state.task_paths.keys())
     {
         return Err(ObservationError::CaptureBindingMismatch);
     }
     Ok(())
+}
+
+fn task_paths_match_bindings(
+    bindings: &CapturedBindings,
+    task_paths: &BTreeMap<TaskIdentity, String>,
+) -> bool {
+    let tasks = [1_u16, 2, 3, 4].map(|number| {
+        TaskIdentity::new(
+            ProjectIdentity::new(1).expect("positive fixture project"),
+            1,
+            2,
+            5,
+            number,
+        )
+        .expect("positive fixture task")
+    });
+    let slots = [
+        CaptureSlot::TaskOnePath,
+        CaptureSlot::TaskTwoPath,
+        CaptureSlot::TaskThreePath,
+        CaptureSlot::TaskFourPath,
+    ];
+    task_paths.iter().all(|(task, path)| {
+        tasks
+            .iter()
+            .position(|candidate| candidate == task)
+            .is_some_and(|index| path == bindings.text(slots[index]))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

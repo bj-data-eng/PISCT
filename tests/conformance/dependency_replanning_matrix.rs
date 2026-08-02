@@ -203,6 +203,38 @@ impl MatrixCase {
     pub(super) fn required_readback(&self) -> &str {
         &self.required_readback
     }
+
+    pub(super) fn matches_authored_row(&self, row: &str) -> bool {
+        let fields = row.split('\t').collect::<Vec<_>>();
+        fields.len() == 8
+            && fields[0] == self.id.as_str()
+            && OwnerTask::parse(fields[1]) == Some(self.owner)
+            && CaseFamily::parse(fields[2]) == Some(self.family)
+            && fields[3] == self.graph_or_transition
+            && fields[4] == self.request
+            && fields[5] == self.precondition
+            && ExpectedResult::parse(fields[6]) == Some(self.expected_result)
+            && fields[7] == self.required_readback
+    }
+
+    #[cfg(test)]
+    pub(super) fn replace_authored_fields_for_test(&mut self, replacement: &Self) {
+        self.graph_or_transition = replacement.graph_or_transition.clone();
+        self.request = replacement.request.clone();
+        self.precondition = replacement.precondition.clone();
+        self.required_readback = replacement.required_readback.clone();
+    }
+
+    #[cfg(test)]
+    pub(super) fn replace_authored_field_for_test(&mut self, axis: usize, value: &str) {
+        match axis {
+            0 => self.graph_or_transition = value.to_owned(),
+            1 => self.request = value.to_owned(),
+            2 => self.precondition = value.to_owned(),
+            3 => self.required_readback = value.to_owned(),
+            _ => panic!("unknown authored matrix field axis {axis}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -481,6 +513,10 @@ impl TaskIdentity {
     const fn project(self) -> ProjectIdentity {
         self.cycle.project
     }
+
+    pub(super) const fn task_number(self) -> u16 {
+        self.task
+    }
 }
 
 fn require_positive<const N: usize>(segments: [u16; N]) -> Result<(), IdentityError> {
@@ -527,6 +563,10 @@ impl DependencyEdge {
 
     pub(super) const fn target(self) -> TaskIdentity {
         self.target
+    }
+
+    pub(super) const fn prerequisite(self) -> TaskIdentity {
+        self.prerequisite
     }
 }
 

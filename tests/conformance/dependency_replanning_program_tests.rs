@@ -12,13 +12,13 @@ use super::{
         CapturedValue, CaseSemantic, DependencyMutationKind, DependencyReplanningPrograms,
         DescriptorActionState, DocumentMutation, ProgramValidationError, PublicOperation,
         PublicRequestShape, ReviewLifecycleState, TaskLifecycleState, TaskReference,
-        ValidatedPublicProgram, authored_program_for_test,
+        ValidatedPublicProgram, authored_program_for_test, try_authored_program_for_test,
     },
     dependency_replanning_receipt::{
         CapturedAssignmentState, CapturedPlanningState, CapturedPublicReadback,
-        CapturedPublicState, CapturedTransportResult, CleanupReport, NormalizedActionState,
-        NormalizedFindingState, NormalizedGitEvidenceState, NormalizedGitOperationState,
-        NormalizedStage, ObservationEvidence, PublicResultClass,
+        CapturedPublicState, CapturedReconciliationState, CapturedTransportResult, CleanupReport,
+        NormalizedActionState, NormalizedFindingState, NormalizedGitEvidenceState,
+        NormalizedGitOperationState, NormalizedStage, ObservationEvidence, PublicResultClass,
     },
 };
 
@@ -228,10 +228,16 @@ enum CapturedLifecycleKind {
     Pending,
     Stale,
     CheckedOut,
+    CandidateReviewPending,
     CandidateReview,
     CandidateReturned,
+    ReturnedAuthorReserved,
+    ReturnedAuthorAccepted,
+    CorrectedReviewReturned,
     CorrectedReview,
+    CorrectedReviewAccepted,
     PromotedPending,
+    PromotedPlanningPending,
     PromotedPreserved,
     PromotedInvalidated,
     Complete,
@@ -264,17 +270,17 @@ fn captured_lifecycle_kinds(case_id: &str) -> (CapturedLifecycleKind, CapturedLi
         "NEG-12" => (Kind::CandidateReview, Kind::CandidateReview),
         "NEG-13" => (Kind::Pending, Kind::Pending),
         "NEG-14" => (Kind::Pending, Kind::Pending),
-        "RPL-01" => (Kind::CheckedOut, Kind::CandidateReview),
+        "RPL-01" => (Kind::CheckedOut, Kind::CandidateReviewPending),
         "RPL-02" => (Kind::CandidateReview, Kind::CandidateReview),
-        "RPL-03" => (Kind::CandidateReview, Kind::CandidateReview),
+        "RPL-03" => (Kind::CandidateReviewPending, Kind::CandidateReviewPending),
         "RPL-04" => (Kind::CandidateReview, Kind::CandidateReturned),
-        "RPL-05" => (Kind::CandidateReturned, Kind::CandidateReturned),
-        "RPL-06" => (Kind::CandidateReturned, Kind::CorrectedReview),
-        "RPL-07" => (Kind::CorrectedReview, Kind::CorrectedReview),
+        "RPL-05" => (Kind::CandidateReturned, Kind::ReturnedAuthorReserved),
+        "RPL-06" => (Kind::ReturnedAuthorAccepted, Kind::CorrectedReview),
+        "RPL-07" => (Kind::CorrectedReviewReturned, Kind::CorrectedReview),
         "REC-01" => (Kind::CorrectedReview, Kind::PromotedPreserved),
         "REC-02" => (Kind::CorrectedReview, Kind::PromotedInvalidated),
         "REC-03" => (Kind::CorrectedReview, Kind::PromotedInvalidated),
-        "REC-04" => (Kind::CorrectedReview, Kind::PromotedInvalidated),
+        "REC-04" => (Kind::CorrectedReview, Kind::PromotedPlanningPending),
         "REC-05" => (Kind::CorrectedReview, Kind::PromotedPending),
         "REC-06" => (Kind::CorrectedReview, Kind::PromotedInvalidated),
         "REC-07" => (Kind::CorrectedReview, Kind::PromotedInvalidated),
@@ -283,7 +289,7 @@ fn captured_lifecycle_kinds(case_id: &str) -> (CapturedLifecycleKind, CapturedLi
         "RES-01" => (Kind::CandidateReturned, Kind::CandidateReturned),
         "RES-02" => (Kind::PromotedPending, Kind::PromotedPending),
         "RES-03" => (Kind::CheckedOut, Kind::CheckedOut),
-        "RES-04" => (Kind::CorrectedReview, Kind::CorrectedReview),
+        "RES-04" => (Kind::CorrectedReviewAccepted, Kind::CorrectedReviewAccepted),
         "RES-05" => (Kind::CandidateReturned, Kind::PromotedPending),
         "COV-01" => (Kind::Complete, Kind::Complete),
         "COV-02" => (Kind::Complete, Kind::Complete),
@@ -471,6 +477,16 @@ fn lifecycle_capture(
             vec![task(1)],
             vec![task(1)],
         ),
+        CapturedLifecycleKind::CandidateReviewPending => (
+            "replanning_review",
+            "pending",
+            "reviewer",
+            "review_planning",
+            observed,
+            true,
+            vec![],
+            vec![task(1)],
+        ),
         CapturedLifecycleKind::CandidateReview => (
             "replanning_review",
             "reserved",
@@ -491,6 +507,26 @@ fn lifecycle_capture(
             vec![],
             vec![task(1)],
         ),
+        CapturedLifecycleKind::ReturnedAuthorReserved => (
+            "interrupted",
+            "reserved",
+            "author",
+            "revise_planning",
+            observed,
+            true,
+            vec![],
+            vec![task(1)],
+        ),
+        CapturedLifecycleKind::ReturnedAuthorAccepted => (
+            "interrupted",
+            "accepted",
+            "author",
+            "revise_planning",
+            observed,
+            true,
+            vec![],
+            vec![task(1)],
+        ),
         CapturedLifecycleKind::CorrectedReview => (
             "replanning_review",
             "reserved",
@@ -499,6 +535,26 @@ fn lifecycle_capture(
             observed + 1,
             true,
             vec![],
+            vec![task(1)],
+        ),
+        CapturedLifecycleKind::CorrectedReviewReturned => (
+            "replanning_review",
+            "returned",
+            "reviewer",
+            "review_planning",
+            observed,
+            true,
+            vec![],
+            vec![task(1)],
+        ),
+        CapturedLifecycleKind::CorrectedReviewAccepted => (
+            "replanning_review",
+            "accepted",
+            "reviewer",
+            "review_planning",
+            observed,
+            true,
+            vec![task(1)],
             vec![task(1)],
         ),
         CapturedLifecycleKind::PromotedPending => (
@@ -510,6 +566,16 @@ fn lifecycle_capture(
             false,
             vec![],
             vec![task(1)],
+        ),
+        CapturedLifecycleKind::PromotedPlanningPending => (
+            "planning",
+            "pending",
+            "worker",
+            "invalidated_implementation",
+            observed + 1,
+            false,
+            vec![],
+            vec![],
         ),
         CapturedLifecycleKind::PromotedPreserved => (
             "implementation",
@@ -561,11 +627,373 @@ fn captured_revision_delta(case_id: &str, post: bool) -> u64 {
     }
 }
 
+#[derive(Debug, Clone)]
+struct CapturedClosureReferences {
+    preserved: BTreeSet<u16>,
+    invalidated: BTreeSet<u16>,
+    released: BTreeSet<u16>,
+    evidence_invalidated: BTreeSet<u16>,
+    added: BTreeSet<u16>,
+    removed: BTreeSet<u16>,
+    reseeded: BTreeSet<u16>,
+}
+
+fn captured_closure_references(case_id: &str) -> CapturedClosureReferences {
+    let set = |values: &[u16]| values.iter().copied().collect::<BTreeSet<_>>();
+    let empty = || BTreeSet::new();
+    let (preserved, invalidated, released, evidence_invalidated, added, removed, reseeded) =
+        match case_id {
+            "RPL-04" => (
+                empty(),
+                empty(),
+                set(&[1]),
+                empty(),
+                empty(),
+                empty(),
+                set(&[1]),
+            ),
+            "RPL-05" | "RPL-07" => (
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                set(&[1]),
+            ),
+            "REC-01" => (
+                set(&[3]),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+            ),
+            "REC-02" => (
+                empty(),
+                set(&[1]),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                set(&[1]),
+            ),
+            "REC-03" => (
+                empty(),
+                set(&[1, 2, 3]),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                set(&[1, 2, 3]),
+            ),
+            "REC-04" => (
+                set(&[4]),
+                set(&[1, 2, 3]),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                set(&[1, 2, 3]),
+            ),
+            "REC-05" => (
+                set(&[1, 2, 3]),
+                empty(),
+                empty(),
+                empty(),
+                set(&[4]),
+                empty(),
+                set(&[4]),
+            ),
+            "REC-06" => (
+                set(&[2, 3, 4]),
+                set(&[1]),
+                empty(),
+                empty(),
+                empty(),
+                set(&[1]),
+                empty(),
+            ),
+            "REC-07" => (
+                set(&[3]),
+                set(&[1]),
+                set(&[1]),
+                empty(),
+                empty(),
+                empty(),
+                set(&[1]),
+            ),
+            "REC-08" => (
+                set(&[1, 2, 3, 4]),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+            ),
+            "REC-09" => (
+                set(&[1, 2, 3, 4]),
+                empty(),
+                empty(),
+                set(&[1]),
+                empty(),
+                empty(),
+                empty(),
+            ),
+            "RES-01" | "RES-02" | "RES-03" | "RES-04" => (
+                set(&[1, 2, 3, 4]),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+            ),
+            "RES-05" => (
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                set(&[1]),
+            ),
+            _ => (
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+                empty(),
+            ),
+        };
+    CapturedClosureReferences {
+        preserved,
+        invalidated,
+        released,
+        evidence_invalidated,
+        added,
+        removed,
+        reseeded,
+    }
+}
+
+fn captured_generation(case_id: &str, post: bool, bindings: &CapturedBindings) -> u64 {
+    let observed = bindings.number(CaptureSlot::ObservedGeneration);
+    if case_id == "RES-02"
+        || (post
+            && matches!(
+                case_id,
+                "RPL-01"
+                    | "RPL-05"
+                    | "RPL-06"
+                    | "RPL-07"
+                    | "REC-02"
+                    | "REC-03"
+                    | "REC-04"
+                    | "REC-05"
+                    | "REC-06"
+                    | "REC-07"
+                    | "REC-09"
+                    | "RES-05"
+            ))
+    {
+        observed + 1
+    } else if matches!(
+        case_id,
+        "TOP-01"
+            | "TOP-02"
+            | "TOP-03"
+            | "TOP-04"
+            | "TOP-05"
+            | "TOP-06"
+            | "TOP-07"
+            | "TOP-08"
+            | "TOP-09"
+            | "TOP-10"
+            | "NEG-01"
+            | "NEG-02"
+            | "NEG-03"
+            | "NEG-04"
+            | "NEG-05"
+            | "NEG-06"
+            | "NEG-07"
+            | "NEG-08"
+            | "NEG-09"
+            | "NEG-13"
+            | "NEG-14"
+    ) {
+        bindings.number(CaptureSlot::RequestedGeneration)
+    } else {
+        observed
+    }
+}
+
+fn captured_reservations(case_id: &str, post: bool) -> BTreeSet<TaskIdentity> {
+    let has_one = match case_id {
+        "NEG-11" | "NEG-12" | "RPL-02" | "RES-03" | "RES-04" => true,
+        "RPL-01" | "REC-01" => true,
+        "RPL-04" | "REC-02" | "REC-03" | "REC-04" | "REC-06" | "REC-07" => !post,
+        _ => false,
+    };
+    if case_id == "RES-02" {
+        BTreeSet::from([task(3)])
+    } else if has_one {
+        BTreeSet::from([task(1)])
+    } else {
+        BTreeSet::new()
+    }
+}
+
+fn captured_evidence(case_id: &str, post: bool) -> BTreeSet<TaskIdentity> {
+    let numbers: &[u16] = match (case_id, post) {
+        ("REC-01", _) => &[1, 3],
+        ("REC-04", false) | ("REC-09", false) => &[1, 3],
+        ("REC-09", true) | ("RES-02", _) => &[3],
+        ("REC-02" | "REC-03" | "REC-04" | "REC-06" | "REC-07", true) => &[],
+        (
+            "NEG-12" | "RPL-01" | "RPL-02" | "RPL-03" | "RPL-04" | "RPL-05" | "RPL-06" | "RPL-07"
+            | "REC-02" | "REC-03" | "REC-05" | "REC-06" | "REC-07" | "RES-01" | "RES-03" | "RES-04"
+            | "RES-05",
+            _,
+        ) => &[1],
+        _ => &[],
+    };
+    numbers.iter().map(|number| task(*number)).collect()
+}
+
+fn captured_task_lifecycle(
+    kind: CapturedLifecycleKind,
+) -> (BTreeMap<u16, &'static str>, BTreeMap<u16, &'static str>) {
+    let mut tasks = (1..=4)
+        .map(|number| (number, "pending"))
+        .collect::<BTreeMap<_, _>>();
+    let mut reviews = (1..=4)
+        .map(|number| (number, "not_started"))
+        .collect::<BTreeMap<_, _>>();
+    match kind {
+        CapturedLifecycleKind::Pending
+        | CapturedLifecycleKind::Stale
+        | CapturedLifecycleKind::PromotedPending
+        | CapturedLifecycleKind::PromotedPlanningPending => {}
+        CapturedLifecycleKind::CandidateReviewPending => {
+            reviews.insert(1, "pending");
+        }
+        CapturedLifecycleKind::CorrectedReviewReturned => {
+            tasks.insert(1, "returned");
+            reviews.insert(1, "pending");
+        }
+        CapturedLifecycleKind::CheckedOut
+        | CapturedLifecycleKind::ReturnedAuthorReserved
+        | CapturedLifecycleKind::PromotedPreserved => {
+            tasks.insert(1, "checked_out");
+        }
+        CapturedLifecycleKind::CandidateReview | CapturedLifecycleKind::CorrectedReview => {
+            tasks.insert(1, "checked_out");
+            reviews.insert(1, "checked_out");
+        }
+        CapturedLifecycleKind::CandidateReturned => {
+            tasks.insert(1, "returned");
+        }
+        CapturedLifecycleKind::PromotedInvalidated => {
+            tasks.insert(1, "invalidated");
+            reviews.insert(1, "invalidated");
+        }
+        CapturedLifecycleKind::Complete => {
+            tasks.insert(1, "completed");
+            reviews.insert(1, "accepted");
+        }
+        CapturedLifecycleKind::CorrectedReviewAccepted => {
+            tasks.insert(1, "completed");
+            reviews.insert(1, "pending");
+        }
+        CapturedLifecycleKind::ReturnedAuthorAccepted => {
+            tasks.insert(1, "completed");
+            reviews.insert(1, "accepted");
+        }
+    }
+    (tasks, reviews)
+}
+
+fn captured_context(kind: CapturedLifecycleKind) -> &'static str {
+    match kind {
+        CapturedLifecycleKind::Pending | CapturedLifecycleKind::CheckedOut => "accepted",
+        CapturedLifecycleKind::Stale => "stale",
+        CapturedLifecycleKind::CandidateReviewPending
+        | CapturedLifecycleKind::CandidateReview
+        | CapturedLifecycleKind::CorrectedReviewReturned
+        | CapturedLifecycleKind::CorrectedReview
+        | CapturedLifecycleKind::CorrectedReviewAccepted => "candidate",
+        CapturedLifecycleKind::CandidateReturned
+        | CapturedLifecycleKind::ReturnedAuthorReserved
+        | CapturedLifecycleKind::ReturnedAuthorAccepted => "returned",
+        CapturedLifecycleKind::PromotedPending
+        | CapturedLifecycleKind::PromotedPlanningPending
+        | CapturedLifecycleKind::PromotedPreserved
+        | CapturedLifecycleKind::PromotedInvalidated
+        | CapturedLifecycleKind::Complete => "promoted",
+    }
+}
+
+fn captured_reconciliation(references: &CapturedClosureReferences) -> CapturedReconciliationState {
+    let map = |values: &BTreeSet<u16>| values.iter().map(|number| task(*number)).collect();
+    CapturedReconciliationState {
+        preserved: map(&references.preserved),
+        invalidated: map(&references.invalidated),
+        released: map(&references.released),
+        evidence_invalidated: map(&references.evidence_invalidated),
+        added: map(&references.added),
+        removed: map(&references.removed),
+        reseeded: map(&references.reseeded),
+    }
+}
+
 fn captured_state(case_id: &str, post: bool, bindings: &CapturedBindings) -> CapturedPublicState {
     let kinds = captured_lifecycle_kinds(case_id);
     let kind = if post { kinds.1 } else { kinds.0 };
-    let (stage, state, role, action, generation, candidate, reservations, evidence) =
-        lifecycle_capture(kind, bindings);
+    let (stage, _, _, _, _, candidate, _, _) = lifecycle_capture(kind, bindings);
+    let generation = captured_generation(case_id, post, bindings);
+    let closure = captured_closure_references(case_id);
+    let mut members = (1..=4).collect::<BTreeSet<_>>();
+    if post {
+        members.retain(|number| !closure.removed.contains(number));
+    } else {
+        members.retain(|number| !closure.added.contains(number));
+    }
+    let (mut task_lifecycle, mut review_lifecycle) = captured_task_lifecycle(kind);
+    if case_id == "NEG-11" {
+        task_lifecycle.insert(2, "accepted");
+        review_lifecycle.insert(2, "accepted");
+    }
+    if post {
+        let pre_kind = captured_lifecycle_kinds(case_id).0;
+        let (pre_tasks, pre_reviews) = captured_task_lifecycle(pre_kind);
+        for number in &closure.invalidated {
+            if closure.removed.contains(number) {
+                task_lifecycle.remove(number);
+                review_lifecycle.remove(number);
+            } else if closure.reseeded.contains(number) {
+                task_lifecycle.insert(*number, "pending");
+                review_lifecycle.insert(*number, "not_started");
+            } else {
+                task_lifecycle.insert(*number, "invalidated");
+                review_lifecycle.insert(*number, "invalidated");
+            }
+        }
+        for number in &closure.added {
+            task_lifecycle.insert(*number, "pending");
+            review_lifecycle.insert(*number, "not_started");
+        }
+        for number in &closure.preserved {
+            task_lifecycle.insert(*number, pre_tasks[number]);
+            review_lifecycle.insert(*number, pre_reviews[number]);
+        }
+    }
+    task_lifecycle.retain(|number, _| members.contains(number));
+    review_lifecycle.retain(|number, _| members.contains(number));
     let revision_delta = captured_revision_delta(case_id, post);
     let edges = captured_edges(case_id, post);
     let blocked = edges
@@ -574,7 +1002,7 @@ fn captured_state(case_id: &str, post: bool, bindings: &CapturedBindings) -> Cap
         .collect::<BTreeSet<_>>();
     let eligible = [task(1), task(2), task(3), task(4)]
         .into_iter()
-        .filter(|task| !blocked.contains(task))
+        .filter(|identity| !blocked.contains(identity) && members.contains(&identity.task_number()))
         .collect();
     CapturedPublicState {
         registered: true,
@@ -592,26 +1020,122 @@ fn captured_state(case_id: &str, post: bool, bindings: &CapturedBindings) -> Cap
                 bindings.text(CaptureSlot::TaskThreePath).to_owned(),
             ),
             (task(4), bindings.text(CaptureSlot::TaskFourPath).to_owned()),
-        ]),
-        dependencies: edges,
+        ])
+        .into_iter()
+        .filter(|(identity, _)| members.contains(&identity.task_number()))
+        .collect(),
+        task_lifecycle: task_lifecycle
+            .clone()
+            .into_iter()
+            .map(|(number, state)| (task(number), state.into()))
+            .collect(),
+        immediate_review_lifecycle: review_lifecycle
+            .into_iter()
+            .map(|(number, state)| (task(number), state.into()))
+            .collect(),
+        dependencies: edges.clone(),
         eligible,
-        assignments: BTreeMap::from([(
-            task(1),
-            CapturedAssignmentState {
-                assignment: bindings.text(CaptureSlot::Assignment).to_owned(),
-                generation,
-                context_key: bindings.text(CaptureSlot::ContextKey).to_owned(),
-                context_digest: bindings.text(CaptureSlot::ContextDigest).to_owned(),
-                role: role.into(),
-                action: action.into(),
-                stage: stage.into(),
-                state: state.into(),
-                dependencies: Vec::new(),
-                reservation_owner: (state == "reserved")
-                    .then(|| bindings.text(CaptureSlot::PrimaryClient).to_owned()),
-                persisted_gate_digest: None,
-            },
-        )]),
+        assignments: members
+            .iter()
+            .map(|number| {
+                let preserved = post && closure.preserved.contains(number);
+                let reseeded = post && closure.reseeded.contains(number);
+                let replacement = reseeded
+                    && (closure.invalidated.contains(number) || closure.added.contains(number));
+                let invalidated = post
+                    && closure.invalidated.contains(number)
+                    && !closure.reseeded.contains(number);
+                let source_kind = if preserved {
+                    captured_lifecycle_kinds(case_id).0
+                } else {
+                    kind
+                };
+                let member_generation = if reseeded {
+                    bindings.number(CaptureSlot::ObservedGeneration) + 1
+                } else if preserved {
+                    captured_generation(case_id, false, bindings)
+                } else {
+                    generation
+                };
+                let (member_stage, member_state, member_role, member_action, member_context) =
+                    if replacement {
+                        (
+                            "implementation",
+                            "pending",
+                            "worker",
+                            "implement",
+                            "promoted",
+                        )
+                    } else if invalidated {
+                        (
+                            "implementation",
+                            "invalidated",
+                            "worker",
+                            "invalidated_implementation",
+                            "stale",
+                        )
+                    } else if *number == 1 {
+                        let (source_stage, source_state, source_role, source_action, _, _, _, _) =
+                            lifecycle_capture(source_kind, bindings);
+                        (
+                            source_stage,
+                            source_state,
+                            source_role,
+                            source_action,
+                            captured_context(source_kind),
+                        )
+                    } else {
+                        let member_state = match task_lifecycle[number] {
+                            "checked_out" => "reserved",
+                            "completed" | "accepted" => "accepted",
+                            "invalidated" => "invalidated",
+                            "pending" | "returned" => "pending",
+                            unknown => panic!("unknown captured task state {unknown}"),
+                        };
+                        (
+                            "implementation",
+                            member_state,
+                            "worker",
+                            "implement",
+                            captured_context(source_kind),
+                        )
+                    };
+                let suffix = format!("T{number:02}");
+                let dependency_paths = edges
+                    .iter()
+                    .filter(|edge| edge.target() == task(*number))
+                    .map(|edge| {
+                        format!("P01/I01/S02/C05/T{:02}", edge.prerequisite().task_number())
+                    })
+                    .collect();
+                (
+                    task(*number),
+                    CapturedAssignmentState {
+                        assignment: format!(
+                            "{}:{suffix}:g{member_generation}",
+                            bindings.text(CaptureSlot::Assignment)
+                        ),
+                        generation: member_generation,
+                        context_key: format!(
+                            "{}:{suffix}:{member_context}",
+                            bindings.text(CaptureSlot::ContextKey)
+                        ),
+                        context_digest: format!(
+                            "{}:{suffix}:{member_context}",
+                            bindings.text(CaptureSlot::ContextDigest)
+                        ),
+                        role: member_role.into(),
+                        action: member_action.into(),
+                        stage: member_stage.into(),
+                        state: member_state.into(),
+                        dependencies: dependency_paths,
+                        reservation_owner: (member_state == "reserved")
+                            .then(|| bindings.text(CaptureSlot::PrimaryClient).to_owned()),
+                        persisted_gate_digest: None,
+                    },
+                )
+            })
+            .collect(),
         planning: CapturedPlanningState {
             accepted_snapshot: bindings.text(CaptureSlot::AcceptedSnapshot).to_owned(),
             candidate_snapshot: candidate
@@ -619,11 +1143,12 @@ fn captured_state(case_id: &str, post: bool, bindings: &CapturedBindings) -> Cap
             basis_digest: bindings.text(CaptureSlot::ContextDigest).to_owned(),
             interrupted_stage: (stage == "interrupted").then(|| "implementation".into()),
         },
-        reservations: reservations.into_iter().collect(),
-        evidence_digests: evidence
+        reservations: captured_reservations(case_id, post),
+        evidence_digests: captured_evidence(case_id, post)
             .into_iter()
             .map(|task| (task, bindings.text(CaptureSlot::ContextDigest).to_owned()))
             .collect(),
+        reconciliation: captured_reconciliation(&closure),
         findings: Vec::new(),
         git_evidence: NormalizedGitEvidenceState {
             repository_head: "commit:fixture-head".into(),
@@ -710,6 +1235,43 @@ fn prepared(fixture: &Fixture) -> PreparedObservationClosure {
     closure
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ClosureAxis {
+    Preserved,
+    Invalidated,
+    Released,
+    EvidenceInvalidated,
+    Added,
+    Removed,
+    Reseeded,
+}
+
+fn closure_set_mut(
+    state: &mut CapturedReconciliationState,
+    axis: ClosureAxis,
+) -> &mut BTreeSet<TaskIdentity> {
+    match axis {
+        ClosureAxis::Preserved => &mut state.preserved,
+        ClosureAxis::Invalidated => &mut state.invalidated,
+        ClosureAxis::Released => &mut state.released,
+        ClosureAxis::EvidenceInvalidated => &mut state.evidence_invalidated,
+        ClosureAxis::Added => &mut state.added,
+        ClosureAxis::Removed => &mut state.removed,
+        ClosureAxis::Reseeded => &mut state.reseeded,
+    }
+}
+
+fn assert_post_mutation_rejected(fixture: &Fixture, mutate: impl FnOnce(&mut CapturedPublicState)) {
+    let mut evidence = fixture.evidence.clone();
+    mutate(&mut evidence.post_readback.state);
+    let mut closure = prepared(fixture);
+    assert_eq!(
+        closure.observe(evidence),
+        Err(ObservationError::ReadbackMismatch)
+    );
+    assert!(closure.committed_receipt().is_none());
+}
+
 #[test]
 fn p04_c05_t02_every_matrix_row_has_one_fresh_validated_public_program_and_readback_owner() {
     let matrix = matrix();
@@ -734,8 +1296,26 @@ fn p04_c05_t02_every_matrix_row_has_one_fresh_validated_public_program_and_readb
         49,
         "the catalog preserves one closed semantic identity per authored row"
     );
+    assert_eq!(
+        catalog
+            .programs()
+            .iter()
+            .map(|program| program.descriptor().authored_row)
+            .collect::<BTreeSet<_>>()
+            .len(),
+        49,
+        "every exact authored row is consumed once by the closed descriptor catalog"
+    );
     for program in catalog.programs() {
         let descriptor = program.descriptor();
+        assert!(
+            matrix
+                .case(&program.case_id().as_str())
+                .expect("program row")
+                .matches_authored_row(descriptor.authored_row),
+            "{} must bind all eight exact authored fields",
+            program.id().as_str()
+        );
         assert_eq!(descriptor.semantic, descriptor.precondition.semantic);
         assert_eq!(descriptor.semantic, descriptor.transition.semantic);
         assert_eq!(descriptor.semantic, descriptor.readback.semantic);
@@ -880,6 +1460,39 @@ fn p04_c05_t02_swapped_or_family_replaced_descriptors_fail_before_execution() {
 }
 
 #[test]
+fn p04_c05_t02_each_authored_text_axis_and_cross_family_row_swap_fail_before_lowering() {
+    let matrix = matrix();
+    let original = matrix.case("REC-03").expect("REC-03");
+    for axis in 0..4 {
+        let mut mutated = original.clone();
+        mutated.replace_authored_field_for_test(axis, "authored-field-mutation");
+        assert!(
+            matches!(
+                try_authored_program_for_test(&mutated, 1),
+                Err(ProgramValidationError::DescriptorMismatch)
+            ),
+            "authored field axis {axis} must be bound to the descriptor"
+        );
+    }
+
+    for replacement_id in ["TOP-02", "NEG-04", "RPL-04", "RES-02", "COV-01"] {
+        let mut swapped = original.clone();
+        swapped.replace_authored_fields_for_test(
+            matrix
+                .case(replacement_id)
+                .expect("cross-family replacement"),
+        );
+        assert!(
+            matches!(
+                try_authored_program_for_test(&swapped, 1),
+                Err(ProgramValidationError::DescriptorMismatch)
+            ),
+            "REC-03 must reject authored fields from {replacement_id}"
+        );
+    }
+}
+
+#[test]
 fn p04_c05_t02_neg_11_through_14_keep_exact_distinct_prestate_and_batches() {
     let matrix = matrix();
     let programs = DependencyReplanningPrograms::lower(&matrix).expect("catalog");
@@ -1001,6 +1614,345 @@ fn p04_c05_t02_reconciliation_descriptors_close_exact_preservation_and_invalidat
         rec09.evidence_invalidated,
         BTreeSet::from([TaskReference::One])
     );
+}
+
+#[test]
+fn p04_c05_t02_reconciliation_receipt_requires_every_declared_assignment_member() {
+    for (case_id, members) in [
+        ("REC-01", &[3_u16][..]),
+        ("REC-03", &[1_u16, 2, 3][..]),
+        ("REC-04", &[1_u16, 2, 3, 4][..]),
+        ("REC-05", &[1_u16, 2, 3, 4][..]),
+        ("REC-06", &[2_u16, 3, 4][..]),
+        ("REC-07", &[1_u16, 3][..]),
+        ("REC-08", &[1_u16, 2, 3, 4][..]),
+        ("REC-09", &[1_u16, 2, 3, 4][..]),
+    ] {
+        for number in members {
+            let fixture = fixture(case_id);
+            let mut evidence = fixture.evidence.clone();
+            evidence
+                .post_readback
+                .state
+                .assignments
+                .remove(&task(*number));
+            let mut closure = prepared(&fixture);
+            assert_eq!(
+                closure.observe(evidence),
+                Err(ObservationError::ReadbackMismatch),
+                "{case_id} must compare the T{number:02} assignment"
+            );
+            assert!(closure.committed_receipt().is_none());
+        }
+    }
+}
+
+#[test]
+fn p04_c05_t02_every_row_exact_independent_capture_can_commit_one_receipt() {
+    for case in matrix().cases() {
+        let case_id = case.id().as_str();
+        let fixture = fixture(&case_id);
+        let mut closure = prepared(&fixture);
+        closure
+            .observe(fixture.evidence)
+            .unwrap_or_else(|error| panic!("{case_id} capture did not close: {error:?}"));
+        assert!(closure.committed_receipt().is_some());
+    }
+}
+
+#[test]
+fn p04_c05_t02_each_reconciliation_set_member_is_receipt_validated() {
+    let axes = [
+        ClosureAxis::Preserved,
+        ClosureAxis::Invalidated,
+        ClosureAxis::Released,
+        ClosureAxis::EvidenceInvalidated,
+        ClosureAxis::Added,
+        ClosureAxis::Removed,
+        ClosureAxis::Reseeded,
+    ];
+    for case_id in [
+        "REC-01", "REC-02", "REC-03", "REC-04", "REC-05", "REC-06", "REC-07", "REC-08", "REC-09",
+    ] {
+        let fixture = fixture(case_id);
+        for axis in axes {
+            let members = closure_set_mut(
+                &mut fixture.evidence.post_readback.state.reconciliation.clone(),
+                axis,
+            )
+            .clone();
+            for member in &members {
+                assert_post_mutation_rejected(&fixture, |state| {
+                    closure_set_mut(&mut state.reconciliation, axis).remove(member);
+                });
+            }
+            let extra = (1_u16..=5)
+                .map(task)
+                .find(|candidate| !members.contains(candidate))
+                .expect("one task outside each bounded set");
+            assert_post_mutation_rejected(&fixture, |state| {
+                closure_set_mut(&mut state.reconciliation, axis).insert(extra);
+            });
+        }
+    }
+}
+
+#[test]
+fn p04_c05_t02_each_reconciliation_member_binds_lifecycle_generation_context_and_action() {
+    for case_id in [
+        "REC-01", "REC-02", "REC-03", "REC-04", "REC-05", "REC-06", "REC-07", "REC-08", "REC-09",
+    ] {
+        let fixture = fixture(case_id);
+        let reconciliation = &fixture.evidence.post_readback.state.reconciliation;
+        let affected = reconciliation
+            .preserved
+            .iter()
+            .chain(&reconciliation.invalidated)
+            .chain(&reconciliation.released)
+            .chain(&reconciliation.evidence_invalidated)
+            .chain(&reconciliation.added)
+            .chain(&reconciliation.removed)
+            .chain(&reconciliation.reseeded)
+            .copied()
+            .collect::<BTreeSet<_>>();
+        for member in affected {
+            if fixture
+                .evidence
+                .post_readback
+                .state
+                .task_paths
+                .contains_key(&member)
+            {
+                assert_post_mutation_rejected(&fixture, |state| {
+                    state.task_lifecycle.insert(member, "accepted".into());
+                });
+                assert_post_mutation_rejected(&fixture, |state| {
+                    state
+                        .immediate_review_lifecycle
+                        .insert(member, "accepted".into());
+                });
+                assert_post_mutation_rejected(&fixture, |state| {
+                    state
+                        .assignments
+                        .get_mut(&member)
+                        .expect("member")
+                        .generation += 1;
+                });
+                assert_post_mutation_rejected(&fixture, |state| {
+                    state
+                        .assignments
+                        .get_mut(&member)
+                        .expect("member")
+                        .assignment
+                        .push_str(":wrong");
+                });
+                assert_post_mutation_rejected(&fixture, |state| {
+                    state
+                        .assignments
+                        .get_mut(&member)
+                        .expect("member")
+                        .context_key
+                        .push_str(":wrong");
+                });
+                assert_post_mutation_rejected(&fixture, |state| {
+                    state
+                        .assignments
+                        .get_mut(&member)
+                        .expect("member")
+                        .context_digest
+                        .push_str(":wrong");
+                });
+                assert_post_mutation_rejected(&fixture, |state| {
+                    state.assignments.get_mut(&member).expect("member").action =
+                        "wrong_action".into();
+                });
+            }
+        }
+        for member in &reconciliation.released {
+            assert_post_mutation_rejected(&fixture, |state| {
+                state.reservations.insert(*member);
+            });
+            if fixture
+                .evidence
+                .post_readback
+                .state
+                .assignments
+                .contains_key(member)
+            {
+                assert_post_mutation_rejected(&fixture, |state| {
+                    state
+                        .assignments
+                        .get_mut(member)
+                        .expect("released assignment")
+                        .reservation_owner = Some("retained-owner".into());
+                });
+            }
+        }
+        for member in reconciliation
+            .invalidated
+            .iter()
+            .chain(&reconciliation.evidence_invalidated)
+        {
+            assert_post_mutation_rejected(&fixture, |state| {
+                state
+                    .evidence_digests
+                    .insert(*member, "sha256:retained-invalid-evidence".into());
+            });
+        }
+        for member in &fixture.evidence.post_readback.state.reservations {
+            assert_post_mutation_rejected(&fixture, |state| {
+                state.reservations.remove(member);
+            });
+        }
+        for member in fixture.evidence.post_readback.state.evidence_digests.keys() {
+            assert_post_mutation_rejected(&fixture, |state| {
+                state.evidence_digests.remove(member);
+            });
+        }
+    }
+}
+
+#[test]
+fn p04_c05_t02_rec03_closure_and_independent_branch_preservation_are_explicit() {
+    let rec03 = fixture("REC-03");
+    for number in [1_u16, 2, 3] {
+        let member = task(number);
+        let assignment = &rec03.evidence.post_readback.state.assignments[&member];
+        assert_eq!(assignment.generation, 9);
+        assert_eq!(assignment.action, "implement");
+        assert_eq!(assignment.state, "pending");
+        assert_eq!(
+            rec03.evidence.post_readback.state.task_lifecycle[&member],
+            "pending"
+        );
+        assert_eq!(
+            rec03
+                .evidence
+                .post_readback
+                .state
+                .immediate_review_lifecycle[&member],
+            "not_started"
+        );
+    }
+
+    let rec04 = fixture("REC-04");
+    assert_eq!(
+        rec04.evidence.pre_readback.state.assignments[&task(4)],
+        rec04.evidence.post_readback.state.assignments[&task(4)],
+        "the independent branch retains exact assignment identity, generation, context, and state"
+    );
+}
+
+#[test]
+fn p04_c05_t02_added_and_removed_membership_changes_every_public_map_exactly() {
+    let rec05 = fixture("REC-05");
+    for map_contains in [
+        rec05
+            .evidence
+            .pre_readback
+            .state
+            .task_paths
+            .contains_key(&task(4)),
+        rec05
+            .evidence
+            .pre_readback
+            .state
+            .assignments
+            .contains_key(&task(4)),
+        rec05
+            .evidence
+            .pre_readback
+            .state
+            .task_lifecycle
+            .contains_key(&task(4)),
+        rec05
+            .evidence
+            .pre_readback
+            .state
+            .immediate_review_lifecycle
+            .contains_key(&task(4)),
+    ] {
+        assert!(!map_contains);
+    }
+    for map_contains in [
+        rec05
+            .evidence
+            .post_readback
+            .state
+            .task_paths
+            .contains_key(&task(4)),
+        rec05
+            .evidence
+            .post_readback
+            .state
+            .assignments
+            .contains_key(&task(4)),
+        rec05
+            .evidence
+            .post_readback
+            .state
+            .task_lifecycle
+            .contains_key(&task(4)),
+        rec05
+            .evidence
+            .post_readback
+            .state
+            .immediate_review_lifecycle
+            .contains_key(&task(4)),
+    ] {
+        assert!(map_contains);
+    }
+
+    let rec06 = fixture("REC-06");
+    assert!(
+        rec06
+            .evidence
+            .pre_readback
+            .state
+            .task_paths
+            .contains_key(&task(1))
+    );
+    assert!(
+        !rec06
+            .evidence
+            .post_readback
+            .state
+            .task_paths
+            .contains_key(&task(1))
+    );
+    assert!(
+        !rec06
+            .evidence
+            .post_readback
+            .state
+            .assignments
+            .contains_key(&task(1))
+    );
+    assert!(
+        !rec06
+            .evidence
+            .post_readback
+            .state
+            .task_lifecycle
+            .contains_key(&task(1))
+    );
+    assert!(
+        !rec06
+            .evidence
+            .post_readback
+            .state
+            .immediate_review_lifecycle
+            .contains_key(&task(1))
+    );
+
+    assert_post_mutation_rejected(&rec05, |state| {
+        state.task_paths.remove(&task(4));
+    });
+    assert_post_mutation_rejected(&rec06, |state| {
+        state
+            .task_paths
+            .insert(task(1), "P01/I01/S02/C05/T01".into());
+    });
 }
 
 #[test]
@@ -1505,4 +2457,22 @@ fn p04_c05_t02_expectation_and_observation_sources_are_independent() {
         !test_source.contains(&["id if case", "expected_result()"].join(".")),
         "every matrix row needs a closed row-specific precondition and edit descriptor"
     );
+    let capture_start = test_source
+        .find("fn captured_lifecycle_kinds")
+        .expect("captured mapping start");
+    let capture_end = test_source
+        .find("#[derive(Debug, Clone)]\nstruct Fixture")
+        .expect("captured mapping end");
+    let capture_mapping = &test_source[capture_start..capture_end];
+    for forbidden in [
+        "ExpectedTransition",
+        "descriptor().transition",
+        "expected_state",
+    ] {
+        assert!(
+            !capture_mapping.contains(forbidden),
+            "raw capture mapping must not read {forbidden}"
+        );
+    }
+    assert!(capture_mapping.contains("fn captured_closure_references"));
 }
