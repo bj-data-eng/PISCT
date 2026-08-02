@@ -207,6 +207,33 @@ fn replace_planning_index_once(index: &str, from: &str, to: &str) -> String {
     index.replacen(from, to, 1)
 }
 
+fn planning_index_with_later_c05_current_action(index: &str) -> String {
+    const CURRENT_CYCLE_SENTENCE_END: &str =
+        "`C05 Replanning And Dependency Topology` at that exact base.";
+    const HISTORICAL_EVIDENCE: &str = "## 2. Historical Evidence";
+
+    assert_eq!(
+        index.matches(CURRENT_CYCLE_SENTENCE_END).count(),
+        1,
+        "planning-index fixture requires one durable C05 cycle sentence"
+    );
+    assert_eq!(
+        index.matches(HISTORICAL_EVIDENCE).count(),
+        1,
+        "planning-index fixture requires one historical-evidence heading"
+    );
+    let (durable_prefix, transient_c05_and_history) = index
+        .split_once(CURRENT_CYCLE_SENTENCE_END)
+        .expect("count assertion established the durable C05 cycle sentence");
+    let (_, durable_history) = transient_c05_and_history
+        .split_once(HISTORICAL_EVIDENCE)
+        .expect("historical evidence follows the active C05 narrative");
+
+    format!(
+        "{durable_prefix}{CURRENT_CYCLE_SENTENCE_END} Its 49-row matrix and 397-line cycle plan remain reviewed; T01 is task-clean at implementation commit `6edb58bac7d7022bca6c688e4de088823e6232ef`; T02 is the current action. No later detailed cycle plan exists.\n\n{HISTORICAL_EVIDENCE}{durable_history}"
+    )
+}
+
 #[test]
 fn p04_c05_t01_planning_index_records_published_c04_and_frozen_c05_inputs() {
     let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
@@ -230,15 +257,25 @@ fn p04_c05_t01_planning_index_records_published_c04_and_frozen_c05_inputs() {
 #[test]
 fn p04_c05_t01_planning_index_accepts_a_later_c05_current_action() {
     let current = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
-    let later_c05 = replace_planning_index_once(
-        &replace_planning_index_once(
-            current,
-            "T01 is the current\naction",
-            "T02 is the current\naction",
-        ),
-        "No C05 implementation commit or later detailed cycle plan exists",
-        "T01 is task-clean and committed; no later detailed cycle plan exists",
-    );
+    let later_c05 = planning_index_with_later_c05_current_action(current);
+    let normalized_later_c05 = later_c05.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    for transient in ["T01 is the current action", "No C05 implementation commit"] {
+        assert!(
+            !normalized_later_c05.contains(transient),
+            "later C05 fixture retained transient narrative {transient:?}"
+        );
+    }
+    for advanced in [
+        "T02 is the current action",
+        "6edb58bac7d7022bca6c688e4de088823e6232ef",
+        "No later detailed cycle plan exists",
+    ] {
+        assert!(
+            normalized_later_c05.contains(advanced),
+            "later C05 fixture omitted advanced state {advanced:?}"
+        );
+    }
 
     validate_p04_c05_planning_index(
         &later_c05,
