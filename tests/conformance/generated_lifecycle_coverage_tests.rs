@@ -179,6 +179,7 @@ struct P04C05ActivePacket {
     table_lines: Vec<String>,
     normalized_index: String,
     normalized_index_lowercase: String,
+    normalized_authority_index_lowercase: String,
 }
 
 fn normalize_p04_c05_record(record: &str) -> String {
@@ -199,6 +200,194 @@ fn p04_c05_sentence_records(paragraph: &str) -> Vec<String> {
         records.push(remainder.to_owned());
     }
     records
+}
+
+fn p04_c05_html_end(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    if source[start..].starts_with("<!--") {
+        return source[start + 4..]
+            .find("-->")
+            .map(|offset| start + 4 + offset + 3);
+    }
+    let next = *bytes.get(start + 1)?;
+    if !(next.is_ascii_alphabetic() || matches!(next, b'/' | b'!' | b'?')) {
+        return None;
+    }
+
+    let mut quote = None;
+    let mut cursor = start + 1;
+    while let Some(&byte) = bytes.get(cursor) {
+        match (quote, byte) {
+            (Some(delimiter), candidate) if candidate == delimiter => quote = None,
+            (None, b'\'' | b'"') => quote = Some(byte),
+            (None, b'>') => return Some(cursor + 1),
+            _ => {}
+        }
+        cursor += 1;
+    }
+    None
+}
+
+fn p04_c05_link_destination_end(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let opener = *bytes.get(start)?;
+    let closer = match opener {
+        b'(' => b')',
+        b'[' => b']',
+        _ => return None,
+    };
+    let mut depth = 1_u32;
+    let mut cursor = start + 1;
+    while let Some(&byte) = bytes.get(cursor) {
+        if byte == b'\\' {
+            cursor = cursor.saturating_add(2);
+            continue;
+        }
+        if byte == opener && opener == b'(' {
+            depth += 1;
+        } else if byte == closer {
+            depth -= 1;
+            if depth == 0 {
+                return Some(cursor + 1);
+            }
+        }
+        cursor += 1;
+    }
+    None
+}
+
+fn p04_c05_html_entity(source: &str, start: usize) -> Option<(Option<char>, usize)> {
+    let relative_end = source[start + 1..].find(';')?;
+    if relative_end > 16 {
+        return None;
+    }
+    let end = start + 1 + relative_end;
+    let entity = &source[start + 1..end];
+    let value = if let Some(hex) = entity
+        .strip_prefix("#x")
+        .or_else(|| entity.strip_prefix("#X"))
+    {
+        u32::from_str_radix(hex, 16).ok()?
+    } else if let Some(decimal) = entity.strip_prefix('#') {
+        decimal.parse::<u32>().ok()?
+    } else {
+        return match entity {
+            "Tab" | "NewLine" | "nbsp" => Some((Some(' '), end + 1)),
+            _ => None,
+        };
+    };
+    let decoded = char::from_u32(value)?;
+    let rendered = if decoded.is_ascii() {
+        Some(decoded)
+    } else if decoded.is_whitespace() {
+        Some(' ')
+    } else if matches!(value, 0x200b | 0x200c | 0x200d | 0x2060 | 0xfeff) {
+        None
+    } else {
+        return None;
+    };
+    Some((rendered, end + 1))
+}
+
+fn p04_c05_markdown_delimiters(source: &str) -> Vec<bool> {
+    let bytes = source.as_bytes();
+    let mut delimiters = vec![false; bytes.len()];
+    let mut cursor = 0;
+    while let Some(&byte) = bytes.get(cursor) {
+        if byte == b'['
+            && let Some(relative_close) = source[cursor + 1..].find(']')
+        {
+            let close = cursor + 1 + relative_close;
+            if p04_c05_link_destination_end(source, close + 1).is_some() {
+                delimiters[cursor] = true;
+                delimiters[close] = true;
+            }
+        }
+
+        if matches!(byte, b'*' | b'_' | b'~' | b'`') {
+            let run_end = bytes[cursor..]
+                .iter()
+                .position(|candidate| *candidate != byte)
+                .map_or(bytes.len(), |offset| cursor + offset);
+            let run_length = run_end - cursor;
+            if byte != b'~' || run_length >= 2 {
+                let mut candidate = run_end;
+                while candidate + run_length <= bytes.len() {
+                    let matching_run = bytes[candidate..candidate + run_length]
+                        .iter()
+                        .all(|value| *value == byte);
+                    let exact_run = bytes.get(candidate.wrapping_sub(1)) != Some(&byte)
+                        && bytes.get(candidate + run_length) != Some(&byte);
+                    let nonempty_content = bytes[run_end..candidate]
+                        .iter()
+                        .any(|value| !value.is_ascii_whitespace());
+                    if matching_run && exact_run && nonempty_content {
+                        delimiters[cursor..run_end].fill(true);
+                        delimiters[candidate..candidate + run_length].fill(true);
+                        break;
+                    }
+                    candidate += 1;
+                }
+            }
+            cursor = run_end;
+            continue;
+        }
+        cursor += 1;
+    }
+    delimiters
+}
+
+fn normalize_p04_c05_authority_markdown(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let delimiters = p04_c05_markdown_delimiters(source);
+    let mut rendered = String::with_capacity(source.len());
+    let mut cursor = 0;
+    while let Some(&byte) = bytes.get(cursor) {
+        match byte {
+            b'<' => {
+                if let Some(end) = p04_c05_html_end(source, cursor) {
+                    cursor = end;
+                } else {
+                    rendered.push('<');
+                    cursor += 1;
+                }
+            }
+            b'&' => {
+                if let Some((character, end)) = p04_c05_html_entity(source, cursor) {
+                    if let Some(character) = character {
+                        rendered.push(character);
+                    }
+                    cursor = end;
+                } else {
+                    rendered.push('&');
+                    cursor += 1;
+                }
+            }
+            b']' if delimiters[cursor] => {
+                cursor += 1;
+                if let Some(end) = p04_c05_link_destination_end(source, cursor) {
+                    cursor = end;
+                }
+            }
+            b'[' | b'*' | b'_' | b'~' | b'`' if delimiters[cursor] => cursor += 1,
+            b'\\' => {
+                if let Some(&escaped) = bytes.get(cursor + 1)
+                    && escaped.is_ascii_punctuation()
+                {
+                    rendered.push(char::from(escaped));
+                    cursor += 2;
+                } else {
+                    rendered.push('\\');
+                    cursor += 1;
+                }
+            }
+            _ => {
+                rendered.push(char::from(byte));
+                cursor += 1;
+            }
+        }
+    }
+    normalize_p04_c05_record(&rendered)
 }
 
 fn p04_c05_active_packet(index: &str) -> Result<P04C05ActivePacket, P04C05PlanningIndexError> {
@@ -256,6 +445,8 @@ fn p04_c05_active_packet(index: &str) -> Result<P04C05ActivePacket, P04C05Planni
         .collect::<Vec<_>>();
     let normalized_index = normalize_p04_c05_record(index);
     let normalized_index_lowercase = normalized_index.to_ascii_lowercase();
+    let normalized_authority_index_lowercase =
+        normalize_p04_c05_authority_markdown(index).to_ascii_lowercase();
     Ok(P04C05ActivePacket {
         source_blocks: source_paragraphs
             .iter()
@@ -266,6 +457,7 @@ fn p04_c05_active_packet(index: &str) -> Result<P04C05ActivePacket, P04C05Planni
         table_lines,
         normalized_index,
         normalized_index_lowercase,
+        normalized_authority_index_lowercase,
     })
 }
 
@@ -318,7 +510,7 @@ fn require_exact_p04_c05_authority(
 ) -> Result<(), P04C05PlanningIndexError> {
     let marker = p04_c05_authority_marker(kind);
     if packet
-        .normalized_index_lowercase
+        .normalized_authority_index_lowercase
         .matches(&marker.to_ascii_lowercase())
         .count()
         != 1
@@ -778,6 +970,72 @@ fn planning_index_with_wrapped_historical_record(
     planning_index_with_historical_record(index, &wrapped)
 }
 
+fn p04_c05_inline_authority_variants(source: &str, marker: &str) -> Vec<(&'static str, String)> {
+    let (prefix, final_word) = marker
+        .rsplit_once(' ')
+        .expect("authority marker contains a final word");
+    let split = final_word.len() / 2;
+    let entity_character = final_word.as_bytes()[split];
+    let entity_split = format!(
+        "{}&#{};{}",
+        &final_word[..split],
+        entity_character,
+        &final_word[split + 1..]
+    );
+    let delimiter_split = format!(
+        "{}**{}**{}",
+        &final_word[..split],
+        &final_word[split..split + 1],
+        &final_word[split + 1..]
+    );
+    [
+        ("inline emphasis", format!("{prefix} *{final_word}*")),
+        ("inline strong", format!("{prefix} **{final_word}**")),
+        ("inline code", format!("{prefix} `{final_word}`")),
+        (
+            "link text",
+            format!("{prefix} [{final_word}](https://example.invalid/authority)"),
+        ),
+        (
+            "nested HTML",
+            format!("{prefix} <strong data-kind=\"authority\"><em>{final_word}</em></strong>"),
+        ),
+        ("numeric HTML entity", format!("{prefix} {entity_split}")),
+        ("delimiter split", format!("{prefix} {delimiter_split}")),
+    ]
+    .into_iter()
+    .map(|(name, inline_marker)| (name, source.replacen(marker, &inline_marker, 1)))
+    .collect()
+}
+
+fn p04_c05_alternate_authority_claims(
+    state: P04C05AdministrativeState,
+) -> Vec<(&'static str, String, &'static str)> {
+    let mut claims = p04_c05_closeout_authority_fixtures(state)
+        .into_iter()
+        .map(|(name, _, alternate)| {
+            let marker = match name {
+                "task-clean heads" => p04_c05_authority_marker(P04C05AuthorityKind::TaskCleanHeads),
+                "frozen report digest" => {
+                    p04_c05_authority_marker(P04C05AuthorityKind::ReportDigest)
+                }
+                "C06 handoff" => p04_c05_authority_marker(P04C05AuthorityKind::C06Handoff),
+                "status-bound closeout" => {
+                    p04_c05_authority_marker(P04C05AuthorityKind::StatusBoundCloseout)
+                }
+                other => panic!("unknown alternate authority claim {other:?}"),
+            };
+            (name, alternate, marker)
+        })
+        .collect::<Vec<_>>();
+    claims.push((
+        "no detailed C06 plan",
+        "No detailed C06 plan exists after C05 publication.".to_owned(),
+        p04_c05_authority_marker(P04C05AuthorityKind::NoDetailedC06Plan),
+    ));
+    claims
+}
+
 fn planning_index_with_administrative_state(
     index: &str,
     target: P04C05AdministrativeState,
@@ -1193,6 +1451,87 @@ fn p04_c05_t07_markdown_wrapped_conflicting_authorities_are_rejected_in_both_sta
             }
         }
     }
+}
+
+#[test]
+fn p04_c05_t07_inline_markdown_conflicting_authorities_are_rejected_in_both_states() {
+    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    for state in [
+        P04C05AdministrativeState::InProgress,
+        P04C05AdministrativeState::Complete,
+    ] {
+        let index = planning_index_with_administrative_state(checked_in_index, state);
+        for (claim_name, alternate, marker) in p04_c05_alternate_authority_claims(state) {
+            for (inline_name, rendered_claim) in
+                p04_c05_inline_authority_variants(&alternate, marker)
+            {
+                let conflicting = planning_index_with_historical_record(&index, &rendered_claim);
+                assert_p04_c05_closeout_authority_rejected(
+                    &conflicting,
+                    state,
+                    &format!("{inline_name} conflicting alternate {claim_name} claim in {state:?}"),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn p04_c05_t07_combined_block_and_inline_authorities_are_rejected_in_both_states() {
+    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    for state in [
+        P04C05AdministrativeState::InProgress,
+        P04C05AdministrativeState::Complete,
+    ] {
+        let index = planning_index_with_administrative_state(checked_in_index, state);
+        for (claim_name, alternate, marker) in p04_c05_alternate_authority_claims(state) {
+            let (_, delimiter_claim) = p04_c05_inline_authority_variants(&alternate, marker)
+                .into_iter()
+                .find(|(name, _)| *name == "delimiter split")
+                .expect("delimiter-split authority fixture");
+            for wrapper in [
+                "list item",
+                "table cell",
+                "fenced code",
+                "blockquote",
+                "heading",
+                "indented code",
+            ] {
+                let conflicting = planning_index_with_wrapped_historical_record(
+                    &index,
+                    wrapper,
+                    &delimiter_claim,
+                );
+                assert_p04_c05_closeout_authority_rejected(
+                    &conflicting,
+                    state,
+                    &format!(
+                        "{wrapper} plus inline delimiter conflicting alternate {claim_name} claim in {state:?}"
+                    ),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn p04_c05_t07_non_markdown_punctuation_does_not_create_authority_equivalence() {
+    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    let historical = planning_index_with_historical_record(
+        checked_in_index,
+        "Final_verification and Final~verification are historical identifiers, not closeout claims.",
+    );
+    let checked_in_cycle = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md"
+    ));
+
+    validate_current_p04_c05_planning_authority(
+        &historical,
+        checked_in_cycle,
+        super::dependency_replanning_matrix::P04_C05_T01_REVIEWED_MATRIX_SHA256,
+    )
+    .expect("non-Markdown punctuation must not become closeout authority");
 }
 
 #[test]
