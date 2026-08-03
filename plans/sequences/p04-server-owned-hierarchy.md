@@ -129,18 +129,18 @@ defects they reveal, but they do not reopen the public hierarchy design.
 - Specification sections: 8, 10, 11 excluding 11.1, 12-16, and dependency and
   pre-submission replanning portions of acceptance 7-13, 17, and 26.
 - Outcome: exhaust dependency topology plus candidate proposal, freeze, nesting,
-  assignment-return, and proposal-rollback behavior through real public edits
-  and oracle-owned readback. C05 makes no planning-review submission and does
-  not create, seed, or claim planning findings or review evidence.
+  and proposal-rollback behavior through real public edits and oracle-owned
+  readback. C05 makes no planning-review submission by ordinary or administrative
+  route and does not create, seed, or claim findings or review evidence.
 - Prerequisites: clean published C03 and C04 verdicts plus their reviewed oracle,
   scenario-language, and executed-receipt contracts.
 - Entry state: ordinary and generated lifecycle transitions are closed, while
   dependency and replanning authority has no exhaustive real-topology matrix.
 - Exit evidence: all topology and invalid-graph cases execute exact successful
   or rejected edits and normalized readiness/no-effect readbacks; candidate
-  proposal, freeze, nesting, assignment return, and proposal rollback close
-  without a planning-review submission. Exactly 33 rows close: `TOP-01..10`,
-  `NEG-01..14`, `RPL-01..03`, `RPL-07`, `RES-03`, and `COV-01..04`.
+  proposal, freeze, nesting, and proposal rollback close without a planning-
+  review submission. Exactly 32 rows close: `TOP-01..10`, `NEG-01..14`,
+  `RPL-01..03`, `RES-03`, and `COV-01..04`.
 - Handoff: publish before C06 with the dependency graph and pre-submission
   candidate lifecycle frozen; all submission-dependent rows remain open.
 
@@ -154,7 +154,7 @@ defects they reveal, but they do not reopen the public hierarchy design.
   atomically with assignment/reservation/lifecycle state, expose bounded as-of
   status pages and compact parity, and close superseded-evidence invalidation
   through real public stdio.
-- Prerequisites: clean published C05 with its 33 topology and pre-submission
+- Prerequisites: clean published C05 with its 32 topology and pre-submission
   candidate rows, stable graph/candidate vocabulary, and the reviewed structured-
   report specification revision.
 - Entry state: no public call can create planning findings or review evidence;
@@ -164,7 +164,7 @@ defects they reveal, but they do not reopen the public hierarchy design.
   family, exact and changed retry, lost-response replay, rollback, resolution,
   retained-revision blocking, selective finding/evidence invalidation, scoped
   as-of page walking, full/summary parity, workspace/project isolation, and all
-  16 deferred cases (`RPL-04..06`, `REC-01..09`, `RES-01`, `RES-02`, `RES-04`,
+  17 deferred cases (`RPL-04..07`, `REC-01..09`, `RES-01`, `RES-02`, `RES-04`,
   and `RES-05`) close against independent public readback; direct store seeding
   receives no public credit.
 - Handoff: publish before C07 with the report/result/status schemas, receipt and
