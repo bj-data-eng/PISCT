@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MATRIX_HEADER: &str = "case_id\towner_task\tfamily\tgraph_or_transition\trequest\tprecondition\texpected_result\trequired_readback";
 pub(super) const P04_C05_T01_REVIEWED_MATRIX_SHA256: &str =
-    "54d487309805e88625226e1d6312e2612a149225161d0e924289eff60d9ac22d";
+    "d7f75dcebfd97984051006bb40ec86b6a9ec1278eb3480acd6bbc5eb436518fa";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum OwnerTask {
@@ -11,18 +11,10 @@ pub(super) enum OwnerTask {
     T05,
     T06,
     T07,
-    T08,
 }
 
 impl OwnerTask {
-    const ALL: [Self; 6] = [
-        Self::T03,
-        Self::T04,
-        Self::T05,
-        Self::T06,
-        Self::T07,
-        Self::T08,
-    ];
+    const ALL: [Self; 5] = [Self::T03, Self::T04, Self::T05, Self::T06, Self::T07];
 
     fn parse(value: &str) -> Option<Self> {
         match value {
@@ -31,7 +23,6 @@ impl OwnerTask {
             "T05" => Some(Self::T05),
             "T06" => Some(Self::T06),
             "T07" => Some(Self::T07),
-            "T08" => Some(Self::T08),
             _ => None,
         }
     }
@@ -40,10 +31,9 @@ impl OwnerTask {
         match self {
             Self::T03 => 10,
             Self::T04 => 14,
-            Self::T05 => 7,
-            Self::T06 => 9,
-            Self::T07 => 5,
-            Self::T08 => 4,
+            Self::T05 => 3,
+            Self::T06 => 1,
+            Self::T07 => 4,
         }
     }
 }
@@ -53,17 +43,15 @@ pub(super) enum CaseFamily {
     Topology,
     InvalidTopology,
     Replanning,
-    Reconciliation,
     Resumption,
     Coverage,
 }
 
 impl CaseFamily {
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 5] = [
         Self::Topology,
         Self::InvalidTopology,
         Self::Replanning,
-        Self::Reconciliation,
         Self::Resumption,
         Self::Coverage,
     ];
@@ -73,7 +61,6 @@ impl CaseFamily {
             "topology" => Some(Self::Topology),
             "invalid topology" => Some(Self::InvalidTopology),
             "replanning" => Some(Self::Replanning),
-            "reconciliation" => Some(Self::Reconciliation),
             "resumption" => Some(Self::Resumption),
             "coverage" => Some(Self::Coverage),
             _ => None,
@@ -85,7 +72,6 @@ impl CaseFamily {
             Self::Topology => "TOP",
             Self::InvalidTopology => "NEG",
             Self::Replanning => "RPL",
-            Self::Reconciliation => "REC",
             Self::Resumption => "RES",
             Self::Coverage => "COV",
         }
@@ -96,14 +82,24 @@ impl CaseFamily {
             Self::Topology => OwnerTask::T03,
             Self::InvalidTopology => OwnerTask::T04,
             Self::Replanning => OwnerTask::T05,
-            Self::Reconciliation => OwnerTask::T06,
-            Self::Resumption => OwnerTask::T07,
-            Self::Coverage => OwnerTask::T08,
+            Self::Resumption => OwnerTask::T06,
+            Self::Coverage => OwnerTask::T07,
         }
     }
 
     const fn count(self) -> u8 {
         self.owner().expected_count() as u8
+    }
+
+    const fn first_ordinal(self) -> u8 {
+        match self {
+            Self::Resumption => 3,
+            Self::Topology | Self::InvalidTopology | Self::Replanning | Self::Coverage => 1,
+        }
+    }
+
+    const fn last_ordinal(self) -> u8 {
+        self.first_ordinal() + self.count() - 1
     }
 }
 
@@ -117,11 +113,10 @@ pub(super) enum ExpectedResult {
 }
 
 impl ExpectedResult {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 4] = [
         Self::Success,
         Self::CoordinationRejected,
         Self::StaleGeneration,
-        Self::AuthorizationDenied,
         Self::RetryableBackendFailure,
     ];
 
@@ -130,7 +125,6 @@ impl ExpectedResult {
             "success" => Some(Self::Success),
             "coordination_rejected" => Some(Self::CoordinationRejected),
             "stale_generation" => Some(Self::StaleGeneration),
-            "authorization_denied" => Some(Self::AuthorizationDenied),
             "retryable backend failure" => Some(Self::RetryableBackendFailure),
             _ => None,
         }
@@ -153,7 +147,7 @@ impl CaseId {
             .into_iter()
             .find(|family| family.prefix() == prefix)?;
         let ordinal = ordinal.parse::<u8>().ok()?;
-        (1..=family.count())
+        (family.first_ordinal()..=family.last_ordinal())
             .contains(&ordinal)
             .then_some(Self { family, ordinal })
     }
@@ -303,15 +297,16 @@ impl DependencyReplanningMatrix {
             return Err(MatrixParseError::Header);
         }
         let authored_rows = lines.collect::<Vec<_>>();
-        if authored_rows.len() != 49 {
+        if authored_rows.len() != 32 {
             return Err(MatrixParseError::CaseCount {
                 actual: authored_rows.len(),
             });
         }
 
-        let canonical_ids = CaseFamily::ALL
-            .into_iter()
-            .flat_map(|family| (1..=family.count()).map(move |ordinal| CaseId { family, ordinal }));
+        let canonical_ids = CaseFamily::ALL.into_iter().flat_map(|family| {
+            (family.first_ordinal()..=family.last_ordinal())
+                .map(move |ordinal| CaseId { family, ordinal })
+        });
         let mut cases = Vec::with_capacity(authored_rows.len());
         let mut seen = BTreeSet::new();
 
@@ -1063,7 +1058,7 @@ mod tests {
     #[test]
     fn p04_c05_t01_fixed_matrix_parses_once_with_exact_closed_counts() {
         let matrix = parsed_matrix();
-        assert_eq!(matrix.cases().len(), 49);
+        assert_eq!(matrix.cases().len(), 32);
         assert_eq!(
             matrix
                 .cases()
@@ -1071,27 +1066,25 @@ mod tests {
                 .map(MatrixCase::id)
                 .collect::<BTreeSet<_>>()
                 .len(),
-            49
+            32
         );
         assert_eq!(
             matrix.owner_counts(),
             BTreeMap::from([
                 (OwnerTask::T03, 10),
                 (OwnerTask::T04, 14),
-                (OwnerTask::T05, 7),
-                (OwnerTask::T06, 9),
-                (OwnerTask::T07, 5),
-                (OwnerTask::T08, 4),
+                (OwnerTask::T05, 3),
+                (OwnerTask::T06, 1),
+                (OwnerTask::T07, 4),
             ])
         );
         assert_eq!(
             matrix.result_counts(),
             BTreeMap::from([
-                (ExpectedResult::Success, 33),
+                (ExpectedResult::Success, 18),
                 (ExpectedResult::CoordinationRejected, 12),
                 (ExpectedResult::StaleGeneration, 1),
-                (ExpectedResult::AuthorizationDenied, 1),
-                (ExpectedResult::RetryableBackendFailure, 2),
+                (ExpectedResult::RetryableBackendFailure, 1),
             ])
         );
         assert_eq!(
@@ -1099,9 +1092,8 @@ mod tests {
             BTreeMap::from([
                 (CaseFamily::Topology, 10),
                 (CaseFamily::InvalidTopology, 14),
-                (CaseFamily::Replanning, 7),
-                (CaseFamily::Reconciliation, 9),
-                (CaseFamily::Resumption, 5),
+                (CaseFamily::Replanning, 3),
+                (CaseFamily::Resumption, 1),
                 (CaseFamily::Coverage, 4),
             ])
         );
@@ -1141,9 +1133,8 @@ mod tests {
         assert_eq!(ids[9], "TOP-10");
         assert_eq!(ids[10], "NEG-01");
         assert_eq!(ids[24], "RPL-01");
-        assert_eq!(ids[31], "REC-01");
-        assert_eq!(ids[40], "RES-01");
-        assert_eq!(ids[45], "COV-01");
+        assert_eq!(ids[27], "RES-03");
+        assert_eq!(ids[28], "COV-01");
         assert!(!ids.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
@@ -1213,14 +1204,36 @@ mod tests {
             Err(MatrixParseError::OwnerMismatch { .. })
         ));
 
+        let deferred_owner = mutate_once(MATRIX, "COV-01\tT07", "COV-01\tT08");
+        assert!(matches!(
+            DependencyReplanningMatrix::parse(&deferred_owner),
+            Err(MatrixParseError::OwnerToken { .. })
+        ));
+
+        let deferred_family = mutate_once(
+            MATRIX,
+            "COV-01\tT07\tcoverage",
+            "COV-01\tT07\treconciliation",
+        );
+        assert!(matches!(
+            DependencyReplanningMatrix::parse(&deferred_family),
+            Err(MatrixParseError::FamilyToken { .. })
+        ));
+
+        let deferred_result = mutate_once(MATRIX, "\tsuccess\t", "\tauthorization_denied\t");
+        assert!(matches!(
+            DependencyReplanningMatrix::parse(&deferred_result),
+            Err(MatrixParseError::ResultToken { .. })
+        ));
+
         let missing_row = mutate_once(
             MATRIX,
-            "COV-04\tT08\tcoverage\tC06 handoff\tfreeze dependency and replanning vocabulary\tC05 gates clean\tsuccess\tno C06 document matrix or detailed C06 plan is created before publication\n",
+            "COV-04\tT07\tcoverage\tC06 handoff\tfreeze dependency and pre-submission candidate vocabulary\tC05 gates clean\tsuccess\tno planning-review submission or detailed C06 plan is created before publication\n",
             "",
         );
         assert!(matches!(
             DependencyReplanningMatrix::parse(&missing_row),
-            Err(MatrixParseError::CaseCount { actual: 48 })
+            Err(MatrixParseError::CaseCount { actual: 31 })
         ));
 
         let wrong_result = mutate_once(MATRIX, "\tsuccess\t", "\tunknown result\t");

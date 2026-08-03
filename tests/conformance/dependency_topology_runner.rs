@@ -1163,9 +1163,9 @@ pub(super) fn execute_reviewed_replanning()
         .iter()
         .filter(|case| case.family() == CaseFamily::Replanning)
         .collect::<Vec<_>>();
-    if cases.len() != 7 {
+    if cases.len() != 3 {
         return Err(TopologyExecutionError::Matrix(format!(
-            "expected seven replanning rows, found {}",
+            "expected three replanning rows, found {}",
             cases.len()
         )));
     }

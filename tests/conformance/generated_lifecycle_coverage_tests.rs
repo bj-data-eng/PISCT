@@ -137,7 +137,7 @@ fn validate_p04_c05_planning_index(
     computed_matrix_digest: &str,
 ) -> Result<(), P04C05PlanningIndexError> {
     const C04_ROW: &str = "| `plans/cycles/p04-server-owned-hierarchy-c04-generated-lifecycle-model-cases.md` | complete | `fe72fddd0cd30279c0d012ec9fd4daaa58192d4c7969d691fb9d1520e86f02a7` | `3368e1fcf6687820f27cb97f46545a9a4c9e8062` |";
-    const C05_ROW: &str = "| `plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md` | in progress | `93e85aff3d13eea78b4a43747d009a6e9586e32a745dbde2a6df55c85ea094ff` | `283c95bfd4baf975a6e72dacd675629dafb40670` |";
+    const C05_ROW: &str = "| `plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md` | in progress | `6e47465b194b56d94780457c552adef9283f43d7be4cbbc1a0adaa717be40432` | `d19fe26b9af52c7cf7b88fef3ad37ad0a6d923da` |";
     const ACTIVE_PACKET: &str = "The standalone P04 packet is the only active planning authority.";
     const C04_PUBLICATION: &str = "`C04 Generated Lifecycle Model Cases` received a clean holistic verdict, was published, and was remotely read back at `e6f8f4851717615f40efd8254289a152df97f078`.";
     const ACTIVE_C05: &str =
@@ -150,7 +150,7 @@ fn validate_p04_c05_planning_index(
     }
 
     let matrix_row = format!(
-        "| `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv` | reviewed companion matrix | `{computed_matrix_digest}` | `283c95bfd4baf975a6e72dacd675629dafb40670` |"
+        "| `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv` | reviewed companion matrix | `{computed_matrix_digest}` | `3b6e348e4f49e14c2b453b11af58e37877e4e657` |"
     );
     let normalized_lines = index
         .lines()
@@ -198,6 +198,29 @@ fn validate_p04_c05_planning_index(
     Ok(())
 }
 
+fn validate_current_p04_c05_planning_index(
+    index: &str,
+    computed_matrix_digest: &str,
+) -> Result<(), P04C05PlanningIndexError> {
+    validate_p04_c05_planning_index(index, computed_matrix_digest)?;
+    let normalized = index.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (name, required) in [
+        (
+            "reviewed matrix and plan dimensions",
+            "Its revised 32-row matrix and 386-line cycle plan received a clean planning review.",
+        ),
+        (
+            "current T01 correction cursor",
+            "T01 correction is the current action.",
+        ),
+    ] {
+        if !normalized.contains(required) {
+            return Err(P04C05PlanningIndexError::MissingAuthority(name));
+        }
+    }
+    Ok(())
+}
+
 fn replace_planning_index_once(index: &str, from: &str, to: &str) -> String {
     assert_eq!(
         index.matches(from).count(),
@@ -230,7 +253,7 @@ fn planning_index_with_later_c05_current_action(index: &str) -> String {
         .expect("historical evidence follows the active C05 narrative");
 
     format!(
-        "{durable_prefix}{CURRENT_CYCLE_SENTENCE_END} Its 49-row matrix and 397-line cycle plan remain reviewed; T01 is task-clean at implementation commit `6edb58bac7d7022bca6c688e4de088823e6232ef`; T02 is the current action. No later detailed cycle plan exists.\n\n{HISTORICAL_EVIDENCE}{durable_history}"
+        "{durable_prefix}{CURRENT_CYCLE_SENTENCE_END} Its revised 32-row matrix and 386-line cycle plan remain reviewed; T01 correction is task-clean; T02 is the current action. No later detailed cycle plan exists.\n\n{HISTORICAL_EVIDENCE}{durable_history}"
     )
 }
 
@@ -250,7 +273,7 @@ fn p04_c05_t01_planning_index_records_published_c04_and_frozen_c05_inputs() {
         super::dependency_replanning_matrix::P04_C05_T01_REVIEWED_MATRIX_SHA256,
         "reviewed C05 matrix digest drifted from the included TSV bytes"
     );
-    validate_p04_c05_planning_index(index, computed_matrix_digest)
+    validate_current_p04_c05_planning_index(index, computed_matrix_digest)
         .expect("planning index retains the reviewed C05 authority");
 }
 
@@ -260,7 +283,10 @@ fn p04_c05_t01_planning_index_accepts_a_later_c05_current_action() {
     let later_c05 = planning_index_with_later_c05_current_action(current);
     let normalized_later_c05 = later_c05.split_whitespace().collect::<Vec<_>>().join(" ");
 
-    for transient in ["T01 is the current action", "No C05 implementation commit"] {
+    for transient in [
+        "T01 correction is the current action",
+        "No C05 implementation commit",
+    ] {
         assert!(
             !normalized_later_c05.contains(transient),
             "later C05 fixture retained transient narrative {transient:?}"
@@ -268,7 +294,8 @@ fn p04_c05_t01_planning_index_accepts_a_later_c05_current_action() {
     }
     for advanced in [
         "T02 is the current action",
-        "6edb58bac7d7022bca6c688e4de088823e6232ef",
+        "T01 correction is task-clean",
+        "32-row matrix and 386-line cycle plan remain reviewed",
         "No later detailed cycle plan exists",
     ] {
         assert!(
@@ -326,11 +353,15 @@ fn p04_c05_t01_planning_index_rejects_stale_digest_and_authority_mutations() {
             ),
         ),
         (
+            "missing current correction cursor",
+            replace_planning_index_once(current, "T01 correction is the current action.", ""),
+        ),
+        (
             "wrong C05 status",
             replace_planning_index_once(
                 current,
-                "| in progress | `93e85aff3d13eea78b4a43747d009a6e9586e32a745dbde2a6df55c85ea094ff` |",
-                "| reviewed | `93e85aff3d13eea78b4a43747d009a6e9586e32a745dbde2a6df55c85ea094ff` |",
+                "| in progress | `6e47465b194b56d94780457c552adef9283f43d7be4cbbc1a0adaa717be40432` |",
+                "| reviewed | `6e47465b194b56d94780457c552adef9283f43d7be4cbbc1a0adaa717be40432` |",
             ),
         ),
         (
@@ -342,12 +373,12 @@ fn p04_c05_t01_planning_index_rejects_stale_digest_and_authority_mutations() {
     ];
     for (name, mutation) in mutations {
         assert!(
-            validate_p04_c05_planning_index(&mutation, digest).is_err(),
+            validate_current_p04_c05_planning_index(&mutation, digest).is_err(),
             "planning-index validator accepted {name}"
         );
     }
     assert_eq!(
-        validate_p04_c05_planning_index(current, "wrong-computed-digest"),
+        validate_current_p04_c05_planning_index(current, "wrong-computed-digest"),
         Err(P04C05PlanningIndexError::ComputedMatrixDigest)
     );
 }

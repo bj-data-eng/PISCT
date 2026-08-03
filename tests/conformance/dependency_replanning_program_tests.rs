@@ -345,6 +345,41 @@ impl RawCaptureCase {
         Self::Cov04,
     ];
 
+    const ACTIVE_C05: [Self; 32] = [
+        Self::Top01,
+        Self::Top02,
+        Self::Top03,
+        Self::Top04,
+        Self::Top05,
+        Self::Top06,
+        Self::Top07,
+        Self::Top08,
+        Self::Top09,
+        Self::Top10,
+        Self::Neg01,
+        Self::Neg02,
+        Self::Neg03,
+        Self::Neg04,
+        Self::Neg05,
+        Self::Neg06,
+        Self::Neg07,
+        Self::Neg08,
+        Self::Neg09,
+        Self::Neg10,
+        Self::Neg11,
+        Self::Neg12,
+        Self::Neg13,
+        Self::Neg14,
+        Self::Rpl01,
+        Self::Rpl02,
+        Self::Rpl03,
+        Self::Res03,
+        Self::Cov01,
+        Self::Cov02,
+        Self::Cov03,
+        Self::Cov04,
+    ];
+
     fn try_from_case_id(case_id: &str) -> Result<Self, UnknownRawCaptureCase> {
         match case_id {
             "TOP-01" => Ok(Self::Top01),
@@ -1776,7 +1811,7 @@ fn assert_post_mutation_rejected(fixture: &Fixture, mutate: impl FnOnce(&mut Cap
 fn p04_c05_t02_every_matrix_row_has_one_fresh_validated_public_program_and_readback_owner() {
     let matrix = matrix();
     let catalog = DependencyReplanningPrograms::lower(&matrix).expect("all rows lower");
-    assert_eq!(catalog.programs().len(), 49);
+    assert_eq!(catalog.programs().len(), 32);
     assert_eq!(
         catalog
             .programs()
@@ -1784,7 +1819,7 @@ fn p04_c05_t02_every_matrix_row_has_one_fresh_validated_public_program_and_readb
             .map(|program| program.id().as_str())
             .collect::<BTreeSet<_>>()
             .len(),
-        49
+        32
     );
     assert_eq!(
         catalog
@@ -1793,7 +1828,7 @@ fn p04_c05_t02_every_matrix_row_has_one_fresh_validated_public_program_and_readb
             .map(|program| program.descriptor().semantic)
             .collect::<BTreeSet<_>>()
             .len(),
-        49,
+        32,
         "the catalog preserves one closed semantic identity per authored row"
     );
     assert_eq!(
@@ -1803,7 +1838,7 @@ fn p04_c05_t02_every_matrix_row_has_one_fresh_validated_public_program_and_readb
             .map(|program| program.descriptor().authored_row)
             .collect::<BTreeSet<_>>()
             .len(),
-        49,
+        32,
         "every exact authored row is consumed once by the closed descriptor catalog"
     );
     for program in catalog.programs() {
@@ -1858,15 +1893,7 @@ fn p04_c05_t02_every_matrix_row_has_one_fresh_validated_public_program_and_readb
         })
         .map(|program| program.case_id().as_str())
         .collect::<BTreeSet<_>>();
-    assert_eq!(
-        administrative_cases,
-        BTreeSet::from([
-            "RPL-02".to_owned(),
-            "RPL-05".to_owned(),
-            "RPL-07".to_owned(),
-            "RES-05".to_owned(),
-        ])
-    );
+    assert_eq!(administrative_cases, BTreeSet::from(["RPL-02".to_owned()]));
     assert_eq!(
         catalog
             .program("RPL-02")
@@ -1901,9 +1928,7 @@ fn p04_c05_t02_swapped_or_family_replaced_descriptors_fail_before_execution() {
     for (case_id, replacement_id) in [
         ("TOP-02", "TOP-03"),
         ("NEG-11", "NEG-12"),
-        ("RPL-04", "RPL-05"),
-        ("REC-02", "REC-03"),
-        ("RES-03", "RES-04"),
+        ("RPL-01", "RPL-03"),
         ("COV-01", "COV-02"),
     ] {
         let case = matrix.case(case_id).expect("case");
@@ -1917,9 +1942,9 @@ fn p04_c05_t02_swapped_or_family_replaced_descriptors_fail_before_execution() {
     }
 
     for (case_id, replacement_id) in [
-        ("RPL-04", "RPL-05"),
-        ("REC-01", "REC-02"),
-        ("RES-01", "RES-02"),
+        ("TOP-04", "TOP-05"),
+        ("NEG-01", "NEG-02"),
+        ("RPL-01", "RPL-02"),
         ("COV-03", "COV-04"),
     ] {
         let case = matrix.case(case_id).expect("case");
@@ -1962,7 +1987,7 @@ fn p04_c05_t02_swapped_or_family_replaced_descriptors_fail_before_execution() {
 #[test]
 fn p04_c05_t02_each_authored_text_axis_and_cross_family_row_swap_fail_before_lowering() {
     let matrix = matrix();
-    let original = matrix.case("REC-03").expect("REC-03");
+    let original = matrix.case("RPL-03").expect("RPL-03");
     for axis in 0..4 {
         let mut mutated = original.clone();
         mutated.replace_authored_field_for_test(axis, "authored-field-mutation");
@@ -1975,7 +2000,7 @@ fn p04_c05_t02_each_authored_text_axis_and_cross_family_row_swap_fail_before_low
         );
     }
 
-    for replacement_id in ["TOP-02", "NEG-04", "RPL-04", "RES-02", "COV-01"] {
+    for replacement_id in ["TOP-02", "NEG-04", "RES-03", "COV-01"] {
         let mut swapped = original.clone();
         swapped.replace_authored_fields_for_test(
             matrix
@@ -1987,7 +2012,7 @@ fn p04_c05_t02_each_authored_text_axis_and_cross_family_row_swap_fail_before_low
                 try_authored_program_for_test(&swapped, 1),
                 Err(ProgramValidationError::DescriptorMismatch)
             ),
-            "REC-03 must reject authored fields from {replacement_id}"
+            "RPL-03 must reject authored fields from {replacement_id}"
         );
     }
 }
@@ -2060,87 +2085,60 @@ fn p04_c05_t02_neg_11_through_14_keep_exact_distinct_prestate_and_batches() {
 }
 
 #[test]
-fn p04_c05_t02_reconciliation_descriptors_close_exact_preservation_and_invalidation_sets() {
+fn p04_c05_t02_active_descriptors_bind_only_proposal_rollback_preservation() {
     let matrix = matrix();
     let programs = DependencyReplanningPrograms::lower(&matrix).expect("catalog");
-    let rec03 = &programs
-        .program("REC-03")
-        .expect("REC-03")
-        .descriptor()
-        .transition;
-    assert_eq!(
-        rec03.invalidated,
-        BTreeSet::from([TaskReference::One, TaskReference::Two, TaskReference::Three])
-    );
-    assert_eq!(rec03.reseeded, rec03.invalidated);
-
-    let rec04 = &programs
-        .program("REC-04")
-        .expect("REC-04")
-        .descriptor()
-        .transition;
-    assert_eq!(rec04.preserved, BTreeSet::from([TaskReference::Four]));
-    assert_eq!(
-        rec04.invalidated,
-        BTreeSet::from([TaskReference::One, TaskReference::Two, TaskReference::Three])
-    );
-
-    let rec05 = &programs
-        .program("REC-05")
-        .expect("REC-05")
-        .descriptor()
-        .transition;
-    assert_eq!(rec05.added, BTreeSet::from([TaskReference::Four]));
-    assert_eq!(rec05.reseeded, BTreeSet::from([TaskReference::Four]));
-
-    let rec06 = &programs
-        .program("REC-06")
-        .expect("REC-06")
-        .descriptor()
-        .transition;
-    assert_eq!(rec06.removed, BTreeSet::from([TaskReference::One]));
-    let rec07 = &programs
-        .program("REC-07")
-        .expect("REC-07")
-        .descriptor()
-        .transition;
-    assert_eq!(rec07.released, BTreeSet::from([TaskReference::One]));
-    let rec09 = &programs
-        .program("REC-09")
-        .expect("REC-09")
-        .descriptor()
-        .transition;
-    assert_eq!(
-        rec09.evidence_invalidated,
-        BTreeSet::from([TaskReference::One])
-    );
+    for program in programs.programs() {
+        let transition = &program.descriptor().transition;
+        let expected_preserved = if program.case_id().as_str() == "RES-03" {
+            BTreeSet::from([
+                TaskReference::One,
+                TaskReference::Two,
+                TaskReference::Three,
+                TaskReference::Four,
+            ])
+        } else {
+            BTreeSet::new()
+        };
+        assert_eq!(transition.preserved, expected_preserved);
+        for members in [
+            &transition.invalidated,
+            &transition.released,
+            &transition.evidence_invalidated,
+            &transition.added,
+            &transition.removed,
+            &transition.reseeded,
+        ] {
+            assert!(
+                members.is_empty(),
+                "{} retained a deferred reconciliation set",
+                program.id().as_str()
+            );
+        }
+    }
 }
 
 #[test]
-fn p04_c05_t02_reconciliation_receipt_requires_every_declared_assignment_member() {
-    for (case_id, members) in [
-        ("REC-01", &[3_u16][..]),
-        ("REC-03", &[1_u16, 2, 3][..]),
-        ("REC-04", &[1_u16, 2, 3, 4][..]),
-        ("REC-05", &[1_u16, 2, 3, 4][..]),
-        ("REC-06", &[2_u16, 3, 4][..]),
-        ("REC-07", &[1_u16, 3][..]),
-        ("REC-08", &[1_u16, 2, 3, 4][..]),
-        ("REC-09", &[1_u16, 2, 3, 4][..]),
-    ] {
-        for number in members {
-            let fixture = fixture(case_id);
+fn p04_c05_t02_active_receipts_require_every_declared_assignment_member() {
+    for case in matrix().cases() {
+        let case_id = case.id().as_str();
+        let fixture = fixture(&case_id);
+        for member in fixture
+            .evidence
+            .post_readback
+            .state
+            .assignments
+            .keys()
+            .copied()
+            .collect::<Vec<_>>()
+        {
             let mut evidence = fixture.evidence.clone();
-            evidence
-                .post_readback
-                .state
-                .assignments
-                .remove(&task(*number));
+            evidence.post_readback.state.assignments.remove(&member);
             let mut closure = prepared(&fixture);
             assert_eq!(
                 closure.observe(evidence),
                 Err(ObservationError::ReadbackMismatch),
-                "{case_id} must compare the T{number:02} assignment"
+                "{case_id} must compare every declared assignment"
             );
             assert!(closure.committed_receipt().is_none());
         }
@@ -2195,14 +2193,19 @@ fn p04_c05_t02_all_exact_rows_classify_every_independent_raw_capture_axis() {
     }
     assert_eq!(
         classified,
-        RawCaptureCase::ALL.into_iter().collect(),
-        "the exact 49 authored IDs must map one-to-one onto the closed raw-capture cases"
+        RawCaptureCase::ACTIVE_C05.into_iter().collect(),
+        "the exact 32 authored IDs must map one-to-one onto the active raw-capture cases"
+    );
+    assert!(
+        RawCaptureCase::ACTIVE_C05
+            .into_iter()
+            .all(|case| RawCaptureCase::ALL.contains(&case))
     );
     assert!(RawCaptureCase::try_from_case_id("TOP-11").is_err());
 }
 
 #[test]
-fn p04_c05_t02_each_reconciliation_set_member_is_receipt_validated() {
+fn p04_c05_t02_active_receipts_validate_every_rollback_closure_axis() {
     let axes = [
         ClosureAxis::Preserved,
         ClosureAxis::Invalidated,
@@ -2212,292 +2215,112 @@ fn p04_c05_t02_each_reconciliation_set_member_is_receipt_validated() {
         ClosureAxis::Removed,
         ClosureAxis::Reseeded,
     ];
-    for case_id in [
-        "REC-01", "REC-02", "REC-03", "REC-04", "REC-05", "REC-06", "REC-07", "REC-08", "REC-09",
-    ] {
-        let fixture = fixture(case_id);
+    for case in matrix().cases() {
+        let case_id = case.id().as_str();
+        let fixture = fixture(&case_id);
         for axis in axes {
             let members = closure_set_mut(
                 &mut fixture.evidence.post_readback.state.reconciliation.clone(),
                 axis,
             )
             .clone();
-            for member in &members {
+            for member in members {
                 assert_post_mutation_rejected(&fixture, |state| {
-                    closure_set_mut(&mut state.reconciliation, axis).remove(member);
+                    closure_set_mut(&mut state.reconciliation, axis).remove(&member);
                 });
             }
-            let extra = (1_u16..=5)
-                .map(task)
-                .find(|candidate| !members.contains(candidate))
-                .expect("one task outside each bounded set");
             assert_post_mutation_rejected(&fixture, |state| {
-                closure_set_mut(&mut state.reconciliation, axis).insert(extra);
+                closure_set_mut(&mut state.reconciliation, axis).insert(task(99));
             });
         }
     }
 }
 
 #[test]
-fn p04_c05_t02_each_reconciliation_member_binds_lifecycle_generation_context_and_action() {
-    for case_id in [
-        "REC-01", "REC-02", "REC-03", "REC-04", "REC-05", "REC-06", "REC-07", "REC-08", "REC-09",
-    ] {
-        let fixture = fixture(case_id);
-        let reconciliation = &fixture.evidence.post_readback.state.reconciliation;
-        let affected = reconciliation
-            .preserved
-            .iter()
-            .chain(&reconciliation.invalidated)
-            .chain(&reconciliation.released)
-            .chain(&reconciliation.evidence_invalidated)
-            .chain(&reconciliation.added)
-            .chain(&reconciliation.removed)
-            .chain(&reconciliation.reseeded)
+fn p04_c05_t02_active_assignment_generation_remains_receipt_bound() {
+    for case in matrix().cases() {
+        let case_id = case.id().as_str();
+        let fixture = fixture(&case_id);
+        if let Some(member) = fixture
+            .evidence
+            .post_readback
+            .state
+            .assignments
+            .keys()
+            .next()
             .copied()
-            .collect::<BTreeSet<_>>();
-        for member in affected {
-            if fixture
+        {
+            assert_post_mutation_rejected(&fixture, |state| {
+                state
+                    .assignments
+                    .get_mut(&member)
+                    .expect("declared assignment")
+                    .generation += 1;
+            });
+        }
+    }
+}
+
+#[test]
+fn p04_c05_t02_active_cases_retain_only_proposal_rollback_preservation() {
+    for case in matrix().cases() {
+        let case_id = case.id().as_str();
+        let fixture = fixture(&case_id);
+        for reconciliation in [
+            &fixture.evidence.pre_readback.state.reconciliation,
+            &fixture.evidence.post_readback.state.reconciliation,
+        ] {
+            let expected_preserved = if case_id == "RES-03" {
+                BTreeSet::from([task(1), task(2), task(3), task(4)])
+            } else {
+                BTreeSet::new()
+            };
+            assert_eq!(reconciliation.preserved, expected_preserved);
+            assert!(reconciliation.invalidated.is_empty());
+            assert!(reconciliation.released.is_empty());
+            assert!(reconciliation.evidence_invalidated.is_empty());
+            assert!(reconciliation.added.is_empty());
+            assert!(reconciliation.removed.is_empty());
+            assert!(reconciliation.reseeded.is_empty());
+        }
+    }
+}
+
+#[test]
+fn p04_c05_t02_active_cases_preserve_task_membership() {
+    for case in matrix().cases() {
+        let case_id = case.id().as_str();
+        let fixture = fixture(&case_id);
+        assert_eq!(
+            fixture
+                .evidence
+                .pre_readback
+                .state
+                .task_paths
+                .keys()
+                .collect::<BTreeSet<_>>(),
+            fixture
                 .evidence
                 .post_readback
                 .state
                 .task_paths
-                .contains_key(&member)
-            {
-                assert_post_mutation_rejected(&fixture, |state| {
-                    state.task_lifecycle.insert(member, "accepted".into());
-                });
-                assert_post_mutation_rejected(&fixture, |state| {
-                    state
-                        .immediate_review_lifecycle
-                        .insert(member, "accepted".into());
-                });
-                assert_post_mutation_rejected(&fixture, |state| {
-                    state
-                        .assignments
-                        .get_mut(&member)
-                        .expect("member")
-                        .generation += 1;
-                });
-                assert_post_mutation_rejected(&fixture, |state| {
-                    state
-                        .assignments
-                        .get_mut(&member)
-                        .expect("member")
-                        .assignment
-                        .as_mut()
-                        .expect("captured assignment")
-                        .push_str(":wrong");
-                });
-                assert_post_mutation_rejected(&fixture, |state| {
-                    state
-                        .assignments
-                        .get_mut(&member)
-                        .expect("member")
-                        .context_key
-                        .push_str(":wrong");
-                });
-                assert_post_mutation_rejected(&fixture, |state| {
-                    state
-                        .assignments
-                        .get_mut(&member)
-                        .expect("member")
-                        .context_digest
-                        .as_mut()
-                        .expect("fixture context")
-                        .push_str(":wrong");
-                });
-                assert_post_mutation_rejected(&fixture, |state| {
-                    state.assignments.get_mut(&member).expect("member").action =
-                        "wrong_action".into();
-                });
-            }
-        }
-        for member in &reconciliation.released {
-            assert_post_mutation_rejected(&fixture, |state| {
-                state.reservations.insert(*member);
-            });
-            if fixture
-                .evidence
-                .post_readback
-                .state
-                .assignments
-                .contains_key(member)
-            {
-                assert_post_mutation_rejected(&fixture, |state| {
-                    state
-                        .assignments
-                        .get_mut(member)
-                        .expect("released assignment")
-                        .reservation_owner = Some("retained-owner".into());
-                });
-            }
-        }
-        for member in reconciliation
-            .invalidated
-            .iter()
-            .chain(&reconciliation.evidence_invalidated)
+                .keys()
+                .collect::<BTreeSet<_>>()
+        );
+        if let Some(member) = fixture
+            .evidence
+            .post_readback
+            .state
+            .task_paths
+            .keys()
+            .next()
+            .copied()
         {
             assert_post_mutation_rejected(&fixture, |state| {
-                state
-                    .evidence_digests
-                    .insert(*member, "sha256:retained-invalid-evidence".into());
-            });
-        }
-        for member in &fixture.evidence.post_readback.state.reservations {
-            assert_post_mutation_rejected(&fixture, |state| {
-                state.reservations.remove(member);
-            });
-        }
-        for member in fixture.evidence.post_readback.state.evidence_digests.keys() {
-            assert_post_mutation_rejected(&fixture, |state| {
-                state.evidence_digests.remove(member);
+                state.task_paths.remove(&member);
             });
         }
     }
-}
-
-#[test]
-fn p04_c05_t02_rec03_closure_and_independent_branch_preservation_are_explicit() {
-    let rec03 = fixture("REC-03");
-    for number in [1_u16, 2, 3] {
-        let member = task(number);
-        let assignment = &rec03.evidence.post_readback.state.assignments[&member];
-        assert_eq!(assignment.generation, 9);
-        assert_eq!(assignment.action, "implement");
-        assert_eq!(assignment.state, "pending");
-        assert_eq!(
-            rec03.evidence.post_readback.state.task_lifecycle[&member],
-            "pending"
-        );
-        assert_eq!(
-            rec03
-                .evidence
-                .post_readback
-                .state
-                .immediate_review_lifecycle[&member],
-            "not_started"
-        );
-    }
-
-    let rec04 = fixture("REC-04");
-    assert_eq!(
-        rec04.evidence.pre_readback.state.assignments[&task(4)],
-        rec04.evidence.post_readback.state.assignments[&task(4)],
-        "the independent branch retains exact assignment identity, generation, context, and state"
-    );
-}
-
-#[test]
-fn p04_c05_t02_added_and_removed_membership_changes_every_public_map_exactly() {
-    let rec05 = fixture("REC-05");
-    for map_contains in [
-        rec05
-            .evidence
-            .pre_readback
-            .state
-            .task_paths
-            .contains_key(&task(4)),
-        rec05
-            .evidence
-            .pre_readback
-            .state
-            .assignments
-            .contains_key(&task(4)),
-        rec05
-            .evidence
-            .pre_readback
-            .state
-            .task_lifecycle
-            .contains_key(&task(4)),
-        rec05
-            .evidence
-            .pre_readback
-            .state
-            .immediate_review_lifecycle
-            .contains_key(&task(4)),
-    ] {
-        assert!(!map_contains);
-    }
-    for map_contains in [
-        rec05
-            .evidence
-            .post_readback
-            .state
-            .task_paths
-            .contains_key(&task(4)),
-        rec05
-            .evidence
-            .post_readback
-            .state
-            .assignments
-            .contains_key(&task(4)),
-        rec05
-            .evidence
-            .post_readback
-            .state
-            .task_lifecycle
-            .contains_key(&task(4)),
-        rec05
-            .evidence
-            .post_readback
-            .state
-            .immediate_review_lifecycle
-            .contains_key(&task(4)),
-    ] {
-        assert!(map_contains);
-    }
-
-    let rec06 = fixture("REC-06");
-    assert!(
-        rec06
-            .evidence
-            .pre_readback
-            .state
-            .task_paths
-            .contains_key(&task(1))
-    );
-    assert!(
-        !rec06
-            .evidence
-            .post_readback
-            .state
-            .task_paths
-            .contains_key(&task(1))
-    );
-    assert!(
-        !rec06
-            .evidence
-            .post_readback
-            .state
-            .assignments
-            .contains_key(&task(1))
-    );
-    assert!(
-        !rec06
-            .evidence
-            .post_readback
-            .state
-            .task_lifecycle
-            .contains_key(&task(1))
-    );
-    assert!(
-        !rec06
-            .evidence
-            .post_readback
-            .state
-            .immediate_review_lifecycle
-            .contains_key(&task(1))
-    );
-
-    assert_post_mutation_rejected(&rec05, |state| {
-        state.task_paths.remove(&task(4));
-    });
-    assert_post_mutation_rejected(&rec06, |state| {
-        state
-            .task_paths
-            .insert(task(1), "P01/I01/S02/C05/T01".into());
-    });
 }
 
 #[test]
@@ -3091,7 +2914,6 @@ fn p04_c05_t02_all_result_classes_are_exact_and_stale_generations_are_bound() {
                 observed: 8,
             },
         ),
-        ("REC-08", PublicResultClass::AuthorizationDenied),
         ("RES-03", PublicResultClass::RetryableBackendFailure),
     ];
     for (case_id, expected) in cases {
@@ -3193,7 +3015,7 @@ fn p04_c05_t02_fixtures_are_typed_in_memory_descriptions_with_no_process_or_data
             assert!(!source.contains(token), "T02 source contains {token}");
         }
     }
-    let fixture = fixture("RES-05");
+    let fixture = fixture("RES-03");
     assert_eq!(fixture.evidence.cleanup.spawned_processes, 0);
     assert_eq!(fixture.evidence.cleanup.database_residue, 0);
 }

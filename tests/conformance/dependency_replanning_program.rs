@@ -32,7 +32,7 @@ const AUTHORED_MATRIX_ROWS: [&str; 49] = [
     "NEG-13\tT04\tinvalid topology\tmixed batch dependency failure\tinsert valid document section and add self edge\tT01 pending with unchanged document\tcoordination_rejected\tdocument graph readiness lifecycle revision and allocation cursor have no effect",
     "NEG-14\tT04\tinvalid topology\tmixed batch document failure\treplace unknown document section and add valid T01 edge to T02\tboth tasks pending with no dependency\tcoordination_rejected\tdocument graph readiness lifecycle revision and allocation cursor have no effect",
     "RPL-01\tT05\treplanning\tactive proposal\tpublish replacement snapshot during implementation\taccepted snapshot and active assignments\tsuccess\tcandidate basis and one planning-review action appear atomically",
-    "RPL-02\tT05\treplanning\tcandidate freeze\tattempt next mutation submit verify correction and dependency edit\tcandidate under review\tcoordination_rejected\teach operation has exact public no-effect readback",
+    "RPL-02\tT05\treplanning\tcandidate freeze\tattempt authoring mutation correction and dependency edit\tcandidate under review\tcoordination_rejected\teach operation has exact public no-effect readback",
     "RPL-03\tT05\treplanning\tnested proposal\tpublish a second candidate\tone candidate is active\tcoordination_rejected\tcandidate basis review action and lifecycle stage are unchanged",
     "RPL-04\tT05\treplanning\treview rejection\tsubmit planning review as rejected\tcandidate review checked out\tsuccess\taccepted basis remains candidate returns to authoring and implementation is interrupted",
     "RPL-05\tT05\treplanning\treturned author resumption\treturn and reseed replacement author\tcandidate returned for correction\tsuccess\texact retry retains key and reseed advances generation without changing accepted basis",
@@ -49,13 +49,13 @@ const AUTHORED_MATRIX_ROWS: [&str; 49] = [
     "REC-09\tT06\treconciliation\tplanning evidence invalidation\taccept candidate changing reviewed revision\tcurrent findings and review evidence bind old revision\tsuccess\tonly superseded planning findings and evidence cease to be current",
     "RES-01\tT07\tresumption\treturned candidate rebuild\trebuild projections after review rejection\tcandidate returned for authoring\tsuccess\taccepted candidate interrupted stage and replacement author bytes are identical",
     "RES-02\tT07\tresumption\taccepted reconciliation rebuild\trebuild projections after promotion\tmixed preserved invalidated and replacement actions\tsuccess\tgraph readiness actions generations reservations and evidence bytes are identical",
-    "RES-03\tT07\tresumption\tproposal rollback\tforce pre-commit failure during proposal\tactive implementation\tretryable backend failure\tno candidate review action lifecycle or cursor residue",
+    "RES-03\tT06\tresumption\tproposal rollback\tforce pre-commit failure during proposal\tactive implementation\tretryable backend failure\tno candidate review action lifecycle or cursor residue",
     "RES-04\tT07\tresumption\tpromotion rollback\tforce pre-commit failure during acceptance\tcompleted planning review\tretryable backend failure\tcandidate review reservations findings and accepted basis remain retryable",
     "RES-05\tT07\tresumption\tpost-restart continuation\tcontinue returned then corrected candidate through public stdio\tfresh process over retained store\tsuccess\tsame deterministic next action and normalized readback as uninterrupted execution",
-    "COV-01\tT08\tcoverage\tmatrix ownership\tvalidate this TSV\tall rows loaded\tsuccess\tevery row is unique task-owned and executed or explicitly negative-proved",
-    "COV-02\tT08\tcoverage\treport stability\trender topology and replanning coverage\tall cases executed\tsuccess\treport is sorted byte-stable and receipt/readback linked",
-    "COV-03\tT08\tcoverage\ttier authority\trun comprehensive scenario and mandatory fast rows\tregistry validated\tsuccess\tC05 evidence supplements and cannot replace mandatory fast coverage",
-    "COV-04\tT08\tcoverage\tC06 handoff\tfreeze dependency and replanning vocabulary\tC05 gates clean\tsuccess\tno C06 document matrix or detailed C06 plan is created before publication",
+    "COV-01\tT07\tcoverage\tmatrix ownership\tvalidate this TSV\tall rows loaded\tsuccess\tevery row is unique task-owned and executed or explicitly negative-proved",
+    "COV-02\tT07\tcoverage\treport stability\trender topology and replanning coverage\tall cases executed\tsuccess\treport is sorted byte-stable and receipt/readback linked",
+    "COV-03\tT07\tcoverage\ttier authority\trun comprehensive scenario and mandatory fast rows\tregistry validated\tsuccess\tC05 evidence supplements and cannot replace mandatory fast coverage",
+    "COV-04\tT07\tcoverage\tC06 handoff\tfreeze dependency and pre-submission candidate vocabulary\tC05 gates clean\tsuccess\tno planning-review submission or detailed C06 plan is created before publication",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1278,9 +1278,8 @@ const fn owner_token(family: CaseFamily) -> &'static str {
         CaseFamily::Topology => "T03",
         CaseFamily::InvalidTopology => "T04",
         CaseFamily::Replanning => "T05",
-        CaseFamily::Reconciliation => "T06",
-        CaseFamily::Resumption => "T07",
-        CaseFamily::Coverage => "T08",
+        CaseFamily::Resumption => "T06",
+        CaseFamily::Coverage => "T07",
     }
 }
 
@@ -1289,7 +1288,6 @@ const fn family_token(family: CaseFamily) -> &'static str {
         CaseFamily::Topology => "topology",
         CaseFamily::InvalidTopology => "invalid topology",
         CaseFamily::Replanning => "replanning",
-        CaseFamily::Reconciliation => "reconciliation",
         CaseFamily::Resumption => "resumption",
         CaseFamily::Coverage => "coverage",
     }
@@ -1358,7 +1356,7 @@ impl DependencyReplanningPrograms {
             }
             programs.push(program);
         }
-        if programs.len() != 49 {
+        if programs.len() != 32 {
             return Err(ProgramCatalogError::ProgramCount(programs.len()));
         }
         Ok(Self { programs })

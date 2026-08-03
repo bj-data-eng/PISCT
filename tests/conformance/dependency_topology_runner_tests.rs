@@ -8,17 +8,15 @@ use super::dependency_topology_runner::{
 #[test]
 fn p04_c05_t05_replanning_rows_produce_one_real_authoritative_receipt_each() {
     let receipts = execute_reviewed_replanning()
-        .expect("RPL-01 through RPL-07 require real stdio execution evidence");
+        .expect("RPL-01 through RPL-03 require real stdio execution evidence");
 
-    assert_eq!(receipts.len(), 7);
+    assert_eq!(receipts.len(), 3);
     assert_eq!(
         receipts
             .iter()
             .map(|receipt| receipt.case_id())
             .collect::<Vec<_>>(),
-        [
-            "RPL-01", "RPL-02", "RPL-03", "RPL-04", "RPL-05", "RPL-06", "RPL-07",
-        ]
+        ["RPL-01", "RPL-02", "RPL-03"]
     );
 }
 
