@@ -173,14 +173,19 @@ enum P04C05AuthorityKind {
 }
 
 struct P04C05ActivePacket {
+    source_blocks: Vec<String>,
     paragraphs: Vec<String>,
     paragraph_records: Vec<Vec<String>>,
     table_lines: Vec<String>,
-    all_records: Vec<String>,
+    normalized_index: String,
+    normalized_index_lowercase: String,
 }
 
 fn normalize_p04_c05_record(record: &str) -> String {
-    record.split_whitespace().collect::<Vec<_>>().join(" ")
+    record
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn p04_c05_sentence_records(paragraph: &str) -> Vec<String> {
@@ -199,6 +204,18 @@ fn p04_c05_sentence_records(paragraph: &str) -> Vec<String> {
 fn p04_c05_active_packet(index: &str) -> Result<P04C05ActivePacket, P04C05PlanningIndexError> {
     const ACTIVE_HEADING: &str = "## 1. Active Packet";
     const HISTORICAL_HEADING: &str = "## 2. Historical Evidence";
+    if !index.ends_with('\n')
+        || index
+            .bytes()
+            .any(|byte| byte != b'\n' && !(b' '..=b'~').contains(&byte))
+        || index
+            .lines()
+            .any(|line| line.starts_with(' ') || line.ends_with(' ') || line.contains("  "))
+    {
+        return Err(P04C05PlanningIndexError::MissingAuthority(
+            "canonical ASCII Markdown structure",
+        ));
+    }
     for heading in [ACTIVE_HEADING, HISTORICAL_HEADING] {
         if index.lines().filter(|line| *line == heading).count() != 1 {
             return Err(P04C05PlanningIndexError::MissingAuthority(
@@ -237,32 +254,59 @@ fn p04_c05_active_packet(index: &str) -> Result<P04C05ActivePacket, P04C05Planni
         .flat_map(|table| table.lines())
         .map(normalize_p04_c05_record)
         .collect::<Vec<_>>();
-    let all_records = index
-        .split("\n\n")
-        .map(normalize_p04_c05_record)
-        .flat_map(|paragraph| p04_c05_sentence_records(&paragraph))
-        .collect::<Vec<_>>();
+    let normalized_index = normalize_p04_c05_record(index);
+    let normalized_index_lowercase = normalized_index.to_ascii_lowercase();
     Ok(P04C05ActivePacket {
+        source_blocks: source_paragraphs
+            .iter()
+            .map(|block| (*block).to_owned())
+            .collect(),
         paragraphs,
         paragraph_records,
         table_lines,
-        all_records,
+        normalized_index,
+        normalized_index_lowercase,
     })
 }
 
-fn p04_c05_authority_kind(record: &str) -> Option<P04C05AuthorityKind> {
-    if record.starts_with("T01 is task-clean through") {
-        Some(P04C05AuthorityKind::TaskCleanHeads)
-    } else if record.starts_with("The current T07 authority reruns") {
-        Some(P04C05AuthorityKind::ReportDigest)
-    } else if record.starts_with("The C06 handoff vocabulary is frozen") {
-        Some(P04C05AuthorityKind::C06Handoff)
-    } else if record.starts_with("No detailed C06 plan exists") {
-        Some(P04C05AuthorityKind::NoDetailedC06Plan)
-    } else if record.starts_with("Final verification") {
-        Some(P04C05AuthorityKind::StatusBoundCloseout)
-    } else {
-        None
+fn require_canonical_p04_c05_active_packet_structure(
+    packet: &P04C05ActivePacket,
+) -> Result<(), P04C05PlanningIndexError> {
+    const OVERLAY_RERUN: &str = "```sh\nSURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture\n```";
+    if packet.source_blocks.len() != 7
+        || packet.source_blocks[1].lines().count() != 10
+        || packet.source_blocks[4] != OVERLAY_RERUN
+    {
+        return Err(P04C05PlanningIndexError::MissingAuthority(
+            "canonical Active Packet records",
+        ));
+    }
+    for paragraph in [0, 2, 3, 5, 6] {
+        if packet.source_blocks[paragraph].lines().any(|line| {
+            line.is_empty()
+                || line.starts_with('#')
+                || line.starts_with('>')
+                || line.starts_with('|')
+                || line.starts_with("- ")
+                || line.starts_with("* ")
+                || line.starts_with("+ ")
+                || line.starts_with("```")
+        }) {
+            return Err(P04C05PlanningIndexError::MissingAuthority(
+                "canonical Active Packet records",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn p04_c05_authority_marker(kind: P04C05AuthorityKind) -> &'static str {
+    match kind {
+        P04C05AuthorityKind::TaskCleanHeads => "T01 is task-clean through",
+        P04C05AuthorityKind::ReportDigest => "The current T07 authority reruns",
+        P04C05AuthorityKind::C06Handoff => "The C06 handoff vocabulary is frozen",
+        P04C05AuthorityKind::NoDetailedC06Plan => "No detailed C06 plan exists",
+        P04C05AuthorityKind::StatusBoundCloseout => "Final verification",
     }
 }
 
@@ -272,12 +316,30 @@ fn require_exact_p04_c05_authority(
     expected: &str,
     name: &'static str,
 ) -> Result<(), P04C05PlanningIndexError> {
-    let candidates = packet
-        .all_records
-        .iter()
-        .filter(|record| p04_c05_authority_kind(record) == Some(kind))
-        .collect::<Vec<_>>();
-    if candidates.len() != 1 || candidates[0].as_str() != expected {
+    let marker = p04_c05_authority_marker(kind);
+    if packet
+        .normalized_index_lowercase
+        .matches(&marker.to_ascii_lowercase())
+        .count()
+        != 1
+        || packet.normalized_index.matches(expected).count() != 1
+    {
+        return Err(P04C05PlanningIndexError::MissingAuthority(name));
+    }
+    Ok(())
+}
+
+fn require_unique_p04_c05_authority_anchor(
+    packet: &P04C05ActivePacket,
+    anchor: &str,
+    name: &'static str,
+) -> Result<(), P04C05PlanningIndexError> {
+    if packet
+        .normalized_index_lowercase
+        .matches(&anchor.to_ascii_lowercase())
+        .count()
+        != 1
+    {
         return Err(P04C05PlanningIndexError::MissingAuthority(name));
     }
     Ok(())
@@ -344,6 +406,9 @@ fn validate_p04_c05_planning_index(
 ) -> Result<P04C05AdministrativeState, P04C05PlanningIndexError> {
     const SPEC_ROW: &str = "| `plans/specs/p04-server-owned-hierarchy.md` | reviewed | `32fc3f86bc647bcbc97e4ab4c4680b1e39d806cd524738769ff91898a2903f9b` | `5d8fdeb415e9b5645309cab5d53f7478e38ac4f7` |";
     const SEQUENCE_ROW: &str = "| `plans/sequences/p04-server-owned-hierarchy.md` | reviewed | `2dc3ac8c7b51365f87cd5f9eab518fd9954e1b22b4a78f18dbfd1ea6ab7e80d5` | `cbfe3c1a9e67a62a89303f4eea18e9644ab717d7` |";
+    const C01_ROW: &str = "| `plans/cycles/p04-server-owned-hierarchy-c01-atomic-hierarchy-cutover.md` | complete | `1fc37bce7280e5cc27ba27b4763ddf35a2ad7763e409a5c7cd208ed51a42bf2a` | `624f4a8f8bd89914a84dea5c63b78d411b3ac0e1` |";
+    const C02_ROW: &str = "| `plans/cycles/p04-server-owned-hierarchy-c02-declarative-harness-foundation.md` | complete | `0f00faac02fba94f693edfffbf5388524b0c0ca2caa1289e734e39d6caf99e7e` | `5f70414b33c713830cfa83eb2d2e1152423b6671` |";
+    const C03_ROW: &str = "| `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | complete | `9001ee145bc93636c1600470cd02f19bd3c111e77401982823cf544b9f3f1b14` | `8d588fff59d6c72c4adebd821d2c616cc5f92a54` |";
     const C04_ROW: &str = "| `plans/cycles/p04-server-owned-hierarchy-c04-generated-lifecycle-model-cases.md` | complete | `fe72fddd0cd30279c0d012ec9fd4daaa58192d4c7969d691fb9d1520e86f02a7` | `3368e1fcf6687820f27cb97f46545a9a4c9e8062` |";
     const ACTIVE_PACKET: &str = "The standalone P04 packet is the only active planning authority.";
     const C04_PUBLICATION: &str = "`C04 Generated Lifecycle Model Cases` received a clean holistic verdict, was published, and was remotely read back at `e6f8f4851717615f40efd8254289a152df97f078`.";
@@ -368,22 +433,38 @@ fn validate_p04_c05_planning_index(
     let c05_row = format!(
         "| `{P04_C05_CYCLE_PATH}` | {c05_status} | `{P04_C05_REVIEWED_CYCLE_SHA256}` | `{P04_C05_REVIEWED_CYCLE_COMMIT}` |"
     );
-    for (name, required) in [
-        ("reviewed P04 specification row", SPEC_ROW),
-        ("reviewed P04 sequence row", SEQUENCE_ROW),
-        ("published C04 artifact row", C04_ROW),
-        ("active C05 artifact row", c05_row.as_str()),
-        ("reviewed C05 matrix row", matrix_row.as_str()),
-    ] {
-        if packet
-            .table_lines
-            .iter()
-            .filter(|line| *line == required)
-            .count()
-            != 1
-        {
-            return Err(P04C05PlanningIndexError::MissingAuthority(name));
-        }
+    let expected_table = [
+        "| Artifact | Administrative status | Reviewed revision | Reviewed artifact commit |",
+        "| --- | --- | --- | --- |",
+        SPEC_ROW,
+        SEQUENCE_ROW,
+        C01_ROW,
+        C02_ROW,
+        C03_ROW,
+        C04_ROW,
+        c05_row.as_str(),
+        matrix_row.as_str(),
+    ];
+    if packet
+        .table_lines
+        .iter()
+        .filter(|line| line.as_str() == c05_row)
+        .count()
+        != 1
+    {
+        return Err(P04C05PlanningIndexError::MissingAuthority(
+            "active C05 artifact row",
+        ));
+    }
+    if packet
+        .table_lines
+        .iter()
+        .map(String::as_str)
+        .ne(expected_table)
+    {
+        return Err(P04C05PlanningIndexError::MissingAuthority(
+            "canonical Active Packet table",
+        ));
     }
     let c05_rows = packet
         .table_lines
@@ -435,12 +516,25 @@ pub(super) fn validate_current_p04_c05_planning_authority(
 ) -> Result<(), P04C05PlanningIndexError> {
     let cycle_state = validate_p04_c05_planning_index(index, cycle_plan, computed_matrix_digest)?;
     let packet = p04_c05_active_packet(index)?;
+    require_canonical_p04_c05_active_packet_structure(&packet)?;
+    if packet.paragraph_records[2].len() != 11 || packet.paragraph_records[3].len() != 2 {
+        return Err(P04C05PlanningIndexError::MissingAuthority(
+            "canonical Active Packet narrative",
+        ));
+    }
     require_p04_c05_record_position(
         &packet,
         2,
         3,
         "Its revised 32-row matrix and 386-line cycle plan received a clean planning review.",
         "reviewed matrix and plan dimensions",
+    )?;
+    require_p04_c05_record_position(
+        &packet,
+        2,
+        10,
+        "No later detailed cycle plan exists.",
+        "no later detailed cycle plan",
     )?;
 
     let task_clean_heads = normalize_p04_c05_record(P04_C05_TASK_CLEAN_HEADS_SOURCE);
@@ -512,12 +606,49 @@ pub(super) fn validate_current_p04_c05_planning_authority(
 
     let report_digest = normalize_p04_c05_record(P04_C05_T07_REPORT_SOURCE);
     require_p04_c05_record_position(&packet, 3, 0, &report_digest, "frozen T07 report digest")?;
+    require_p04_c05_record_position(
+        &packet,
+        3,
+        1,
+        "Its exact overlay rerun is:",
+        "frozen T07 overlay rerun",
+    )?;
     require_exact_p04_c05_authority(
         &packet,
         P04C05AuthorityKind::ReportDigest,
         &report_digest,
         "frozen T07 report digest",
     )?;
+    for (name, anchor) in [
+        (
+            "T01 task-clean head",
+            "e9ca804ac2ac7e9c9788ccfc456c179ac6f9f1e2",
+        ),
+        (
+            "T02 task-clean head",
+            "35a479cb67da95c38a8e5e9ef076c0841c487006",
+        ),
+        (
+            "T05 task-clean head",
+            "52a83fff3af3b4abf1d41730fdc40423cfd908d3",
+        ),
+        (
+            "T06 task-clean head",
+            "70bdc52c7eee605a2642c5838f85445e28caae0c",
+        ),
+        ("T07 task-clean head", P04_C05_T07_TASK_CLEAN_HEAD),
+        ("tagged report digest", "sha256:"),
+        ("TOP report range", "TOP-01..10"),
+        ("NEG report range", "NEG-01..14"),
+        ("RPL report range", "RPL-01..03"),
+        ("RES report case", "RES-03"),
+        ("COV report range", "COV-01..04"),
+        ("deferred RPL range", "RPL-04..07"),
+        ("deferred REC range", "REC-01..09"),
+        ("deferred RES cases", "RES-01/02/04/05"),
+    ] {
+        require_unique_p04_c05_authority_anchor(&packet, anchor, name)?;
+    }
     Ok(())
 }
 
@@ -539,7 +670,13 @@ fn planning_index_with_historical_record(index: &str, record: &str) -> String {
     )
 }
 
-fn p04_c05_closeout_authority_fixtures() -> Vec<(&'static str, &'static str, String)> {
+fn p04_c05_closeout_authority_fixtures(
+    state: P04C05AdministrativeState,
+) -> Vec<(&'static str, &'static str, String)> {
+    let closeout = match state {
+        P04C05AdministrativeState::InProgress => P04_C05_IN_PROGRESS_CLOSEOUT_SOURCE,
+        P04C05AdministrativeState::Complete => P04_C05_COMPLETE_CLOSEOUT_SOURCE,
+    };
     vec![
         (
             "task-clean heads",
@@ -566,30 +703,79 @@ fn p04_c05_closeout_authority_fixtures() -> Vec<(&'static str, &'static str, Str
         ),
         (
             "status-bound closeout",
-            P04_C05_IN_PROGRESS_CLOSEOUT_SOURCE,
-            P04_C05_IN_PROGRESS_CLOSEOUT_SOURCE.replacen(
-                "closeout-cursor compatibility correction",
-                "different closeout correction",
-                1,
-            ),
+            closeout,
+            match state {
+                P04C05AdministrativeState::InProgress => closeout.replacen(
+                    "closeout-cursor compatibility correction",
+                    "different closeout correction",
+                    1,
+                ),
+                P04C05AdministrativeState::Complete => closeout.replacen(
+                    "holistic review are the current action",
+                    "holistic review are a different action",
+                    1,
+                ),
+            },
         ),
     ]
 }
 
-fn assert_p04_c05_closeout_authority_rejected(index: &str, context: &str) {
-    let cycle_plan = include_str!(concat!(
+fn assert_p04_c05_closeout_authority_rejected(
+    index: &str,
+    state: P04C05AdministrativeState,
+    context: &str,
+) {
+    let checked_in_cycle = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md"
     ));
+    let cycle_plan = cycle_plan_with_administrative_state(checked_in_cycle, state);
     assert!(
         validate_current_p04_c05_planning_authority(
             index,
-            cycle_plan,
+            &cycle_plan,
             super::dependency_replanning_matrix::P04_C05_T01_REVIEWED_MATRIX_SHA256,
         )
         .is_err(),
         "planning-index validator accepted {context}"
     );
+}
+
+fn planning_index_with_wrapped_historical_record(
+    index: &str,
+    wrapper: &str,
+    record: &str,
+) -> String {
+    let wrapped = match wrapper {
+        "list item" => record
+            .lines()
+            .map(|line| format!("- {line}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "table cell" => record
+            .lines()
+            .map(|line| format!("| {line} |"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "fenced code" => format!("```text\n{record}\n```"),
+        "blockquote" => record
+            .lines()
+            .map(|line| format!("> {line}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "heading" => record
+            .lines()
+            .map(|line| format!("### {line}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "indented code" => record
+            .lines()
+            .map(|line| format!("    {line}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => panic!("unknown authority wrapper {other:?}"),
+    };
+    planning_index_with_historical_record(index, &wrapped)
 }
 
 fn planning_index_with_administrative_state(
@@ -892,11 +1078,14 @@ fn p04_c05_t01_planning_index_rejects_stale_digest_and_authority_mutations() {
 #[test]
 fn p04_c05_t07_stale_canonical_closeout_authority_cannot_borrow_transplanted_value() {
     let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
-    for (name, canonical, stale) in p04_c05_closeout_authority_fixtures() {
+    for (name, canonical, stale) in
+        p04_c05_closeout_authority_fixtures(P04C05AdministrativeState::InProgress)
+    {
         let stale_canonical = replace_planning_index_once(index, canonical, &stale);
         let transplanted = planning_index_with_historical_record(&stale_canonical, canonical);
         assert_p04_c05_closeout_authority_rejected(
             &transplanted,
+            P04C05AdministrativeState::InProgress,
             &format!("stale canonical {name} plus a transplanted expected value"),
         );
     }
@@ -905,10 +1094,13 @@ fn p04_c05_t07_stale_canonical_closeout_authority_cannot_borrow_transplanted_val
 #[test]
 fn p04_c05_t07_duplicate_exact_closeout_authority_is_rejected() {
     let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
-    for (name, canonical, _) in p04_c05_closeout_authority_fixtures() {
+    for (name, canonical, _) in
+        p04_c05_closeout_authority_fixtures(P04C05AdministrativeState::InProgress)
+    {
         let duplicate = planning_index_with_historical_record(index, canonical);
         assert_p04_c05_closeout_authority_rejected(
             &duplicate,
+            P04C05AdministrativeState::InProgress,
             &format!("duplicate exact {name} claim"),
         );
     }
@@ -917,10 +1109,13 @@ fn p04_c05_t07_duplicate_exact_closeout_authority_is_rejected() {
 #[test]
 fn p04_c05_t07_conflicting_alternate_closeout_authority_is_rejected() {
     let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
-    for (name, _, alternate) in p04_c05_closeout_authority_fixtures() {
+    for (name, _, alternate) in
+        p04_c05_closeout_authority_fixtures(P04C05AdministrativeState::InProgress)
+    {
         let conflicting = planning_index_with_historical_record(index, &alternate);
         assert_p04_c05_closeout_authority_rejected(
             &conflicting,
+            P04C05AdministrativeState::InProgress,
             &format!("conflicting alternate {name} claim"),
         );
     }
@@ -929,13 +1124,103 @@ fn p04_c05_t07_conflicting_alternate_closeout_authority_is_rejected() {
 #[test]
 fn p04_c05_t07_wrong_section_closeout_authority_relocation_is_rejected() {
     let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
-    for (name, canonical, _) in p04_c05_closeout_authority_fixtures() {
+    for (name, canonical, _) in
+        p04_c05_closeout_authority_fixtures(P04C05AdministrativeState::InProgress)
+    {
         let without_canonical = replace_planning_index_once(index, canonical, "");
         let relocated = planning_index_with_historical_record(&without_canonical, canonical);
         assert_p04_c05_closeout_authority_rejected(
             &relocated,
+            P04C05AdministrativeState::InProgress,
             &format!("wrong-section relocation of {name}"),
         );
+    }
+}
+
+#[test]
+fn p04_c05_t07_markdown_wrapped_duplicate_authorities_are_rejected_in_both_states() {
+    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    for state in [
+        P04C05AdministrativeState::InProgress,
+        P04C05AdministrativeState::Complete,
+    ] {
+        let index = planning_index_with_administrative_state(checked_in_index, state);
+        for (name, canonical, _) in p04_c05_closeout_authority_fixtures(state) {
+            for wrapper in [
+                "list item",
+                "table cell",
+                "fenced code",
+                "blockquote",
+                "heading",
+                "indented code",
+            ] {
+                let duplicate =
+                    planning_index_with_wrapped_historical_record(&index, wrapper, canonical);
+                assert_p04_c05_closeout_authority_rejected(
+                    &duplicate,
+                    state,
+                    &format!("{wrapper} duplicate exact {name} claim in {state:?}"),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn p04_c05_t07_markdown_wrapped_conflicting_authorities_are_rejected_in_both_states() {
+    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    for state in [
+        P04C05AdministrativeState::InProgress,
+        P04C05AdministrativeState::Complete,
+    ] {
+        let index = planning_index_with_administrative_state(checked_in_index, state);
+        for (name, _, alternate) in p04_c05_closeout_authority_fixtures(state) {
+            for wrapper in [
+                "list item",
+                "table cell",
+                "fenced code",
+                "blockquote",
+                "heading",
+                "indented code",
+            ] {
+                let conflicting =
+                    planning_index_with_wrapped_historical_record(&index, wrapper, &alternate);
+                assert_p04_c05_closeout_authority_rejected(
+                    &conflicting,
+                    state,
+                    &format!("{wrapper} conflicting alternate {name} claim in {state:?}"),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn p04_c05_t07_noncanonical_case_and_whitespace_authorities_are_rejected() {
+    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    for state in [
+        P04C05AdministrativeState::InProgress,
+        P04C05AdministrativeState::Complete,
+    ] {
+        let index = planning_index_with_administrative_state(checked_in_index, state);
+        for (name, canonical, _) in p04_c05_closeout_authority_fixtures(state) {
+            for (mutation, malformed) in [
+                ("ASCII case-folded", canonical.to_ascii_lowercase()),
+                ("repeated ASCII space", canonical.replacen(' ', "  ", 1)),
+                (
+                    "Unicode non-breaking space",
+                    canonical.replacen(' ', "\u{a0}", 1),
+                ),
+            ] {
+                let wrapped =
+                    planning_index_with_wrapped_historical_record(&index, "blockquote", &malformed);
+                assert_p04_c05_closeout_authority_rejected(
+                    &wrapped,
+                    state,
+                    &format!("{mutation} {name} claim in {state:?}"),
+                );
+            }
+        }
     }
 }
 
