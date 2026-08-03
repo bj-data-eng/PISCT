@@ -260,8 +260,12 @@ The overlay executes the real TOP, NEG, RPL, and RES evidence functions. Each
 of those 28 rows contributes one committed receipt linked to its exact result,
 normalized repeated public readback, and cleanup result. `RES-03` consumes the
 T06 private interruption receipt bridge rather than reconstructing a label or
-descriptor. Only after all 28 close are exactly four `COV` meta receipts
-derived. C05 comprehensive evidence supplements and cannot replace mandatory
+descriptor. Only after all 28 close are the four `COV` receipts derived through
+typed proof-consuming constructors: `COV-01` follows inventory and
+bidirectional operational closure; `COV-03` follows overlay and mandatory fast
+authority; `COV-04` follows independent documentation/index and absent-C06 plan
+checks; and `COV-02` follows byte stability of the completed non-`COV-02`
+authority. C05 comprehensive evidence supplements and cannot replace mandatory
 fast-only coverage; stress remains supplementary.
 
 The report begins `c05_dependency_topology_coverage=v1`, records the reviewed
@@ -270,12 +274,21 @@ matrix block order. Every row contains owner, family, result, evidence class,
 stable evidence link, receipt closure, readback closure, and cleanup closure.
 No timestamp, random workspace, temporary path, or descriptive label enters the
 report. Reordered equivalent evidence renders byte-identically; a semantic
-result, case, link, count, or closure mutation rejects.
+result, observed pre/post readback, required-readback binding, cleanup, case,
+link, owner, family, count/header, line order, matrix/report digest, unexecuted
+receipt, or planning-review submission-credit mutation rejects. Its frozen
+digest is exactly
+`sha256:41b23713aa90352e3179899a098c3ad40f668a475d58f14100be06aa980d92de`.
+Receipt-link canonicalization retains actual program/token identity, result
+class/operations/target, normalized pre/post public state, required readback,
+and cleanup. It replaces only validated runtime volatility: execution UUIDs,
+temporary/worktree paths, context digests derived from those UUIDs, fixture Git
+object IDs, and gate/evidence digests derived from those fixture objects.
 
-Zero residue is a coverage condition, not advisory cleanup: successful evidence
-has no live process, pending reaper, retained fixture, database residue, or
-temporary fixture root. Failure-only retention remains governed by the earlier
-diagnostic contract and receives no coverage credit.
+Successful evidence requires zero residue as a coverage condition, not advisory
+cleanup: it has no live process, pending reaper, retained fixture, database
+residue, or temporary fixture root. Failure-only retention remains governed by
+the earlier diagnostic contract and receives no coverage credit.
 
 The C06 handoff freezes `RPL-04..07`, `REC-01..09`, and `RES-01/02/04/05` plus
 the C06 structured review-report writer. Those 17 submission-dependent cases

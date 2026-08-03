@@ -38,6 +38,18 @@ The C06 handoff vocabulary is frozen at `RPL-04..07`, `REC-01..09`,
 No detailed C06 plan exists before C05 publication. No later detailed cycle
 plan exists.
 
+The current T07 authority reruns `replanning-dependency-topology` for exact rows
+`TOP-01..10`, `NEG-01..14`, `RPL-01..03`, `RES-03`, and `COV-01..04`, requires
+zero residue, and freezes report digest
+`sha256:41b23713aa90352e3179899a098c3ad40f668a475d58f14100be06aa980d92de`.
+Its exact overlay rerun is:
+
+```sh
+SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+```
+
+The documented fast, comprehensive, and stress tier reruns remain mandatory.
+
 ## 2. Historical Evidence
 
 The legacy trees are immutable evidence at

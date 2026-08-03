@@ -124,11 +124,17 @@ C05 adds one comprehensive imperative overlay,
 `replanning-dependency-topology`, for the exact 32-row authority
 `TOP-01..10`, `NEG-01..14`, `RPL-01..03`, `RES-03`, and `COV-01..04`.
 It executes 28 committed operational receipts through their real public or
-cataloged interruption paths, then derives exactly four coverage receipts. The
-canonical report is rendered in matrix block order and links every row to its
-result, normalized readback, and zero-residue cleanup closure; equal evidence
-renders byte-identically regardless of input order, while semantic mutation is
-rejected. Run the exact overlay with:
+cataloged interruption paths, then derives `COV-01`, `COV-03`, and `COV-04`
+from their owned authorities and derives `COV-02` only after the completed
+non-`COV-02` authority renders byte-identically under reorder. The final report
+digest is exactly
+`sha256:41b23713aa90352e3179899a098c3ad40f668a475d58f14100be06aa980d92de`.
+The canonical report is rendered in matrix block order and links every row to
+its actual result, normalized pre/post public readback, required-readback
+binding, and zero-residue cleanup closure; equal evidence renders
+byte-identically regardless of input order, while every named receipt, report,
+count, ownership, order, digest, and submission-credit mutation is rejected.
+Run the exact overlay with:
 
 ```sh
 SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture

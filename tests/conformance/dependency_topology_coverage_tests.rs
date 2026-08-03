@@ -1,6 +1,8 @@
 use std::sync::OnceLock;
 
-use super::dependency_topology_coverage::{C05CoverageReport, execute_reviewed_coverage};
+use super::dependency_topology_coverage::{
+    C05CoverageReport, P04_C05_T07_FROZEN_REPORT_SHA256, execute_reviewed_coverage,
+};
 
 fn reviewed_report() -> &'static C05CoverageReport {
     static REPORT: OnceLock<C05CoverageReport> = OnceLock::new();
@@ -33,7 +35,7 @@ fn p04_c05_t07_report_is_canonical_and_receipt_readback_linked() {
     assert_eq!(rendered.matches("\ncase=").count(), 32);
     assert!(!rendered.contains("/tmp/"));
     assert!(!rendered.contains("timestamp"));
-    assert!(report.digest().starts_with("sha256:"));
+    assert_eq!(report.digest(), P04_C05_T07_FROZEN_REPORT_SHA256);
     assert!(report.byte_stable_under_reorder());
     assert!(report.semantic_mutations_rejected());
     assert_eq!(
@@ -59,28 +61,75 @@ fn p04_c05_t07_report_is_canonical_and_receipt_readback_linked() {
 }
 
 #[test]
+fn p04_c05_t07_meta_credit_is_typed_ordered_and_receipt_derived() {
+    let report = reviewed_report();
+    assert_eq!(
+        report.meta_derivation_order(),
+        ["COV-01", "COV-03", "COV-04", "COV-02"]
+    );
+    assert!(
+        report
+            .evidence_links()
+            .into_iter()
+            .take(28)
+            .all(|link| link.starts_with("receipt-semantic:sha256:"))
+    );
+}
+
+#[test]
+fn p04_c05_t07_named_mutation_probes_cover_every_fail_closed_class() {
+    assert_eq!(
+        reviewed_report().rejected_mutation_classes(),
+        &std::collections::BTreeSet::from([
+            "cleanup-mutation",
+            "coordinator-submit-admin-correct-credit",
+            "count-header-mutation",
+            "duplicate",
+            "extra",
+            "family-mutation",
+            "missing",
+            "observed-post-readback-mutation",
+            "observed-pre-readback-mutation",
+            "owner-mutation",
+            "report-line-order-mutation",
+            "required-readback-binding-mutation",
+            "result-mutation",
+            "stale-matrix-digest",
+            "stale-report-digest",
+            "unexecuted-receipt-free",
+            "unowned",
+            "wrong-evidence-link",
+        ])
+    );
+}
+
+#[test]
 fn p04_c05_t07_docs_freeze_reruns_zero_residue_and_c06_inputs() {
     let readme = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"));
     let conformance = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/conformance.md"));
     let planning = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
-    let combined = format!("{readme}\n{conformance}\n{planning}");
-    for required in [
-        "replanning-dependency-topology",
-        "TOP-01..10",
-        "NEG-01..14",
-        "RPL-01..03",
-        "RES-03",
-        "COV-01..04",
-        "RPL-04..07",
-        "REC-01..09",
-        "RES-01/02/04/05",
-        "C06 structured review-report writer",
-        "zero residue",
-        "No detailed C06 plan exists before C05 publication",
+    for (name, document) in [
+        ("README.md", readme),
+        ("docs/conformance.md", conformance),
+        ("plans/README.md", planning),
     ] {
-        assert!(
-            combined.contains(required),
-            "documentation omitted {required:?}"
-        );
+        for required in [
+            "replanning-dependency-topology",
+            "SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture",
+            "TOP-01..10",
+            "NEG-01..14",
+            "RPL-01..03",
+            "RES-03",
+            "COV-01..04",
+            P04_C05_T07_FROZEN_REPORT_SHA256,
+            "RPL-04..07",
+            "REC-01..09",
+            "RES-01/02/04/05",
+            "C06 structured review-report writer",
+            "zero residue",
+            "No detailed C06 plan exists before C05 publication",
+        ] {
+            assert!(document.contains(required), "{name} omitted {required:?}");
+        }
     }
 }

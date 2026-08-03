@@ -486,6 +486,7 @@ pub(super) struct AuthoritativeTestReceipt {
     execution_id: String,
     case_id: String,
     program_id: ProgramId,
+    program_token: ProgramToken,
     workspace: String,
     client: String,
     target: String,
@@ -505,6 +506,7 @@ impl AuthoritativeTestReceipt {
             execution_id: evidence.execution_id,
             case_id: evidence.case_id,
             program_id: program.id().clone(),
+            program_token: evidence.program_token,
             workspace: evidence.workspace,
             client: evidence.client,
             target: evidence.target,
@@ -526,6 +528,10 @@ impl AuthoritativeTestReceipt {
 
     pub(super) fn program_id(&self) -> &ProgramId {
         &self.program_id
+    }
+
+    pub(super) const fn program_token(&self) -> &ProgramToken {
+        &self.program_token
     }
 
     pub(super) fn workspace(&self) -> &str {

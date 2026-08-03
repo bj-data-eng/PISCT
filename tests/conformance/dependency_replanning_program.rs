@@ -779,6 +779,16 @@ pub(super) struct ProgramToken {
     fixture_identity: String,
 }
 
+impl ProgramToken {
+    pub(super) fn id(&self) -> &ProgramId {
+        &self.id
+    }
+
+    pub(super) fn fixture_identity(&self) -> &str {
+        &self.fixture_identity
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PublicStep {
     ordinal: u8,
