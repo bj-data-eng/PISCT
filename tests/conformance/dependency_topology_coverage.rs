@@ -4,8 +4,13 @@ use super::{
     dependency_replanning_matrix::{
         CaseFamily, DependencyReplanningMatrix, ExpectedResult, P04_C05_T01_REVIEWED_MATRIX_SHA256,
     },
-    dependency_replanning_program::DependencyReplanningPrograms,
-    dependency_replanning_receipt::{AuthoritativeTestReceipt, PublicResultClass},
+    dependency_replanning_program::{
+        DependencyReplanningPrograms, ReviewLifecycleState, TaskLifecycleState,
+    },
+    dependency_replanning_receipt::{
+        AuthoritativeTestReceipt, NormalizedActionState, NormalizedAssignmentState,
+        NormalizedPublicReadback, NormalizedPublicState, NormalizedStage, PublicResultClass,
+    },
     dependency_topology_runner::{
         execute_reviewed_invalid_topology, execute_reviewed_replanning,
         execute_reviewed_resumption, execute_valid_topology, runner_case_ids_for_test,
@@ -42,7 +47,7 @@ const EXPECTED_REJECTED_MUTATION_PROBES: [&str; 19] = [
     "wrong-evidence-link",
 ];
 pub(super) const P04_C05_T07_FROZEN_REPORT_SHA256: &str =
-    "sha256:41b23713aa90352e3179899a098c3ad40f668a475d58f14100be06aa980d92de";
+    "sha256:ded8a7e98216edb7941de6bf2000e628ad1340ea7b6b44008a83f0ff73018ba9";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct C05CoverageError(String);
@@ -85,6 +90,7 @@ struct CoverageEntry {
     receipt_closure: &'static str,
     readback_closure: &'static str,
     cleanup_closure: &'static str,
+    meta_proof: Option<MetaCoverageProof>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,8 +103,8 @@ struct ReceiptEvidenceProof {
     result_operations: Vec<String>,
     result_operation_names: Vec<String>,
     result_target: String,
-    pre_readback: String,
-    post_readback: String,
+    pre_readback: NormalizedPublicReadback,
+    post_readback: NormalizedPublicReadback,
     required_readback: String,
     cleanup_owner: String,
     cleanup_workspace: String,
@@ -124,6 +130,8 @@ pub(super) struct C05CoverageReport {
     semantic_mutations_rejected: bool,
     meta_derivation_order: [&'static str; META_ROWS],
     rejected_mutation_classes: BTreeSet<&'static str>,
+    non_fixture_evidence_mutations_rejected: bool,
+    raw_meta_reconstruction_rejected: bool,
 }
 
 impl C05CoverageReport {
@@ -182,6 +190,14 @@ impl C05CoverageReport {
 
     pub(super) const fn rejected_mutation_classes(&self) -> &BTreeSet<&'static str> {
         &self.rejected_mutation_classes
+    }
+
+    pub(super) const fn non_fixture_evidence_mutations_rejected(&self) -> bool {
+        self.non_fixture_evidence_mutations_rejected
+    }
+
+    pub(super) const fn raw_meta_reconstruction_rejected(&self) -> bool {
+        self.raw_meta_reconstruction_rejected
     }
 }
 
@@ -266,6 +282,18 @@ pub(super) fn execute_reviewed_coverage() -> Result<C05CoverageReport, C05Covera
         &rendered,
         &digest,
     )?;
+    prove_non_fixture_evidence_mutations_reject(
+        &matrix,
+        &programs,
+        &entries,
+        &operational.receipt_proofs,
+    )?;
+    prove_raw_meta_reconstruction_rejects(
+        &matrix,
+        &programs,
+        &entries,
+        &operational.receipt_proofs,
+    )?;
     let owner_counts = count_labels(entries.iter().map(|entry| entry.owner));
     let family_counts = count_labels(entries.iter().map(|entry| entry.family));
     Ok(C05CoverageReport {
@@ -278,6 +306,8 @@ pub(super) fn execute_reviewed_coverage() -> Result<C05CoverageReport, C05Covera
         semantic_mutations_rejected: true,
         meta_derivation_order: ["COV-01", "COV-03", "COV-04", "COV-02"],
         rejected_mutation_classes,
+        non_fixture_evidence_mutations_rejected: true,
+        raw_meta_reconstruction_rejected: true,
     })
 }
 
@@ -311,9 +341,10 @@ impl OperationalCoverageAuthority {
 }
 
 impl CoverageEntry {
-    fn derived(case_id: &'static str, evidence_link: String) -> Self {
+    fn from_cov01(proof: Cov01Proof) -> Self {
+        let evidence_link = proof.evidence_link();
         Self {
-            case_id: case_id.to_owned(),
+            case_id: "COV-01".to_owned(),
             owner: "T07",
             family: "coverage",
             result: "success",
@@ -322,29 +353,56 @@ impl CoverageEntry {
             receipt_closure: "derived-after-28-operational-receipts",
             readback_closure: "source-authority-closed",
             cleanup_closure: "zero-residue",
+            meta_proof: Some(MetaCoverageProof::Cov01(proof)),
         }
     }
 
-    fn from_cov01(proof: Cov01Proof) -> Self {
-        Self::derived("COV-01", proof.into_evidence_link())
-    }
-
     fn from_cov02(proof: Cov02Proof) -> Self {
-        Self::derived("COV-02", proof.into_evidence_link())
+        let evidence_link = proof.evidence_link();
+        Self {
+            case_id: "COV-02".to_owned(),
+            owner: "T07",
+            family: "coverage",
+            result: "success",
+            evidence_class: EvidenceClass::DerivedMetaReceipt,
+            evidence_link,
+            receipt_closure: "derived-after-28-operational-receipts",
+            readback_closure: "source-authority-closed",
+            cleanup_closure: "zero-residue",
+            meta_proof: Some(MetaCoverageProof::Cov02(proof)),
+        }
     }
 
-    fn from_cov03(_: Cov03Proof) -> Self {
-        Self::derived(
-            "COV-03",
-            "meta:COV-03#comprehensive-overlay+mandatory-fast-authority".to_owned(),
-        )
+    fn from_cov03(proof: Cov03Proof) -> Self {
+        let evidence_link = proof.evidence_link();
+        Self {
+            case_id: "COV-03".to_owned(),
+            owner: "T07",
+            family: "coverage",
+            result: "success",
+            evidence_class: EvidenceClass::DerivedMetaReceipt,
+            evidence_link,
+            receipt_closure: "derived-after-28-operational-receipts",
+            readback_closure: "source-authority-closed",
+            cleanup_closure: "zero-residue",
+            meta_proof: Some(MetaCoverageProof::Cov03(proof)),
+        }
     }
 
-    fn from_cov04(_: Cov04Proof) -> Self {
-        Self::derived(
-            "COV-04",
-            "meta:COV-04#frozen-c06-inputs+no-premature-plan".to_owned(),
-        )
+    fn from_cov04(proof: Cov04Proof) -> Self {
+        let evidence_link = proof.evidence_link();
+        Self {
+            case_id: "COV-04".to_owned(),
+            owner: "T07",
+            family: "coverage",
+            result: "success",
+            evidence_class: EvidenceClass::DerivedMetaReceipt,
+            evidence_link,
+            receipt_closure: "derived-after-28-operational-receipts",
+            readback_closure: "source-authority-closed",
+            cleanup_closure: "zero-residue",
+            meta_proof: Some(MetaCoverageProof::Cov04(proof)),
+        }
     }
 }
 
@@ -362,9 +420,18 @@ fn cov01_authority_digest(entries: &[CoverageEntry]) -> String {
     super::sha256::digest_hex(material.as_bytes())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MetaCoverageProof {
+    Cov01(Cov01Proof),
+    Cov02(Cov02Proof),
+    Cov03(Cov03Proof),
+    Cov04(Cov04Proof),
+}
+
 mod derived_proofs {
     use super::*;
 
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub(super) struct Cov01Proof {
         authority_digest: String,
     }
@@ -382,11 +449,16 @@ mod derived_proofs {
             })
         }
 
-        pub(super) fn into_evidence_link(self) -> String {
+        pub(super) fn evidence_link(&self) -> String {
             format!("meta:COV-01#authority={}", self.authority_digest)
+        }
+
+        pub(super) fn binds_authority_digest(&self, digest: &str) -> bool {
+            self.authority_digest == digest
         }
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub(super) struct Cov02Proof {
         staged_report_digest: String,
     }
@@ -409,31 +481,49 @@ mod derived_proofs {
             })
         }
 
-        pub(super) fn into_evidence_link(self) -> String {
+        pub(super) fn evidence_link(&self) -> String {
             format!("meta:COV-02#staged-report={}", self.staged_report_digest)
+        }
+
+        pub(super) fn binds_staged_report_digest(&self, digest: &str) -> bool {
+            self.staged_report_digest == digest
         }
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub(super) struct Cov03Proof {
-        _validated: (),
+        tier_authority: &'static str,
     }
 
     impl Cov03Proof {
         pub(super) fn derive() -> Result<Self, C05CoverageError> {
             super::super::scenarios::validate_c05_overlay_contract()
                 .map_err(|error| rejected(format!("C05 tier authority: {error}")))?;
-            Ok(Self { _validated: () })
+            Ok(Self {
+                tier_authority: "comprehensive-overlay+mandatory-fast-authority",
+            })
+        }
+
+        pub(super) fn evidence_link(&self) -> String {
+            format!("meta:COV-03#{}", self.tier_authority)
         }
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub(super) struct Cov04Proof {
-        _validated: (),
+        handoff_authority: &'static str,
     }
 
     impl Cov04Proof {
         pub(super) fn derive() -> Result<Self, C05CoverageError> {
             validate_c06_handoff_sources()?;
-            Ok(Self { _validated: () })
+            Ok(Self {
+                handoff_authority: "frozen-c06-inputs+no-premature-plan",
+            })
+        }
+
+        pub(super) fn evidence_link(&self) -> String {
+            format!("meta:COV-04#{}", self.handoff_authority)
         }
     }
 }
@@ -560,6 +650,7 @@ fn operational_entry(
             receipt_closure: "committed",
             readback_closure: "normalized-and-repeated",
             cleanup_closure: "zero-residue",
+            meta_proof: None,
         },
         proof,
     ))
@@ -580,12 +671,12 @@ impl ReceiptEvidenceProof {
                 .map(|operation| operation.tool().to_owned())
                 .collect(),
             result_operation_names: receipt.result().operation_names.clone(),
-            result_target: stable_observed_text(receipt, &receipt.result().target),
-            pre_readback: stable_readback_material(receipt, receipt.pre_readback()),
-            post_readback: stable_readback_material(receipt, receipt.post_readback()),
+            result_target: "<fixture-target>".to_owned(),
+            pre_readback: canonical_fixture_readback(receipt.pre_readback()),
+            post_readback: canonical_fixture_readback(receipt.post_readback()),
             required_readback: receipt.required_readback().to_owned(),
-            cleanup_owner: stable_observed_text(receipt, &receipt.cleanup().owner),
-            cleanup_workspace: stable_observed_text(receipt, &receipt.cleanup().workspace),
+            cleanup_owner: "<fixture-cleanup-owner>".to_owned(),
+            cleanup_workspace: "<fixture-workspace>".to_owned(),
             cleanup_spawned_processes: receipt.cleanup().spawned_processes,
             cleanup_database_residue: receipt.cleanup().database_residue,
             evidence_link: String::new(),
@@ -595,174 +686,317 @@ impl ReceiptEvidenceProof {
     }
 
     fn recomputed_link(&self) -> String {
-        let material = format!(
-            "receipt-semantic=v1\ncase={:?}\nprogram_id={:?}\nprogram_token_id={:?}\nprogram_token_fixture={:?}\nresult_class={:?}\nresult_operations={:?}\nresult_operation_names={:?}\nresult_target={:?}\npre_readback={:?}\npost_readback={:?}\nrequired_readback={:?}\ncleanup_owner={:?}\ncleanup_workspace={:?}\ncleanup_spawned_processes={}\ncleanup_database_residue={}\n",
-            self.case_id,
-            self.program_id,
-            self.program_token_id,
-            self.program_token_fixture,
-            self.result_class,
-            self.result_operations,
-            self.result_operation_names,
-            self.result_target,
-            self.pre_readback,
-            self.post_readback,
-            self.required_readback,
-            self.cleanup_owner,
-            self.cleanup_workspace,
-            self.cleanup_spawned_processes,
-            self.cleanup_database_residue,
-        );
-        format!(
-            "receipt-semantic:{}",
-            super::sha256::digest_hex(material.as_bytes())
-        )
+        let material = serde_json::to_vec(&serde_json::json!({
+            "receipt_semantic": "v2",
+            "case": self.case_id,
+            "program_id": self.program_id,
+            "program_token_id": self.program_token_id,
+            "program_token_fixture": self.program_token_fixture,
+            "result_class": self.result_class,
+            "result_operations": self.result_operations,
+            "result_operation_names": self.result_operation_names,
+            "result_target": self.result_target,
+            "pre_readback": canonical_readback_value(&self.pre_readback),
+            "post_readback": canonical_readback_value(&self.post_readback),
+            "required_readback": self.required_readback,
+            "cleanup_owner": self.cleanup_owner,
+            "cleanup_workspace": self.cleanup_workspace,
+            "cleanup_spawned_processes": self.cleanup_spawned_processes,
+            "cleanup_database_residue": self.cleanup_database_residue,
+        }))
+        .expect("canonical receipt material contains no fallible JSON values");
+        format!("receipt-semantic:{}", super::sha256::digest_hex(&material))
     }
 }
 
-fn stable_readback_material(
-    receipt: &AuthoritativeTestReceipt,
-    readback: &impl std::fmt::Debug,
-) -> String {
-    stable_observed_text(receipt, &format!("{readback:?}"))
+fn canonical_fixture_readback(readback: &NormalizedPublicReadback) -> NormalizedPublicReadback {
+    let mut canonical = readback.clone();
+    canonical.owner.client = "<fixture-client>".to_owned();
+    canonical.owner.workspace = "<fixture-workspace>".to_owned();
+    canonical.owner.target = "<fixture-target>".to_owned();
+    canonical.state.workspace = "<fixture-workspace>".to_owned();
+    canonical.state.target = "<fixture-target>".to_owned();
+    canonical.state.git_evidence.repository_head = "<fixture-repository-head>".to_owned();
+    canonical.state.git_evidence.status_digest = "<fixture-git-status-digest>".to_owned();
+    for (index, commit) in canonical.state.git_evidence.commits.iter_mut().enumerate() {
+        *commit = format!("<fixture-git-commit-{index}>");
+    }
+    for (index, span) in canonical.state.git_evidence.spans.iter_mut().enumerate() {
+        *span = format!("<fixture-git-span-{index}>");
+    }
+    for (task, assignment) in &mut canonical.state.assignments {
+        canonicalize_fixture_assignment(assignment, &format!("task-{}", task.task_number()));
+    }
+    canonical.state.planning.accepted_snapshot_id = canonical
+        .state
+        .planning
+        .accepted_snapshot_id
+        .as_ref()
+        .map(|_| "<fixture-accepted-snapshot-id>".to_owned());
+    canonical.state.planning.candidate_snapshot_id = canonical
+        .state
+        .planning
+        .candidate_snapshot_id
+        .as_ref()
+        .map(|_| "<fixture-candidate-snapshot-id>".to_owned());
+    if let Some(assignment) = &mut canonical.state.planning.author_assignment {
+        canonicalize_fixture_assignment(assignment, "planning-author");
+    }
+    if let Some(assignment) = &mut canonical.state.planning.review_assignment {
+        canonicalize_fixture_assignment(assignment, "planning-review");
+    }
+    for (task, digest) in &mut canonical.state.evidence_digests {
+        *digest = format!("<fixture-task-{}-evidence-digest>", task.task_number());
+    }
+    canonical
 }
 
-fn stable_observed_text(receipt: &AuthoritativeTestReceipt, observed: &str) -> String {
-    let mut stable = observed.to_owned();
-    for (volatile, marker) in [
-        (receipt.workspace(), "<workspace>"),
-        (receipt.client(), "<client>"),
-        (receipt.target(), "<target>"),
-        (receipt.cleanup().owner.as_str(), "<cleanup-owner>"),
-        (receipt.cleanup().workspace.as_str(), "<cleanup-workspace>"),
-    ] {
-        if !volatile.is_empty() {
-            stable = stable.replace(volatile, marker);
-        }
-    }
-    let temporary_directory = std::env::temp_dir();
-    let temporary_root = temporary_directory.to_string_lossy();
-    if !temporary_root.is_empty() {
-        stable = stable.replace(temporary_root.as_ref(), "<temporary-root>");
-    }
-    let stable = normalize_uuid_values(&stable);
-    let stable = normalize_git_fixture_object_ids(&stable);
-    let stable = normalize_labeled_digest(&stable, "context_digest: Some(\"");
-    let stable = normalize_labeled_digest(&stable, "persisted_gate_digest: Some(\"");
-    normalize_digest_section(&stable, "evidence_digests: {", "}, reconciliation:")
+fn canonicalize_fixture_assignment(assignment: &mut NormalizedAssignmentState, role: &str) {
+    assignment.assignment = assignment
+        .assignment
+        .as_ref()
+        .map(|_| format!("<fixture-{role}-assignment>"));
+    assignment.context_key = format!("<fixture-{role}-context-key>");
+    assignment.context_digest = assignment
+        .context_digest
+        .as_ref()
+        .map(|_| format!("<fixture-{role}-context-digest>"));
+    assignment.reservation_owner = assignment
+        .reservation_owner
+        .as_ref()
+        .map(|_| format!("<fixture-{role}-reservation-owner>"));
+    assignment.persisted_gate_digest = assignment
+        .persisted_gate_digest
+        .as_ref()
+        .map(|_| format!("<fixture-{role}-persisted-gate-digest>"));
 }
 
-fn normalize_digest_section(value: &str, start_label: &str, end_label: &str) -> String {
-    let Some(start) = value.find(start_label) else {
-        return value.to_owned();
+fn canonical_readback_value(readback: &NormalizedPublicReadback) -> serde_json::Value {
+    let state = &readback.state;
+    let task_ref = |task: super::dependency_replanning_matrix::TaskIdentity| {
+        serde_json::json!({
+            "number": task.task_number(),
+            "path": state.task_paths.get(&task),
+        })
     };
-    let section_start = start + start_label.len();
-    let Some(relative_end) = value[section_start..].find(end_label) else {
-        return value.to_owned();
-    };
-    let section_end = section_start + relative_end;
-    let mut normalized = value.to_owned();
-    let section = normalize_all_sha256_values(&value[section_start..section_end]);
-    normalized.replace_range(section_start..section_end, &section);
-    normalized
-}
-
-fn normalize_all_sha256_values(value: &str) -> String {
-    let mut normalized = value.to_owned();
-    let mut cursor = 0;
-    while let Some(relative_start) = normalized[cursor..].find("sha256:") {
-        let start = cursor + relative_start;
-        let end = start + 71;
-        if end > normalized.len()
-            || !normalized[start + 7..end]
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        {
-            cursor = start + 7;
-            continue;
-        }
-        normalized.replace_range(start..end, "<volatile-git-evidence-digest>");
-        cursor = start + "<volatile-git-evidence-digest>".len();
-    }
-    normalized
-}
-
-fn normalize_git_fixture_object_ids(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut normalized = String::with_capacity(value.len());
-    let mut cursor = 0;
-    while cursor < bytes.len() {
-        let end = cursor.saturating_add(40);
-        let bounded = (cursor == 0 || !bytes[cursor - 1].is_ascii_hexdigit())
-            && (end == bytes.len() || !bytes.get(end).is_some_and(u8::is_ascii_hexdigit));
-        if end <= bytes.len()
-            && bounded
-            && bytes[cursor..end]
-                .iter()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        {
-            normalized.push_str("<fixture-git-object>");
-            cursor = end;
-        } else {
-            let character = value[cursor..]
-                .chars()
-                .next()
-                .expect("cursor remains on a UTF-8 boundary");
-            normalized.push(character);
-            cursor += character.len_utf8();
-        }
-    }
-    normalized
-}
-
-fn normalize_labeled_digest(value: &str, label: &str) -> String {
-    let prefix = format!("{label}sha256:");
-    let mut normalized = value.to_owned();
-    while let Some(start) = normalized.find(&prefix) {
-        let digest_start = start + label.len();
-        let digest_end = digest_start + 71;
-        if digest_end > normalized.len()
-            || !normalized[digest_start + 7..digest_end]
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-        {
-            break;
-        }
-        normalized.replace_range(digest_start..digest_end, "<volatile-context-digest>");
-    }
-    normalized
-}
-
-fn normalize_uuid_values(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut normalized = String::with_capacity(value.len());
-    let mut cursor = 0;
-    while cursor < bytes.len() {
-        let end = cursor.saturating_add(36);
-        if end <= bytes.len() && is_uuid_text(&bytes[cursor..end]) {
-            normalized.push_str("<uuid>");
-            cursor = end;
-        } else {
-            let character = value[cursor..]
-                .chars()
-                .next()
-                .expect("cursor remains on a UTF-8 boundary");
-            normalized.push(character);
-            cursor += character.len_utf8();
-        }
-    }
-    normalized
-}
-
-fn is_uuid_text(candidate: &[u8]) -> bool {
-    candidate.len() == 36
-        && candidate
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| match index {
-                8 | 13 | 18 | 23 => *byte == b'-',
-                _ => byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase(),
+    let task_paths = state
+        .task_paths
+        .iter()
+        .map(|(task, path)| serde_json::json!({"task": task_ref(*task), "path": path}))
+        .collect::<Vec<_>>();
+    let task_lifecycle = state
+        .task_lifecycle
+        .iter()
+        .map(|(task, lifecycle)| {
+            serde_json::json!({
+                "task": task_ref(*task),
+                "state": task_lifecycle_material(*lifecycle),
             })
+        })
+        .collect::<Vec<_>>();
+    let immediate_review_lifecycle = state
+        .immediate_review_lifecycle
+        .iter()
+        .map(|(task, lifecycle)| {
+            serde_json::json!({
+                "task": task_ref(*task),
+                "state": review_lifecycle_material(*lifecycle),
+            })
+        })
+        .collect::<Vec<_>>();
+    let dependencies = state
+        .dependencies
+        .iter()
+        .map(|edge| {
+            serde_json::json!({
+                "target": task_ref(edge.target()),
+                "prerequisite": task_ref(edge.prerequisite()),
+            })
+        })
+        .collect::<Vec<_>>();
+    let eligible = state
+        .eligible
+        .iter()
+        .map(|task| task_ref(*task))
+        .collect::<Vec<_>>();
+    let assignments = state
+        .assignments
+        .iter()
+        .map(|(task, assignment)| {
+            serde_json::json!({
+                "task": task_ref(*task),
+                "assignment": assignment_value(assignment),
+            })
+        })
+        .collect::<Vec<_>>();
+    let reservations = state
+        .reservations
+        .iter()
+        .map(|task| task_ref(*task))
+        .collect::<Vec<_>>();
+    let evidence_digests = state
+        .evidence_digests
+        .iter()
+        .map(|(task, digest)| serde_json::json!({"task": task_ref(*task), "digest": digest}))
+        .collect::<Vec<_>>();
+    let findings = state
+        .findings
+        .iter()
+        .map(|finding| {
+            serde_json::json!({
+                "finding_id": finding.finding_id,
+                "path": finding.path,
+                "kind": finding.kind,
+                "severity": finding.severity,
+                "summary": finding.summary,
+                "disposition": finding.disposition,
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({
+        "owner": {
+            "client": readback.owner.client,
+            "workspace": readback.owner.workspace,
+            "target": readback.owner.target,
+        },
+        "state": {
+            "registered": state.registered,
+            "workspace": state.workspace,
+            "project_paths": state.project_paths,
+            "target": state.target,
+            "allocation_cursor": state.allocation_cursor,
+            "lifecycle_revision": state.lifecycle_revision,
+            "stage": stage_material(state.stage),
+            "task_paths": task_paths,
+            "task_lifecycle": task_lifecycle,
+            "immediate_review_lifecycle": immediate_review_lifecycle,
+            "dependencies": dependencies,
+            "eligible": eligible,
+            "assignments": assignments,
+            "planning": {
+                "accepted_snapshot_id": state.planning.accepted_snapshot_id,
+                "accepted_snapshot": state.planning.accepted_snapshot,
+                "candidate_snapshot_id": state.planning.candidate_snapshot_id,
+                "candidate_snapshot": state.planning.candidate_snapshot,
+                "basis_digest": state.planning.basis_digest,
+                "interrupted_stage": state.planning.interrupted_stage.map(stage_material),
+                "author_assignment": state.planning.author_assignment.as_ref().map(assignment_value),
+                "review_assignment": state.planning.review_assignment.as_ref().map(assignment_value),
+            },
+            "reservations": reservations,
+            "evidence_digests": evidence_digests,
+            "reconciliation": {
+                "preserved": task_set_value(state, &state.reconciliation.preserved),
+                "invalidated": task_set_value(state, &state.reconciliation.invalidated),
+                "released": task_set_value(state, &state.reconciliation.released),
+                "evidence_invalidated": task_set_value(state, &state.reconciliation.evidence_invalidated),
+                "added": task_set_value(state, &state.reconciliation.added),
+                "removed": task_set_value(state, &state.reconciliation.removed),
+                "reseeded": task_set_value(state, &state.reconciliation.reseeded),
+            },
+            "findings": findings,
+            "git_evidence": {
+                "repository_head": state.git_evidence.repository_head,
+                "status_digest": state.git_evidence.status_digest,
+                "commits": state.git_evidence.commits,
+                "spans": state.git_evidence.spans,
+            },
+            "generated_operation": state.generated_operation.as_ref().map(git_operation_value),
+            "publication": state.publication.as_ref().map(git_operation_value),
+        },
+    })
+}
+
+fn assignment_value(assignment: &NormalizedAssignmentState) -> serde_json::Value {
+    serde_json::json!({
+        "assignment": assignment.assignment,
+        "generation": assignment.generation,
+        "context_key": assignment.context_key,
+        "context_digest": assignment.context_digest,
+        "role": assignment.role,
+        "action": assignment.action,
+        "stage": stage_material(assignment.stage),
+        "state": action_state_material(assignment.state),
+        "dependencies": assignment.dependencies,
+        "reservation_owner": assignment.reservation_owner,
+        "persisted_gate_digest": assignment.persisted_gate_digest,
+    })
+}
+
+fn task_set_value(
+    state: &NormalizedPublicState,
+    tasks: &BTreeSet<super::dependency_replanning_matrix::TaskIdentity>,
+) -> Vec<serde_json::Value> {
+    tasks
+        .iter()
+        .map(|task| {
+            serde_json::json!({
+                "number": task.task_number(),
+                "path": state.task_paths.get(task),
+            })
+        })
+        .collect()
+}
+
+fn git_operation_value(
+    operation: &super::dependency_replanning_receipt::NormalizedGitOperationState,
+) -> serde_json::Value {
+    serde_json::json!({
+        "kind": operation.kind,
+        "state": operation.state,
+        "recovery": operation.recovery,
+        "prepared_digest": operation.prepared_digest,
+        "expected_head": operation.expected_head,
+        "resulting_commit": operation.resulting_commit,
+        "snapshot_digest": operation.snapshot_digest,
+        "target": operation.target,
+        "failure": operation.failure,
+        "attestation_state": operation.attestation_state,
+    })
+}
+
+const fn stage_material(stage: NormalizedStage) -> &'static str {
+    match stage {
+        NormalizedStage::Planning => "planning",
+        NormalizedStage::Implementation => "implementation",
+        NormalizedStage::ImmediateReview => "immediate_review",
+        NormalizedStage::ReplanningReview => "replanning_review",
+        NormalizedStage::Interrupted => "interrupted",
+        NormalizedStage::Complete => "complete",
+    }
+}
+
+const fn action_state_material(state: NormalizedActionState) -> &'static str {
+    match state {
+        NormalizedActionState::Pending => "pending",
+        NormalizedActionState::CheckedOut => "checked_out",
+        NormalizedActionState::Completed => "completed",
+        NormalizedActionState::Accepted => "accepted",
+        NormalizedActionState::Returned => "returned",
+        NormalizedActionState::Invalidated => "invalidated",
+    }
+}
+
+const fn task_lifecycle_material(state: TaskLifecycleState) -> &'static str {
+    match state {
+        TaskLifecycleState::Pending => "pending",
+        TaskLifecycleState::CheckedOut => "checked_out",
+        TaskLifecycleState::Completed => "completed",
+        TaskLifecycleState::Accepted => "accepted",
+        TaskLifecycleState::Returned => "returned",
+        TaskLifecycleState::Invalidated => "invalidated",
+    }
+}
+
+const fn review_lifecycle_material(state: ReviewLifecycleState) -> &'static str {
+    match state {
+        ReviewLifecycleState::NotStarted => "not_started",
+        ReviewLifecycleState::Pending => "pending",
+        ReviewLifecycleState::CheckedOut => "checked_out",
+        ReviewLifecycleState::Completed => "completed",
+        ReviewLifecycleState::Accepted => "accepted",
+        ReviewLifecycleState::Invalidated => "invalidated",
+    }
 }
 
 fn public_result_material(result: PublicResultClass) -> String {
@@ -871,31 +1105,7 @@ fn validate_entries(
             )));
         }
         if case.family() == CaseFamily::Coverage {
-            let expected_link = match entry.case_id.as_str() {
-                "COV-01" => format!("meta:COV-01#authority={}", cov01_authority_digest(entries)),
-                "COV-02" => {
-                    let non_cov02 = entries
-                        .iter()
-                        .filter(|candidate| candidate.case_id != "COV-02")
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    let order = matrix
-                        .cases()
-                        .iter()
-                        .enumerate()
-                        .map(|(index, case)| (case.id().as_str(), index))
-                        .collect::<BTreeMap<_, _>>();
-                    format!(
-                        "meta:COV-02#staged-report={}",
-                        super::sha256::digest_hex(
-                            render_report_rows(&non_cov02, &order)?.as_bytes()
-                        )
-                    )
-                }
-                "COV-03" => "meta:COV-03#comprehensive-overlay+mandatory-fast-authority".to_owned(),
-                "COV-04" => "meta:COV-04#frozen-c06-inputs+no-premature-plan".to_owned(),
-                _ => return Err(rejected(format!("unowned meta row {}", entry.case_id))),
-            };
+            let expected_link = validate_meta_proof(matrix, entries, entry)?;
             if entry.evidence_class != EvidenceClass::DerivedMetaReceipt
                 || entry.evidence_link != expected_link
                 || entry.receipt_closure != "derived-after-28-operational-receipts"
@@ -911,6 +1121,7 @@ fn validate_entries(
                 rejected(format!("{} lacks an executed receipt proof", entry.case_id))
             })?;
             if entry.evidence_class == EvidenceClass::DerivedMetaReceipt
+                || entry.meta_proof.is_some()
                 || proof.program_id
                     != programs
                         .program(&entry.case_id)
@@ -970,6 +1181,53 @@ fn validate_entries(
         )));
     }
     Ok(())
+}
+
+fn validate_meta_proof(
+    matrix: &DependencyReplanningMatrix,
+    entries: &[CoverageEntry],
+    entry: &CoverageEntry,
+) -> Result<String, C05CoverageError> {
+    match (entry.case_id.as_str(), entry.meta_proof.as_ref()) {
+        ("COV-01", Some(MetaCoverageProof::Cov01(proof))) => {
+            let expected_digest = cov01_authority_digest(entries);
+            if !proof.binds_authority_digest(&expected_digest) {
+                return Err(rejected(
+                    "COV-01 proof no longer binds operational authority",
+                ));
+            }
+            Ok(proof.evidence_link())
+        }
+        ("COV-02", Some(MetaCoverageProof::Cov02(proof))) => {
+            let non_cov02 = entries
+                .iter()
+                .filter(|candidate| candidate.case_id != "COV-02")
+                .cloned()
+                .collect::<Vec<_>>();
+            let order = matrix
+                .cases()
+                .iter()
+                .enumerate()
+                .map(|(index, case)| (case.id().as_str(), index))
+                .collect::<BTreeMap<_, _>>();
+            let expected_digest =
+                super::sha256::digest_hex(render_report_rows(&non_cov02, &order)?.as_bytes());
+            if !proof.binds_staged_report_digest(&expected_digest) {
+                return Err(rejected(
+                    "COV-02 proof did not follow the stable completed report",
+                ));
+            }
+            Ok(proof.evidence_link())
+        }
+        ("COV-03", Some(MetaCoverageProof::Cov03(proof))) => Ok(proof.evidence_link()),
+        ("COV-04", Some(MetaCoverageProof::Cov04(proof))) => Ok(proof.evidence_link()),
+        (case_id, None) => Err(rejected(format!(
+            "meta row {case_id} was reconstructed without its typed proof"
+        ))),
+        (case_id, Some(_)) => Err(rejected(format!(
+            "meta row {case_id} retained the wrong typed proof"
+        ))),
+    }
 }
 
 fn render_report(
@@ -1105,11 +1363,25 @@ fn prove_semantic_mutations_reject(
     for (name, mutate) in [
         (
             "observed-pre-readback-mutation",
-            |proof: &mut ReceiptEvidenceProof| proof.pre_readback.push_str("-mutated"),
+            |proof: &mut ReceiptEvidenceProof| {
+                proof
+                    .pre_readback
+                    .state
+                    .planning
+                    .basis_digest
+                    .push_str("-mutated")
+            },
         ),
         (
             "observed-post-readback-mutation",
-            |proof: &mut ReceiptEvidenceProof| proof.post_readback.push_str("-mutated"),
+            |proof: &mut ReceiptEvidenceProof| {
+                proof
+                    .post_readback
+                    .state
+                    .planning
+                    .basis_digest
+                    .push_str("-mutated")
+            },
         ),
         (
             "required-readback-binding-mutation",
@@ -1204,6 +1476,79 @@ fn prove_semantic_mutations_reject(
         )));
     }
     Ok(rejected_classes)
+}
+
+fn prove_non_fixture_evidence_mutations_reject(
+    matrix: &DependencyReplanningMatrix,
+    programs: &DependencyReplanningPrograms,
+    entries: &[CoverageEntry],
+    receipt_proofs: &BTreeMap<String, ReceiptEvidenceProof>,
+) -> Result<(), C05CoverageError> {
+    let case_id = entries
+        .iter()
+        .find(|entry| entry.evidence_class != EvidenceClass::DerivedMetaReceipt)
+        .map(|entry| entry.case_id.as_str())
+        .ok_or_else(|| rejected("reviewed coverage omitted operational evidence"))?;
+
+    let mut git_mutation = receipt_proofs.clone();
+    let git_proof = git_mutation
+        .get_mut(case_id)
+        .expect("reviewed operational proof exists");
+    let original_link = git_proof.recomputed_link();
+    git_proof
+        .pre_readback
+        .state
+        .git_evidence
+        .commits
+        .push("0123456789abcdef0123456789abcdef01234567".to_owned());
+    if git_proof.recomputed_link() == original_link
+        || validate_entries(matrix, programs, entries, &git_mutation).is_ok()
+    {
+        return Err(rejected(
+            "non-fixture Git evidence mutation did not change the receipt link and fail credit",
+        ));
+    }
+
+    let mut digest_mutation = receipt_proofs.clone();
+    let digest_proof = digest_mutation
+        .get_mut(case_id)
+        .expect("reviewed operational proof exists");
+    let original_link = digest_proof.recomputed_link();
+    digest_proof.pre_readback.state.git_evidence.status_digest =
+        "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff".to_owned();
+    if digest_proof.recomputed_link() == original_link
+        || validate_entries(matrix, programs, entries, &digest_mutation).is_ok()
+    {
+        return Err(rejected(
+            "non-fixture digest mutation did not change the receipt link and fail credit",
+        ));
+    }
+    Ok(())
+}
+
+fn prove_raw_meta_reconstruction_rejects(
+    matrix: &DependencyReplanningMatrix,
+    programs: &DependencyReplanningPrograms,
+    entries: &[CoverageEntry],
+    receipt_proofs: &BTreeMap<String, ReceiptEvidenceProof>,
+) -> Result<(), C05CoverageError> {
+    let mut raw_reconstruction = entries.to_vec();
+    let cov01 = raw_reconstruction
+        .iter_mut()
+        .find(|entry| entry.case_id == "COV-01")
+        .ok_or_else(|| rejected("reviewed coverage omitted COV-01"))?;
+    cov01.meta_proof = None;
+    let error = validate_entries(matrix, programs, &raw_reconstruction, receipt_proofs)
+        .expect_err("raw meta reconstruction must not receive coverage credit");
+    if !error
+        .to_string()
+        .contains("reconstructed without its typed proof")
+    {
+        return Err(rejected(format!(
+            "raw meta reconstruction rejected for the wrong reason: {error}"
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn register_rejected_mutation_probe(

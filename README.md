@@ -128,12 +128,15 @@ cataloged interruption paths, then derives `COV-01`, `COV-03`, and `COV-04`
 from their owned authorities and derives `COV-02` only after the completed
 non-`COV-02` authority renders byte-identically under reorder. The final report
 digest is exactly
-`sha256:41b23713aa90352e3179899a098c3ad40f668a475d58f14100be06aa980d92de`.
+`sha256:ded8a7e98216edb7941de6bf2000e628ad1340ea7b6b44008a83f0ff73018ba9`.
 The canonical report is rendered in matrix block order and links every row to
 its actual result, normalized pre/post public readback, required-readback
 binding, and zero-residue cleanup closure; equal evidence renders
 byte-identically regardless of input order, while every named receipt, report,
 count, ownership, order, digest, and submission-credit mutation is rejected.
+Typed canonical receipt material substitutes only fixture-provenance runtime
+values, retains other Git and digest evidence, and requires the matching opaque
+proof on every `COV` row.
 Run the exact overlay with:
 
 ```sh

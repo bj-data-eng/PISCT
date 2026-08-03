@@ -75,6 +75,12 @@ fn p04_c05_t07_meta_credit_is_typed_ordered_and_receipt_derived() {
             .take(28)
             .all(|link| link.starts_with("receipt-semantic:sha256:"))
     );
+    assert!(report.raw_meta_reconstruction_rejected());
+}
+
+#[test]
+fn p04_c05_t07_non_fixture_git_and_digest_evidence_remains_link_bound() {
+    assert!(reviewed_report().non_fixture_evidence_mutations_rejected());
 }
 
 #[test]

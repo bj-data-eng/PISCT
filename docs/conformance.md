@@ -265,8 +265,11 @@ typed proof-consuming constructors: `COV-01` follows inventory and
 bidirectional operational closure; `COV-03` follows overlay and mandatory fast
 authority; `COV-04` follows independent documentation/index and absent-C06 plan
 checks; and `COV-02` follows byte stability of the completed non-`COV-02`
-authority. C05 comprehensive evidence supplements and cannot replace mandatory
-fast-only coverage; stress remains supplementary.
+authority. Each coverage entry retains that opaque proof and validation requires
+the matching `COV-01`, `COV-02`, `COV-03`, or `COV-04` representation; rebuilding
+the same visible row fields without the proof receives no credit. C05
+comprehensive evidence supplements and cannot replace mandatory fast-only
+coverage; stress remains supplementary.
 
 The report begins `c05_dependency_topology_coverage=v1`, records the reviewed
 matrix digest and exact counts, and emits one pipe-delimited row per case in
@@ -278,12 +281,14 @@ result, observed pre/post readback, required-readback binding, cleanup, case,
 link, owner, family, count/header, line order, matrix/report digest, unexecuted
 receipt, or planning-review submission-credit mutation rejects. Its frozen
 digest is exactly
-`sha256:41b23713aa90352e3179899a098c3ad40f668a475d58f14100be06aa980d92de`.
+`sha256:ded8a7e98216edb7941de6bf2000e628ad1340ea7b6b44008a83f0ff73018ba9`.
 Receipt-link canonicalization retains actual program/token identity, result
 class/operations/target, normalized pre/post public state, required readback,
 and cleanup. It replaces only validated runtime volatility: execution UUIDs,
 temporary/worktree paths, context digests derived from those UUIDs, fixture Git
-object IDs, and gate/evidence digests derived from those fixture objects.
+object IDs, and gate/evidence digests derived from those fixture objects. The
+canonical material retains every other Git and digest value; focused mutations
+of either change the receipt link and fail coverage validation.
 
 Successful evidence requires zero residue as a coverage condition, not advisory
 cleanup: it has no live process, pending reaper, retained fixture, database

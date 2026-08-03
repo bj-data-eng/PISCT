@@ -41,7 +41,7 @@ plan exists.
 The current T07 authority reruns `replanning-dependency-topology` for exact rows
 `TOP-01..10`, `NEG-01..14`, `RPL-01..03`, `RES-03`, and `COV-01..04`, requires
 zero residue, and freezes report digest
-`sha256:41b23713aa90352e3179899a098c3ad40f668a475d58f14100be06aa980d92de`.
+`sha256:ded8a7e98216edb7941de6bf2000e628ad1340ea7b6b44008a83f0ff73018ba9`.
 Its exact overlay rerun is:
 
 ```sh
