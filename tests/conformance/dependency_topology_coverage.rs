@@ -20,6 +20,27 @@ const MATRIX: &[u8] = include_bytes!(concat!(
 const OPERATIONAL_ROWS: usize = 28;
 const META_ROWS: usize = 4;
 const TOTAL_ROWS: usize = OPERATIONAL_ROWS + META_ROWS;
+const EXPECTED_REJECTED_MUTATION_PROBES: [&str; 19] = [
+    "cleanup-mutation",
+    "coordinator-submit-admin-correct-credit",
+    "count-header-mutation",
+    "coverage-entry-result-mutation",
+    "duplicate",
+    "extra",
+    "family-mutation",
+    "missing",
+    "observed-post-readback-mutation",
+    "observed-pre-readback-mutation",
+    "owner-mutation",
+    "receipt-proof-result-class-mutation",
+    "report-line-order-mutation",
+    "required-readback-binding-mutation",
+    "stale-matrix-digest",
+    "stale-report-digest",
+    "unexecuted-receipt-free",
+    "unowned",
+    "wrong-evidence-link",
+];
 pub(super) const P04_C05_T07_FROZEN_REPORT_SHA256: &str =
     "sha256:41b23713aa90352e3179899a098c3ad40f668a475d58f14100be06aa980d92de";
 
@@ -1031,8 +1052,7 @@ fn prove_semantic_mutations_reject(
          mutation: Vec<CoverageEntry>,
          proofs: &BTreeMap<String, ReceiptEvidenceProof>| {
             if validate_entries(matrix, programs, &mutation, proofs).is_err() {
-                rejected_classes.insert(name);
-                Ok(())
+                register_rejected_mutation_probe(&mut rejected_classes, name)
             } else {
                 Err(rejected(format!(
                     "semantic mutation {name} received coverage credit"
@@ -1064,7 +1084,11 @@ fn prove_semantic_mutations_reject(
 
     let mut wrong_result = entries.to_vec();
     wrong_result[0].result = "coordination_rejected";
-    require_entry_rejection("result-mutation", wrong_result, receipt_proofs)?;
+    require_entry_rejection(
+        "coverage-entry-result-mutation",
+        wrong_result,
+        receipt_proofs,
+    )?;
 
     let mut wrong_owner = entries.to_vec();
     wrong_owner[0].owner = "T07";
@@ -1094,9 +1118,10 @@ fn prove_semantic_mutations_reject(
         ("cleanup-mutation", |proof: &mut ReceiptEvidenceProof| {
             proof.cleanup_database_residue += 1
         }),
-        ("result-mutation", |proof: &mut ReceiptEvidenceProof| {
-            proof.result_class.push_str("-mutated")
-        }),
+        (
+            "receipt-proof-result-class-mutation",
+            |proof: &mut ReceiptEvidenceProof| proof.result_class.push_str("-mutated"),
+        ),
     ] as [(&str, fn(&mut ReceiptEvidenceProof)); 5]
     {
         let mut proofs = receipt_proofs.clone();
@@ -1172,7 +1197,25 @@ fn prove_semantic_mutations_reject(
             "frozen report digest drift: expected={P04_C05_T07_FROZEN_REPORT_SHA256} actual={digest}"
         )));
     }
+    let expected = BTreeSet::from(EXPECTED_REJECTED_MUTATION_PROBES);
+    if rejected_classes != expected {
+        return Err(rejected(format!(
+            "semantic mutation probe inventory drift: expected={expected:?} actual={rejected_classes:?}"
+        )));
+    }
     Ok(rejected_classes)
+}
+
+pub(super) fn register_rejected_mutation_probe(
+    rejected_classes: &mut BTreeSet<&'static str>,
+    name: &'static str,
+) -> Result<(), C05CoverageError> {
+    if !rejected_classes.insert(name) {
+        return Err(rejected(format!(
+            "duplicate semantic mutation probe name {name:?}"
+        )));
+    }
+    Ok(())
 }
 
 fn require_report_rejection(
@@ -1185,8 +1228,7 @@ fn require_report_rejection(
     rejected_classes: &mut BTreeSet<&'static str>,
 ) -> Result<(), C05CoverageError> {
     if validate_rendered_report(matrix, entries, order, rendered, digest).is_err() {
-        rejected_classes.insert(name);
-        Ok(())
+        register_rejected_mutation_probe(rejected_classes, name)
     } else {
         Err(rejected(format!(
             "semantic mutation {name} received report credit"

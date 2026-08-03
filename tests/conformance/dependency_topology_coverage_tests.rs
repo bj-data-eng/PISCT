@@ -2,6 +2,7 @@ use std::sync::OnceLock;
 
 use super::dependency_topology_coverage::{
     C05CoverageReport, P04_C05_T07_FROZEN_REPORT_SHA256, execute_reviewed_coverage,
+    register_rejected_mutation_probe,
 };
 
 fn reviewed_report() -> &'static C05CoverageReport {
@@ -84,6 +85,7 @@ fn p04_c05_t07_named_mutation_probes_cover_every_fail_closed_class() {
             "cleanup-mutation",
             "coordinator-submit-admin-correct-credit",
             "count-header-mutation",
+            "coverage-entry-result-mutation",
             "duplicate",
             "extra",
             "family-mutation",
@@ -91,15 +93,28 @@ fn p04_c05_t07_named_mutation_probes_cover_every_fail_closed_class() {
             "observed-post-readback-mutation",
             "observed-pre-readback-mutation",
             "owner-mutation",
+            "receipt-proof-result-class-mutation",
             "report-line-order-mutation",
             "required-readback-binding-mutation",
-            "result-mutation",
             "stale-matrix-digest",
             "stale-report-digest",
             "unexecuted-receipt-free",
             "unowned",
             "wrong-evidence-link",
         ])
+    );
+}
+
+#[test]
+fn p04_c05_t07_duplicate_mutation_probe_registration_is_rejected() {
+    let mut names = std::collections::BTreeSet::new();
+    register_rejected_mutation_probe(&mut names, "duplicate-label")
+        .expect("first mutation probe registration must succeed");
+    let error = register_rejected_mutation_probe(&mut names, "duplicate-label")
+        .expect_err("duplicate mutation probe registration must reject");
+    assert_eq!(
+        error.to_string(),
+        "duplicate semantic mutation probe name \"duplicate-label\""
     );
 }
 
