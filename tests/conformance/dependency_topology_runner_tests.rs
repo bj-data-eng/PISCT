@@ -1,6 +1,6 @@
 use super::dependency_topology_runner::{
     TopologyExpectationMutation, execute_reviewed_invalid_topology, execute_reviewed_replanning,
-    execute_reviewed_resumption_contract, execute_reviewed_topology,
+    execute_reviewed_resumption, execute_reviewed_topology,
     execute_topology_after_consuming_observation_for_test,
     execute_topology_with_actual_mutation_for_test,
     execute_topology_with_unbound_relation_for_test, execute_topology_without_observation_for_test,
@@ -8,22 +8,25 @@ use super::dependency_topology_runner::{
 
 #[test]
 fn p04_c05_t06_res03_requires_private_precommit_receipt_closure() {
-    let contract = execute_reviewed_resumption_contract()
-        .expect("RES-03 requires one prepared private interruption receipt contract");
+    let receipt = execute_reviewed_resumption()
+        .expect("RES-03 requires one observed private interruption receipt");
 
-    assert_eq!(contract.case_id, "RES-03");
-    assert_eq!(contract.operation, "coordinator_publish");
-    assert_eq!(contract.expected_result, "retryable backend failure");
+    assert_eq!(receipt.case_id(), "RES-03");
+    assert_eq!(receipt.operation(), "coordinator_publish");
+    assert_eq!(receipt.result_class(), "retryable backend failure");
     assert_eq!(
-        contract.interruption_classification,
+        receipt.interruption_classification(),
         "lifecycle.planning_snapshot_proposed"
     );
-    assert_eq!(contract.interruption_point, "before_commit");
-    assert!(contract.requires_exact_no_effect_readback);
-    assert!(contract.requires_single_receipt);
-    assert_eq!(contract.expected_live_processes, 0);
-    assert!(!contract.allows_pending_reaper);
-    assert!(!contract.allows_retained_fixture);
+    assert_eq!(receipt.interruption_point(), "before_commit");
+    assert!(receipt.public_readback_unchanged());
+    assert!(receipt.durable_state_unchanged());
+    assert!(receipt.clean_retry_committed_once());
+    assert_eq!(receipt.authoritative_receipt_count(), 1);
+    assert_eq!(receipt.cleanup().spawned_processes, 1);
+    assert_eq!(receipt.cleanup().live_processes, 0);
+    assert!(!receipt.cleanup().pending_reaper);
+    assert!(!receipt.cleanup().retained_fixture);
 }
 
 #[test]

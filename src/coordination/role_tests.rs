@@ -1104,8 +1104,21 @@ async fn lifecycle_store_with_task_count(
     HierarchyPath,
     PolicyRepository,
 ) {
+    lifecycle_store_with_task_count_and_dependencies(task_count, task_count > 1).await
+}
+
+async fn lifecycle_store_with_task_count_and_dependencies(
+    task_count: usize,
+    has_dependency: bool,
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+) {
     let (store, workspace_id, project, repository) =
-        lifecycle_unstarted_store_with_task_count(task_count).await;
+        lifecycle_unstarted_store_with_task_count_and_dependencies(task_count, has_dependency)
+            .await;
     store
         .start_project_lifecycle(&workspace_id, &project)
         .await
@@ -1115,6 +1128,18 @@ async fn lifecycle_store_with_task_count(
 
 async fn lifecycle_unstarted_store_with_task_count(
     task_count: usize,
+) -> (
+    CoordinationStore,
+    WorkspaceId,
+    HierarchyPath,
+    PolicyRepository,
+) {
+    lifecycle_unstarted_store_with_task_count_and_dependencies(task_count, task_count > 1).await
+}
+
+async fn lifecycle_unstarted_store_with_task_count_and_dependencies(
+    task_count: usize,
+    has_dependency: bool,
 ) -> (
     CoordinationStore,
     WorkspaceId,
@@ -1137,7 +1162,7 @@ async fn lifecycle_unstarted_store_with_task_count(
             .expect("canonical repository");
     let workspace_id =
         canonical_projects(&store, canonical_repository.as_str(), &["Reserved project"]).await;
-    let sequence_body = if task_count > 1 {
+    let sequence_body = if has_dependency {
         "# P02/I01/S01 Replacement\n\n## 01. Objective\n\nComplete P02/I01/S01.\n\n## 02. Dependencies\n\nT01 -> T02\n"
     } else {
         "# P02/I01/S01 Replacement\n\n## 01. Objective\n\nComplete P02/I01/S01.\n"
@@ -1339,6 +1364,65 @@ async fn reserve_lifecycle_git_assignment(
         })
         .await
         .expect("Git assignment checkout");
+}
+
+async fn record_passed_lifecycle_verification(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    repository: &PolicyRepository,
+    action: &super::lifecycle::ActionRecord,
+    frozen: &FrozenAssignmentContext,
+) {
+    let empty_digest = super::sha256::digest_hex(b"");
+    let result = CheckResult {
+        id: "res03-required-check".to_owned(),
+        disposition: CheckDispositionInput::Required,
+        class: CheckResultClass::Passed,
+        exit_code: Some(0),
+        timed_out: false,
+        output_truncated: false,
+        stdout: String::new(),
+        stderr: String::new(),
+        stdout_digest: empty_digest.clone(),
+        stderr_digest: empty_digest,
+        command: ProcessInvocation {
+            provider: "git_integrity".to_owned(),
+            executable: "git".to_owned(),
+            arguments: vec!["merge-base".to_owned(), "--is-ancestor".to_owned()],
+            working_directory: frozen.repository_basis.worktree_root.clone(),
+            accepted_blob_id: None,
+        },
+    };
+    let mut bundle = VerificationBundle {
+        workspace_id: workspace_id.to_string(),
+        path: action.target_path.to_string(),
+        generation: action.generation,
+        context_digest: frozen.context_digest.as_str().to_owned(),
+        policy_blob: frozen.policy_blob_id.clone(),
+        policy_digest: frozen.policy_digest.as_str().to_owned(),
+        repository_basis: frozen.repository_basis.clone(),
+        role: action.role.into(),
+        stage: action.stage.into(),
+        results: vec![result],
+        selected_passed: true,
+        required_check_count: 1,
+        required_gate: RequiredGateOutcome::Passed,
+        bundle_digest: String::new(),
+    };
+    bundle.bundle_digest = super::verification::verification_bundle_digest(&bundle)
+        .expect("RES-03 verification bundle digest");
+    let observation = inspect_worktree(
+        repository
+            .path()
+            .canonicalize()
+            .expect("RES-03 canonical worktree"),
+    )
+    .await
+    .expect("RES-03 Git observation");
+    store
+        .record_verification_bundle(workspace_id, action, frozen, &bundle, &observation)
+        .await
+        .expect("RES-03 persisted verification evidence");
 }
 
 fn assert_lifecycle_interrupted<T: std::fmt::Debug, E: std::fmt::Debug>(
@@ -1752,6 +1836,14 @@ async fn replacement_snapshot_command(
     store: &CoordinationStore,
     workspace_id: &WorkspaceId,
 ) -> NormalizedPublishSnapshot {
+    replacement_snapshot_command_with_task_count(store, workspace_id, 1).await
+}
+
+async fn replacement_snapshot_command_with_task_count(
+    store: &CoordinationStore,
+    workspace_id: &WorkspaceId,
+    task_count: usize,
+) -> NormalizedPublishSnapshot {
     let section_id = SectionId::generate();
     store
         .execute(&NormalizedCommand::EditDocument(
@@ -1789,21 +1881,24 @@ async fn replacement_snapshot_command(
         ))
         .await
         .expect("replacement revision");
+    let mut revisions = [
+        "P02/V02",
+        "P02/I01/V01",
+        "P02/I01/S01/V01",
+        "P02/I01/S01/C01/V01",
+    ]
+    .into_iter()
+    .map(|path| RevisionPath::parse(path).expect("revision path"))
+    .collect::<Vec<_>>();
+    revisions.extend((1..=task_count).map(|task| {
+        RevisionPath::parse(&format!("P02/I01/S01/C01/T{task:02}/V01")).expect("task revision path")
+    }));
     NormalizedPublishSnapshot::new(
         CommandId::generate(),
         workspace_id.clone(),
         4,
         HierarchyPath::parse("P02").expect("project path"),
-        [
-            "P02/V02",
-            "P02/I01/V01",
-            "P02/I01/S01/V01",
-            "P02/I01/S01/C01/V01",
-            "P02/I01/S01/C01/T01/V01",
-        ]
-        .into_iter()
-        .map(|path| RevisionPath::parse(path).expect("revision path"))
-        .collect(),
+        revisions,
     )
     .expect("replacement snapshot")
 }
@@ -1856,7 +1951,7 @@ async fn prove_planning_snapshot_proposed(point: InterruptionPoint) -> ReplayEqu
     state_preserving_retry_replay(point)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 struct Res03DurableState {
     public: StatusView,
     planning_projection: Vec<u8>,
@@ -1902,7 +1997,7 @@ impl Res03DurableState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 struct Res03FailureEnvelope {
     operation: &'static str,
     target: String,
@@ -1911,187 +2006,171 @@ struct Res03FailureEnvelope {
     path: Option<String>,
     expected_generation: Option<u64>,
     observed_generation: Option<u64>,
-    interruption: InterruptionPoint,
+    interruption: &'static str,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Res03CleanupReport {
-    live_processes: usize,
-    pending_reaper: bool,
-    retained_fixture: bool,
+const RES03_REQUEST_ENV: &str = "SURGEIST_RES03_REQUEST";
+const RES03_PRE_ARTIFACT_ENV: &str = "SURGEIST_RES03_PRE_ARTIFACT";
+const RES03_RELEASE_ENV: &str = "SURGEIST_RES03_RELEASE";
+const RES03_OBSERVATION_ENV: &str = "SURGEIST_RES03_OBSERVATION";
+const RES03_REQUEST_SCHEMA: &str = "surgeist-agent:test:res03-request:v1";
+const RES03_PRE_SCHEMA: &str = "surgeist-agent:test:res03-pre:v1";
+const RES03_OBSERVATION_SCHEMA: &str = "surgeist-agent:test:res03-observation:v1";
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Res03ExecutionRequest {
+    schema: String,
+    nonce: String,
+    case_id: String,
+    program_token: String,
+    operation: String,
+    target: String,
+    result_class: String,
+    interruption_classification: String,
+    interruption_point: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Res03PreparedExpectation {
-    pre_state: Res03DurableState,
-    expected_failure: Res03FailureEnvelope,
-    expected_cleanup: Res03CleanupReport,
+#[derive(Debug, serde::Serialize)]
+struct Res03PreparedArtifact<'a> {
+    schema: &'static str,
+    nonce: &'a str,
+    case_id: &'a str,
+    program_token: &'a str,
+    pre_state: &'a Res03DurableState,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Res03Observation {
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct Res03ObservationArtifact {
+    schema: &'static str,
+    nonce: String,
+    case_id: String,
+    program_token: String,
+    operation: String,
+    target: String,
+    result_class: String,
+    interruption_classification: String,
+    interruption_point: String,
     failure: Res03FailureEnvelope,
     pre_state: Res03DurableState,
     post_state: Res03DurableState,
-    production_receipt_absent_after_failure: bool,
-    cleanup: Res03CleanupReport,
+    retry_state: Res03DurableState,
+    retry_planning_event_delta: u64,
+    retry_role_event_delta: usize,
+    internal_fixture_exists_after_drop: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Res03AuthoritativeTestReceipt {
-    case_id: &'static str,
-    failure: Res03FailureEnvelope,
-    public_readback_unchanged: bool,
-    durable_state_unchanged: bool,
-    production_receipt_absent_after_failure: bool,
-    cleanup: Res03CleanupReport,
+struct Res03Bridge {
+    request: Res03ExecutionRequest,
+    pre_artifact: PathBuf,
+    release: PathBuf,
+    observation: PathBuf,
 }
 
-impl Res03AuthoritativeTestReceipt {
-    const fn case_id(&self) -> &'static str {
-        self.case_id
+impl Res03Bridge {
+    fn from_environment() -> Option<Self> {
+        let request_path = std::env::var_os(RES03_REQUEST_ENV)?;
+        let pre_artifact = PathBuf::from(std::env::var_os(RES03_PRE_ARTIFACT_ENV)?);
+        let release = PathBuf::from(std::env::var_os(RES03_RELEASE_ENV)?);
+        let observation = PathBuf::from(std::env::var_os(RES03_OBSERVATION_ENV)?);
+        let request =
+            serde_json::from_slice(&fs::read(&request_path).expect("RES-03 bridge request bytes"))
+                .expect("typed RES-03 bridge request");
+        Some(Self {
+            request,
+            pre_artifact,
+            release,
+            observation,
+        })
     }
 
-    const fn operation(&self) -> &'static str {
-        self.failure.operation
+    fn validate_request(&self) {
+        assert_eq!(self.request.schema, RES03_REQUEST_SCHEMA);
+        assert!(!self.request.nonce.is_empty());
+        assert_eq!(self.request.case_id, "RES-03");
+        assert!(!self.request.program_token.is_empty());
+        assert_eq!(self.request.operation, "coordinator_publish");
+        assert_eq!(self.request.target, "P02");
+        assert_eq!(self.request.result_class, "retryable backend failure");
+        assert_eq!(
+            self.request.interruption_classification,
+            "lifecycle.planning_snapshot_proposed"
+        );
+        assert_eq!(self.request.interruption_point, "before_commit");
     }
 
-    fn target(&self) -> &str {
-        &self.failure.target
-    }
-
-    const fn failure_code(&self) -> &'static str {
-        self.failure.code
-    }
-
-    const fn retryable(&self) -> bool {
-        self.failure.retryable
-    }
-
-    const fn public_readback_unchanged(&self) -> bool {
-        self.public_readback_unchanged
-    }
-
-    const fn durable_state_unchanged(&self) -> bool {
-        self.durable_state_unchanged
-    }
-
-    const fn production_receipt_absent_after_failure(&self) -> bool {
-        self.production_receipt_absent_after_failure
-    }
-
-    const fn authoritative_receipt_count(&self) -> usize {
-        1
-    }
-
-    const fn cleanup(&self) -> &Res03CleanupReport {
-        &self.cleanup
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Res03ReceiptState {
-    Vacant,
-    Pending(Box<Res03PreparedExpectation>),
-    Committed(Box<Res03AuthoritativeTestReceipt>),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Res03ReceiptError {
-    AlreadyPrepared,
-    NotPrepared,
-    AlreadyCommitted,
-    ResultMismatch,
-    PreReadbackMismatch,
-    PostReadbackMismatch,
-    ProductionReceiptResidue,
-    CleanupMismatch,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Res03ReceiptClosure {
-    state: Res03ReceiptState,
-}
-
-impl Res03ReceiptClosure {
-    const fn new() -> Self {
-        Self {
-            state: Res03ReceiptState::Vacant,
-        }
-    }
-
-    fn prepare(&mut self, expectation: Res03PreparedExpectation) -> Result<(), Res03ReceiptError> {
-        match self.state {
-            Res03ReceiptState::Vacant => {
-                self.state = Res03ReceiptState::Pending(Box::new(expectation));
-                Ok(())
+    fn publish_pre_state(&self, pre_state: &Res03DurableState) {
+        write_res03_artifact(
+            &self.pre_artifact,
+            &Res03PreparedArtifact {
+                schema: RES03_PRE_SCHEMA,
+                nonce: &self.request.nonce,
+                case_id: &self.request.case_id,
+                program_token: &self.request.program_token,
+                pre_state,
+            },
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if fs::read(&self.release).ok().as_deref() == Some(self.request.nonce.as_bytes()) {
+                break;
             }
-            Res03ReceiptState::Pending(_) => Err(Res03ReceiptError::AlreadyPrepared),
-            Res03ReceiptState::Committed(_) => Err(Res03ReceiptError::AlreadyCommitted),
+            assert!(
+                std::time::Instant::now() < deadline,
+                "RES-03 bridge was not released after pre-state preparation"
+            );
+            std::thread::park_timeout(std::time::Duration::from_millis(5));
         }
     }
 
-    fn observe(
-        &mut self,
-        observation: Res03Observation,
-    ) -> Result<&Res03AuthoritativeTestReceipt, Res03ReceiptError> {
-        let Res03ReceiptState::Pending(expectation) = &self.state else {
-            return Err(match self.state {
-                Res03ReceiptState::Vacant => Res03ReceiptError::NotPrepared,
-                Res03ReceiptState::Committed(_) => Res03ReceiptError::AlreadyCommitted,
-                Res03ReceiptState::Pending(_) => unreachable!("matched above"),
-            });
-        };
-        if observation.failure != expectation.expected_failure {
-            return Err(Res03ReceiptError::ResultMismatch);
-        }
-        if observation.pre_state != expectation.pre_state {
-            return Err(Res03ReceiptError::PreReadbackMismatch);
-        }
-        if observation.post_state.public != expectation.pre_state.public {
-            return Err(Res03ReceiptError::PostReadbackMismatch);
-        }
-        if observation.post_state != expectation.pre_state {
-            return Err(Res03ReceiptError::PostReadbackMismatch);
-        }
-        if !observation.production_receipt_absent_after_failure {
-            return Err(Res03ReceiptError::ProductionReceiptResidue);
-        }
-        if observation.cleanup != expectation.expected_cleanup {
-            return Err(Res03ReceiptError::CleanupMismatch);
-        }
-        let receipt = Res03AuthoritativeTestReceipt {
-            case_id: "RES-03",
-            failure: observation.failure,
-            public_readback_unchanged: observation.post_state.public
-                == observation.pre_state.public,
-            durable_state_unchanged: observation.post_state == observation.pre_state,
-            production_receipt_absent_after_failure: true,
-            cleanup: observation.cleanup,
-        };
-        self.state = Res03ReceiptState::Committed(Box::new(receipt));
-        match &self.state {
-            Res03ReceiptState::Committed(receipt) => Ok(receipt),
-            _ => unreachable!("RES-03 receipt was just committed"),
-        }
-    }
-
-    const fn authoritative_receipt_count(&self) -> usize {
-        match self.state {
-            Res03ReceiptState::Committed(_) => 1,
-            Res03ReceiptState::Vacant | Res03ReceiptState::Pending(_) => 0,
+    fn observation(
+        &self,
+        failure: &Res03FailureEnvelope,
+        pre_state: &Res03DurableState,
+        post_state: &Res03DurableState,
+        retry_state: &Res03DurableState,
+        fixture_exists: bool,
+    ) -> Res03ObservationArtifact {
+        Res03ObservationArtifact {
+            schema: RES03_OBSERVATION_SCHEMA,
+            nonce: self.request.nonce.clone(),
+            case_id: self.request.case_id.clone(),
+            program_token: self.request.program_token.clone(),
+            operation: self.request.operation.clone(),
+            target: self.request.target.clone(),
+            result_class: self.request.result_class.clone(),
+            interruption_classification: self.request.interruption_classification.clone(),
+            interruption_point: self.request.interruption_point.clone(),
+            failure: failure.clone(),
+            pre_state: pre_state.clone(),
+            post_state: post_state.clone(),
+            retry_state: retry_state.clone(),
+            retry_planning_event_delta: retry_state
+                .planning_event_count
+                .saturating_sub(post_state.planning_event_count),
+            retry_role_event_delta: retry_state
+                .role_event_count
+                .saturating_sub(post_state.role_event_count),
+            internal_fixture_exists_after_drop: fixture_exists,
         }
     }
 }
 
-async fn prove_res03_proposal_rollback() -> Res03AuthoritativeTestReceipt {
-    let cleanup = Res03CleanupReport {
-        live_processes: 0,
-        pending_reaper: false,
-        retained_fixture: false,
-    };
-    let (receipt, fixture_root) = {
-        let (store, workspace_id, project, repository) = lifecycle_store().await;
+fn write_res03_artifact(path: &Path, value: &impl serde::Serialize) {
+    let temporary = path.with_extension("tmp");
+    let bytes = serde_json::to_vec(value).expect("canonical RES-03 artifact bytes");
+    fs::write(&temporary, bytes).expect("write RES-03 temporary artifact");
+    fs::rename(temporary, path).expect("commit RES-03 artifact atomically");
+}
+
+async fn prove_res03_proposal_rollback() -> (Res03ObservationArtifact, PathBuf) {
+    let bridge = Res03Bridge::from_environment();
+    if let Some(bridge) = &bridge {
+        bridge.validate_request();
+    }
+    let (failure, pre_state, post_state, retry_state, fixture_root) = {
+        let (store, workspace_id, project, repository) =
+            lifecycle_store_with_task_count_and_dependencies(4, false).await;
         accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
         let implementation = store
             .next_action(&workspace_id, &project)
@@ -2100,14 +2179,32 @@ async fn prove_res03_proposal_rollback() -> Res03AuthoritativeTestReceipt {
         assert_eq!(implementation.role, CoordinationRole::Worker);
         assert_eq!(implementation.action, StoredActionKind::Implement);
         assert_eq!(implementation.stage, LifecycleStage::Implementation);
-        let (_context, frozen, authority) =
+        let (context, frozen, authority) =
             prepare_lifecycle_checkout(&store, &repository, &implementation, 603).await;
         reserve_lifecycle_git_assignment(&store, &repository, &implementation, &frozen).await;
         store
-            .record_assignment_checkout(implementation, frozen, authority)
+            .record_assignment_checkout(implementation.clone(), frozen.clone(), authority)
             .await
             .expect("RES-03 implementation checkout");
-        let command = replacement_snapshot_command(&store, &workspace_id).await;
+        let implementation = store
+            .current_action_for_request(
+                &workspace_id,
+                &implementation.target_path,
+                implementation.generation,
+                &context,
+            )
+            .await
+            .expect("RES-03 checked-out implementation")
+            .0;
+        record_passed_lifecycle_verification(
+            &store,
+            &workspace_id,
+            &repository,
+            &implementation,
+            &frozen,
+        )
+        .await;
+        let command = replacement_snapshot_command_with_task_count(&store, &workspace_id, 4).await;
         let pre_state = Res03DurableState::capture(&store, &workspace_id, &project).await;
         let scope = pre_state
             .public
@@ -2129,24 +2226,9 @@ async fn prove_res03_proposal_rollback() -> Res03AuthoritativeTestReceipt {
                     .is_some_and(|reservation| reservation.active)
         }));
 
-        let expected_failure = Res03FailureEnvelope {
-            operation: "coordinator_publish",
-            target: project.to_string(),
-            code: "backend_error",
-            retryable: true,
-            path: None,
-            expected_generation: None,
-            observed_generation: None,
-            interruption: InterruptionPoint::BeforeCommit,
-        };
-        let mut closure = Res03ReceiptClosure::new();
-        closure
-            .prepare(Res03PreparedExpectation {
-                pre_state: pre_state.clone(),
-                expected_failure: expected_failure.clone(),
-                expected_cleanup: cleanup,
-            })
-            .expect("RES-03 preparation before proposal invocation");
+        if let Some(bridge) = &bridge {
+            bridge.publish_pre_state(&pre_state);
+        }
 
         let error = with_interruption(
             MutationClassification::LifecyclePlanningSnapshotProposed,
@@ -2155,7 +2237,10 @@ async fn prove_res03_proposal_rollback() -> Res03AuthoritativeTestReceipt {
         )
         .await
         .expect_err("RES-03 proposal must fail before commit");
-        assert!(matches!(error, LifecycleError::Backend(_)));
+        assert!(
+            matches!(error, LifecycleError::Backend(_)),
+            "RES-03 private interruption returned {error:?}"
+        );
         let failure = lifecycle_error(error).into_failure();
         let observed_failure = Res03FailureEnvelope {
             operation: "coordinator_publish",
@@ -2165,150 +2250,100 @@ async fn prove_res03_proposal_rollback() -> Res03AuthoritativeTestReceipt {
             path: failure.path,
             expected_generation: failure.expected_generation,
             observed_generation: failure.observed_generation,
-            interruption: InterruptionPoint::BeforeCommit,
+            interruption: "before_commit",
         };
         let post_state = Res03DurableState::capture(&store, &workspace_id, &project).await;
         assert_eq!(post_state.public, pre_state.public);
         assert_eq!(post_state, pre_state);
 
-        let retry_before_planning_events = post_state.planning_event_count;
-        let retry_before_role_events = post_state.role_event_count;
         store
             .publish_planning_snapshot(command)
             .await
             .expect("RES-03 exact retry must perform the first commit");
-        let production_receipt_absent_after_failure = store
-            .event_count()
-            .await
-            .expect("RES-03 retried planning event count")
-            == retry_before_planning_events + 1
-            && role_event_count(&store).await == retry_before_role_events + 1;
+        let retry_state = Res03DurableState::capture(&store, &workspace_id, &project).await;
+        assert_eq!(
+            retry_state.planning_event_count,
+            post_state.planning_event_count + 1
+        );
+        assert_eq!(
+            retry_state.role_event_count,
+            post_state.role_event_count + 1
+        );
+        let retry_scope = retry_state
+            .public
+            .scope
+            .as_ref()
+            .expect("RES-03 retry scope");
+        assert_eq!(
+            retry_scope.lifecycle_stage,
+            LifecycleStageInput::PlanningReview
+        );
+        assert!(retry_scope.planning.candidate.is_some());
 
         let fixture_root = repository.path().to_path_buf();
         drop(store);
         drop(repository);
-        assert!(
-            !fixture_root.exists(),
-            "RES-03 repository fixture was retained"
-        );
-        let observation = Res03Observation {
-            failure: observed_failure,
+        (
+            observed_failure,
             pre_state,
             post_state,
-            production_receipt_absent_after_failure,
-            cleanup,
-        };
-        let receipt = closure
-            .observe(observation.clone())
-            .expect("RES-03 exact observation closure")
-            .clone();
-        assert_eq!(
-            closure.observe(observation),
-            Err(Res03ReceiptError::AlreadyCommitted),
-            "RES-03 must receive exactly one authoritative test receipt"
-        );
-        (receipt, fixture_root)
+            retry_state,
+            fixture_root,
+        )
     };
     assert!(
         !fixture_root.exists(),
         "RES-03 retained a fixture after cleanup"
     );
-    receipt
+    let artifact = if let Some(bridge) = &bridge {
+        let artifact = bridge.observation(
+            &failure,
+            &pre_state,
+            &post_state,
+            &retry_state,
+            fixture_root.exists(),
+        );
+        write_res03_artifact(&bridge.observation, &artifact);
+        artifact
+    } else {
+        Res03ObservationArtifact {
+            schema: RES03_OBSERVATION_SCHEMA,
+            nonce: "standalone".into(),
+            case_id: "RES-03".into(),
+            program_token: "standalone".into(),
+            operation: "coordinator_publish".into(),
+            target: "P02".into(),
+            result_class: "retryable backend failure".into(),
+            interruption_classification: "lifecycle.planning_snapshot_proposed".into(),
+            interruption_point: "before_commit".into(),
+            failure,
+            pre_state,
+            post_state,
+            retry_state,
+            retry_planning_event_delta: 1,
+            retry_role_event_delta: 1,
+            internal_fixture_exists_after_drop: fixture_root.exists(),
+        }
+    };
+    (artifact, fixture_root)
 }
 
 #[tokio::test]
-async fn p04_c05_t06_res03_proposal_rollback_closes_once_with_exact_cleanup() {
-    let receipt = prove_res03_proposal_rollback().await;
+async fn p04_c05_t06_res03_private_execution_emits_observation_artifact() {
+    let (artifact, fixture_root) = prove_res03_proposal_rollback().await;
 
-    assert_eq!(receipt.case_id(), "RES-03");
-    assert_eq!(receipt.operation(), "coordinator_publish");
-    assert_eq!(receipt.target(), "P02");
-    assert_eq!(receipt.failure_code(), "backend_error");
-    assert!(receipt.retryable());
-    assert!(receipt.public_readback_unchanged());
-    assert!(receipt.durable_state_unchanged());
-    assert!(receipt.production_receipt_absent_after_failure());
-    assert_eq!(receipt.authoritative_receipt_count(), 1);
-    assert_eq!(receipt.cleanup().live_processes, 0);
-    assert!(!receipt.cleanup().pending_reaper);
-    assert!(!receipt.cleanup().retained_fixture);
-}
-
-#[tokio::test]
-async fn p04_c05_t06_res03_missing_or_mutated_observation_never_receives_receipt_credit() {
-    let (store, workspace_id, project, repository) = lifecycle_store().await;
-    accept_initial_imported_planning(&store, &workspace_id, &project, &repository).await;
-    let state = Res03DurableState::capture(&store, &workspace_id, &project).await;
-    let failure = Res03FailureEnvelope {
-        operation: "coordinator_publish",
-        target: project.to_string(),
-        code: "backend_error",
-        retryable: true,
-        path: None,
-        expected_generation: None,
-        observed_generation: None,
-        interruption: InterruptionPoint::BeforeCommit,
-    };
-    let cleanup = Res03CleanupReport {
-        live_processes: 0,
-        pending_reaper: false,
-        retained_fixture: false,
-    };
-    let exact = Res03Observation {
-        failure: failure.clone(),
-        pre_state: state.clone(),
-        post_state: state.clone(),
-        production_receipt_absent_after_failure: true,
-        cleanup,
-    };
-    let prepare = || Res03PreparedExpectation {
-        pre_state: state.clone(),
-        expected_failure: failure.clone(),
-        expected_cleanup: cleanup,
-    };
-    let assert_rejected = |mut observation: Res03Observation,
-                           mutate: fn(&mut Res03Observation),
-                           expected: Res03ReceiptError| {
-        mutate(&mut observation);
-        let mut closure = Res03ReceiptClosure::new();
-        closure
-            .prepare(prepare())
-            .expect("RES-03 mutation preparation");
-        assert_eq!(closure.observe(observation), Err(expected));
-        assert_eq!(closure.authoritative_receipt_count(), 0);
-    };
-
-    let mut absent_preparation = Res03ReceiptClosure::new();
-    assert_eq!(
-        absent_preparation.observe(exact.clone()),
-        Err(Res03ReceiptError::NotPrepared)
-    );
-    assert_eq!(absent_preparation.authoritative_receipt_count(), 0);
-    assert_rejected(
-        exact.clone(),
-        |observation| observation.failure.retryable = false,
-        Res03ReceiptError::ResultMismatch,
-    );
-    assert_rejected(
-        exact.clone(),
-        |observation| observation.pre_state.planning_event_count += 1,
-        Res03ReceiptError::PreReadbackMismatch,
-    );
-    assert_rejected(
-        exact.clone(),
-        |observation| observation.post_state.role_event_count += 1,
-        Res03ReceiptError::PostReadbackMismatch,
-    );
-    assert_rejected(
-        exact.clone(),
-        |observation| observation.production_receipt_absent_after_failure = false,
-        Res03ReceiptError::ProductionReceiptResidue,
-    );
-    assert_rejected(
-        exact,
-        |observation| observation.cleanup.live_processes = 1,
-        Res03ReceiptError::CleanupMismatch,
-    );
+    assert_eq!(artifact.schema, RES03_OBSERVATION_SCHEMA);
+    assert_eq!(artifact.case_id, "RES-03");
+    assert_eq!(artifact.operation, "coordinator_publish");
+    assert_eq!(artifact.target, "P02");
+    assert_eq!(artifact.failure.code, "backend_error");
+    assert!(artifact.failure.retryable);
+    assert_eq!(artifact.failure.interruption, "before_commit");
+    assert_eq!(artifact.pre_state, artifact.post_state);
+    assert_eq!(artifact.retry_planning_event_delta, 1);
+    assert_eq!(artifact.retry_role_event_delta, 1);
+    assert!(!artifact.internal_fixture_exists_after_drop);
+    assert!(!fixture_root.exists());
 }
 
 async fn accepted_task_review_fixture() -> (

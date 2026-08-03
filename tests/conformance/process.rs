@@ -1,6 +1,7 @@
 use std::{
+    ffi::OsStr,
     path::Path,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Output, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -15,6 +16,92 @@ use super::{
 
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
 const FORCED_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ObservedProcessCleanup {
+    pub(super) spawned_processes: usize,
+    pub(super) live_processes: usize,
+    pub(super) pending_reaper: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct TrackedTestProcess {
+    child: Option<Child>,
+    metrics: ScenarioMetrics,
+}
+
+impl TrackedTestProcess {
+    pub(super) fn spawn(
+        working_directory: &Path,
+        arguments: &[&str],
+        environment: &[(&str, &OsStr)],
+        metrics: ScenarioMetrics,
+    ) -> Result<Self, String> {
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let mut command = Command::new(cargo);
+        command
+            .args(arguments)
+            .current_dir(working_directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("SURGEIST_") {
+                command.env_remove(name);
+            }
+        }
+        for (name, value) in environment {
+            command.env(name, value);
+        }
+        let child = command
+            .spawn()
+            .map_err(|error| format!("failed to spawn tracked test process: {error}"))?;
+        metrics.process_started();
+        Ok(Self {
+            child: Some(child),
+            metrics,
+        })
+    }
+
+    pub(super) fn is_running(&mut self) -> Result<bool, String> {
+        self.child
+            .as_mut()
+            .ok_or_else(|| "tracked test process was already reaped".to_owned())?
+            .try_wait()
+            .map(|status| status.is_none())
+            .map_err(|error| format!("failed to inspect tracked test process: {error}"))
+    }
+
+    pub(super) fn finish(mut self) -> Result<(Output, ObservedProcessCleanup), String> {
+        let child = self
+            .child
+            .take()
+            .ok_or_else(|| "tracked test process was already reaped".to_owned())?;
+        let output = child.wait_with_output();
+        self.metrics.process_stopped();
+        let output =
+            output.map_err(|error| format!("failed to reap tracked test process: {error}"))?;
+        let snapshot = self.metrics.snapshot();
+        Ok((
+            output,
+            ObservedProcessCleanup {
+                spawned_processes: usize::try_from(snapshot.process_total).unwrap_or(usize::MAX),
+                live_processes: usize::try_from(snapshot.process_live).unwrap_or(usize::MAX),
+                pending_reaper: self.child.is_some(),
+            },
+        ))
+    }
+}
+
+impl Drop for TrackedTestProcess {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+            self.metrics.process_stopped();
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct McpProcess {
