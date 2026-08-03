@@ -28,8 +28,9 @@ at `492e519b5f92e4632f62513691d6d173c8ba888d`,
 `8a23219da6f2eba9372a4f9ae03b767ad6a656f0`, and
 `c9c80f23bf822d8886c9dda2d1b41bcace159675` are reopened for append-only
 correction and fresh complete-range review. T01 is task-clean through its
-correction head `e9ca804ac2ac7e9c9788ccfc456c179ac6f9f1e2`; T02 correction is the
-current action.
+correction head `e9ca804ac2ac7e9c9788ccfc456c179ac6f9f1e2`; T02 is task-clean through
+its correction head `35a479cb67da95c38a8e5e9ef076c0841c487006`; T05 correction is the current
+action.
 No later detailed cycle plan exists.
 
 ## 2. Historical Evidence
