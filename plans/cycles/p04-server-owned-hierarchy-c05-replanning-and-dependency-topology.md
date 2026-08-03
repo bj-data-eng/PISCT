@@ -140,6 +140,8 @@ git fsck --full
 - Task ID: `P04-I01-S02-C05-T01`
 - Files/area: companion TSV;
   `tests/conformance/dependency_replanning_matrix.rs` and focused tests;
+  `dependency_replanning_program.rs` and existing program tests only for the
+  minimum synchronized 32-ID compatibility bridge required by the all-target gate;
   `tests/conformance/mod.rs` only for module registration.
 - Outcome: parse the fixed matrix into closed case/family/result types and add a
   test-owned `OracleDependencyGraph` with task identities, canonical edges,
@@ -148,12 +150,15 @@ git fsck --full
   the authored row plus oracle pre-state before any production call.
 - RED evidence: focused tests fail for the absent parser/oracle; header, column,
   order, duplicate ID, owner/count, result token, missing family, self/cycle,
-  unknown/non-task/cross-project, duplicate-set, and source-order mutations each
-  fail closed.
+  unknown/non-task/cross-project, duplicate-set, and source-order mutations fail
+  closed. A matrix-only 32-row change makes the unchanged 49-program all-target
+  assertions fail before the synchronized compatibility bridge is applied.
 - Acceptance: all 32 rows parse once; the five owning-task counts, five family
   counts, and four result-token counts are exact; graph equality is order-independent; batch validation is
   atomic; readiness requires accepted immediate reviews; the model imports no
-  production lifecycle semantics and starts no process.
+  production lifecycle semantics and starts no process. Existing authored-row
+  and runner-count assertions consume the same 32 IDs so the complete task gate
+  is green; removal of residual deferred variants/mappings remains T02-owned.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t01_ -- --nocapture`.
 - Dependency: reviewed C05 plan and companion digest.
@@ -306,10 +311,12 @@ git fsck --full
 
 1. The coordinator makes only planning/status commits and keeps canonical
    `main`; no task branch or worktree is created.
-2. T01-T05 are implemented. Reopen T01 for the new digest/counts, T02 to remove
-   all 17 deferred programs, and T05 to retain only RPL-01..03, removing deferred
-   program and production-only behavior. Each append-only correction uses a
-   fresh worker, reruns acceptance, and receives fresh complete-range review.
+2. T01-T05 are implemented. Reopen T01 for the digest/counts plus minimum
+   synchronized 32-ID program compatibility needed to keep its all-target gate
+   green; reopen T02 to remove all residual deferred variants/mappings and prove
+   exact inventory closure; reopen T05 to retain only RPL-01..03 and remove
+   deferred production behavior. Each append-only correction uses a fresh worker,
+   reruns acceptance, and receives fresh complete-range review.
 3. The coordinator independently checks the committed span and acceptance.
 4. A different fresh zero-history `surgeist-task-reviewer` reviews the complete
    ordered task range. Findings return to a fresh worker and append a fix span.
