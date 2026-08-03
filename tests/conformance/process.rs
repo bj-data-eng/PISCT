@@ -4,8 +4,12 @@ use std::{
     io::{self, Read},
     path::Path,
     process::{Child, Command, ExitStatus, Output, Stdio},
-    sync::mpsc::{self, Receiver, Sender},
-    thread::{self, JoinHandle},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread::{self, JoinHandle, ThreadId},
     time::{Duration, Instant},
 };
 
@@ -20,6 +24,16 @@ const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
 const FORCED_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) const MAX_TRACKED_DIAGNOSTIC_BYTES: usize = 256 * 1024;
 
+type OutputReader = JoinHandle<io::Result<BoundedOutput>>;
+
+static TRACKED_PROCESS_CLEANUPS: OnceLock<Mutex<Vec<TrackedProcessCleanup>>> = OnceLock::new();
+
+#[derive(Debug)]
+struct TrackedProcessCleanup {
+    thread_id: ThreadId,
+    thread: JoinHandle<()>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ObservedProcessCleanup {
     pub(super) spawned_processes: usize,
@@ -30,10 +44,11 @@ pub(super) struct ObservedProcessCleanup {
 #[derive(Debug)]
 pub(super) struct TrackedTestProcess {
     child: Option<Child>,
-    stdout_thread: Option<JoinHandle<io::Result<BoundedOutput>>>,
-    stderr_thread: Option<JoinHandle<io::Result<BoundedOutput>>>,
+    stdout_thread: Option<OutputReader>,
+    stderr_thread: Option<OutputReader>,
     metrics: ScenarioMetrics,
     active: bool,
+    pending_cleanup: Option<Arc<AtomicBool>>,
 }
 
 #[derive(Debug)]
@@ -147,14 +162,26 @@ impl TrackedTestProcess {
         let mut child = command
             .spawn()
             .map_err(|error| format!("failed to spawn tracked test process: {error}"))?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            kill_and_wait_after_incomplete_spawn(&mut child);
-            "tracked test process was spawned without stdout".to_owned()
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            kill_and_wait_after_incomplete_spawn(&mut child);
-            "tracked test process was spawned without stderr".to_owned()
-        })?;
+        let stdout = match child.stdout.take() {
+            Some(stdout) => stdout,
+            None => {
+                let reaped = kill_and_wait_after_incomplete_spawn(child);
+                return Err(format!(
+                    "tracked test process was spawned without stdout; cleanup_pending={}",
+                    !reaped
+                ));
+            }
+        };
+        let stderr = match child.stderr.take() {
+            Some(stderr) => stderr,
+            None => {
+                let reaped = kill_and_wait_after_incomplete_spawn(child);
+                return Err(format!(
+                    "tracked test process was spawned without stderr; cleanup_pending={}",
+                    !reaped
+                ));
+            }
+        };
         let stdout_thread = thread::spawn(move || read_bounded_output(stdout));
         let stderr_thread = thread::spawn(move || read_bounded_output(stderr));
         metrics.process_started();
@@ -164,6 +191,7 @@ impl TrackedTestProcess {
             stderr_thread: Some(stderr_thread),
             metrics,
             active: true,
+            pending_cleanup: None,
         })
     }
 
@@ -218,9 +246,9 @@ impl TrackedTestProcess {
                         }));
                     }
                 };
-                let (stdout, stderr, output_detail) = self.take_output();
-                self.mark_stopped();
+                let (stdout, stderr, output_detail, pending_readers) = self.take_output();
                 self.child.take();
+                self.finish_cleanup(pending_readers);
                 let cleanup = self.cleanup_snapshot();
                 if detail.is_none() && cleanup_detail.is_none() && output_detail.is_none() {
                     Err(TrackedTestProcessError::Timeout {
@@ -259,8 +287,8 @@ impl TrackedTestProcess {
         status: ExitStatus,
     ) -> Result<(Output, ObservedProcessCleanup), TrackedTestProcessError> {
         self.child.take();
-        let (stdout, stderr, output_detail) = self.take_output();
-        self.mark_stopped();
+        let (stdout, stderr, output_detail, pending_readers) = self.take_output();
+        self.finish_cleanup(pending_readers);
         let cleanup = self.cleanup_snapshot();
         if let Some(detail) = output_detail {
             return Err(TrackedTestProcessError::Process {
@@ -316,7 +344,7 @@ impl TrackedTestProcess {
         }
     }
 
-    fn take_output(&mut self) -> (Vec<u8>, Vec<u8>, Option<String>) {
+    fn take_output(&mut self) -> (Vec<u8>, Vec<u8>, Option<String>, Vec<OutputReader>) {
         let deadline = Instant::now() + FORCED_EXIT_TIMEOUT;
         let (stdout, stdout_error) =
             take_bounded_reader("stdout", &mut self.stdout_thread, deadline);
@@ -330,7 +358,27 @@ impl TrackedTestProcess {
             stdout.bytes,
             stderr.bytes,
             (!detail.is_empty()).then(|| detail.join("; ")),
+            [self.stdout_thread.take(), self.stderr_thread.take()]
+                .into_iter()
+                .flatten()
+                .collect(),
         )
+    }
+
+    fn finish_cleanup(&mut self, pending_readers: Vec<OutputReader>) {
+        if self.child.is_none() && pending_readers.is_empty() {
+            self.mark_stopped();
+            return;
+        }
+        let metrics = self.active.then(|| {
+            self.active = false;
+            self.metrics.clone()
+        });
+        self.pending_cleanup = Some(retain_tracked_process_cleanup(
+            self.child.take(),
+            pending_readers,
+            metrics,
+        ));
     }
 
     fn mark_stopped(&mut self) {
@@ -341,17 +389,24 @@ impl TrackedTestProcess {
     }
 
     fn cleanup_snapshot(&self) -> ObservedProcessCleanup {
+        let pending_cleanup = self
+            .pending_cleanup
+            .as_ref()
+            .is_some_and(|pending| pending.load(Ordering::Acquire));
         let snapshot = self.metrics.snapshot();
         ObservedProcessCleanup {
             spawned_processes: usize::try_from(snapshot.process_total).unwrap_or(usize::MAX),
             live_processes: usize::try_from(snapshot.process_live).unwrap_or(usize::MAX),
-            pending_reaper: self.child.is_some(),
+            pending_reaper: self.child.is_some()
+                || self.stdout_thread.is_some()
+                || self.stderr_thread.is_some()
+                || pending_cleanup,
         }
     }
 
     fn process_error(&mut self, detail: String) -> TrackedTestProcessError {
-        let (stdout, stderr, output_detail) = self.take_output();
-        self.mark_stopped();
+        let (stdout, stderr, output_detail, pending_readers) = self.take_output();
+        self.finish_cleanup(pending_readers);
         let cleanup = self.cleanup_snapshot();
         TrackedTestProcessError::Process {
             detail: output_detail.map_or(detail.clone(), |output| format!("{detail}; {output}")),
@@ -364,10 +419,16 @@ impl TrackedTestProcess {
 
 impl Drop for TrackedTestProcess {
     fn drop(&mut self) {
-        if self.child.is_some() {
-            let _ = self.kill_and_reap();
+        if self.child.is_some() && self.kill_and_reap().0.is_ok() {
             self.child.take();
-            self.mark_stopped();
+        }
+        if self.active
+            || self.child.is_some()
+            || self.stdout_thread.is_some()
+            || self.stderr_thread.is_some()
+        {
+            let (_, _, _, pending_readers) = self.take_output();
+            self.finish_cleanup(pending_readers);
         }
     }
 }
@@ -398,23 +459,23 @@ fn read_bounded_output(mut reader: impl Read) -> io::Result<BoundedOutput> {
 
 fn take_bounded_reader(
     name: &str,
-    thread: &mut Option<JoinHandle<io::Result<BoundedOutput>>>,
+    thread: &mut Option<OutputReader>,
     deadline: Instant,
 ) -> (BoundedOutput, Option<String>) {
-    let Some(thread) = thread.take() else {
+    let Some(reader) = thread.as_ref() else {
         return (
             BoundedOutput { bytes: Vec::new() },
             Some(format!("tracked test process {name} reader was absent")),
         );
     };
-    while !thread.is_finished() && Instant::now() < deadline {
+    while !reader.is_finished() && Instant::now() < deadline {
         thread::park_timeout(
             deadline
                 .saturating_duration_since(Instant::now())
                 .min(Duration::from_millis(5)),
         );
     }
-    if !thread.is_finished() {
+    if !reader.is_finished() {
         return (
             BoundedOutput { bytes: Vec::new() },
             Some(format!(
@@ -422,7 +483,10 @@ fn take_bounded_reader(
             )),
         );
     }
-    match thread.join() {
+    let reader = thread
+        .take()
+        .expect("finished tracked output reader remains present");
+    match reader.join() {
         Ok(Ok(output)) => (output, None),
         Ok(Err(error)) => (
             BoundedOutput { bytes: Vec::new() },
@@ -437,9 +501,123 @@ fn take_bounded_reader(
     }
 }
 
-fn kill_and_wait_after_incomplete_spawn(child: &mut Child) {
+fn kill_and_wait_after_incomplete_spawn(mut child: Child) -> bool {
     let _ = child.kill();
-    let _ = child.wait();
+    let deadline = Instant::now() + FORCED_EXIT_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if Instant::now() < deadline => {
+                thread::park_timeout(Duration::from_millis(5));
+            }
+            Ok(None) | Err(_) => {
+                drop(retain_tracked_process_cleanup(
+                    Some(child),
+                    Vec::new(),
+                    None,
+                ));
+                return false;
+            }
+        }
+    }
+}
+
+fn retain_tracked_process_cleanup(
+    child: Option<Child>,
+    readers: Vec<OutputReader>,
+    metrics: Option<ScenarioMetrics>,
+) -> Arc<AtomicBool> {
+    let (registered, registration) = mpsc::sync_channel(0);
+    let pending = Arc::new(AtomicBool::new(true));
+    let background_pending = pending.clone();
+    let cleanup = thread::spawn(move || {
+        let _ = registration.recv();
+        if let Some(mut child) = child {
+            let _ = child.kill();
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) | Err(_) => thread::park_timeout(Duration::from_millis(5)),
+                }
+            }
+        }
+        for reader in readers {
+            while !reader.is_finished() {
+                thread::park_timeout(Duration::from_millis(5));
+            }
+            let _ = reader.join();
+        }
+        if let Some(metrics) = metrics {
+            metrics.process_stopped();
+        }
+        background_pending.store(false, Ordering::Release);
+        release_tracked_process_cleanup(thread::current().id());
+    });
+    let thread_id = cleanup.thread().id();
+    let mut cleanups = tracked_process_cleanups()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    reap_finished_tracked_process_cleanups(&mut cleanups);
+    cleanups.push(TrackedProcessCleanup {
+        thread_id,
+        thread: cleanup,
+    });
+    drop(cleanups);
+    let _ = registered.send(());
+    pending
+}
+
+fn tracked_process_cleanups() -> &'static Mutex<Vec<TrackedProcessCleanup>> {
+    TRACKED_PROCESS_CLEANUPS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn reap_finished_tracked_process_cleanups(cleanups: &mut Vec<TrackedProcessCleanup>) {
+    let mut index = 0;
+    while index < cleanups.len() {
+        if cleanups[index].thread.is_finished() {
+            let cleanup = cleanups.swap_remove(index);
+            let _ = cleanup.thread.join();
+        } else {
+            index += 1;
+        }
+    }
+}
+
+fn release_tracked_process_cleanup(thread_id: ThreadId) {
+    let mut cleanups = tracked_process_cleanups()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(index) = cleanups
+        .iter()
+        .position(|cleanup| cleanup.thread_id == thread_id)
+    {
+        drop(cleanups.swap_remove(index));
+    }
+}
+
+fn wait_for_tracked_process_cleanups(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let pending = {
+            let mut cleanups = tracked_process_cleanups()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            reap_finished_tracked_process_cleanups(&mut cleanups);
+            cleanups.len()
+        };
+        if pending == 0 {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        thread::park_timeout(
+            deadline
+                .saturating_duration_since(now)
+                .min(Duration::from_millis(5)),
+        );
+    }
 }
 
 #[derive(Debug)]
@@ -743,7 +921,8 @@ mod tests {
 
     use super::{
         MAX_TRACKED_DIAGNOSTIC_BYTES, McpProcess, TrackedTestProcess, TrackedTestProcessError,
-        force_reap, poll_until_reaped, spawn_background_reaper,
+        force_reap, kill_and_wait_after_incomplete_spawn, poll_until_reaped,
+        spawn_background_reaper, wait_for_tracked_process_cleanups,
     };
     use crate::conformance::ScenarioFixture;
     use crate::conformance::metrics::ScenarioMetrics;
@@ -810,6 +989,24 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_tracked_spawn_cleanup_is_bounded_and_reaps_the_child() {
+        let mut child = Command::new(std::env::current_exe().expect("current test executable"));
+        child
+            .arg("--exact")
+            .arg("conformance::process::tests::tracked_test_process_fixture")
+            .arg("--nocapture")
+            .env("SURGEIST_TRACKED_TEST_PROCESS_FIXTURE", "timeout")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let child = child.spawn().expect("incomplete-spawn fixture child");
+        let started = Instant::now();
+
+        assert!(kill_and_wait_after_incomplete_spawn(child));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
     fn tracked_test_process_fixture() {
         let Some(mode) = std::env::var_os("SURGEIST_TRACKED_TEST_PROCESS_FIXTURE") else {
             return;
@@ -819,6 +1016,52 @@ mod tests {
             println!("timeout-stdout:{chunk}");
             eprintln!("timeout-stderr:{chunk}");
             thread::park_timeout(Duration::from_secs(30));
+        } else if mode == OsStr::new("pipe-parent") {
+            let marker = std::env::var_os("SURGEIST_TRACKED_TEST_PROCESS_MARKER")
+                .expect("pipe descendant marker");
+            let mut descendant =
+                Command::new(std::env::current_exe().expect("current test executable"));
+            let mut descendant = descendant
+                .arg("--exact")
+                .arg("conformance::process::tests::tracked_test_process_fixture")
+                .arg("--nocapture")
+                .env("SURGEIST_TRACKED_TEST_PROCESS_FIXTURE", "pipe-descendant")
+                .env("SURGEIST_TRACKED_TEST_PROCESS_MARKER", marker)
+                .spawn()
+                .expect("pipe-holding descendant");
+            assert!(
+                descendant
+                    .try_wait()
+                    .expect("pipe-holding descendant status")
+                    .is_none(),
+                "pipe-holding descendant exited before inheriting output"
+            );
+            drop(descendant);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !std::path::Path::new(
+                &std::env::var_os("SURGEIST_TRACKED_TEST_PROCESS_MARKER")
+                    .expect("pipe descendant marker"),
+            )
+            .exists()
+                && Instant::now() < deadline
+            {
+                thread::park_timeout(Duration::from_millis(5));
+            }
+            assert!(
+                std::path::Path::new(
+                    &std::env::var_os("SURGEIST_TRACKED_TEST_PROCESS_MARKER")
+                        .expect("pipe descendant marker"),
+                )
+                .exists(),
+                "pipe-holding descendant did not become ready"
+            );
+            println!("pipe-parent-exited");
+        } else if mode == OsStr::new("pipe-descendant") {
+            let marker = std::env::var_os("SURGEIST_TRACKED_TEST_PROCESS_MARKER")
+                .expect("pipe descendant marker");
+            fs::write(marker, b"ready").expect("write pipe descendant marker");
+            println!("pipe-descendant-ready");
+            thread::park_timeout(Duration::from_secs(5));
         } else {
             println!("normal-stdout");
             eprintln!("normal-stderr");
@@ -890,5 +1133,47 @@ mod tests {
         assert_eq!(cleanup.live_processes, 0);
         assert!(!cleanup.pending_reaper);
         assert_eq!(metrics.snapshot().process_live, 0);
+    }
+
+    #[test]
+    fn tracked_test_process_retains_cleanup_while_descendant_holds_output_pipe() {
+        let metrics = ScenarioMetrics::new();
+        let fixture = ScenarioFixture::new_with_retention(
+            "tracked-test-process-descendant-pipe",
+            false,
+            metrics.clone(),
+        )
+        .expect("descendant-pipe fixture");
+        let marker = fixture.root().join("descendant-ready");
+        let mut command = Command::new(std::env::current_exe().expect("current test executable"));
+        command
+            .arg("--exact")
+            .arg("conformance::process::tests::tracked_test_process_fixture")
+            .arg("--nocapture")
+            .env("SURGEIST_TRACKED_TEST_PROCESS_FIXTURE", "pipe-parent")
+            .env("SURGEIST_TRACKED_TEST_PROCESS_MARKER", &marker);
+        let process =
+            TrackedTestProcess::spawn_command(command, metrics.clone()).expect("tracked parent");
+        let started = Instant::now();
+
+        let error = process
+            .finish_with_timeout(Duration::from_secs(1))
+            .expect_err("descendant-held output pipe must keep cleanup pending");
+
+        assert!(started.elapsed() < Duration::from_secs(4), "{error:?}");
+        let cleanup = match error {
+            TrackedTestProcessError::Timeout { cleanup, .. }
+            | TrackedTestProcessError::Process { cleanup, .. } => cleanup,
+        };
+        let root = fixture.root().to_owned();
+        assert_eq!(cleanup.live_processes, 1);
+        assert!(cleanup.pending_reaper);
+        assert_eq!(metrics.snapshot().process_live, 1);
+        drop(fixture);
+        assert!(root.exists(), "pending fixture was removed early");
+        assert!(metrics.wait_until_no_processes(Duration::from_secs(8)));
+        assert!(wait_for_tracked_process_cleanups(Duration::from_secs(1)));
+        fs::remove_dir_all(&root).expect("descendant-pipe fixture cleanup");
+        assert!(!root.exists(), "descendant-pipe fixture remained");
     }
 }
