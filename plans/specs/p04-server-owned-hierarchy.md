@@ -56,11 +56,33 @@ Source inspection and realistic use also established these independent defects:
    public operation can create, so their public lifecycle and replay contract is
    currently unprovable without forbidden fixture-owned database mutation.
 
-The existing conformance harness proves the raw stdio boundary, transport
+At initiative intake, the existing conformance harness proved the raw stdio boundary, transport
 limits, several lifecycle paths, restart behavior, and bounded multi-process
 operation. It does not yet provide strict declarative scenarios, an independent
 lifecycle oracle, exhaustive operation and coverage catalogs, systematic
 negative and recovery matrices, or typed private interruption coverage.
+
+Published C02 through C05 have since supplied those foundations and frozen the
+first complete dependency/replanning evidence set, but their independent growth
+has exposed a new harness defect. The same C05 case identity is currently
+repeated across a 32-variant semantic enum, a 32-element runner inventory,
+program and lifecycle matches, coverage ownership matches, and report assembly.
+Generated lifecycle and dependency/replanning paths construct different receipt
+types and close coverage through different authorities, while the seven
+checked-in declarative scenarios and seven imperative overlays use another
+registry and a handwritten dispatch match. Adding one ordinary semantic case
+therefore requires coordinated edits across unrelated registries and matches,
+and those parallel authorities can drift even though each local meta-test passes.
+
+C05 is the immutable characterization baseline for correcting that defect. Its
+reviewed 32-row matrix digest is
+`d7f75dcebfd97984051006bb40ec86b6a9ec1278eb3480acd6bbc5eb436518fa`;
+its exact rows are `TOP-01..10`, `NEG-01..14`, `RPL-01..03`, `RES-03`, and
+`COV-01..04`; and its frozen rendered report digest is
+`sha256:ded8a7e98216edb7941de6bf2000e628ad1340ea7b6b44008a83f0ff73018ba9`.
+The correction preserves those obligations and observable evidence while
+replacing duplicated harness machinery with the case-lifecycle kernel in
+Section 13.9.
 
 ## 4. Ownership And Authority
 
@@ -1821,6 +1843,192 @@ observations elsewhere in one scenario do not prove a pair; generator-authored
 fingerprints are circular evidence; and dependency shapes cannot be represented
 by prose or a dependency-free edit.
 
+### 13.9 Case-Lifecycle Kernel And Migration
+
+`tests/conformance/case_kernel.rs` owns one test-only case lifecycle shared by
+checked-in declarative scenarios, generated lifecycle cases, C05
+dependency/replanning cases, catalog proofs, interruption cases, and retained
+handwritten scenarios. It is an internal harness module and adds no production
+crate, MCP, schema, feature, dependency, environment variable, or public Rust
+surface. Suite modules continue to own domain-specific programs, independent
+expectations, normalization, and diagnostics; the kernel owns only the common
+phase transitions and the single authority that can mint evidence and award
+coverage.
+
+The kernel model has these fixture/runtime phases:
+
+| Phase | Owned representation | Required property |
+| --- | --- | --- |
+| normalized | `RegisteredCase` | one validated `CaseKey`, metadata, expectation provider, and exactly one driver binding |
+| fixture | `PreparedCase` | public pre-state and independent expectation are frozen before execution admission |
+| runtime | `ExecutedCase` | contains the consumed transport permit, actual execution trace, and fresh public post-readback |
+| fixture | `ComparedCase` | consumes the prepared expectation and proves exact result/readback or no-effect closure |
+| fixture | `CleanupClosedCase` | proves every allocated runtime, process, database artifact, sidecar, listener, reaper, and temporary root is closed |
+| fixture | `AuthoritativeCaseReceipt` | can be constructed only from one compared, cleanup-closed execution and is the sole input accepted for coverage credit |
+
+Private fields and consuming transitions make the order unskippable:
+
+```text
+RegisteredCase -> PreparedCase -> ExecutedCase -> ComparedCase
+               -> CleanupClosedCase -> AuthoritativeCaseReceipt -> CoverageAudit
+```
+
+There is no constructor from a case ID, matrix row, authored label, expected
+value, completed scenario report, or raw transport result directly to a later
+phase. Each failed transition returns a typed kernel error that retains the
+scenario ID, case ID, phase, stable rerun command, and the smallest applicable
+step/operation identity. A failure before cleanup still transfers owned runtime
+resources to a cleanup guard; diagnostic fixture retention remains an explicit
+test-owned outcome and never counts as cleanup closure or coverage credit.
+
+`ScenarioId`, `CaseId`, and their composite `CaseKey` are semantic newtypes.
+They validate length and stable interchange syntax once and prevent a row ID,
+scenario selector, coverage key, or reproduction label from being substituted
+for another. `CaseMetadata` records the minimum tier, platform, family, stable
+reproduction selector, and declared coverage obligations. It records no expected
+result. `RegisteredCase` has private fields and is created only after catalog
+validation proves unique keys, stable order, known coverage obligations, one
+expectation provider, and one driver binding.
+
+Two small sealed harness boundaries provide the intentionally variable behavior:
+
+- `ExpectationProvider` reads only the registered case's test-owned matrix or
+  semantic definition, fixture facts, normalized public pre-state, and
+  test-owned oracle state. Its `prepare` result is opaque to the driver and is
+  produced before any public call, failpoint, process action, or catalog proof
+  executes. It may consume production wire values as data but must not call a
+  production reducer, transition helper, expected-result helper, or the driver.
+- `CaseDriver` receives a consumed execution permit, the already validated
+  program binding, and fixture-owned transport/control capabilities. It returns
+  actual raw results, the executed operation trace, and the explicit public
+  readback request needed by the registered expectation. It cannot access the
+  expectation provider or prepared expectation and cannot compare, clean up,
+  mint a receipt, or award coverage.
+
+These are meaningful harness substitution boundaries rather than mocking
+interfaces: ordinary declarative programs and exceptional handwritten drivers
+are distinct real execution implementations, while lifecycle and generated
+expectation providers are distinct independent semantic implementations. The
+traits remain private and sealed; downstream or production implementations are
+not supported.
+
+An ordinary case binds one matrix/semantic entry, one independent expectation,
+and zero or one declarative operation sequence in one `RegisteredCase` record.
+The driver defaults to the declarative runner when a sequence is present. A
+suite may derive repeated metadata from its matrix, but it cannot maintain a
+second case-ID list or dispatch match. Adding an ordinary case therefore changes
+only its authoritative matrix/semantic entry, its independent expectation, and,
+when the default is insufficient, its declarative sequence.
+
+The exceptional escape hatch is explicit and narrow. A handwritten driver is
+admitted only when the case requires process topology, private interruption,
+concurrent scheduling, failure-artifact exchange, or another bounded control
+that the closed declarative language intentionally cannot express. Its
+registration records that capability and a stable justification. It replaces
+only the declarative operation sequence: the same kernel still prepares the
+independent expectation before execution, captures actual transport/control
+evidence and fresh public readback, performs independent comparison, closes
+cleanup, mints the receipt, and awards coverage. Convenience, existing imperative
+code, or avoidance of migration is not an exceptional capability.
+
+Preparation and execution follow this exact contract:
+
+1. the kernel constructs the fixture and reads normalized public pre-state;
+2. the expectation provider derives and seals the expected raw result,
+   transition, required readback, and cleanup obligations without candidate
+   execution data;
+3. only a successfully prepared case receives one consuming execution permit;
+4. the bound driver executes and returns the actual operation trace and raw
+   result; it cannot cause the oracle or expected successor to advance;
+5. the kernel obtains the expectation's explicit fresh public readback, including
+   normalized no-effect readback after a rejection or administrative correction;
+6. comparison consumes the prepared expectation and rejects missing, reused,
+   mismatched, ambiguous, or post-execution-derived intent;
+7. cleanup closes every owned resource and records zero residue or the exact
+   retained diagnostic fixture; and
+8. only the zero-residue, compared path can mint one authoritative receipt.
+
+Calls that omit preparation, execute twice, compare against a different request,
+omit required public readback, advance an oracle before comparison, reuse an
+observation, skip cleanup, retain a fixture, reconstruct evidence from labels, or
+submit a forged/duplicate receipt fail closed. Administrative mutations,
+including `admin_correct`, always require their normalized public successor or
+no-effect readback before expected state can advance.
+
+The kernel registry is the sole execution inventory. Tier selection and exact
+scenario filters are derived by grouping registered cases by `ScenarioId`; the
+existing top-level scenario IDs, minimum tiers, and rerun commands remain stable.
+The registry proves this bijection for every suite:
+
+```text
+registered case keys = independent expectation keys
+                     = declarative program keys union exceptional driver keys
+```
+
+For a matrix-backed suite it additionally proves matrix row keys equal that set.
+Generated suites prove generated compatible-case keys equal the executed prefix.
+No `IMPERATIVE_OVERLAYS`-style list, per-case runner list, broad semantic routing
+enum, or coverage owner/family match may remain as an independent authority.
+Closed domain enums for real finite choices such as case family, result class,
+operation, stage, or driver capability remain valid; they may not enumerate one
+variant per case merely to route behavior.
+
+`CoverageAudit` consumes only unique `AuthoritativeCaseReceipt` values. It
+reconstructs the case key, family, result class, executed operations, normalized
+pre/post readbacks, required-readback binding, and cleanup closure from receipt
+evidence, compares them with the registered obligations, and rejects label-only,
+unexecuted, duplicated, unknown, or residue-bearing credit. Meta cases execute
+after their prerequisite receipt set is sealed and receive their own prepared,
+compared, no-runtime cleanup-closed receipt; derivation from prerequisite
+receipts does not bypass the lifecycle. Reports may project receipts into
+suite-specific stable formats, but a report or digest cannot create credit.
+
+C05 migration preserves the reviewed matrix bytes and digest, all 32 stable row
+IDs and ownership/family/result classifications, 28 operational and four meta
+closures, public request/result/readback semantics, interruption behavior,
+mutation rejection classes, exact comprehensive filter, zero-residue guarantee,
+rendered report bytes, and frozen report digest. During migration the legacy C05
+executor may run only as a characterization oracle. Its receipts cannot be
+combined with kernel receipts or satisfy kernel coverage. Cutover requires the
+same matrix order and report bytes from independently executed kernel receipts;
+after that proof, the duplicated C05 semantic enum, runner inventory, receipt
+minting path, coverage authority, and per-case dispatch matches are removed or
+reduced to domain helpers derived from the kernel record.
+
+All existing scenario work enters the kernel before migration completes:
+
+| Existing work | Required final classification |
+| --- | --- |
+| seven checked-in schema-v1 scenarios | ordinary declarative registered cases using the existing strict loader/runner as their driver |
+| generated lifecycle model | ordinary generated registered cases using its independent oracle; generated receipt and coverage types are replaced by kernel phases/projections |
+| C05 `TOP`, `NEG`, and `RPL` rows | ordinary matrix-backed cases with declarative public-operation programs and independent expectations |
+| C05 `RES-03` and cases requiring private interruption or process artifacts | explicitly justified exceptional drivers under the same kernel lifecycle |
+| C05 `COV` rows | prerequisite-bound meta cases that execute through the kernel and mint cleanup-closed receipts |
+| retained legacy fast/comprehensive/stress overlays | migrate to ordinary cases where expressible; otherwise become individually justified exceptional drivers |
+| scenario registry, tier selection, operation/coverage catalogs | derived consumers of the kernel registry and authoritative receipts, never parallel execution or credit authorities |
+
+Temporary adapters may preserve observable behavior between published migration
+cycles, but no adapter may mint a second authoritative receipt or award coverage.
+Migration is complete only when every discovered scenario/case is classified,
+all ordinary and exceptional paths use the kernel lifecycle, the old direct
+dispatch and credit paths are absent or provably inert projections, and mutation
+tests prove they cannot be reactivated.
+
+Characterization and equivalence gates preserve stable scenario IDs, tier
+membership, exact rerun filters, deterministic ordering, raw public requests and
+results, normalized readbacks, oracle transitions, generated seed/prefix and
+minimization behavior, failure diagnostics, report bytes and contractual digests,
+process/interruption behavior, and cleanup guarantees. The final fast,
+comprehensive, and stress commands execute only kernel-registered membership.
+
+Rejected alternatives are deliberate. A universal scenario DSL would force
+private interruption and process topology into an unsafe abstraction and obscure
+the handwritten escape hatch. A macro or generator that derives expectations
+from the same row used to execute the candidate would create circular evidence.
+A permanent compatibility adapter or dual coverage audit would retain the drift
+the kernel exists to remove. One giant per-case enum would relocate rather than
+eliminate the coordination burden.
+
 ## 14. Coverage Matrix
 
 The operation and coverage catalogs account for:
@@ -1894,6 +2102,12 @@ The operation and coverage catalogs account for:
 - `tests/conformance/` and `tests/mcp_conformance.rs` own the independent
   black-box harness, coverage registry, operation catalog, scenarios, tier
   membership, and catalog meta-tests.
+- `tests/conformance/case_kernel.rs` owns test-only `ScenarioId`, `CaseId`,
+  `CaseKey`, registered/prepared/executed/compared/cleanup-closed phases,
+  sealed expectation and driver boundaries, authoritative receipts, registry
+  grouping, and the sole coverage-admission transition. Suite modules own only
+  their domain expectations, declarative programs, exceptional drivers, and
+  stable report projections.
 - `assets/`, `.surgeist/checks.json`, `README.md`, `docs/`, `skills/`, and
   `agent-profiles/` own aligned user and agent guidance.
 
@@ -1966,6 +2180,20 @@ Focused Rust tests must prove:
   compatibility classification, required-versus-excluded pair symmetry,
   deterministic covering and bounds, actual-receipt authority, exact filtered
   reproduction, and production-prefix minimization;
+- case-kernel ID construction and registry bijection; preparation-before-
+  execution typestate; absent, mismatched, reused, and post-execution expectation
+  rejection; explicit administrative readback before oracle advance; execution,
+  comparison, cleanup, receipt, and credit non-skippability; duplicate/forged/
+  residue-bearing receipt rejection; ordinary and exceptional driver parity;
+  and proof that exceptional drivers cannot mint evidence or coverage;
+- complete migration inventory for all checked-in, generated, C05, legacy, and
+  stress cases; stable scenario/tier/filter selection from the kernel registry;
+  and source/meta-tests proving no independent overlay list, per-case runner
+  list, broad case-routing enum, direct receipt constructor, or parallel coverage
+  authority remains;
+- C05 kernel equivalence for all 32 rows, 28 operational and four meta receipts,
+  matrix and report digests, byte-stable report order, mutation classes, exact
+  public result/readback evidence, interruption behavior, and zero residue;
 - mutation of every generated lifecycle axis through its real request, pre-state,
   result, and readback owner, plus proof that summaries, labels, and authored
   fingerprints cannot satisfy semantic evidence;
@@ -2142,3 +2370,22 @@ plugin, refreshing a cache, restarting Codex, or operating a plugin runtime.
     idempotent, replayable, and independently readable; promotion invalidates
     exactly the superseded findings and report evidence while preserving every
     unrelated current record.
+28. One test-only case-lifecycle kernel is the sole authority for preparation,
+    execution admission, observation comparison, cleanup closure, receipt
+    construction, tier membership, and coverage credit across every existing and
+    future conformance case.
+29. Every ordinary case requires one authoritative matrix/semantic entry, one
+    independently prepared expectation, and at most one declarative operation
+    sequence; no case ID is repeated in an independent runner, dispatch, receipt,
+    or coverage registry.
+30. Every exceptional case records a bounded capability justification and uses
+    the same pre-execution expectation, public readback, comparison, cleanup,
+    receipt, and coverage lifecycle; handwritten code cannot certify itself.
+31. C05 remains byte-for-byte reproducible at its reviewed matrix and report
+    digests through kernel receipts for all 32 rows, after which its duplicate
+    semantic routing, execution inventory, receipt authority, and coverage
+    authority are absent or inert derived projections.
+32. All checked-in declarative, generated lifecycle, C05, legacy imperative,
+    private interruption, and stress scenario work is classified and migrated;
+    the final tier runners execute only kernel registry membership and only
+    executed cleanup-closed authoritative receipts can earn coverage.
