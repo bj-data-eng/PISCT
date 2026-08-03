@@ -1096,15 +1096,43 @@ retains its existing summary behavior.
 `coordinator_status` retains exactly the existing request discriminator:
 omitted or `format: "summary"` returns compact text in `content[0].text`, while
 `format: "json"` returns the complete `StatusView` directly in
-`structuredContent`. No third read format is added. For a selected project,
-full JSON adds `structuredContent.scope.planning.review_evidence`, ordered by
-bytewise `evidence_id`, whose entries have required non-null `evidence_id`, `snapshot_id`,
+`structuredContent`. No third read format is added. `StatusRequest` adds one
+optional closed field allowed only with `format: "json"`:
+
+```text
+review_page: null | {
+  finding_after: null | canonical lowercase hyphenated UUID,
+  evidence_after: null | canonical lowercase hyphenated UUID,
+  limit: 1..128
+}
+```
+
+Omitted and JSON `null` normalize to both cursors null and limit 128. A page on
+summary format, an invalid limit/cursor, or a cursor that does not identify a
+record inside the selected scope is `invalid_input` without effect.
+
+Review-record scope uses canonical segment boundaries, never string prefix.
+For a planning finding, membership means its target document path (the terminal
+`Vxx` removed from `revision_path`) equals the requested scope or is its
+descendant. For an implementation finding, membership means `assignment_path`
+equals the requested scope or is its descendant. Planning review evidence uses
+its `assignment_path` under the same equals-or-descendant predicate. Workspace
+and owning project must also equal the selected scope's resolved workspace and
+project; equal textual paths in another workspace or project never match.
+
+Full JSON adds `structuredContent.scope.planning.review_evidence` as a page
+object `{ items, total, next_after }`. `items` is the first `limit` matching rows
+whose bytewise `evidence_id` is greater than `evidence_after`, ordered by
+`evidence_id`; `total` is the JSON `u64` count of every matching row independent
+of cursor; `next_after` is the final returned identity when more matching rows
+remain and JSON `null` otherwise. Each item has required non-null `evidence_id`, `snapshot_id`,
 `disposition`, `assignment_path`, `generation`, `recorded_sequence`, and `state`
 (`current` or `invalidated`), plus nullable `invalidated_sequence`. All UUID
 fields use canonical lowercase hyphenated spelling and paths are canonical.
 
-Every entry in `structuredContent.scope.findings`, planning or implementation,
-has required non-null
+`structuredContent.scope.findings` is an independent page object with the same
+`{ items, total, next_after }` contract using `finding_after` and bytewise
+`finding_id`. Every finding item, planning or implementation, has required non-null
 `finding_id`, `kind` (`planning` or `implementation`), `assignment_id`,
 `assignment_path`, `generation`, `severity`, `summary`, `detail`, `disposition`
 (`open`, `resolved`, or `rejected`), `recorded_sequence`, and `state` (`current`
@@ -1158,6 +1186,12 @@ records; meta-tests enforce both directions. Therefore
 `finding_counts.planning.open.current > 0` decides blocking evidence even when an
 identity prefix truncates.
 
+Every summary bucket, total count, and identity prefix is computed over the
+complete scoped record sets before either page cursor is applied. JSON page
+items are the corresponding ordered slices of those same sets. Page-walking
+from null cursors must yield each matching full record exactly once, and the
+walked totals and derived partitions must equal `review_summary`.
+
 Summary format renders exactly three additional LF-terminated lines after the
 existing planning summary and before action rows. Keys appear in the order shown
 and all counts are base-10 `u64`; booleans are lowercase `true` or `false`; each
@@ -1173,7 +1207,8 @@ Those lines are a deterministic rendering of
 `structuredContent.scope.review_summary`; named parity tests parse the lines and
 compare every field to that exact JSON object. Summary format omits authored
 detail text but remains sufficient to decide current blocking evidence. Full
-JSON is the only form carrying complete finding text and all historical records.
+JSON is the only form carrying complete finding text and provides bounded access
+to all historical records through page walking.
 
 A valid report, planning-review assignment transition, local Turso worktree-
 reservation release, report evidence, findings, lifecycle effect, and submission
@@ -1259,6 +1294,7 @@ receipt are one transaction and replay identically.
 | stale report generation, context, workspace, assignment, or candidate | existing exact `stale_generation`, `stale_workspace`, or `authorization_denied` class | none |
 | exact report retry after committed receipt | original stable result and derived identities | none beyond original effect |
 | changed report retry for one committed assignment | `coordination_rejected`, not retryable; exact assignment authority | none beyond original effect |
+| review page on summary format, zero/over-128 limit, malformed cursor, or cursor outside selected scope | `invalid_input`, not retryable; selected scope when resolved | none |
 | valid import, missing workspace, expected cursor zero | atomic workspace plus packet success with cursor one | one `BootstrapImported` effect |
 | valid import, active workspace, matching cursor | packet success with cursor advanced once | one `BootstrapImported` effect |
 | first project start with an exact active foreign execution workspace | lifecycle success bound to that repository; caller remains owner and later checkout records distinct actor/target provenance | one atomic replayable `ProjectStarted` effect |
@@ -1915,6 +1951,10 @@ Focused Rust tests must prove:
   `structuredContent.scope.review_summary` paths, exact three-line summary
   encoding, count/truncation fields, and blocking decisions derived without
   detail text;
+- finding/evidence page defaults and 1/128/129 bounds; independent cursors,
+  unknown/out-of-scope cursor rejection, complete page walks, canonical
+  equals-or-descendant membership at project/initiative/sequence/cycle/task
+  scopes, and workspace/project isolation with page totals and summary parity;
 - cross-snapshot revision, absent section, stale workspace/generation/context,
   wrong assignment, and changed candidate authority with complete public
   error/readback closure;
