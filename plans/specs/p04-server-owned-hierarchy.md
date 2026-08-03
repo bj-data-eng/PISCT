@@ -1093,13 +1093,18 @@ Planning-review `detail` is exactly the disposition token `clean` or
 `changes_requested`, never caller-authored text. Non-planning result detail
 retains its existing summary behavior.
 
-Full planning status adds `review_evidence`, ordered by bytewise `evidence_id`,
-whose entries have required non-null `evidence_id`, `snapshot_id`,
+`coordinator_status` retains exactly the existing request discriminator:
+omitted or `format: "summary"` returns compact text in `content[0].text`, while
+`format: "json"` returns the complete `StatusView` directly in
+`structuredContent`. No third read format is added. For a selected project,
+full JSON adds `structuredContent.scope.planning.review_evidence`, ordered by
+bytewise `evidence_id`, whose entries have required non-null `evidence_id`, `snapshot_id`,
 `disposition`, `assignment_path`, `generation`, `recorded_sequence`, and `state`
 (`current` or `invalidated`), plus nullable `invalidated_sequence`. All UUID
 fields use canonical lowercase hyphenated spelling and paths are canonical.
 
-Every full-status finding, planning or implementation, has required non-null
+Every entry in `structuredContent.scope.findings`, planning or implementation,
+has required non-null
 `finding_id`, `kind` (`planning` or `implementation`), `assignment_id`,
 `assignment_path`, `generation`, `severity`, `summary`, `detail`, `disposition`
 (`open`, `resolved`, or `rejected`), `recorded_sequence`, and `state` (`current`
@@ -1108,9 +1113,11 @@ or `invalidated`), plus nullable `resolved_sequence` and
 `revision_path`, and `section_id`; implementation findings require those three
 fields to be JSON `null`. Findings are ordered by bytewise `finding_id`.
 
-Compact planning status adds this closed required shape; every count is a JSON
-`u64`, every displayed bucket is present even when zero, arrays contain canonical
-lowercase hyphenated UUID strings, and no unknown field is allowed:
+Full JSON also adds the following closed required
+`structuredContent.scope.review_summary` shape. Every count and `*_id_count` is
+a JSON `u64`; every `*_truncated` field is a JSON boolean; every displayed bucket
+is present even when zero; arrays contain canonical lowercase hyphenated UUID
+strings; and no unknown field is allowed:
 
 ```text
 finding_counts: {
@@ -1149,8 +1156,24 @@ every evidence row whose state is current. Bucket counts equal the corresponding
 full-status partitions, and identity prefixes equal the first matching full
 records; meta-tests enforce both directions. Therefore
 `finding_counts.planning.open.current > 0` decides blocking evidence even when an
-identity prefix truncates. Compact status omits authored detail text; full JSON
-is the only form carrying complete finding text and all historical records.
+identity prefix truncates.
+
+Summary format renders exactly three additional LF-terminated lines after the
+existing planning summary and before action rows. Keys appear in the order shown
+and all counts are base-10 `u64`; booleans are lowercase `true` or `false`; each
+identity list is comma-joined in its JSON-array order or `-` when empty:
+
+```text
+review_counts planning.open.current=<n> planning.open.invalidated=<n> planning.resolved.current=<n> planning.resolved.invalidated=<n> planning.rejected.current=<n> planning.rejected.invalidated=<n> implementation.open.current=<n> implementation.open.invalidated=<n> implementation.resolved.current=<n> implementation.resolved.invalidated=<n> implementation.rejected.current=<n> implementation.rejected.invalidated=<n> evidence.clean.current=<n> evidence.clean.invalidated=<n> evidence.changes_requested.current=<n> evidence.changes_requested.invalidated=<n>
+review_current findings=<ids|-> findings_count=<n> findings_truncated=<bool> evidence=<ids|-> evidence_count=<n> evidence_truncated=<bool>
+review_blocking planning_findings=<ids|-> planning_findings_count=<n> planning_findings_truncated=<bool>
+```
+
+Those lines are a deterministic rendering of
+`structuredContent.scope.review_summary`; named parity tests parse the lines and
+compare every field to that exact JSON object. Summary format omits authored
+detail text but remains sufficient to decide current blocking evidence. Full
+JSON is the only form carrying complete finding text and all historical records.
 
 A valid report, planning-review assignment transition, local Turso worktree-
 reservation release, report evidence, findings, lifecycle effect, and submission
@@ -1887,7 +1910,11 @@ Focused Rust tests must prove:
   inapplicable role/stage as exact no-effect rejections;
 - full/compact report parity for every required zero and nonzero finding/evidence
   count bucket, bytewise identity prefixes at 0, 1, 128, and 129 records, exact
-  count/truncation fields, and blocking decisions derived without detail text;
+  `structuredContent.scope.planning.review_evidence`,
+  `structuredContent.scope.findings`, and
+  `structuredContent.scope.review_summary` paths, exact three-line summary
+  encoding, count/truncation fields, and blocking decisions derived without
+  detail text;
 - cross-snapshot revision, absent section, stale workspace/generation/context,
   wrong assignment, and changed candidate authority with complete public
   error/readback closure;
