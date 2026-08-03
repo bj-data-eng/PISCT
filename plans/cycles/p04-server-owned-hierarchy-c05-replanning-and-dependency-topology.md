@@ -162,23 +162,26 @@ git fsck --full
 ### T02 Build Public Programs And Prepared Observation Closure
 
 - Task ID: `P04-I01-S02-C05-T02`
-- Files/area: new test-owned dependency/replanning program, receipt, observation,
-  and focused-test modules; schema-v1 scenario fixtures only when existing
-  declared steps can express the exact program; no grammar expansion.
+- Files/area: `dependency_replanning_program.rs`, its focused tests, runner and
+  receipt/observation registries; schema-v1 fixtures only when existing declared
+  steps express the exact program; no grammar expansion.
 - Outcome: lower each matrix case into a fresh bounded fixture using only
   existing public calls (`coordinator_edit`, publish, next/prompt/verify/submit,
   correction, status, and administration only where the row owns it). Capture
   exact task paths, generations, context keys, snapshots, assignments, and
   public pre-state. `prepare` installs one typed pending expectation before
   transport; `observe` rejects absence, mismatch, reuse, or a second commit.
-- RED evidence: missing capability, operation, capture, full status readback,
-  prepared intent, exact client/target, result envelope, or cleanup fails before
-  receipt credit. Calling observation without preparation is a named regression.
+- RED evidence: exact inventory equality fails against stale authored rows,
+  variants, mappings, or runner registrations; any `RPL-04..07`, `REC-01..09`,
+  or `RES-01/02/04/05` program fails. Missing capture, readback, prepared intent,
+  result envelope, or cleanup fails before receipt credit; observation without
+  preparation is a named regression.
 - Acceptance: every one of the 32 rows has one validated public program and normalized
-  readback owner; no program uses direct store edits or labels as authority;
+  readback owner; TSV IDs equal the complete authored/program/runner/registry ID
+  sets with no extra or missing case; no program uses direct store edits or labels;
   success and rejection receipts commit the oracle only after exact result and
-  effect/no-effect readback; no program creates or claims findings/review
-  evidence; fixtures leave no process or database residue.
+  effect/no-effect readback; no program invokes ordinary or administrative
+  planning-review return/accept; fixtures leave no process or database residue.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t02_ -- --nocapture`.
 - Dependency: task-clean T01.
@@ -237,16 +240,22 @@ git fsck --full
 ### T05 Close Candidate Proposal And Freeze
 
 - Task ID: `P04-I01-S02-C05-T05`
-- Files/area: RPL-01 through RPL-03 programs, oracle transitions,
-  receipts, focused tests, and narrow lifecycle fixes for proven divergence.
+- Files/area: RPL-01 through RPL-03 programs, runner/oracle/receipt tests;
+  `src/coordination/lifecycle.rs` and `mcp.rs` only to remove C05-added deferred
+  return/accept behavior while preserving behavior predating T05 unchanged.
 - Outcome: publish one replacement snapshot during implementation, freeze
   authored mutations, and reject nesting. Preserve the accepted basis without
   submitting or administratively returning the planning review.
-- RED evidence: each missing transition/readback fails; mutation residue during
-  freeze, stale retry advance, or nested candidate replacement is detected.
+- RED evidence: the composed T05 range initially retains deferred RPL programs
+  and ordinary/admin return branches; exact range inspection plus focused tests
+  fail until those deltas are absent. Missing transition/readback, freeze residue,
+  stale retry advance, or nested candidate replacement is detected.
 - Acceptance: three rows close through public stdio; candidate basis, review
   assignment, generation, context key, lifecycle revision, accepted basis, and
-  allocation cursor match the oracle; no program submits or returns a review.
+  allocation cursor match the oracle. The complete ordered T05 range retains only
+  RPL-01..03 effects and no C05-added ordinary/admin planning-review return/accept
+  path; behavior present before T05 base `c169f22f0a66fca5921ab4a602f048b8835907cd`
+  remains unchanged.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t05_ -- --nocapture`;
   `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`.
