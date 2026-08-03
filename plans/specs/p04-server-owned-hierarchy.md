@@ -1155,6 +1155,11 @@ or `invalidated`), plus nullable `resolved_sequence` and
 `invalidated_sequence`. Planning findings require non-null `snapshot_id`,
 `revision_path`, and `section_id`; implementation findings require those three
 fields to be JSON `null`. Findings are ordered by bytewise `finding_id`.
+Persistence retains an immutable `recorded_disposition` (`open` or `rejected`)
+plus nullable transition sequences; it never overwrites the authored
+disposition. Public `disposition`, `state`, `resolved_sequence`, and
+`invalidated_sequence` are projections at `review_as_of_sequence`, not raw
+latest-row values.
 
 Full JSON also adds the following closed required
 `structuredContent.scope.review_summary` shape. Every count and `*_id_count` is
@@ -1206,7 +1211,16 @@ complete scoped record sets at `review_as_of_sequence` before either page cursor
 is applied. A row belongs only when `recorded_sequence <= review_as_of_sequence`.
 Its resolved or invalidated state applies only when the corresponding nullable
 sequence is non-null and `<= review_as_of_sequence`; later transitions are
-ignored for that walk. JSON page
+ignored for that walk. For every serialized evidence or finding item, a
+transition sequence greater than the token is returned as JSON `null`.
+Finding `disposition` equals immutable `recorded_disposition` until a
+`resolved_sequence <= review_as_of_sequence`, then equals `resolved`; finding
+`state` equals `invalidated` only when
+`invalidated_sequence <= review_as_of_sequence`, otherwise `current`. Evidence
+state follows the same invalidation rule. All identity, binding, authored text,
+severity, recorded disposition, and recorded sequence fields are immutable, so
+the complete serialized item bytes for one token cannot change after later
+submission, resolution, or promotion. JSON page
 items are the corresponding ordered slices of those same sets. Page-walking
 from null cursors must yield each matching full record exactly once, and the
 walked totals and derived partitions must equal `review_summary`.
@@ -1977,7 +1991,9 @@ Focused Rust tests must prove:
   and summary parity;
 - review pagination as-of capture, historical restart, cursor-without-token and
   future-token rejection, plus submission, resolution, and promotion mutations
-  between pages proving stable membership/state and unchanged summary totals;
+  between pages proving byte-equal complete paged items, masked transition
+  sequences, pre-transition disposition/state, stable membership, and unchanged
+  summary totals;
 - cross-snapshot revision, absent section, stale workspace/generation/context,
   wrong assignment, and changed candidate authority with complete public
   error/readback closure;
