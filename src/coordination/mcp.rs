@@ -2762,17 +2762,13 @@ impl CoordinationService {
                     .await
                     .map_err(tool_error)?;
                 if validated.action.stage == LifecycleStage::PlanningReview {
-                    let assignment_id = validated
-                        .action
-                        .assignment_id
-                        .as_ref()
-                        .ok_or_else(|| invalid("assignment has no reservation"))?;
                     self.store
-                        .release_git_reservation(assignment_id, ReservationRelease::CheckIn)
-                        .await
-                        .map_err(tool_error)?;
-                    self.store
-                        .return_assignment_for_retry(&workspace_id, &path, generation, &context)
+                        .return_planning_review_assignment_for_retry(
+                            &workspace_id,
+                            &path,
+                            generation,
+                            &context,
+                        )
                         .await
                         .map_err(tool_error)?;
                     return Ok(OperationResult {
@@ -9958,6 +9954,331 @@ mod tests {
             basis_before_corrupt_rebuild
         );
         assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
+        repository.remove_worktree(&review_worktree);
+    }
+
+    #[tokio::test]
+    async fn p04_c05_t05_admin_planning_review_return_is_atomic_and_replays_deterministically() {
+        let policy = required_git_policy(
+            &["later-holistic-check"],
+            &["reviewer"],
+            &["holistic_cycle_review"],
+        );
+        let (repository, service, workspace_id, project) =
+            submit_project_fixture_with_entries(&policy, bootstrap_entries()).await;
+        let caller = caller_workspace(&repository.canonical_path()).await;
+        accept_planning_actions(&service, &workspace_id, &project, &caller).await;
+        let worker = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("accepted-basis implementation");
+        let worker_action_id = worker.action_id.clone();
+        let _worker_assignment = service
+            .checkout_action(worker, &caller)
+            .await
+            .expect("accepted-basis implementation checkout");
+        let worker_reservation = service
+            .store
+            .active_git_reservation(&workspace_id, &repository.canonical_path())
+            .await
+            .expect("worker reservation")
+            .expect("active worker reservation");
+        revise_document_and_publish_snapshot(
+            &service,
+            &caller,
+            &workspace_id,
+            &project,
+            "P02/I01/S01/C01/T01",
+            "Candidate objective for an administrative review retry.",
+        )
+        .await;
+        let review = service
+            .store
+            .next_action(&workspace_id, &project)
+            .await
+            .expect("candidate planning review");
+        let review_worktree = repository.add_worktree();
+        service
+            .store
+            .register_git_worktree(&workspace_id, &project, &review_worktree)
+            .await
+            .expect("candidate review worktree");
+        let review_caller = caller_workspace(&review_worktree).await;
+        let review_assignment = service
+            .checkout_action(review, &review_caller)
+            .await
+            .expect("candidate review checkout");
+        let review_reservation = service
+            .store
+            .active_git_reservation(&workspace_id, &review_worktree)
+            .await
+            .expect("review reservation")
+            .expect("active review reservation");
+
+        let role_before = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("role projection before failed administrative return");
+        let assignments_before = service
+            .store
+            .assignment_projection_bytes()
+            .await
+            .expect("assignment projection before failed administrative return");
+        let basis_before = planning_basis(&service.store, &workspace_id, &project).await;
+        let lifecycle_cursor_before = service
+            .store
+            .core_workspace_cursor(&workspace_id)
+            .await
+            .expect("lifecycle cursor before failed administrative return");
+        let allocation_cursor_before = service
+            .store
+            .workspace_cursor(&workspace_id)
+            .await
+            .expect("allocation cursor before failed administrative return");
+        let git_events_before = table_count(&service.store, "coordination_git_events").await;
+        let connection = service.store.database.connect().expect("connection");
+        connection
+            .sql_execute_batch(
+                "CREATE TRIGGER fail_admin_planning_review_return
+                 BEFORE INSERT ON coordination_role_events
+                 WHEN NEW.command_kind = 'assignment_transitioned'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'forced administrative planning review return failure');
+                 END;",
+            )
+            .await
+            .expect("administrative return failure trigger");
+
+        service
+            .admin_correct(
+                Parameters(AdminCorrectionRequest {
+                    correction: AdminCorrectionOperation::ReturnAssignment {
+                        path: review_assignment.path.clone(),
+                        generation: review_assignment.generation,
+                        context_digest: review_assignment.context_digest.clone(),
+                        reason: "retry only the candidate reviewer".into(),
+                    },
+                }),
+                caller_metadata(&review_worktree),
+            )
+            .await
+            .err()
+            .expect("forced administrative planning review return must fail");
+        connection
+            .sql_execute_batch("DROP TRIGGER fail_admin_planning_review_return;")
+            .await
+            .expect("drop administrative return failure trigger");
+
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("role projection after failed administrative return"),
+            role_before
+        );
+        assert_eq!(
+            service
+                .store
+                .assignment_projection_bytes()
+                .await
+                .expect("assignment projection after failed administrative return"),
+            assignments_before
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            basis_before
+        );
+        assert_eq!(
+            service
+                .store
+                .core_workspace_cursor(&workspace_id)
+                .await
+                .expect("lifecycle cursor after failed administrative return"),
+            lifecycle_cursor_before
+        );
+        assert_eq!(
+            service
+                .store
+                .workspace_cursor(&workspace_id)
+                .await
+                .expect("allocation cursor after failed administrative return"),
+            allocation_cursor_before
+        );
+        assert_eq!(
+            table_count(&service.store, "coordination_git_events").await,
+            git_events_before
+        );
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &review_worktree)
+                .await
+                .expect("review reservation after failed administrative return"),
+            Some(review_reservation.clone())
+        );
+        let review_path = HierarchyPath::parse(&review_assignment.path).expect("review path");
+        let review_context =
+            ContextDigest::parse(&review_assignment.context_digest).expect("review context digest");
+        assert_eq!(
+            service
+                .store
+                .current_action_for_request(
+                    &workspace_id,
+                    &review_path,
+                    review_assignment.generation,
+                    &review_context,
+                )
+                .await
+                .expect("checked-out review after failed administrative return")
+                .0
+                .state,
+            StoredAssignmentState::CheckedOut
+        );
+        assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("worker reservation after failed administrative return"),
+            Some(worker_reservation.clone())
+        );
+
+        service
+            .admin_correct(
+                Parameters(AdminCorrectionRequest {
+                    correction: AdminCorrectionOperation::ReturnAssignment {
+                        path: review_assignment.path.clone(),
+                        generation: review_assignment.generation,
+                        context_digest: review_assignment.context_digest.clone(),
+                        reason: "retry only the candidate reviewer".into(),
+                    },
+                }),
+                caller_metadata(&review_worktree),
+            )
+            .await
+            .expect("atomic administrative planning review return");
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &review_worktree)
+                .await
+                .expect("released review reservation"),
+            None
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            basis_before
+        );
+        assert_eq!(
+            service
+                .store
+                .workspace_cursor(&workspace_id)
+                .await
+                .expect("allocation cursor after successful administrative return"),
+            allocation_cursor_before
+        );
+        assert_eq!(
+            service
+                .store
+                .core_workspace_cursor(&workspace_id)
+                .await
+                .expect("lifecycle cursor after successful administrative return"),
+            lifecycle_cursor_before
+        );
+        assert_eq!(
+            table_count(&service.store, "coordination_git_events").await,
+            git_events_before + 1
+        );
+        assert!(!action_is_invalidated(&service.store, &worker_action_id).await);
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &repository.canonical_path())
+                .await
+                .expect("worker reservation after successful administrative return"),
+            Some(worker_reservation)
+        );
+        assert!(
+            !active_action_exists(
+                &service.store,
+                &workspace_id,
+                &project.to_string(),
+                "author"
+            )
+            .await
+        );
+
+        let retry = service
+            .coordinator_next(
+                Parameters(PathRequest {
+                    path: project.to_string(),
+                }),
+                caller_metadata(&review_worktree),
+            )
+            .await
+            .expect("deterministic reviewer retry")
+            .0;
+        assert_eq!(retry.role, RoleInput::Reviewer);
+        assert_eq!(retry.stage, LifecycleStageInput::PlanningReview);
+        assert_eq!(retry.generation, review_assignment.generation + 1);
+        assert_eq!(retry.path, review_assignment.path);
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            basis_before
+        );
+        let retry_reservation = service
+            .store
+            .active_git_reservation(&workspace_id, &review_worktree)
+            .await
+            .expect("reviewer retry reservation")
+            .expect("active reviewer retry reservation");
+        let role_committed = service
+            .store
+            .role_projection_bytes()
+            .await
+            .expect("committed administrative return role projection");
+        let assignments_committed = service
+            .store
+            .assignment_projection_bytes()
+            .await
+            .expect("committed administrative return assignment projection");
+        service
+            .store
+            .rebuild_projections()
+            .await
+            .expect("replay administrative return and reviewer retry");
+        assert_eq!(
+            service
+                .store
+                .role_projection_bytes()
+                .await
+                .expect("replayed administrative return role projection"),
+            role_committed
+        );
+        assert_eq!(
+            service
+                .store
+                .assignment_projection_bytes()
+                .await
+                .expect("replayed administrative return assignment projection"),
+            assignments_committed
+        );
+        assert_eq!(
+            planning_basis(&service.store, &workspace_id, &project).await,
+            basis_before
+        );
+        assert_eq!(
+            service
+                .store
+                .active_git_reservation(&workspace_id, &review_worktree)
+                .await
+                .expect("reviewer retry reservation after replay"),
+            Some(retry_reservation)
+        );
         repository.remove_worktree(&review_worktree);
     }
 

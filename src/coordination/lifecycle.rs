@@ -1907,27 +1907,86 @@ impl CoordinationStore {
             generation,
             context_digest,
             outcome,
-            true,
         )
         .await
     }
 
-    pub(super) async fn return_assignment_for_retry(
+    pub(super) async fn return_planning_review_assignment_for_retry(
         &self,
         workspace_id: &WorkspaceId,
         path: &HierarchyPath,
         generation: u64,
         context_digest: &ContextDigest,
     ) -> Result<(ActionRecord, u64), LifecycleError> {
-        self.transition_assignment_with_planning_review_decision(
-            workspace_id,
-            path,
-            generation,
-            context_digest,
-            SubmissionOutcome::Returned,
-            false,
+        let _writer = self.writer.lock().await;
+        let mut connection = self.database.connect()?;
+        let transaction = begin_role_event_mutation(
+            &mut connection,
+            MutationClassification::LifecycleAssignmentTransitioned,
         )
-        .await
+        .await?;
+        let attempt = async {
+            let mut action =
+                action_for_request(&transaction, workspace_id, path, generation, context_digest)
+                    .await?;
+            validate_assignment_identity(&transaction, &action, generation, context_digest).await?;
+            require_action_mutation_allowed(&transaction, &action).await?;
+            if action.stage != LifecycleStage::PlanningReview
+                || action.role != CoordinationRole::Reviewer
+                || action.action != StoredActionKind::Review
+            {
+                return Err(LifecycleError::Corrupt(
+                    "administrative planning-review return targets a non-planning review".into(),
+                ));
+            }
+            let from: AssignmentStateInput = action.state.into();
+            action.state = transition_state(action.state, SubmissionOutcome::Returned).ok_or(
+                LifecycleError::InvalidTransition {
+                    from,
+                    to: SubmissionOutcome::Returned,
+                },
+            )?;
+            let assignment_id = action.assignment_id.as_ref().ok_or_else(|| {
+                LifecycleError::Corrupt(
+                    "administrative planning-review return has no checked-out assignment".into(),
+                )
+            })?;
+            release_git_reservation_in_transaction(
+                &transaction,
+                assignment_id,
+                ReservationRelease::CheckIn,
+            )
+            .await?;
+            let lifecycle_advance =
+                lifecycle_advance_after(&transaction, &action, &[], context_digest).await?;
+            let payload = RoleEventPayload::AssignmentTransitioned {
+                action: action.clone(),
+                derived_actions: Vec::new(),
+                invalidated_action_ids: Vec::new(),
+                lifecycle_advance,
+            };
+            let cursor = append_role_event_in_transaction(
+                &transaction,
+                workspace_id,
+                "assignment_transitioned",
+                path,
+                &payload,
+                &payload,
+            )
+            .await?;
+            Ok((action, cursor))
+        }
+        .await;
+        match attempt {
+            Ok(result) => {
+                transaction.commit().await?;
+                Ok(result)
+            }
+            Err(error) => {
+                transaction.rollback().await?;
+                Err(error)
+            }
+        }
     }
 
     async fn transition_assignment_with_planning_review_decision(
@@ -1937,7 +1996,6 @@ impl CoordinationStore {
         generation: u64,
         context_digest: &ContextDigest,
         outcome: SubmissionOutcome,
-        planning_review_return_is_decision: bool,
     ) -> Result<(ActionRecord, u64), LifecycleError> {
         let connection = self.database.connect()?;
         let mut action =
@@ -1961,7 +2019,6 @@ impl CoordinationStore {
                 outcome,
                 SubmissionOutcome::Returned | SubmissionOutcome::Accepted
             )
-            && (outcome == SubmissionOutcome::Accepted || planning_review_return_is_decision)
         {
             return self
                 .transition_planning_snapshot_review(
