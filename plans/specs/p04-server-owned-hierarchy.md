@@ -1106,12 +1106,51 @@ Every full-status finding, planning or implementation, has required non-null
 or `invalidated`), plus nullable `resolved_sequence` and
 `invalidated_sequence`. Planning findings require non-null `snapshot_id`,
 `revision_path`, and `section_id`; implementation findings require those three
-fields to be JSON `null`. Findings are ordered by bytewise `finding_id`. Compact
-status returns counts partitioned by kind, disposition, and state plus the
-bytewise-ordered current finding and evidence identities; it omits authored
-detail text but remains sufficient to decide whether current blocking evidence
-exists. Full JSON is the only form carrying complete finding text and all
-historical records.
+fields to be JSON `null`. Findings are ordered by bytewise `finding_id`.
+
+Compact planning status adds this closed required shape; every count is a JSON
+`u64`, every displayed bucket is present even when zero, arrays contain canonical
+lowercase hyphenated UUID strings, and no unknown field is allowed:
+
+```text
+finding_counts: {
+  planning: {
+    open:     { current, invalidated },
+    resolved: { current, invalidated },
+    rejected: { current, invalidated }
+  },
+  implementation: {
+    open:     { current, invalidated },
+    resolved: { current, invalidated },
+    rejected: { current, invalidated }
+  }
+},
+review_evidence_counts: {
+  clean:             { current, invalidated },
+  changes_requested: { current, invalidated }
+},
+current_finding_ids,
+current_finding_id_count,
+current_finding_ids_truncated,
+blocking_planning_finding_ids,
+blocking_planning_finding_id_count,
+blocking_planning_finding_ids_truncated,
+current_review_evidence_ids,
+current_review_evidence_id_count,
+current_review_evidence_ids_truncated
+```
+
+Each identity array is the first at most 128 matching identities in bytewise
+order. Its count is the complete matching count and `truncated` is exactly
+`count > array.length`. `current_finding_ids` includes every finding whose state
+is current. `blocking_planning_finding_ids` includes exactly planning findings
+with open disposition and current state. `current_review_evidence_ids` includes
+every evidence row whose state is current. Bucket counts equal the corresponding
+full-status partitions, and identity prefixes equal the first matching full
+records; meta-tests enforce both directions. Therefore
+`finding_counts.planning.open.current > 0` decides blocking evidence even when an
+identity prefix truncates. Compact status omits authored detail text; full JSON
+is the only form carrying complete finding text and all historical records.
 
 A valid report, planning-review assignment transition, local Turso worktree-
 reservation release, report evidence, findings, lifecycle effect, and submission
@@ -1846,6 +1885,9 @@ Focused Rust tests must prove:
   planning-review summary; noncanonical order, duplicate target/tuple, bad
   severity, empty/control text, wrong outcome, missing report, and report on an
   inapplicable role/stage as exact no-effect rejections;
+- full/compact report parity for every required zero and nonzero finding/evidence
+  count bucket, bytewise identity prefixes at 0, 1, 128, and 129 records, exact
+  count/truncation fields, and blocking decisions derived without detail text;
 - cross-snapshot revision, absent section, stale workspace/generation/context,
   wrong assignment, and changed candidate authority with complete public
   error/readback closure;
