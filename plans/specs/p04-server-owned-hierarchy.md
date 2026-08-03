@@ -51,7 +51,10 @@ Source inspection and realistic use also established these independent defects:
    planning-review action; and
 5. the normal cross-workspace conformance path rewrites repository projections
    directly, so its authority state is neither publicly constructible nor
-   replayable and contradicts the harness boundary.
+   replayable and contradicts the harness boundary; and
+6. planning promotion invalidates findings and review-evidence rows that no
+   public operation can create, so their public lifecycle and replay contract is
+   currently unprovable without forbidden fixture-owned database mutation.
 
 The existing conformance harness proves the raw stdio boundary, transport
 limits, several lifecycle paths, restart behavior, and bounded multi-process
@@ -1014,6 +1017,52 @@ Every completed implementation task is reviewed immediately. A completed but
 unreviewed task cannot unlock a dependent task. A cycle becomes eligible for
 holistic review only after every task review is clean.
 
+### 11.1 Structured Planning-Review Reports
+
+Planning-review findings and review evidence are created only by a structured
+report carried by the existing `coordinator_submit` operation for a checked-out
+planning-review assignment. `reviewer_verify` remains read-only and
+non-persisting; its output cannot stand in for a submitted report. The optional
+report field is required for planning-review `accepted` and `returned` outcomes
+and forbidden for every other role, stage, or outcome.
+
+The report has one closed disposition, `clean` or `changes_requested`, and a
+canonically ordered list of zero or more findings. `clean` is valid only with an
+`accepted` outcome and no findings. `changes_requested` is valid only with a
+`returned` outcome and at least one finding. Each authored finding contains the
+exact selected document revision path and stable section identity plus one
+severity from `low`, `medium`, `high`, or `critical`, a nonempty bounded summary,
+and nonempty bounded detail. The server derives planning kind, workspace,
+candidate snapshot, assignment, open disposition, and immutable finding and
+evidence identities. Identities derive deterministically from the assignment
+identity and canonical finding ordinal; callers never author them.
+
+Every target revision and section must belong to the checked-out assignment's
+frozen candidate snapshot. Duplicate targets, duplicate normalized findings,
+unknown or cross-snapshot revisions, absent sections, invalid severity or text,
+and report/outcome mismatch return `invalid_input` without effect. Stale
+generation, context, workspace, assignment, or candidate authority retains its
+existing exact public error. A valid report, planning-review assignment
+transition, Git reservation release, report evidence, findings, lifecycle
+effect, and receipt commit in one transaction. Exact retry returns the original
+result and identities; a changed retry is rejected without additional evidence.
+
+The append-only event records the normalized report, its derived identities,
+and exact snapshot/revision/section bindings. Replay validates those bindings
+without consulting mutable documents or live Git and reconstructs byte-equal
+finding, review-evidence, assignment, and lifecycle projections. Public status
+exposes current planning findings and the current report evidence identity,
+snapshot, disposition, and invalidation state so an independent observer can
+close the effect.
+
+Candidate promotion invalidates only open planning findings and report evidence
+whose recorded candidate snapshot or selected revision was superseded. Evidence
+for a preserved accepted basis and unrelated project or branch remains current.
+Invalidation, reconciliation, reservation release, replacement seeding, and
+accepted-basis advance are one atomic event and replay identically. Forced
+failure before commit leaves the report, findings, assignment, reservation,
+lifecycle revision, allocation cursor, and accepted/candidate bases unchanged.
+
 ## 12. Error And State Matrix
 
 | Condition | Required result | State effect |
@@ -1049,6 +1098,12 @@ holistic review only after every task review is clean.
 | local Turso failure | `backend_error`, retryable; known path and resolved provenance | complete rollback or receipt-backed recovery |
 | projection invariant failure | `corrupt_ledger`, not retryable; known path and resolved provenance | complete rollback; serving stops |
 | concurrent exact retries | one stable result for all callers | one effect |
+| planning-review accepted with one clean structured report | operation success with server-derived report-evidence identity and no findings | report evidence, assignment acceptance, reservation release, lifecycle transition, and receipt commit atomically |
+| planning-review returned with one changes-requested report and valid findings | operation success with server-derived report and finding identities | report evidence, open findings, assignment return, reservation release, correction lifecycle transition, and receipt commit atomically |
+| missing report, report/outcome mismatch, duplicate finding, invalid text/severity, or revision/section outside the frozen candidate | `invalid_input`, not retryable; exact assignment path and generation when resolved | none |
+| stale report generation, context, workspace, assignment, or candidate | existing exact `stale_generation`, `stale_workspace`, or `authorization_denied` class | none |
+| exact report retry after committed receipt | original stable result and derived identities | none beyond original effect |
+| changed report retry for one committed assignment | `coordination_rejected`, not retryable; exact assignment authority | none beyond original effect |
 | valid import, missing workspace, expected cursor zero | atomic workspace plus packet success with cursor one | one `BootstrapImported` effect |
 | valid import, active workspace, matching cursor | packet success with cursor advanced once | one `BootstrapImported` effect |
 | first project start with an exact active foreign execution workspace | lifecycle success bound to that repository; caller remains owner and later checkout records distinct actor/target provenance | one atomic replayable `ProjectStarted` effect |
@@ -1818,3 +1873,7 @@ plugin, refreshing a cache, restarting Codex, or operating a plugin runtime.
 26. The closed schema-v1 scenario language rejects every undeclared operation or
     reference before startup and deterministically links all admitted scenarios
     to catalog rows, tiers, and reproduction evidence.
+27. Structured planning-review reports are publicly constructible, atomic,
+    idempotent, replayable, and independently readable; promotion invalidates
+    exactly the superseded findings and report evidence while preserving every
+    unrelated current record.
