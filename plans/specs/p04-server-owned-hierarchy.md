@@ -1024,7 +1024,13 @@ report carried by the existing `coordinator_submit` operation for a checked-out
 planning-review assignment. `reviewer_verify` remains read-only and
 non-persisting; its output cannot stand in for a submitted report. The optional
 report field is required for planning-review `accepted` and `returned` outcomes
-and forbidden for every other role, stage, or outcome.
+and forbidden for every other role, stage, or outcome. For a planning-review
+submission, the existing `summary` field must be omitted or JSON `null`; those
+two wire forms normalize to the same absent value, and a non-null summary is
+`invalid_input` without effect. The structured report is the sole authored
+review content. For non-planning submissions, `review_report` may be omitted or
+JSON `null`, those forms normalize identically, and the existing summary
+contract remains unchanged.
 
 The closed request addition is:
 
@@ -1070,7 +1076,8 @@ sections, invalid bounds/order/severity/text, and report/outcome mismatch return
 `invalid_input` without effect. Stale generation, context, workspace,
 assignment, or candidate authority retains its existing exact public error.
 
-Successful `coordinator_submit` retains the existing operation fields and adds:
+Successful `coordinator_submit` retains the existing operation fields and adds
+one always-present `review_report` field:
 
 ```text
 review_report: {
@@ -1079,15 +1086,32 @@ review_report: {
 }
 ```
 
-The field is `null` for every non-planning-review submission. Planning status
-adds `review_evidence` entries with `evidence_id`, `snapshot_id`, disposition,
-assignment path and generation, `recorded_sequence`, `state` (`current` or
-`invalidated`), and nullable `invalidated_sequence`. Finding status adds
-snapshot, revision, section, assignment, severity, summary, detail,
-`recorded_sequence`, `state` (`open`, `resolved`, or `invalidated`), nullable
-`resolved_sequence`, and nullable `invalidated_sequence`. Full JSON returns all
-records for the selected project in identity order; compact output returns
-counts plus the current identities and remains semantically complete.
+The object fields are required and non-null; every identity is the canonical
+lowercase hyphenated UUID string. `finding_ids` preserves canonical request
+order. The field is JSON `null` for every non-planning-review submission.
+Planning-review `detail` is exactly the disposition token `clean` or
+`changes_requested`, never caller-authored text. Non-planning result detail
+retains its existing summary behavior.
+
+Full planning status adds `review_evidence`, ordered by bytewise `evidence_id`,
+whose entries have required non-null `evidence_id`, `snapshot_id`,
+`disposition`, `assignment_path`, `generation`, `recorded_sequence`, and `state`
+(`current` or `invalidated`), plus nullable `invalidated_sequence`. All UUID
+fields use canonical lowercase hyphenated spelling and paths are canonical.
+
+Every full-status finding, planning or implementation, has required non-null
+`finding_id`, `kind` (`planning` or `implementation`), `assignment_id`,
+`assignment_path`, `generation`, `severity`, `summary`, `detail`, `disposition`
+(`open`, `resolved`, or `rejected`), `recorded_sequence`, and `state` (`current`
+or `invalidated`), plus nullable `resolved_sequence` and
+`invalidated_sequence`. Planning findings require non-null `snapshot_id`,
+`revision_path`, and `section_id`; implementation findings require those three
+fields to be JSON `null`. Findings are ordered by bytewise `finding_id`. Compact
+status returns counts partitioned by kind, disposition, and state plus the
+bytewise-ordered current finding and evidence identities; it omits authored
+detail text but remains sufficient to decide whether current blocking evidence
+exists. Full JSON is the only form carrying complete finding text and all
+historical records.
 
 A valid report, planning-review assignment transition, local Turso worktree-
 reservation release, report evidence, findings, lifecycle effect, and submission
@@ -1101,7 +1125,8 @@ The replayable receipt lookup key is SHA-256 over the domain-separated,
 length-prefixed tuple `surgeist-agent:planning-review-submit:v1`, workspace
 identity, canonical assignment path, big-endian generation, and context digest.
 The bound request digest is SHA-256 over canonical compact JSON containing the
-outcome and normalized report. After canonical path and caller-workspace
+outcome, normalized report, and the canonical null summary. After canonical
+path and caller-workspace
 resolution, receipt lookup precedes current assignment-state or generation
 validation. An equal request digest returns the stored original complete public
 success payload, including allocated identities; a different digest for that
@@ -1168,7 +1193,7 @@ receipt are one transaction and replay identically.
 | concurrent exact retries | one stable result for all callers | one effect |
 | planning-review accepted with one clean structured report | operation success with server-derived report-evidence identity and no findings | report evidence, assignment acceptance, reservation release, lifecycle transition, and receipt commit atomically |
 | planning-review returned with one changes-requested report and valid findings | operation success with server-derived report and finding identities | report evidence, open findings, assignment return, reservation release, correction lifecycle transition, and receipt commit atomically |
-| missing report, report/outcome mismatch, duplicate finding, invalid text/severity, or revision/section outside the frozen candidate | `invalid_input`, not retryable; exact assignment path and generation when resolved | none |
+| missing planning-review report, non-null planning-review summary, report/outcome mismatch, duplicate finding, invalid text/severity, or revision/section outside the frozen candidate | `invalid_input`, not retryable; exact assignment path and generation when resolved | none |
 | stale report generation, context, workspace, assignment, or candidate | existing exact `stale_generation`, `stale_workspace`, or `authorization_denied` class | none |
 | exact report retry after committed receipt | original stable result and derived identities | none beyond original effect |
 | changed report retry for one committed assignment | `coordination_rejected`, not retryable; exact assignment authority | none beyond original effect |
@@ -1817,9 +1842,10 @@ Focused Rust tests must prove:
 - structured planning-review report schema/help with unknown fields denied;
   clean and changes-requested success; exact UUIDv7 identity/order readback;
   zero, one, 64, and 65 finding bounds; summary/detail/report byte boundaries;
-  CRLF normalization; noncanonical order, duplicate target/tuple, bad severity,
-  empty/control text, wrong outcome, missing report, and report on an inapplicable
-  role/stage as exact no-effect rejections;
+  CRLF normalization; omitted/null report and summary normalization; non-null
+  planning-review summary; noncanonical order, duplicate target/tuple, bad
+  severity, empty/control text, wrong outcome, missing report, and report on an
+  inapplicable role/stage as exact no-effect rejections;
 - cross-snapshot revision, absent section, stale workspace/generation/context,
   wrong assignment, and changed candidate authority with complete public
   error/readback closure;
