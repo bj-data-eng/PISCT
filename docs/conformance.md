@@ -284,11 +284,15 @@ digest is exactly
 `sha256:ded8a7e98216edb7941de6bf2000e628ad1340ea7b6b44008a83f0ff73018ba9`.
 Receipt-link canonicalization retains actual program/token identity, result
 class/operations/target, normalized pre/post public state, required readback,
-and cleanup. It replaces only validated runtime volatility: execution UUIDs,
-temporary/worktree paths, context digests derived from those UUIDs, fixture Git
-object IDs, and gate/evidence digests derived from those fixture objects. The
-canonical material retains every other Git and digest value; focused mutations
-of either change the receipt link and fail coverage validation.
+and cleanup. Each receipt carries a typed fixture identity and an exact
+per-phase, per-slot allowlist captured from its normalized runtime evidence.
+Canonicalization substitutes a runtime value only when that boundary admits the
+same slot and exact original value; it does not infer volatility from field
+position or a string pattern. The canonical material retains every unmarked Git
+and digest value verbatim. Focused probes mutate the raw pre-canonicalization
+receipt without changing its provenance boundary and prove that both an
+unmarked Git head and an unmarked status digest change the link and fail
+coverage validation.
 
 Successful evidence requires zero residue as a coverage condition, not advisory
 cleanup: it has no live process, pending reaper, retained fixture, database

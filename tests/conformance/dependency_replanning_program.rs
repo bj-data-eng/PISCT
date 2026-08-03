@@ -773,10 +773,19 @@ impl ProgramId {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct FixtureIdentity(String);
+
+impl FixtureIdentity {
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ProgramToken {
     id: ProgramId,
-    fixture_identity: String,
+    fixture_identity: FixtureIdentity,
 }
 
 impl ProgramToken {
@@ -784,7 +793,7 @@ impl ProgramToken {
         &self.id
     }
 
-    pub(super) fn fixture_identity(&self) -> &str {
+    pub(super) const fn fixture_identity(&self) -> &FixtureIdentity {
         &self.fixture_identity
     }
 }
@@ -829,7 +838,7 @@ struct CleanupPlan {
 pub(super) struct ValidatedPublicProgram {
     case_id: CaseId,
     id: ProgramId,
-    fixture_identity: String,
+    fixture_identity: FixtureIdentity,
     expected_result: ExpectedResult,
     required_readback: String,
     capabilities: BTreeSet<PublicCapability>,
@@ -938,7 +947,7 @@ pub(super) struct CleanupExpectation {
 pub(super) struct AuthoredPublicProgram {
     case_id: CaseId,
     id: ProgramId,
-    fixture_identity: String,
+    fixture_identity: FixtureIdentity,
     expected_result: ExpectedResult,
     required_readback: String,
     capabilities: Vec<PublicCapability>,
@@ -996,10 +1005,10 @@ impl AuthoredPublicProgram {
         Ok(Self {
             case_id: case.id(),
             id: ProgramId(format!("p04-c05-t02-{}", case.id().as_str())),
-            fixture_identity: format!(
+            fixture_identity: FixtureIdentity(format!(
                 "p04-c05-t02-fixture-{fixture_ordinal:02}-{}",
                 case.id().as_str()
-            ),
+            )),
             expected_result: case.expected_result(),
             required_readback: case.required_readback().to_owned(),
             capabilities,

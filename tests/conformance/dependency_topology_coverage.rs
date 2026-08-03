@@ -8,8 +8,10 @@ use super::{
         DependencyReplanningPrograms, ReviewLifecycleState, TaskLifecycleState,
     },
     dependency_replanning_receipt::{
-        AuthoritativeTestReceipt, NormalizedActionState, NormalizedAssignmentState,
-        NormalizedPublicReadback, NormalizedPublicState, NormalizedStage, PublicResultClass,
+        AuthoritativeTestReceipt, FixtureAssignmentField, FixtureAssignmentOwner,
+        FixtureReadbackPhase, FixtureVolatileSlot, FixtureVolatilityBoundary,
+        NormalizedActionState, NormalizedAssignmentState, NormalizedPublicReadback,
+        NormalizedPublicState, NormalizedStage, PublicResultClass,
     },
     dependency_topology_runner::{
         execute_reviewed_invalid_topology, execute_reviewed_replanning,
@@ -130,7 +132,8 @@ pub(super) struct C05CoverageReport {
     semantic_mutations_rejected: bool,
     meta_derivation_order: [&'static str; META_ROWS],
     rejected_mutation_classes: BTreeSet<&'static str>,
-    non_fixture_evidence_mutations_rejected: bool,
+    raw_git_evidence_mutation_rejected: bool,
+    raw_digest_mutation_rejected: bool,
     raw_meta_reconstruction_rejected: bool,
 }
 
@@ -193,7 +196,15 @@ impl C05CoverageReport {
     }
 
     pub(super) const fn non_fixture_evidence_mutations_rejected(&self) -> bool {
-        self.non_fixture_evidence_mutations_rejected
+        self.raw_git_evidence_mutation_rejected && self.raw_digest_mutation_rejected
+    }
+
+    pub(super) const fn raw_git_evidence_mutation_rejected(&self) -> bool {
+        self.raw_git_evidence_mutation_rejected
+    }
+
+    pub(super) const fn raw_digest_mutation_rejected(&self) -> bool {
+        self.raw_digest_mutation_rejected
     }
 
     pub(super) const fn raw_meta_reconstruction_rejected(&self) -> bool {
@@ -250,6 +261,11 @@ pub(super) fn execute_reviewed_coverage() -> Result<C05CoverageReport, C05Covera
         )));
     }
 
+    let raw_receipt_probe = receipts
+        .first()
+        .cloned()
+        .ok_or_else(|| rejected("reviewed coverage omitted raw operational evidence"))?;
+
     let operational = OperationalCoverageAuthority::consume(&matrix, &programs, receipts)?;
     let cov01 = Cov01Proof::derive(&matrix, &programs, &operational)?;
 
@@ -287,6 +303,7 @@ pub(super) fn execute_reviewed_coverage() -> Result<C05CoverageReport, C05Covera
         &programs,
         &entries,
         &operational.receipt_proofs,
+        &raw_receipt_probe,
     )?;
     prove_raw_meta_reconstruction_rejects(
         &matrix,
@@ -306,7 +323,8 @@ pub(super) fn execute_reviewed_coverage() -> Result<C05CoverageReport, C05Covera
         semantic_mutations_rejected: true,
         meta_derivation_order: ["COV-01", "COV-03", "COV-04", "COV-02"],
         rejected_mutation_classes,
-        non_fixture_evidence_mutations_rejected: true,
+        raw_git_evidence_mutation_rejected: true,
+        raw_digest_mutation_rejected: true,
         raw_meta_reconstruction_rejected: true,
     })
 }
@@ -576,6 +594,8 @@ fn operational_entry(
         .ok_or_else(|| rejected(format!("receipt {} has no program", receipt.case_id())))?;
     if receipt.program_id() != program.id()
         || receipt.program_id().as_str() != format!("p04-c05-t02-{}", receipt.case_id())
+        || receipt.fixture_volatility().fixture_identity()
+            != receipt.program_token().fixture_identity()
         || receipt.required_readback() != case.required_readback()
         || receipt.result().target != receipt.target()
         || receipt.cleanup().workspace != receipt.workspace()
@@ -662,7 +682,11 @@ impl ReceiptEvidenceProof {
             case_id: receipt.case_id().to_owned(),
             program_id: receipt.program_id().as_str().to_owned(),
             program_token_id: receipt.program_token().id().as_str().to_owned(),
-            program_token_fixture: receipt.program_token().fixture_identity().to_owned(),
+            program_token_fixture: receipt
+                .program_token()
+                .fixture_identity()
+                .as_str()
+                .to_owned(),
             result_class: public_result_material(receipt.result().class),
             result_operations: receipt
                 .result()
@@ -671,12 +695,35 @@ impl ReceiptEvidenceProof {
                 .map(|operation| operation.tool().to_owned())
                 .collect(),
             result_operation_names: receipt.result().operation_names.clone(),
-            result_target: "<fixture-target>".to_owned(),
-            pre_readback: canonical_fixture_readback(receipt.pre_readback()),
-            post_readback: canonical_fixture_readback(receipt.post_readback()),
+            result_target: canonical_fixture_value(
+                receipt.fixture_volatility(),
+                FixtureVolatileSlot::ResultTarget,
+                &receipt.result().target,
+                "<fixture-target>",
+            ),
+            pre_readback: canonical_fixture_readback(
+                receipt.pre_readback(),
+                FixtureReadbackPhase::Pre,
+                receipt.fixture_volatility(),
+            ),
+            post_readback: canonical_fixture_readback(
+                receipt.post_readback(),
+                FixtureReadbackPhase::Post,
+                receipt.fixture_volatility(),
+            ),
             required_readback: receipt.required_readback().to_owned(),
-            cleanup_owner: "<fixture-cleanup-owner>".to_owned(),
-            cleanup_workspace: "<fixture-workspace>".to_owned(),
+            cleanup_owner: canonical_fixture_value(
+                receipt.fixture_volatility(),
+                FixtureVolatileSlot::CleanupOwner,
+                &receipt.cleanup().owner,
+                "<fixture-cleanup-owner>",
+            ),
+            cleanup_workspace: canonical_fixture_value(
+                receipt.fixture_volatility(),
+                FixtureVolatileSlot::CleanupWorkspace,
+                &receipt.cleanup().workspace,
+                "<fixture-workspace>",
+            ),
             cleanup_spawned_processes: receipt.cleanup().spawned_processes,
             cleanup_database_residue: receipt.cleanup().database_residue,
             evidence_link: String::new(),
@@ -709,66 +756,188 @@ impl ReceiptEvidenceProof {
     }
 }
 
-fn canonical_fixture_readback(readback: &NormalizedPublicReadback) -> NormalizedPublicReadback {
+fn canonical_fixture_value(
+    boundary: &FixtureVolatilityBoundary,
+    slot: FixtureVolatileSlot,
+    value: &str,
+    canonical: &str,
+) -> String {
+    if boundary.proves(&slot, value) {
+        canonical.to_owned()
+    } else {
+        value.to_owned()
+    }
+}
+
+fn canonical_fixture_readback(
+    readback: &NormalizedPublicReadback,
+    phase: FixtureReadbackPhase,
+    boundary: &FixtureVolatilityBoundary,
+) -> NormalizedPublicReadback {
     let mut canonical = readback.clone();
-    canonical.owner.client = "<fixture-client>".to_owned();
-    canonical.owner.workspace = "<fixture-workspace>".to_owned();
-    canonical.owner.target = "<fixture-target>".to_owned();
-    canonical.state.workspace = "<fixture-workspace>".to_owned();
-    canonical.state.target = "<fixture-target>".to_owned();
-    canonical.state.git_evidence.repository_head = "<fixture-repository-head>".to_owned();
-    canonical.state.git_evidence.status_digest = "<fixture-git-status-digest>".to_owned();
+    canonical.owner.client = canonical_fixture_value(
+        boundary,
+        FixtureVolatileSlot::OwnerClient(phase),
+        &canonical.owner.client,
+        "<fixture-client>",
+    );
+    canonical.owner.workspace = canonical_fixture_value(
+        boundary,
+        FixtureVolatileSlot::OwnerWorkspace(phase),
+        &canonical.owner.workspace,
+        "<fixture-workspace>",
+    );
+    canonical.owner.target = canonical_fixture_value(
+        boundary,
+        FixtureVolatileSlot::OwnerTarget(phase),
+        &canonical.owner.target,
+        "<fixture-target>",
+    );
+    canonical.state.workspace = canonical_fixture_value(
+        boundary,
+        FixtureVolatileSlot::StateWorkspace(phase),
+        &canonical.state.workspace,
+        "<fixture-workspace>",
+    );
+    canonical.state.target = canonical_fixture_value(
+        boundary,
+        FixtureVolatileSlot::StateTarget(phase),
+        &canonical.state.target,
+        "<fixture-target>",
+    );
+    canonical.state.git_evidence.repository_head = canonical_fixture_value(
+        boundary,
+        FixtureVolatileSlot::GitRepositoryHead(phase),
+        &canonical.state.git_evidence.repository_head,
+        "<fixture-repository-head>",
+    );
+    canonical.state.git_evidence.status_digest = canonical_fixture_value(
+        boundary,
+        FixtureVolatileSlot::GitStatusDigest(phase),
+        &canonical.state.git_evidence.status_digest,
+        "<fixture-git-status-digest>",
+    );
     for (index, commit) in canonical.state.git_evidence.commits.iter_mut().enumerate() {
-        *commit = format!("<fixture-git-commit-{index}>");
+        *commit = canonical_fixture_value(
+            boundary,
+            FixtureVolatileSlot::GitCommit(phase, index),
+            commit,
+            &format!("<fixture-git-commit-{index}>"),
+        );
     }
     for (index, span) in canonical.state.git_evidence.spans.iter_mut().enumerate() {
-        *span = format!("<fixture-git-span-{index}>");
+        *span = canonical_fixture_value(
+            boundary,
+            FixtureVolatileSlot::GitSpan(phase, index),
+            span,
+            &format!("<fixture-git-span-{index}>"),
+        );
     }
     for (task, assignment) in &mut canonical.state.assignments {
-        canonicalize_fixture_assignment(assignment, &format!("task-{}", task.task_number()));
+        canonicalize_fixture_assignment(
+            assignment,
+            phase,
+            FixtureAssignmentOwner::Task(*task),
+            &format!("task-{}", task.task_number()),
+            boundary,
+        );
     }
-    canonical.state.planning.accepted_snapshot_id = canonical
-        .state
-        .planning
-        .accepted_snapshot_id
-        .as_ref()
-        .map(|_| "<fixture-accepted-snapshot-id>".to_owned());
-    canonical.state.planning.candidate_snapshot_id = canonical
-        .state
-        .planning
-        .candidate_snapshot_id
-        .as_ref()
-        .map(|_| "<fixture-candidate-snapshot-id>".to_owned());
+    canonical.state.planning.accepted_snapshot_id =
+        canonical.state.planning.accepted_snapshot_id.map(|value| {
+            canonical_fixture_value(
+                boundary,
+                FixtureVolatileSlot::AcceptedSnapshotId(phase),
+                &value,
+                "<fixture-accepted-snapshot-id>",
+            )
+        });
+    canonical.state.planning.candidate_snapshot_id =
+        canonical.state.planning.candidate_snapshot_id.map(|value| {
+            canonical_fixture_value(
+                boundary,
+                FixtureVolatileSlot::CandidateSnapshotId(phase),
+                &value,
+                "<fixture-candidate-snapshot-id>",
+            )
+        });
     if let Some(assignment) = &mut canonical.state.planning.author_assignment {
-        canonicalize_fixture_assignment(assignment, "planning-author");
+        canonicalize_fixture_assignment(
+            assignment,
+            phase,
+            FixtureAssignmentOwner::PlanningAuthor,
+            "planning-author",
+            boundary,
+        );
     }
     if let Some(assignment) = &mut canonical.state.planning.review_assignment {
-        canonicalize_fixture_assignment(assignment, "planning-review");
+        canonicalize_fixture_assignment(
+            assignment,
+            phase,
+            FixtureAssignmentOwner::PlanningReview,
+            "planning-review",
+            boundary,
+        );
     }
     for (task, digest) in &mut canonical.state.evidence_digests {
-        *digest = format!("<fixture-task-{}-evidence-digest>", task.task_number());
+        *digest = canonical_fixture_value(
+            boundary,
+            FixtureVolatileSlot::EvidenceDigest(phase, *task),
+            digest,
+            &format!("<fixture-task-{}-evidence-digest>", task.task_number()),
+        );
     }
     canonical
 }
 
-fn canonicalize_fixture_assignment(assignment: &mut NormalizedAssignmentState, role: &str) {
-    assignment.assignment = assignment
-        .assignment
-        .as_ref()
-        .map(|_| format!("<fixture-{role}-assignment>"));
-    assignment.context_key = format!("<fixture-{role}-context-key>");
-    assignment.context_digest = assignment
-        .context_digest
-        .as_ref()
-        .map(|_| format!("<fixture-{role}-context-digest>"));
-    assignment.reservation_owner = assignment
-        .reservation_owner
-        .as_ref()
-        .map(|_| format!("<fixture-{role}-reservation-owner>"));
-    assignment.persisted_gate_digest = assignment
-        .persisted_gate_digest
-        .as_ref()
-        .map(|_| format!("<fixture-{role}-persisted-gate-digest>"));
+fn canonicalize_fixture_assignment(
+    assignment: &mut NormalizedAssignmentState,
+    phase: FixtureReadbackPhase,
+    owner: FixtureAssignmentOwner,
+    role: &str,
+    boundary: &FixtureVolatilityBoundary,
+) {
+    assignment.assignment = assignment.assignment.take().map(|value| {
+        canonical_fixture_value(
+            boundary,
+            FixtureVolatileSlot::Assignment(phase, owner, FixtureAssignmentField::Assignment),
+            &value,
+            &format!("<fixture-{role}-assignment>"),
+        )
+    });
+    assignment.context_key = canonical_fixture_value(
+        boundary,
+        FixtureVolatileSlot::Assignment(phase, owner, FixtureAssignmentField::ContextKey),
+        &assignment.context_key,
+        &format!("<fixture-{role}-context-key>"),
+    );
+    assignment.context_digest = assignment.context_digest.take().map(|value| {
+        canonical_fixture_value(
+            boundary,
+            FixtureVolatileSlot::Assignment(phase, owner, FixtureAssignmentField::ContextDigest),
+            &value,
+            &format!("<fixture-{role}-context-digest>"),
+        )
+    });
+    assignment.reservation_owner = assignment.reservation_owner.take().map(|value| {
+        canonical_fixture_value(
+            boundary,
+            FixtureVolatileSlot::Assignment(phase, owner, FixtureAssignmentField::ReservationOwner),
+            &value,
+            &format!("<fixture-{role}-reservation-owner>"),
+        )
+    });
+    assignment.persisted_gate_digest = assignment.persisted_gate_digest.take().map(|value| {
+        canonical_fixture_value(
+            boundary,
+            FixtureVolatileSlot::Assignment(
+                phase,
+                owner,
+                FixtureAssignmentField::PersistedGateDigest,
+            ),
+            &value,
+            &format!("<fixture-{role}-persisted-gate-digest>"),
+        )
+    });
 }
 
 fn canonical_readback_value(readback: &NormalizedPublicReadback) -> serde_json::Value {
@@ -1483,44 +1652,38 @@ fn prove_non_fixture_evidence_mutations_reject(
     programs: &DependencyReplanningPrograms,
     entries: &[CoverageEntry],
     receipt_proofs: &BTreeMap<String, ReceiptEvidenceProof>,
+    raw_receipt: &AuthoritativeTestReceipt,
 ) -> Result<(), C05CoverageError> {
-    let case_id = entries
-        .iter()
-        .find(|entry| entry.evidence_class != EvidenceClass::DerivedMetaReceipt)
-        .map(|entry| entry.case_id.as_str())
-        .ok_or_else(|| rejected("reviewed coverage omitted operational evidence"))?;
+    let case_id = raw_receipt.case_id();
+    let original_link = ReceiptEvidenceProof::from_receipt(raw_receipt).evidence_link;
 
+    let mut raw_git_mutation = raw_receipt.clone();
+    raw_git_mutation.replace_pre_readback_repository_head_without_provenance(
+        "0123456789abcdef0123456789abcdef01234567",
+    );
+    let mutated_git_proof = ReceiptEvidenceProof::from_receipt(&raw_git_mutation);
     let mut git_mutation = receipt_proofs.clone();
-    let git_proof = git_mutation
-        .get_mut(case_id)
-        .expect("reviewed operational proof exists");
-    let original_link = git_proof.recomputed_link();
-    git_proof
-        .pre_readback
-        .state
-        .git_evidence
-        .commits
-        .push("0123456789abcdef0123456789abcdef01234567".to_owned());
-    if git_proof.recomputed_link() == original_link
+    git_mutation.insert(case_id.to_owned(), mutated_git_proof.clone());
+    if mutated_git_proof.evidence_link == original_link
         || validate_entries(matrix, programs, entries, &git_mutation).is_ok()
     {
         return Err(rejected(
-            "non-fixture Git evidence mutation did not change the receipt link and fail credit",
+            "unmarked raw Git evidence mutation did not change the receipt link and fail credit",
         ));
     }
 
+    let mut raw_digest_mutation = raw_receipt.clone();
+    raw_digest_mutation.replace_pre_readback_status_digest_without_provenance(
+        "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    );
+    let mutated_digest_proof = ReceiptEvidenceProof::from_receipt(&raw_digest_mutation);
     let mut digest_mutation = receipt_proofs.clone();
-    let digest_proof = digest_mutation
-        .get_mut(case_id)
-        .expect("reviewed operational proof exists");
-    let original_link = digest_proof.recomputed_link();
-    digest_proof.pre_readback.state.git_evidence.status_digest =
-        "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff".to_owned();
-    if digest_proof.recomputed_link() == original_link
+    digest_mutation.insert(case_id.to_owned(), mutated_digest_proof.clone());
+    if mutated_digest_proof.evidence_link == original_link
         || validate_entries(matrix, programs, entries, &digest_mutation).is_ok()
     {
         return Err(rejected(
-            "non-fixture digest mutation did not change the receipt link and fail credit",
+            "unmarked raw digest mutation did not change the receipt link and fail credit",
         ));
     }
     Ok(())

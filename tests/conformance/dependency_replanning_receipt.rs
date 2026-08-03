@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{
     dependency_replanning_matrix::{DependencyEdge, TaskIdentity},
     dependency_replanning_program::{
-        CleanupExpectation, ProgramId, ProgramToken, PublicOperation, ReadbackOwner,
-        ReviewLifecycleState, TaskLifecycleState, ValidatedPublicProgram,
+        CleanupExpectation, FixtureIdentity, ProgramId, ProgramToken, PublicOperation,
+        ReadbackOwner, ReviewLifecycleState, TaskLifecycleState, ValidatedPublicProgram,
     },
 };
 
@@ -151,6 +151,194 @@ pub(super) struct NormalizedReconciliationState {
 pub(super) struct NormalizedPublicReadback {
     pub(super) owner: ReadbackOwner,
     pub(super) state: NormalizedPublicState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FixtureReadbackPhase {
+    Pre,
+    Post,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FixtureAssignmentOwner {
+    Task(TaskIdentity),
+    PlanningAuthor,
+    PlanningReview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FixtureAssignmentField {
+    Assignment,
+    ContextKey,
+    ContextDigest,
+    ReservationOwner,
+    PersistedGateDigest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FixtureVolatileSlot {
+    ResultTarget,
+    CleanupOwner,
+    CleanupWorkspace,
+    OwnerClient(FixtureReadbackPhase),
+    OwnerWorkspace(FixtureReadbackPhase),
+    OwnerTarget(FixtureReadbackPhase),
+    StateWorkspace(FixtureReadbackPhase),
+    StateTarget(FixtureReadbackPhase),
+    GitRepositoryHead(FixtureReadbackPhase),
+    GitStatusDigest(FixtureReadbackPhase),
+    GitCommit(FixtureReadbackPhase, usize),
+    GitSpan(FixtureReadbackPhase, usize),
+    AcceptedSnapshotId(FixtureReadbackPhase),
+    CandidateSnapshotId(FixtureReadbackPhase),
+    Assignment(
+        FixtureReadbackPhase,
+        FixtureAssignmentOwner,
+        FixtureAssignmentField,
+    ),
+    EvidenceDigest(FixtureReadbackPhase, TaskIdentity),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FixtureVolatilityBoundary {
+    fixture_identity: FixtureIdentity,
+    admitted_values: BTreeMap<FixtureVolatileSlot, String>,
+}
+
+impl FixtureVolatilityBoundary {
+    fn from_runtime_evidence(evidence: &NormalizedObservationEvidence) -> Self {
+        let mut boundary = Self {
+            fixture_identity: evidence.program_token.fixture_identity().clone(),
+            admitted_values: BTreeMap::new(),
+        };
+        boundary.admit(FixtureVolatileSlot::ResultTarget, &evidence.result.target);
+        boundary.admit(FixtureVolatileSlot::CleanupOwner, &evidence.cleanup.owner);
+        boundary.admit(
+            FixtureVolatileSlot::CleanupWorkspace,
+            &evidence.cleanup.workspace,
+        );
+        boundary.admit_readback(FixtureReadbackPhase::Pre, &evidence.pre_readback);
+        boundary.admit_readback(FixtureReadbackPhase::Post, &evidence.post_readback);
+        boundary
+    }
+
+    fn admit_readback(&mut self, phase: FixtureReadbackPhase, readback: &NormalizedPublicReadback) {
+        self.admit(
+            FixtureVolatileSlot::OwnerClient(phase),
+            &readback.owner.client,
+        );
+        self.admit(
+            FixtureVolatileSlot::OwnerWorkspace(phase),
+            &readback.owner.workspace,
+        );
+        self.admit(
+            FixtureVolatileSlot::OwnerTarget(phase),
+            &readback.owner.target,
+        );
+        self.admit(
+            FixtureVolatileSlot::StateWorkspace(phase),
+            &readback.state.workspace,
+        );
+        self.admit(
+            FixtureVolatileSlot::StateTarget(phase),
+            &readback.state.target,
+        );
+        self.admit(
+            FixtureVolatileSlot::GitRepositoryHead(phase),
+            &readback.state.git_evidence.repository_head,
+        );
+        self.admit(
+            FixtureVolatileSlot::GitStatusDigest(phase),
+            &readback.state.git_evidence.status_digest,
+        );
+        for (index, commit) in readback.state.git_evidence.commits.iter().enumerate() {
+            self.admit(FixtureVolatileSlot::GitCommit(phase, index), commit);
+        }
+        for (index, span) in readback.state.git_evidence.spans.iter().enumerate() {
+            self.admit(FixtureVolatileSlot::GitSpan(phase, index), span);
+        }
+        if let Some(snapshot_id) = &readback.state.planning.accepted_snapshot_id {
+            self.admit(FixtureVolatileSlot::AcceptedSnapshotId(phase), snapshot_id);
+        }
+        if let Some(snapshot_id) = &readback.state.planning.candidate_snapshot_id {
+            self.admit(FixtureVolatileSlot::CandidateSnapshotId(phase), snapshot_id);
+        }
+        for (task, assignment) in &readback.state.assignments {
+            self.admit_assignment(phase, FixtureAssignmentOwner::Task(*task), assignment);
+        }
+        if let Some(assignment) = &readback.state.planning.author_assignment {
+            self.admit_assignment(phase, FixtureAssignmentOwner::PlanningAuthor, assignment);
+        }
+        if let Some(assignment) = &readback.state.planning.review_assignment {
+            self.admit_assignment(phase, FixtureAssignmentOwner::PlanningReview, assignment);
+        }
+        for (task, digest) in &readback.state.evidence_digests {
+            self.admit(FixtureVolatileSlot::EvidenceDigest(phase, *task), digest);
+        }
+    }
+
+    fn admit_assignment(
+        &mut self,
+        phase: FixtureReadbackPhase,
+        owner: FixtureAssignmentOwner,
+        assignment: &NormalizedAssignmentState,
+    ) {
+        if let Some(value) = &assignment.assignment {
+            self.admit(
+                FixtureVolatileSlot::Assignment(phase, owner, FixtureAssignmentField::Assignment),
+                value,
+            );
+        }
+        self.admit(
+            FixtureVolatileSlot::Assignment(phase, owner, FixtureAssignmentField::ContextKey),
+            &assignment.context_key,
+        );
+        if let Some(value) = &assignment.context_digest {
+            self.admit(
+                FixtureVolatileSlot::Assignment(
+                    phase,
+                    owner,
+                    FixtureAssignmentField::ContextDigest,
+                ),
+                value,
+            );
+        }
+        if let Some(value) = &assignment.reservation_owner {
+            self.admit(
+                FixtureVolatileSlot::Assignment(
+                    phase,
+                    owner,
+                    FixtureAssignmentField::ReservationOwner,
+                ),
+                value,
+            );
+        }
+        if let Some(value) = &assignment.persisted_gate_digest {
+            self.admit(
+                FixtureVolatileSlot::Assignment(
+                    phase,
+                    owner,
+                    FixtureAssignmentField::PersistedGateDigest,
+                ),
+                value,
+            );
+        }
+    }
+
+    fn admit(&mut self, slot: FixtureVolatileSlot, value: &str) {
+        let previous = self.admitted_values.insert(slot, value.to_owned());
+        debug_assert!(previous.is_none(), "fixture volatility slot admitted twice");
+    }
+
+    pub(super) fn proves(&self, slot: &FixtureVolatileSlot, value: &str) -> bool {
+        self.admitted_values
+            .get(slot)
+            .is_some_and(|admitted| admitted == value)
+    }
+
+    pub(super) const fn fixture_identity(&self) -> &FixtureIdentity {
+        &self.fixture_identity
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -495,6 +683,7 @@ pub(super) struct AuthoritativeTestReceipt {
     post_readback: NormalizedPublicReadback,
     required_readback: String,
     cleanup: CleanupReport,
+    fixture_volatility: FixtureVolatilityBoundary,
 }
 
 impl AuthoritativeTestReceipt {
@@ -502,6 +691,7 @@ impl AuthoritativeTestReceipt {
         program: &ValidatedPublicProgram,
         evidence: NormalizedObservationEvidence,
     ) -> Self {
+        let fixture_volatility = FixtureVolatilityBoundary::from_runtime_evidence(&evidence);
         Self {
             execution_id: evidence.execution_id,
             case_id: evidence.case_id,
@@ -515,6 +705,7 @@ impl AuthoritativeTestReceipt {
             post_readback: evidence.post_readback,
             required_readback: program.required_readback().to_owned(),
             cleanup: evidence.cleanup,
+            fixture_volatility,
         }
     }
 
@@ -564,5 +755,23 @@ impl AuthoritativeTestReceipt {
 
     pub(super) const fn cleanup(&self) -> &CleanupReport {
         &self.cleanup
+    }
+
+    pub(super) const fn fixture_volatility(&self) -> &FixtureVolatilityBoundary {
+        &self.fixture_volatility
+    }
+
+    pub(super) fn replace_pre_readback_repository_head_without_provenance(
+        &mut self,
+        repository_head: &str,
+    ) {
+        self.pre_readback.state.git_evidence.repository_head = repository_head.to_owned();
+    }
+
+    pub(super) fn replace_pre_readback_status_digest_without_provenance(
+        &mut self,
+        status_digest: &str,
+    ) {
+        self.pre_readback.state.git_evidence.status_digest = status_digest.to_owned();
     }
 }

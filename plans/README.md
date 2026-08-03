@@ -48,6 +48,10 @@ Its exact overlay rerun is:
 SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
 ```
 
+Receipt stability uses an exact typed fixture identity and per-phase, per-slot
+runtime-provenance allowlist; unmarked Git and digest evidence remains verbatim
+in the evidence link.
+
 The documented fast, comprehensive, and stress tier reruns remain mandatory.
 
 ## 2. Historical Evidence

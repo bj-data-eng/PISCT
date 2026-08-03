@@ -134,9 +134,10 @@ its actual result, normalized pre/post public readback, required-readback
 binding, and zero-residue cleanup closure; equal evidence renders
 byte-identically regardless of input order, while every named receipt, report,
 count, ownership, order, digest, and submission-credit mutation is rejected.
-Typed canonical receipt material substitutes only fixture-provenance runtime
-values, retains other Git and digest evidence, and requires the matching opaque
-proof on every `COV` row.
+Typed canonical receipt material substitutes only exact values admitted by the
+receipt's typed fixture identity plus per-phase, per-slot runtime-provenance
+boundary. Unmarked Git and digest evidence remains verbatim and changes the
+receipt link, and every `COV` row requires its matching opaque proof.
 Run the exact overlay with:
 
 ```sh
