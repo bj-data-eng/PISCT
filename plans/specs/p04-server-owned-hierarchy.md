@@ -1026,42 +1026,110 @@ non-persisting; its output cannot stand in for a submitted report. The optional
 report field is required for planning-review `accepted` and `returned` outcomes
 and forbidden for every other role, stage, or outcome.
 
-The report has one closed disposition, `clean` or `changes_requested`, and a
-canonically ordered list of zero or more findings. `clean` is valid only with an
-`accepted` outcome and no findings. `changes_requested` is valid only with a
-`returned` outcome and at least one finding. Each authored finding contains the
-exact selected document revision path and stable section identity plus one
-severity from `low`, `medium`, `high`, or `critical`, a nonempty bounded summary,
-and nonempty bounded detail. The server derives planning kind, workspace,
-candidate snapshot, assignment, open disposition, and immutable finding and
-evidence identities. Identities derive deterministically from the assignment
-identity and canonical finding ordinal; callers never author them.
+The closed request addition is:
 
-Every target revision and section must belong to the checked-out assignment's
-frozen candidate snapshot. Duplicate targets, duplicate normalized findings,
-unknown or cross-snapshot revisions, absent sections, invalid severity or text,
-and report/outcome mismatch return `invalid_input` without effect. Stale
-generation, context, workspace, assignment, or candidate authority retains its
-existing exact public error. A valid report, planning-review assignment
-transition, Git reservation release, report evidence, findings, lifecycle
-effect, and receipt commit in one transaction. Exact retry returns the original
-result and identities; a changed retry is rejected without additional evidence.
+```text
+review_report: null | {
+  disposition: "clean" | "changes_requested",
+  findings: [
+    {
+      revision_path: canonical terminal PISCT/Vxx path,
+      section_id: canonical stable section identity,
+      severity: "low" | "medium" | "high" | "critical",
+      summary: normalized UTF-8 text,
+      detail: normalized UTF-8 text
+    }
+  ]
+}
+```
 
-The append-only event records the normalized report, its derived identities,
-and exact snapshot/revision/section bindings. Replay validates those bindings
-without consulting mutable documents or live Git and reconstructs byte-equal
-finding, review-evidence, assignment, and lifecycle projections. Public status
-exposes current planning findings and the current report evidence identity,
-snapshot, disposition, and invalidation state so an independent observer can
-close the effect.
+`clean` is valid only with an `accepted` outcome and an empty list.
+`changes_requested` is valid only with a `returned` outcome and one through 64
+findings. Summary is trimmed, contains no control character, and is 1 through
+512 UTF-8 bytes. Detail normalizes CRLF and CR to LF, contains no control
+character other than LF, is nonempty after trimming for validation, and is at
+most 16,384 UTF-8 bytes. The canonical stored detail retains normalized leading
+and trailing whitespace; summary stores the trimmed value. The complete compact
+JSON report is at most 1 MiB.
 
-Candidate promotion invalidates only open planning findings and report evidence
-whose recorded candidate snapshot or selected revision was superseded. Evidence
-for a preserved accepted basis and unrelated project or branch remains current.
-Invalidation, reconciliation, reservation release, replacement seeding, and
-accepted-basis advance are one atomic event and replay identically. Forced
-failure before commit leaves the report, findings, assignment, reservation,
-lifecycle revision, allocation cursor, and accepted/candidate bases unchanged.
+Findings must arrive in strictly ascending byte order by the tuple
+`(revision_path, section_id, severity, summary, detail)`, where severity tokens
+use their displayed byte spelling. Equality of that complete normalized tuple
+is the duplicate predicate. Two entries targeting the same revision and section
+are also invalid even when other fields differ. The server rejects noncanonical
+order rather than sorting authored input. Every target revision and section must
+belong to the checked-out assignment's frozen candidate snapshot.
+
+The server allocates one opaque UUIDv7 review-evidence identity and, in canonical
+list order, one opaque UUIDv7 identity per finding inside the first successful
+transaction. Callers never author or predict these identities. Planning kind,
+workspace, candidate snapshot, assignment, open disposition, and recorded
+sequence are derived from the checked-out action. Unknown fields are denied.
+Duplicate targets or tuples, unknown or cross-snapshot revisions, absent
+sections, invalid bounds/order/severity/text, and report/outcome mismatch return
+`invalid_input` without effect. Stale generation, context, workspace,
+assignment, or candidate authority retains its existing exact public error.
+
+Successful `coordinator_submit` retains the existing operation fields and adds:
+
+```text
+review_report: {
+  evidence_id, snapshot_id, disposition,
+  finding_ids: [opaque UUIDv7 in canonical finding order]
+}
+```
+
+The field is `null` for every non-planning-review submission. Planning status
+adds `review_evidence` entries with `evidence_id`, `snapshot_id`, disposition,
+assignment path and generation, `recorded_sequence`, `state` (`current` or
+`invalidated`), and nullable `invalidated_sequence`. Finding status adds
+snapshot, revision, section, assignment, severity, summary, detail,
+`recorded_sequence`, `state` (`open`, `resolved`, or `invalidated`), nullable
+`resolved_sequence`, and nullable `invalidated_sequence`. Full JSON returns all
+records for the selected project in identity order; compact output returns
+counts plus the current identities and remains semantically complete.
+
+A valid report, planning-review assignment transition, local Turso worktree-
+reservation release, report evidence, findings, lifecycle effect, and submission
+receipt commit in one Turso transaction. This release mutates no Git object; any
+future Git-object mutation continues to use Section 9's durable operation state.
+Forced failure before commit leaves every report, finding, assignment,
+reservation, lifecycle revision, allocation cursor, receipt, and
+accepted/candidate basis unchanged.
+
+The replayable receipt lookup key is SHA-256 over the domain-separated,
+length-prefixed tuple `surgeist-agent:planning-review-submit:v1`, workspace
+identity, canonical assignment path, big-endian generation, and context digest.
+The bound request digest is SHA-256 over canonical compact JSON containing the
+outcome and normalized report. After canonical path and caller-workspace
+resolution, receipt lookup precedes current assignment-state or generation
+validation. An equal request digest returns the stored original complete public
+success payload, including allocated identities; a different digest for that
+key returns `coordination_rejected` without effect. The append-only submission
+event records the lookup key, request digest, normalized report, allocated
+identities, exact snapshot/revision/section bindings, and complete public result.
+Replay validates all fields without mutable documents or live Git and
+reconstructs byte-equal receipt, finding, review-evidence, assignment,
+reservation, and lifecycle projections.
+
+A returned changes-requested report creates open findings and current evidence;
+it does not resolve an earlier finding. `admin_correct.resolve_finding` alone
+makes one exact open finding resolved and idempotently retains its immutable
+content; resolving an invalidated or already resolved finding returns the
+operation's existing no-effect/rejection class. Publishing a corrected candidate
+does not itself alter findings or report evidence.
+
+On candidate promotion, the accepted clean evidence for the promoted candidate
+remains current. Every other current report-evidence row for that project becomes
+invalidated because its whole snapshot is superseded; evidence in another
+project remains current. An open planning finding becomes invalidated only when
+its exact target revision is absent from the promoted snapshot. Any open finding
+whose revision remains selected makes promotion `coordination_rejected` without
+effect. Resolved findings remain resolved and are never rewritten as invalidated.
+Each state transition sets its sequence exactly once; exact replay or retry
+cannot advance it again. Promotion reconciliation, evidence invalidation,
+reservation release, replacement seeding, accepted-basis advance, and their
+receipt are one transaction and replay identically.
 
 ## 12. Error And State Matrix
 
@@ -1606,8 +1674,9 @@ The operation and coverage catalogs account for:
 2. every tool success, applicable rejection, request discriminator, format,
    path kind, state-dependent branch, and stable error family;
 3. initial authoring, bootstrap import, immediate task review, correction loops,
-   holistic closure, versioning, generation, and publication, including the
-   constrained generated lifecycle model in Section 13.8;
+   structured planning-review reports, finding resolution, selective evidence
+   invalidation, holistic closure, versioning, generation, and publication,
+   including the constrained generated lifecycle model in Section 13.8;
 4. dependency topology plus active replanning proposal, review, acceptance,
    rejection, invalidation, seeding, interruption, and resumption;
 5. documents, ISO numbering, revisions, search, paging, snapshots, generation,
@@ -1631,32 +1700,36 @@ The operation and coverage catalogs account for:
 ## 15. Module And API Outline
 
 - `domain.rs` owns request-key, bootstrap, normalized intent, authorization,
-  receipt, actor, target, owner, `WorkspaceProvenanceKey`, and
+  receipt, structured review-report text and identity, actor, target, owner,
+  `WorkspaceProvenanceKey`, and
   `WorkspaceDisplayLabel` semantic types plus the bounded
   `WorkspaceAllocationCursor` conversion.
 - `path.rs` owns checked owner/child path construction and numeric exhaustion.
-- `document.rs` owns the `EntityCreated` event and receipt payload semantics.
+- `document.rs` owns the `EntityCreated` event, normalized planning-finding
+  targets/content, and receipt payload semantics.
 - `schema.rs` owns `SCHEMA_V5`, the compiled `SchemaContract`, exact startup
   classification, cursor storage, receipt persistence, workspace-scoped
   revision uniqueness, actor-incarnation request uniqueness,
   import-receipt uniqueness, owner allocation indexes, authorization
   provenance, and replayable constraints.
-- `planning_store.rs` and `store.rs` own normalized creation transactions,
-  workspace bootstrap, immutable history lookup, projection application, atomic
-  import/bootstrap, and replay validation.
+- `planning_store.rs` and `store.rs` own normalized creation and structured
+  planning-review submission transactions, the domain-separated receipt key and
+  request digest, workspace bootstrap, immutable history lookup, projection
+  application, atomic import/bootstrap, and receipt/event replay validation.
 - `lifecycle.rs` owns replayable owner-selected project execution binding,
   frozen execution workspace/incarnation validation, exact zero/one/many
   cross-workspace resolution, authorization resolution, candidate eligibility,
-  bootstrap review seeding, promotion, rejection, invalidation, dependency
-  closure, and resumption.
+  bootstrap review seeding, report-aware planning-review completion, promotion,
+  rejection, finding/evidence invalidation, dependency closure, and resumption.
 - `request_workspace.rs` owns canonical repository/worktree resolution and
   trusted workspace bootstrap metadata.
 - `role.rs`, `command_boundary.rs`, `mcp.rs`, `tool_registry.rs`, and
   `mcp_support.rs` own the sole public create operation, exact owner-only start
   request/result behavior, deferred execution-workspace checkout, its exact
-  `CoordinatorCreateResult`, refreshable `CoordinatorCreationContext`, final
-  23-tool inventory, unchanged resource inventory, and removal of old request
-  variants.
+  `CoordinatorCreateResult`, refreshable `CoordinatorCreationContext`, closed
+  planning-review report request/result/status shapes on `coordinator_submit`,
+  final 23-tool inventory, unchanged resource inventory, and removal of old
+  request variants.
 - `git_store.rs` owns atomic execution-worktree registration and Git assignment
   checkout; no owner-start path writes Git registration or frozen basis state.
 - `read_output.rs`, `dashboard.rs`, and `bootstrap.rs` own public provenance,
@@ -1741,6 +1814,24 @@ Focused Rust tests must prove:
   result, and readback owner, plus proof that summaries, labels, and authored
   fingerprints cannot satisfy semantic evidence;
 - initial project authoring and imported-candidate planning-review seeding;
+- structured planning-review report schema/help with unknown fields denied;
+  clean and changes-requested success; exact UUIDv7 identity/order readback;
+  zero, one, 64, and 65 finding bounds; summary/detail/report byte boundaries;
+  CRLF normalization; noncanonical order, duplicate target/tuple, bad severity,
+  empty/control text, wrong outcome, missing report, and report on an inapplicable
+  role/stage as exact no-effect rejections;
+- cross-snapshot revision, absent section, stale workspace/generation/context,
+  wrong assignment, and changed candidate authority with complete public
+  error/readback closure;
+- exact retry before staleness returns the original report identities/result;
+  changed retry rejects; lost-response restart and replay reconstruct the
+  receipt, findings, evidence, assignment, reservation, and lifecycle bytes;
+- failure after reservation release and after evidence/finding insertion rolls
+  back every event, projection, cursor, basis, receipt, and assignment effect;
+- changes-requested correction, exact finding resolution, corrected-candidate
+  publication, clean acceptance, retained-revision open-finding rejection,
+  superseded-revision finding invalidation, whole-snapshot evidence
+  invalidation, resolved-record preservation, and unrelated-project isolation;
 - candidate ineligibility, selective invalidation, rejection, and restart;
 - final router, help, schema, annotation, compact, and JSON parity; and
 - import isolation, dashboard selectors, generated-plan scope, and runtime
