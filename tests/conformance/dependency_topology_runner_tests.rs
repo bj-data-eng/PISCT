@@ -1,9 +1,30 @@
 use super::dependency_topology_runner::{
     TopologyExpectationMutation, execute_reviewed_invalid_topology, execute_reviewed_replanning,
-    execute_reviewed_topology, execute_topology_after_consuming_observation_for_test,
+    execute_reviewed_resumption_contract, execute_reviewed_topology,
+    execute_topology_after_consuming_observation_for_test,
     execute_topology_with_actual_mutation_for_test,
     execute_topology_with_unbound_relation_for_test, execute_topology_without_observation_for_test,
 };
+
+#[test]
+fn p04_c05_t06_res03_requires_private_precommit_receipt_closure() {
+    let contract = execute_reviewed_resumption_contract()
+        .expect("RES-03 requires one prepared private interruption receipt contract");
+
+    assert_eq!(contract.case_id, "RES-03");
+    assert_eq!(contract.operation, "coordinator_publish");
+    assert_eq!(contract.expected_result, "retryable backend failure");
+    assert_eq!(
+        contract.interruption_classification,
+        "lifecycle.planning_snapshot_proposed"
+    );
+    assert_eq!(contract.interruption_point, "before_commit");
+    assert!(contract.requires_exact_no_effect_readback);
+    assert!(contract.requires_single_receipt);
+    assert_eq!(contract.expected_live_processes, 0);
+    assert!(!contract.allows_pending_reaper);
+    assert!(!contract.allows_retained_fixture);
+}
 
 #[test]
 fn p04_c05_t05_deferred_planning_review_return_accept_paths_are_absent() {

@@ -1200,6 +1200,96 @@ pub(super) fn execute_reviewed_replanning()
         .collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReviewedResumptionContract {
+    pub(super) case_id: &'static str,
+    pub(super) operation: &'static str,
+    pub(super) expected_result: &'static str,
+    pub(super) interruption_classification: &'static str,
+    pub(super) interruption_point: &'static str,
+    pub(super) requires_exact_no_effect_readback: bool,
+    pub(super) requires_single_receipt: bool,
+    pub(super) expected_live_processes: usize,
+    pub(super) allows_pending_reaper: bool,
+    pub(super) allows_retained_fixture: bool,
+}
+
+pub(super) fn execute_reviewed_resumption_contract()
+-> Result<ReviewedResumptionContract, TopologyExecutionError> {
+    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+        .map_err(|error| TopologyExecutionError::Matrix(format!("{error:?}")))?;
+    let programs = DependencyReplanningPrograms::lower(&matrix)
+        .map_err(|error| TopologyExecutionError::Program(format!("{error:?}")))?;
+    let cases = matrix
+        .cases()
+        .iter()
+        .filter(|case| case.family() == CaseFamily::Resumption)
+        .collect::<Vec<_>>();
+    let [case] = cases.as_slice() else {
+        return Err(TopologyExecutionError::Matrix(format!(
+            "expected one resumption row, found {}",
+            cases.len()
+        )));
+    };
+    let program = registered_program(&programs, case)?;
+    if case.id().as_str() != "RES-03"
+        || program.expected_result() != ExpectedResult::RetryableBackendFailure
+        || program.operations().collect::<Vec<_>>()
+            != [
+                PublicOperation::CoordinatorPublishPlanning,
+                PublicOperation::CoordinatorStatus,
+            ]
+        || program.result_operations() != [PublicOperation::CoordinatorPublishPlanning]
+        || program.descriptor().transition.effect
+            != super::dependency_replanning_program::TransitionEffect::TransactionRolledBack
+        || program.descriptor().precondition.lifecycle != program.descriptor().transition.post
+    {
+        return Err(TopologyExecutionError::Program(
+            "RES-03 is not the reviewed proposal-plus-readback rollback descriptor".into(),
+        ));
+    }
+
+    let tasks = TopologyTasks::new();
+    let oracle = OracleDependencyGraph::try_new(tasks.project, tasks.identities)
+        .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+    let expectation = PreparedObservationExpectation::current(case, &oracle);
+    let bindings = schematic_bindings(program, &tasks, "p04-c05-t06-res03")?;
+    let mut observation = PreparedObservationClosure::new();
+    observation
+        .prepare_deferred_relational(program, expectation, &bindings)
+        .map_err(|error| {
+            TopologyExecutionError::Receipt(format!(
+                "RES-03 prepared observation closure failed: {error:?}"
+            ))
+        })?;
+    if observation.phase() != ObservationClosurePhase::Pending
+        || observation.committed_receipt().is_some()
+    {
+        return Err(TopologyExecutionError::Receipt(
+            "RES-03 received receipt credit before private execution".into(),
+        ));
+    }
+    let cleanup = program.materialized_cleanup_owner(&bindings);
+    if cleanup.expected_spawned_processes != 0 || cleanup.expected_database_residue != 0 {
+        return Err(TopologyExecutionError::Program(
+            "RES-03 cleanup expectation is not residue-free".into(),
+        ));
+    }
+
+    Ok(ReviewedResumptionContract {
+        case_id: "RES-03",
+        operation: PublicOperation::CoordinatorPublishPlanning.tool(),
+        expected_result: "retryable backend failure",
+        interruption_classification: "lifecycle.planning_snapshot_proposed",
+        interruption_point: "before_commit",
+        requires_exact_no_effect_readback: true,
+        requires_single_receipt: true,
+        expected_live_processes: cleanup.expected_spawned_processes,
+        allows_pending_reaper: false,
+        allows_retained_fixture: false,
+    })
+}
+
 fn execute_replanning_case(
     case: &MatrixCase,
     program: &ValidatedPublicProgram,
