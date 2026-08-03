@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -45,6 +45,10 @@ const REPLANNING_RERUN: &str =
 const RES03_REQUEST_SCHEMA: &str = "surgeist-agent:test:res03-request:v1";
 const RES03_PRE_SCHEMA: &str = "surgeist-agent:test:res03-pre:v1";
 const RES03_OBSERVATION_SCHEMA: &str = "surgeist-agent:test:res03-observation:v1";
+const RES03_COLD_READINESS_TIMEOUT: Duration = Duration::from_secs(300);
+const RES03_EXECUTION_TIMEOUT: Duration = Duration::from_secs(10);
+const RES03_PRIVATE_TEST: &str =
+    "coordination::role_tests::p04_c05_t06_res03_private_execution_emits_observation_artifact";
 const CLIENT: &str = "stdio:primary";
 const MATRIX: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -1391,6 +1395,7 @@ fn execute_res03_private_artifact(
     oracle: &OracleDependencyGraph,
     tasks: &TopologyTasks,
 ) -> Result<ReviewedResumptionReceipt, TopologyExecutionError> {
+    let test_executable = prepare_res03_private_test_executable()?;
     let metrics = ScenarioMetrics::new();
     let fixture =
         ScenarioFixture::new_with_retention("p04-c05-t06-res03-artifact", false, metrics.clone())
@@ -1427,17 +1432,13 @@ fn execute_res03_private_artifact(
         ("SURGEIST_RES03_OBSERVATION", observation_path.as_os_str()),
     ];
     let arguments = [
-        "test",
-        "--offline",
-        "--locked",
-        "--lib",
-        "coordination::role_tests::p04_c05_t06_res03_private_execution_emits_observation_artifact",
-        "--",
+        RES03_PRIVATE_TEST,
         "--exact",
         "--nocapture",
         "--test-threads=1",
     ];
-    let mut process = TrackedTestProcess::spawn(
+    let mut process = TrackedTestProcess::spawn_executable(
+        &test_executable,
         Path::new(env!("CARGO_MANIFEST_DIR")),
         &arguments,
         &environment,
@@ -1478,7 +1479,9 @@ fn execute_res03_private_artifact(
     fs::write(&release_path, nonce.as_bytes())
         .map_err(|error| TopologyExecutionError::Fixture(error.to_string()))?;
 
-    let (output, process_cleanup) = process.finish().map_err(TopologyExecutionError::Fixture)?;
+    let (output, process_cleanup) = process
+        .finish_with_timeout(RES03_EXECUTION_TIMEOUT)
+        .map_err(|error| TopologyExecutionError::Fixture(error.to_string()))?;
     if !output.status.success() {
         return Err(TopologyExecutionError::Fixture(format!(
             "RES-03 private execution failed as {}\nstdout:\n{}\nstderr:\n{}",
@@ -1563,6 +1566,70 @@ fn execute_res03_private_artifact(
             && artifact.retry_role_event_delta == 1,
         cleanup,
     })
+}
+
+fn prepare_res03_private_test_executable() -> Result<PathBuf, TopologyExecutionError> {
+    let metrics = ScenarioMetrics::new();
+    let arguments = [
+        "test",
+        "--offline",
+        "--locked",
+        "--lib",
+        "--no-run",
+        "--message-format=json-render-diagnostics",
+    ];
+    let process = TrackedTestProcess::spawn(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        &arguments,
+        &[],
+        metrics,
+    )
+    .map_err(TopologyExecutionError::Fixture)?;
+    let (output, cleanup) = process
+        .finish_with_timeout(RES03_COLD_READINESS_TIMEOUT)
+        .map_err(|error| TopologyExecutionError::Fixture(error.to_string()))?;
+    if !output.status.success() {
+        return Err(TopologyExecutionError::Fixture(format!(
+            "RES-03 cold/offline readiness build failed as {}\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    if cleanup.live_processes != 0 || cleanup.pending_reaper {
+        return Err(TopologyExecutionError::Fixture(format!(
+            "RES-03 readiness build did not reap cleanly: {cleanup:?}"
+        )));
+    }
+
+    output
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .rev()
+        .find_map(|message| {
+            let is_test = message.pointer("/profile/test")?.as_bool()?;
+            let is_library = message
+                .pointer("/target/kind")?
+                .as_array()?
+                .iter()
+                .any(|kind| kind.as_str() == Some("lib"));
+            if message.get("reason")?.as_str()? != "compiler-artifact" || !is_test || !is_library
+            {
+                return None;
+            }
+            message
+                .get("executable")?
+                .as_str()
+                .map(PathBuf::from)
+        })
+        .ok_or_else(|| {
+            TopologyExecutionError::Fixture(format!(
+                "RES-03 readiness build did not identify the exact lib-test executable; bounded stdout:\n{}\nbounded stderr:\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ))
+        })
 }
 
 fn wait_for_res03_artifact(
