@@ -774,9 +774,9 @@ impl ProgramId {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct FixtureIdentity(String);
+pub(super) struct FixtureDefinitionIdentity(String);
 
-impl FixtureIdentity {
+impl FixtureDefinitionIdentity {
     pub(super) fn as_str(&self) -> &str {
         &self.0
     }
@@ -785,7 +785,7 @@ impl FixtureIdentity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ProgramToken {
     id: ProgramId,
-    fixture_identity: FixtureIdentity,
+    fixture_definition: FixtureDefinitionIdentity,
 }
 
 impl ProgramToken {
@@ -793,8 +793,8 @@ impl ProgramToken {
         &self.id
     }
 
-    pub(super) const fn fixture_identity(&self) -> &FixtureIdentity {
-        &self.fixture_identity
+    pub(super) const fn fixture_definition(&self) -> &FixtureDefinitionIdentity {
+        &self.fixture_definition
     }
 }
 
@@ -838,7 +838,7 @@ struct CleanupPlan {
 pub(super) struct ValidatedPublicProgram {
     case_id: CaseId,
     id: ProgramId,
-    fixture_identity: FixtureIdentity,
+    fixture_definition: FixtureDefinitionIdentity,
     expected_result: ExpectedResult,
     required_readback: String,
     capabilities: BTreeSet<PublicCapability>,
@@ -861,7 +861,7 @@ impl ValidatedPublicProgram {
     pub(super) fn token(&self) -> ProgramToken {
         ProgramToken {
             id: self.id.clone(),
-            fixture_identity: self.fixture_identity.clone(),
+            fixture_definition: self.fixture_definition.clone(),
         }
     }
 
@@ -947,7 +947,7 @@ pub(super) struct CleanupExpectation {
 pub(super) struct AuthoredPublicProgram {
     case_id: CaseId,
     id: ProgramId,
-    fixture_identity: FixtureIdentity,
+    fixture_definition: FixtureDefinitionIdentity,
     expected_result: ExpectedResult,
     required_readback: String,
     capabilities: Vec<PublicCapability>,
@@ -1005,7 +1005,7 @@ impl AuthoredPublicProgram {
         Ok(Self {
             case_id: case.id(),
             id: ProgramId(format!("p04-c05-t02-{}", case.id().as_str())),
-            fixture_identity: FixtureIdentity(format!(
+            fixture_definition: FixtureDefinitionIdentity(format!(
                 "p04-c05-t02-fixture-{fixture_ordinal:02}-{}",
                 case.id().as_str()
             )),
@@ -1193,7 +1193,7 @@ impl AuthoredPublicProgram {
         Ok(ValidatedPublicProgram {
             case_id: self.case_id,
             id: self.id,
-            fixture_identity: self.fixture_identity,
+            fixture_definition: self.fixture_definition,
             expected_result: self.expected_result,
             required_readback: self.required_readback,
             capabilities: actual_capabilities,
@@ -1390,7 +1390,7 @@ impl DependencyReplanningPrograms {
             if !ids.insert(program.id.clone()) {
                 return Err(ProgramCatalogError::DuplicateProgramId(program.case_id));
             }
-            if !fixtures.insert(program.fixture_identity.clone()) {
+            if !fixtures.insert(program.fixture_definition.clone()) {
                 return Err(ProgramCatalogError::ReusedFixture(program.case_id));
             }
             programs.push(program);

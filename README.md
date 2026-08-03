@@ -134,10 +134,15 @@ its actual result, normalized pre/post public readback, required-readback
 binding, and zero-residue cleanup closure; equal evidence renders
 byte-identically regardless of input order, while every named receipt, report,
 count, ownership, order, digest, and submission-credit mutation is rejected.
-Typed canonical receipt material substitutes only exact values admitted by the
-receipt's typed fixture identity plus per-phase, per-slot runtime-provenance
-boundary. Unmarked Git and digest evidence remains verbatim and changes the
-receipt link, and every `COV` row requires its matching opaque proof.
+Typed canonical receipt material substitutes only exact values admitted by a
+sealed runtime provenance record. Its `FixtureIdentity` binds the program's
+fixture definition to the prepared workspace and initial Git anchors, while its
+per-phase, per-slot facts come from the independently prepared fixture/execution
+expectation before candidate observation normalization. The receipt receives
+and retains that record; it never derives provenance by copying its candidate.
+Unmarked Git and digest evidence remains verbatim and changes the receipt link,
+missing, stale, or tampered provenance fails closed, and every `COV` row requires
+its matching opaque proof.
 Run the exact overlay with:
 
 ```sh

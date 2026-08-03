@@ -284,15 +284,22 @@ digest is exactly
 `sha256:ded8a7e98216edb7941de6bf2000e628ad1340ea7b6b44008a83f0ff73018ba9`.
 Receipt-link canonicalization retains actual program/token identity, result
 class/operations/target, normalized pre/post public state, required readback,
-and cleanup. Each receipt carries a typed fixture identity and an exact
-per-phase, per-slot allowlist captured from its normalized runtime evidence.
-Canonicalization substitutes a runtime value only when that boundary admits the
-same slot and exact original value; it does not infer volatility from field
-position or a string pattern. The canonical material retains every unmarked Git
-and digest value verbatim. Focused probes mutate the raw pre-canonicalization
-receipt without changing its provenance boundary and prove that both an
-unmarked Git head and an unmarked status digest change the link and fail
-coverage validation.
+and cleanup. The program token names a stable fixture definition; the distinct
+runtime `FixtureIdentity` binds that definition to the independently prepared
+workspace, repository head, and status-digest anchors. Before candidate
+observation normalization, the pending observation expectation materializes a
+sealed per-phase, per-slot runtime provenance record from its fixture, program,
+and execution captures. Receipt construction receives and validates that record
+instead of copying the candidate observation.
+
+Canonicalization substitutes a runtime value only when the retained provenance
+admits the same slot and exact original value; it does not infer volatility from
+field position or a string pattern. The canonical material retains every
+unmarked Git and digest value verbatim. Focused probes corrupt the actual
+pre-canonical Git head and status digest before constructing a new receipt while
+holding provenance unchanged; each mutation changes the link and fails coverage
+validation. Separate missing, stale, and tampered provenance probes fail receipt
+construction.
 
 Successful evidence requires zero residue as a coverage condition, not advisory
 cleanup: it has no live process, pending reaper, retained fixture, database

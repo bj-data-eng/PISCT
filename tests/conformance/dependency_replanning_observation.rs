@@ -11,10 +11,10 @@ use super::{
     },
     dependency_replanning_receipt::{
         AuthoritativeTestReceipt, CaptureNormalizationError, CapturedPublicReadback, CleanupReport,
-        NormalizedActionState, NormalizedAssignmentState, NormalizedGitEvidenceState,
-        NormalizedPlanningState, NormalizedPublicReadback, NormalizedPublicState,
-        NormalizedReconciliationState, NormalizedStage, ObservationEvidence, PublicResultClass,
-        PublicResultEnvelope,
+        FixtureProvenanceError, FixtureRuntimeProvenance, NormalizedActionState,
+        NormalizedAssignmentState, NormalizedGitEvidenceState, NormalizedPlanningState,
+        NormalizedPublicReadback, NormalizedPublicState, NormalizedReconciliationState,
+        NormalizedStage, ObservationEvidence, PublicResultClass, PublicResultEnvelope,
     },
 };
 use std::{
@@ -94,7 +94,66 @@ struct PendingObservation {
     expected_pre_readback: ExpectedPreReadback,
     expected_post_readback: ExpectedPostReadback,
     expected_cleanup: Option<CleanupReport>,
+    fixture_provenance: Option<FixtureRuntimeProvenance>,
     oracle: PreparedObservationExpectation,
+}
+
+impl PendingObservation {
+    fn capture_fixture_provenance(&mut self) -> Result<(), ObservationError> {
+        if self.fixture_provenance.is_some() {
+            return Err(ObservationError::RelationRebound);
+        }
+        let pre_readback = match &self.expected_pre_readback {
+            ExpectedPreReadback::Exact(expected)
+            | ExpectedPreReadback::DeferredExact {
+                materialized: Some(expected),
+            }
+            | ExpectedPreReadback::Relational {
+                materialized: Some(expected),
+                ..
+            } => expected.as_ref(),
+            ExpectedPreReadback::DeferredExact { materialized: None }
+            | ExpectedPreReadback::Relational {
+                materialized: None, ..
+            } => return Err(ObservationError::UnboundRelation),
+        };
+        let post_readback = match &self.expected_post_readback {
+            ExpectedPostReadback::Exact(expected)
+            | ExpectedPostReadback::DeferredExact {
+                materialized: Some(expected),
+            }
+            | ExpectedPostReadback::Relational {
+                materialized: Some(expected),
+                ..
+            }
+            | ExpectedPostReadback::DeferredRelational {
+                materialized: Some(expected),
+                ..
+            } => expected.as_ref(),
+            ExpectedPostReadback::DeferredExact { materialized: None }
+            | ExpectedPostReadback::Relational {
+                materialized: None, ..
+            }
+            | ExpectedPostReadback::DeferredRelational {
+                materialized: None, ..
+            } => return Err(ObservationError::UnboundRelation),
+        };
+        self.fixture_provenance = Some(
+            FixtureRuntimeProvenance::capture_independently(
+                &self.token,
+                self.expected_result
+                    .as_ref()
+                    .ok_or(ObservationError::UnboundRelation)?,
+                pre_readback,
+                post_readback,
+                self.expected_cleanup
+                    .as_ref()
+                    .ok_or(ObservationError::UnboundRelation)?,
+            )
+            .map_err(ObservationError::FixtureProvenance)?,
+        );
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -349,7 +408,7 @@ impl PreparedObservationClosure {
         };
         let expected_cleanup =
             CleanupReport::expected(&program.materialized_cleanup_owner(bindings));
-        let pending = PendingObservation {
+        let mut pending = PendingObservation {
             program: program.clone(),
             token: program.token(),
             expected_workspace: Some(bindings.text(CaptureSlot::Workspace).to_owned()),
@@ -359,8 +418,10 @@ impl PreparedObservationClosure {
             expected_pre_readback: ExpectedPreReadback::Exact(Box::new(expected_pre_readback)),
             expected_post_readback: ExpectedPostReadback::Exact(Box::new(expected_post_readback)),
             expected_cleanup: Some(expected_cleanup),
+            fixture_provenance: None,
             oracle,
         };
+        pending.capture_fixture_provenance()?;
         let mut phase = self
             .phase_gate
             .phase
@@ -432,6 +493,7 @@ impl PreparedObservationClosure {
                 materialized: None,
             },
             expected_cleanup: None,
+            fixture_provenance: None,
             oracle,
         };
         let mut phase = self
@@ -479,6 +541,7 @@ impl PreparedObservationClosure {
             expected_pre_readback: ExpectedPreReadback::DeferredExact { materialized: None },
             expected_post_readback: ExpectedPostReadback::DeferredExact { materialized: None },
             expected_cleanup: None,
+            fixture_provenance: None,
             oracle,
         };
         let mut phase = self
@@ -530,6 +593,7 @@ impl PreparedObservationClosure {
                 materialized: None,
             },
             expected_cleanup: None,
+            fixture_provenance: None,
             oracle,
         };
         let mut phase = self
@@ -665,6 +729,7 @@ impl PreparedObservationClosure {
         ));
         *pre_slot = Some(Box::new(expected_pre));
         *post_slot = Some(Box::new(expected_post));
+        pending.capture_fixture_provenance()?;
         Ok(())
     }
 
@@ -751,6 +816,7 @@ impl PreparedObservationClosure {
             return Err(ObservationError::RelationRebound);
         }
         *materialized = Some(Box::new(expected_post));
+        pending.capture_fixture_provenance()?;
         Ok(())
     }
 
@@ -765,6 +831,10 @@ impl PreparedObservationClosure {
             }
             ClosureState::Pending(pending) => pending,
         };
+        let fixture_provenance = pending
+            .fixture_provenance
+            .clone()
+            .ok_or(ObservationError::UnboundRelation)?;
         let evidence = evidence
             .normalize()
             .map_err(ObservationError::CaptureNormalization)?;
@@ -866,7 +936,9 @@ impl PreparedObservationClosure {
             return Err(ObservationError::CleanupMismatch);
         }
         let _committed_oracle_case = pending.oracle.case_id();
-        let receipt = AuthoritativeTestReceipt::commit(&pending.program, evidence);
+        let receipt =
+            AuthoritativeTestReceipt::commit(&pending.program, evidence, fixture_provenance)
+                .map_err(ObservationError::FixtureProvenance)?;
         let mut phase = self
             .phase_gate
             .phase
@@ -1506,6 +1578,7 @@ pub(super) enum ObservationError {
     RelationRebound,
     RelationalSchemaMismatch,
     CaptureNormalization(CaptureNormalizationError),
+    FixtureProvenance(FixtureProvenanceError),
     GatePoisoned,
 }
 

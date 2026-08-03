@@ -84,6 +84,13 @@ fn p04_c05_t07_non_fixture_git_and_digest_evidence_remains_link_bound() {
     assert!(report.non_fixture_evidence_mutations_rejected());
     assert!(report.raw_git_evidence_mutation_rejected());
     assert!(report.raw_digest_mutation_rejected());
+    assert!(report.pre_receipt_git_evidence_mutation_rejected());
+    assert!(report.pre_receipt_digest_mutation_rejected());
+}
+
+#[test]
+fn p04_c05_t07_fixture_provenance_mismatch_missing_stale_and_tampered_facts_fail_closed() {
+    assert!(reviewed_report().fixture_provenance_mismatches_rejected());
 }
 
 #[test]

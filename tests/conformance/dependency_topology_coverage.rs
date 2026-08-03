@@ -9,9 +9,9 @@ use super::{
     },
     dependency_replanning_receipt::{
         AuthoritativeTestReceipt, FixtureAssignmentField, FixtureAssignmentOwner,
-        FixtureReadbackPhase, FixtureVolatileSlot, FixtureVolatilityBoundary,
-        NormalizedActionState, NormalizedAssignmentState, NormalizedPublicReadback,
-        NormalizedPublicState, NormalizedStage, PublicResultClass,
+        FixtureReadbackPhase, FixtureRuntimeProvenance, FixtureVolatileSlot, NormalizedActionState,
+        NormalizedAssignmentState, NormalizedPublicReadback, NormalizedPublicState,
+        NormalizedStage, PublicResultClass,
     },
     dependency_topology_runner::{
         execute_reviewed_invalid_topology, execute_reviewed_replanning,
@@ -134,6 +134,9 @@ pub(super) struct C05CoverageReport {
     rejected_mutation_classes: BTreeSet<&'static str>,
     raw_git_evidence_mutation_rejected: bool,
     raw_digest_mutation_rejected: bool,
+    pre_receipt_git_evidence_mutation_rejected: bool,
+    pre_receipt_digest_mutation_rejected: bool,
+    fixture_provenance_mismatches_rejected: bool,
     raw_meta_reconstruction_rejected: bool,
 }
 
@@ -205,6 +208,18 @@ impl C05CoverageReport {
 
     pub(super) const fn raw_digest_mutation_rejected(&self) -> bool {
         self.raw_digest_mutation_rejected
+    }
+
+    pub(super) const fn pre_receipt_git_evidence_mutation_rejected(&self) -> bool {
+        self.pre_receipt_git_evidence_mutation_rejected
+    }
+
+    pub(super) const fn pre_receipt_digest_mutation_rejected(&self) -> bool {
+        self.pre_receipt_digest_mutation_rejected
+    }
+
+    pub(super) const fn fixture_provenance_mismatches_rejected(&self) -> bool {
+        self.fixture_provenance_mismatches_rejected
     }
 
     pub(super) const fn raw_meta_reconstruction_rejected(&self) -> bool {
@@ -305,6 +320,7 @@ pub(super) fn execute_reviewed_coverage() -> Result<C05CoverageReport, C05Covera
         &operational.receipt_proofs,
         &raw_receipt_probe,
     )?;
+    prove_fixture_provenance_mismatches_reject(&programs, &raw_receipt_probe)?;
     prove_raw_meta_reconstruction_rejects(
         &matrix,
         &programs,
@@ -325,6 +341,9 @@ pub(super) fn execute_reviewed_coverage() -> Result<C05CoverageReport, C05Covera
         rejected_mutation_classes,
         raw_git_evidence_mutation_rejected: true,
         raw_digest_mutation_rejected: true,
+        pre_receipt_git_evidence_mutation_rejected: true,
+        pre_receipt_digest_mutation_rejected: true,
+        fixture_provenance_mismatches_rejected: true,
         raw_meta_reconstruction_rejected: true,
     })
 }
@@ -594,8 +613,12 @@ fn operational_entry(
         .ok_or_else(|| rejected(format!("receipt {} has no program", receipt.case_id())))?;
     if receipt.program_id() != program.id()
         || receipt.program_id().as_str() != format!("p04-c05-t02-{}", receipt.case_id())
-        || receipt.fixture_volatility().fixture_identity()
-            != receipt.program_token().fixture_identity()
+        || receipt.fixture_provenance().fixture_identity().program_id() != receipt.program_id()
+        || receipt
+            .fixture_provenance()
+            .fixture_identity()
+            .fixture_definition()
+            != receipt.program_token().fixture_definition()
         || receipt.required_readback() != case.required_readback()
         || receipt.result().target != receipt.target()
         || receipt.cleanup().workspace != receipt.workspace()
@@ -684,7 +707,7 @@ impl ReceiptEvidenceProof {
             program_token_id: receipt.program_token().id().as_str().to_owned(),
             program_token_fixture: receipt
                 .program_token()
-                .fixture_identity()
+                .fixture_definition()
                 .as_str()
                 .to_owned(),
             result_class: public_result_material(receipt.result().class),
@@ -696,7 +719,7 @@ impl ReceiptEvidenceProof {
                 .collect(),
             result_operation_names: receipt.result().operation_names.clone(),
             result_target: canonical_fixture_value(
-                receipt.fixture_volatility(),
+                receipt.fixture_provenance(),
                 FixtureVolatileSlot::ResultTarget,
                 &receipt.result().target,
                 "<fixture-target>",
@@ -704,22 +727,22 @@ impl ReceiptEvidenceProof {
             pre_readback: canonical_fixture_readback(
                 receipt.pre_readback(),
                 FixtureReadbackPhase::Pre,
-                receipt.fixture_volatility(),
+                receipt.fixture_provenance(),
             ),
             post_readback: canonical_fixture_readback(
                 receipt.post_readback(),
                 FixtureReadbackPhase::Post,
-                receipt.fixture_volatility(),
+                receipt.fixture_provenance(),
             ),
             required_readback: receipt.required_readback().to_owned(),
             cleanup_owner: canonical_fixture_value(
-                receipt.fixture_volatility(),
+                receipt.fixture_provenance(),
                 FixtureVolatileSlot::CleanupOwner,
                 &receipt.cleanup().owner,
                 "<fixture-cleanup-owner>",
             ),
             cleanup_workspace: canonical_fixture_value(
-                receipt.fixture_volatility(),
+                receipt.fixture_provenance(),
                 FixtureVolatileSlot::CleanupWorkspace,
                 &receipt.cleanup().workspace,
                 "<fixture-workspace>",
@@ -757,7 +780,7 @@ impl ReceiptEvidenceProof {
 }
 
 fn canonical_fixture_value(
-    boundary: &FixtureVolatilityBoundary,
+    boundary: &FixtureRuntimeProvenance,
     slot: FixtureVolatileSlot,
     value: &str,
     canonical: &str,
@@ -772,7 +795,7 @@ fn canonical_fixture_value(
 fn canonical_fixture_readback(
     readback: &NormalizedPublicReadback,
     phase: FixtureReadbackPhase,
-    boundary: &FixtureVolatilityBoundary,
+    boundary: &FixtureRuntimeProvenance,
 ) -> NormalizedPublicReadback {
     let mut canonical = readback.clone();
     canonical.owner.client = canonical_fixture_value(
@@ -894,7 +917,7 @@ fn canonicalize_fixture_assignment(
     phase: FixtureReadbackPhase,
     owner: FixtureAssignmentOwner,
     role: &str,
-    boundary: &FixtureVolatilityBoundary,
+    boundary: &FixtureRuntimeProvenance,
 ) {
     assignment.assignment = assignment.assignment.take().map(|value| {
         canonical_fixture_value(
@@ -1655,12 +1678,17 @@ fn prove_non_fixture_evidence_mutations_reject(
     raw_receipt: &AuthoritativeTestReceipt,
 ) -> Result<(), C05CoverageError> {
     let case_id = raw_receipt.case_id();
+    let program = programs
+        .program(case_id)
+        .ok_or_else(|| rejected(format!("pre-receipt probe lacks program {case_id}")))?;
     let original_link = ReceiptEvidenceProof::from_receipt(raw_receipt).evidence_link;
 
-    let mut raw_git_mutation = raw_receipt.clone();
-    raw_git_mutation.replace_pre_readback_repository_head_without_provenance(
-        "0123456789abcdef0123456789abcdef01234567",
-    );
+    let raw_git_mutation = raw_receipt
+        .reconstruct_with_pre_readback_repository_head_before_receipt_for_test(
+            program,
+            "0123456789abcdef0123456789abcdef01234567",
+        )
+        .map_err(|error| rejected(format!("pre-receipt Git probe: {error:?}")))?;
     let mutated_git_proof = ReceiptEvidenceProof::from_receipt(&raw_git_mutation);
     let mut git_mutation = receipt_proofs.clone();
     git_mutation.insert(case_id.to_owned(), mutated_git_proof.clone());
@@ -1668,14 +1696,16 @@ fn prove_non_fixture_evidence_mutations_reject(
         || validate_entries(matrix, programs, entries, &git_mutation).is_ok()
     {
         return Err(rejected(
-            "unmarked raw Git evidence mutation did not change the receipt link and fail credit",
+            "pre-receipt Git evidence corruption did not change the receipt link and fail credit",
         ));
     }
 
-    let mut raw_digest_mutation = raw_receipt.clone();
-    raw_digest_mutation.replace_pre_readback_status_digest_without_provenance(
-        "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-    );
+    let raw_digest_mutation = raw_receipt
+        .reconstruct_with_pre_readback_status_digest_before_receipt_for_test(
+            program,
+            "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        )
+        .map_err(|error| rejected(format!("pre-receipt digest probe: {error:?}")))?;
     let mutated_digest_proof = ReceiptEvidenceProof::from_receipt(&raw_digest_mutation);
     let mut digest_mutation = receipt_proofs.clone();
     digest_mutation.insert(case_id.to_owned(), mutated_digest_proof.clone());
@@ -1683,7 +1713,34 @@ fn prove_non_fixture_evidence_mutations_reject(
         || validate_entries(matrix, programs, entries, &digest_mutation).is_ok()
     {
         return Err(rejected(
-            "unmarked raw digest mutation did not change the receipt link and fail credit",
+            "pre-receipt digest corruption did not change the receipt link and fail credit",
+        ));
+    }
+    Ok(())
+}
+
+fn prove_fixture_provenance_mismatches_reject(
+    programs: &DependencyReplanningPrograms,
+    receipt: &AuthoritativeTestReceipt,
+) -> Result<(), C05CoverageError> {
+    let program = programs.program(receipt.case_id()).ok_or_else(|| {
+        rejected(format!(
+            "provenance probe lacks program {}",
+            receipt.case_id()
+        ))
+    })?;
+    let other_program = programs
+        .program("TOP-02")
+        .filter(|candidate| candidate.id() != program.id())
+        .or_else(|| {
+            programs
+                .program("TOP-01")
+                .filter(|candidate| candidate.id() != program.id())
+        })
+        .ok_or_else(|| rejected("provenance probe lacks a distinct program identity"))?;
+    if !receipt.fixture_provenance_mismatch_probes_fail_for_test(program, other_program) {
+        return Err(rejected(
+            "missing, stale, or tampered fixture provenance did not fail receipt construction",
         ));
     }
     Ok(())

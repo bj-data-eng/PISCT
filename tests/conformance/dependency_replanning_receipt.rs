@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{
     dependency_replanning_matrix::{DependencyEdge, TaskIdentity},
     dependency_replanning_program::{
-        CleanupExpectation, FixtureIdentity, ProgramId, ProgramToken, PublicOperation,
+        CleanupExpectation, FixtureDefinitionIdentity, ProgramId, ProgramToken, PublicOperation,
         ReadbackOwner, ReviewLifecycleState, TaskLifecycleState, ValidatedPublicProgram,
     },
 };
@@ -200,81 +200,137 @@ pub(super) enum FixtureVolatileSlot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct FixtureVolatilityBoundary {
-    fixture_identity: FixtureIdentity,
-    admitted_values: BTreeMap<FixtureVolatileSlot, String>,
+pub(super) struct FixtureIdentity {
+    program_id: ProgramId,
+    fixture_definition: FixtureDefinitionIdentity,
+    workspace: String,
+    initial_repository_head: String,
+    initial_status_digest: String,
 }
 
-impl FixtureVolatilityBoundary {
-    fn from_runtime_evidence(evidence: &NormalizedObservationEvidence) -> Self {
-        let mut boundary = Self {
-            fixture_identity: evidence.program_token.fixture_identity().clone(),
-            admitted_values: BTreeMap::new(),
+impl FixtureIdentity {
+    fn capture(
+        program_token: &ProgramToken,
+        pre_readback: &NormalizedPublicReadback,
+    ) -> Result<Self, FixtureProvenanceError> {
+        let identity = Self {
+            program_id: program_token.id().clone(),
+            fixture_definition: program_token.fixture_definition().clone(),
+            workspace: pre_readback.owner.workspace.clone(),
+            initial_repository_head: pre_readback.state.git_evidence.repository_head.clone(),
+            initial_status_digest: pre_readback.state.git_evidence.status_digest.clone(),
         };
-        boundary.admit(FixtureVolatileSlot::ResultTarget, &evidence.result.target);
-        boundary.admit(FixtureVolatileSlot::CleanupOwner, &evidence.cleanup.owner);
-        boundary.admit(
-            FixtureVolatileSlot::CleanupWorkspace,
-            &evidence.cleanup.workspace,
-        );
-        boundary.admit_readback(FixtureReadbackPhase::Pre, &evidence.pre_readback);
-        boundary.admit_readback(FixtureReadbackPhase::Post, &evidence.post_readback);
-        boundary
+        if identity.workspace.is_empty()
+            || identity.initial_repository_head.is_empty()
+            || identity.initial_status_digest.is_empty()
+        {
+            return Err(FixtureProvenanceError::MissingIdentityAnchor);
+        }
+        Ok(identity)
     }
 
-    fn admit_readback(&mut self, phase: FixtureReadbackPhase, readback: &NormalizedPublicReadback) {
+    pub(super) const fn program_id(&self) -> &ProgramId {
+        &self.program_id
+    }
+
+    pub(super) const fn fixture_definition(&self) -> &FixtureDefinitionIdentity {
+        &self.fixture_definition
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FixtureRuntimeProvenance {
+    fixture_identity: FixtureIdentity,
+    program_token: ProgramToken,
+    admitted_values: BTreeMap<FixtureVolatileSlot, String>,
+    integrity_seal: String,
+}
+
+impl FixtureRuntimeProvenance {
+    pub(super) fn capture_independently(
+        program_token: &ProgramToken,
+        expected_result: &PublicResultEnvelope,
+        expected_pre_readback: &NormalizedPublicReadback,
+        expected_post_readback: &NormalizedPublicReadback,
+        expected_cleanup: &CleanupReport,
+    ) -> Result<Self, FixtureProvenanceError> {
+        let mut provenance = Self {
+            fixture_identity: FixtureIdentity::capture(program_token, expected_pre_readback)?,
+            program_token: program_token.clone(),
+            admitted_values: BTreeMap::new(),
+            integrity_seal: String::new(),
+        };
+        provenance.admit(FixtureVolatileSlot::ResultTarget, &expected_result.target)?;
+        provenance.admit(FixtureVolatileSlot::CleanupOwner, &expected_cleanup.owner)?;
+        provenance.admit(
+            FixtureVolatileSlot::CleanupWorkspace,
+            &expected_cleanup.workspace,
+        )?;
+        provenance.admit_readback(FixtureReadbackPhase::Pre, expected_pre_readback)?;
+        provenance.admit_readback(FixtureReadbackPhase::Post, expected_post_readback)?;
+        provenance.integrity_seal = provenance.recomputed_integrity_seal();
+        provenance.validate_integrity()?;
+        Ok(provenance)
+    }
+
+    fn admit_readback(
+        &mut self,
+        phase: FixtureReadbackPhase,
+        readback: &NormalizedPublicReadback,
+    ) -> Result<(), FixtureProvenanceError> {
         self.admit(
             FixtureVolatileSlot::OwnerClient(phase),
             &readback.owner.client,
-        );
+        )?;
         self.admit(
             FixtureVolatileSlot::OwnerWorkspace(phase),
             &readback.owner.workspace,
-        );
+        )?;
         self.admit(
             FixtureVolatileSlot::OwnerTarget(phase),
             &readback.owner.target,
-        );
+        )?;
         self.admit(
             FixtureVolatileSlot::StateWorkspace(phase),
             &readback.state.workspace,
-        );
+        )?;
         self.admit(
             FixtureVolatileSlot::StateTarget(phase),
             &readback.state.target,
-        );
+        )?;
         self.admit(
             FixtureVolatileSlot::GitRepositoryHead(phase),
             &readback.state.git_evidence.repository_head,
-        );
+        )?;
         self.admit(
             FixtureVolatileSlot::GitStatusDigest(phase),
             &readback.state.git_evidence.status_digest,
-        );
+        )?;
         for (index, commit) in readback.state.git_evidence.commits.iter().enumerate() {
-            self.admit(FixtureVolatileSlot::GitCommit(phase, index), commit);
+            self.admit(FixtureVolatileSlot::GitCommit(phase, index), commit)?;
         }
         for (index, span) in readback.state.git_evidence.spans.iter().enumerate() {
-            self.admit(FixtureVolatileSlot::GitSpan(phase, index), span);
+            self.admit(FixtureVolatileSlot::GitSpan(phase, index), span)?;
         }
         if let Some(snapshot_id) = &readback.state.planning.accepted_snapshot_id {
-            self.admit(FixtureVolatileSlot::AcceptedSnapshotId(phase), snapshot_id);
+            self.admit(FixtureVolatileSlot::AcceptedSnapshotId(phase), snapshot_id)?;
         }
         if let Some(snapshot_id) = &readback.state.planning.candidate_snapshot_id {
-            self.admit(FixtureVolatileSlot::CandidateSnapshotId(phase), snapshot_id);
+            self.admit(FixtureVolatileSlot::CandidateSnapshotId(phase), snapshot_id)?;
         }
         for (task, assignment) in &readback.state.assignments {
-            self.admit_assignment(phase, FixtureAssignmentOwner::Task(*task), assignment);
+            self.admit_assignment(phase, FixtureAssignmentOwner::Task(*task), assignment)?;
         }
         if let Some(assignment) = &readback.state.planning.author_assignment {
-            self.admit_assignment(phase, FixtureAssignmentOwner::PlanningAuthor, assignment);
+            self.admit_assignment(phase, FixtureAssignmentOwner::PlanningAuthor, assignment)?;
         }
         if let Some(assignment) = &readback.state.planning.review_assignment {
-            self.admit_assignment(phase, FixtureAssignmentOwner::PlanningReview, assignment);
+            self.admit_assignment(phase, FixtureAssignmentOwner::PlanningReview, assignment)?;
         }
         for (task, digest) in &readback.state.evidence_digests {
-            self.admit(FixtureVolatileSlot::EvidenceDigest(phase, *task), digest);
+            self.admit(FixtureVolatileSlot::EvidenceDigest(phase, *task), digest)?;
         }
+        Ok(())
     }
 
     fn admit_assignment(
@@ -282,17 +338,17 @@ impl FixtureVolatilityBoundary {
         phase: FixtureReadbackPhase,
         owner: FixtureAssignmentOwner,
         assignment: &NormalizedAssignmentState,
-    ) {
+    ) -> Result<(), FixtureProvenanceError> {
         if let Some(value) = &assignment.assignment {
             self.admit(
                 FixtureVolatileSlot::Assignment(phase, owner, FixtureAssignmentField::Assignment),
                 value,
-            );
+            )?;
         }
         self.admit(
             FixtureVolatileSlot::Assignment(phase, owner, FixtureAssignmentField::ContextKey),
             &assignment.context_key,
-        );
+        )?;
         if let Some(value) = &assignment.context_digest {
             self.admit(
                 FixtureVolatileSlot::Assignment(
@@ -301,7 +357,7 @@ impl FixtureVolatilityBoundary {
                     FixtureAssignmentField::ContextDigest,
                 ),
                 value,
-            );
+            )?;
         }
         if let Some(value) = &assignment.reservation_owner {
             self.admit(
@@ -311,7 +367,7 @@ impl FixtureVolatilityBoundary {
                     FixtureAssignmentField::ReservationOwner,
                 ),
                 value,
-            );
+            )?;
         }
         if let Some(value) = &assignment.persisted_gate_digest {
             self.admit(
@@ -321,13 +377,24 @@ impl FixtureVolatilityBoundary {
                     FixtureAssignmentField::PersistedGateDigest,
                 ),
                 value,
-            );
+            )?;
         }
+        Ok(())
     }
 
-    fn admit(&mut self, slot: FixtureVolatileSlot, value: &str) {
+    fn admit(
+        &mut self,
+        slot: FixtureVolatileSlot,
+        value: &str,
+    ) -> Result<(), FixtureProvenanceError> {
+        if value.is_empty() {
+            return Err(FixtureProvenanceError::MissingFact);
+        }
         let previous = self.admitted_values.insert(slot, value.to_owned());
-        debug_assert!(previous.is_none(), "fixture volatility slot admitted twice");
+        if previous.is_some() {
+            return Err(FixtureProvenanceError::DuplicateFact);
+        }
+        Ok(())
     }
 
     pub(super) fn proves(&self, slot: &FixtureVolatileSlot, value: &str) -> bool {
@@ -339,6 +406,99 @@ impl FixtureVolatilityBoundary {
     pub(super) const fn fixture_identity(&self) -> &FixtureIdentity {
         &self.fixture_identity
     }
+
+    fn validate_for_receipt(
+        &self,
+        program: &ValidatedPublicProgram,
+        evidence: &NormalizedObservationEvidence,
+    ) -> Result<(), FixtureProvenanceError> {
+        self.validate_integrity()?;
+        let program_token = program.token();
+        if self.program_token != program_token
+            || evidence.program_token != program_token
+            || self.fixture_identity.program_id() != program.id()
+            || self.fixture_identity.fixture_definition() != program_token.fixture_definition()
+        {
+            return Err(FixtureProvenanceError::ProgramIdentityMismatch);
+        }
+        if self.fixture_identity.workspace != evidence.workspace
+            || self
+                .admitted_values
+                .get(&FixtureVolatileSlot::OwnerWorkspace(
+                    FixtureReadbackPhase::Pre,
+                ))
+                != Some(&self.fixture_identity.workspace)
+            || self
+                .admitted_values
+                .get(&FixtureVolatileSlot::GitRepositoryHead(
+                    FixtureReadbackPhase::Pre,
+                ))
+                != Some(&self.fixture_identity.initial_repository_head)
+            || self
+                .admitted_values
+                .get(&FixtureVolatileSlot::GitStatusDigest(
+                    FixtureReadbackPhase::Pre,
+                ))
+                != Some(&self.fixture_identity.initial_status_digest)
+        {
+            return Err(FixtureProvenanceError::RuntimeIdentityMismatch);
+        }
+        Ok(())
+    }
+
+    fn validate_integrity(&self) -> Result<(), FixtureProvenanceError> {
+        if self.admitted_values.is_empty()
+            || self.integrity_seal != self.recomputed_integrity_seal()
+        {
+            return Err(FixtureProvenanceError::IntegrityMismatch);
+        }
+        Ok(())
+    }
+
+    fn recomputed_integrity_seal(&self) -> String {
+        let mut material = format!(
+            "program={:?}\ndefinition={:?}\nworkspace={:?}\nhead={:?}\nstatus={:?}\n",
+            self.fixture_identity.program_id,
+            self.fixture_identity.fixture_definition,
+            self.fixture_identity.workspace,
+            self.fixture_identity.initial_repository_head,
+            self.fixture_identity.initial_status_digest,
+        );
+        for (slot, value) in &self.admitted_values {
+            material.push_str(&format!("{slot:?}={value:?}\n"));
+        }
+        format!("sha256:{}", super::sha256::digest_hex(material.as_bytes()))
+    }
+
+    #[cfg(test)]
+    fn remove_fact_for_test(&mut self) {
+        if let Some(slot) = self.admitted_values.keys().next().cloned() {
+            self.admitted_values.remove(&slot);
+        }
+    }
+
+    #[cfg(test)]
+    fn tamper_fact_for_test(&mut self) {
+        if let Some(value) = self.admitted_values.values_mut().next() {
+            value.push_str("-tampered");
+        }
+    }
+
+    #[cfg(test)]
+    fn make_stale_for_test(&mut self) {
+        self.fixture_identity.workspace.push_str("-stale");
+        self.integrity_seal = self.recomputed_integrity_seal();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FixtureProvenanceError {
+    MissingIdentityAnchor,
+    MissingFact,
+    DuplicateFact,
+    IntegrityMismatch,
+    ProgramIdentityMismatch,
+    RuntimeIdentityMismatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -683,16 +843,17 @@ pub(super) struct AuthoritativeTestReceipt {
     post_readback: NormalizedPublicReadback,
     required_readback: String,
     cleanup: CleanupReport,
-    fixture_volatility: FixtureVolatilityBoundary,
+    fixture_provenance: FixtureRuntimeProvenance,
 }
 
 impl AuthoritativeTestReceipt {
     pub(super) fn commit(
         program: &ValidatedPublicProgram,
         evidence: NormalizedObservationEvidence,
-    ) -> Self {
-        let fixture_volatility = FixtureVolatilityBoundary::from_runtime_evidence(&evidence);
-        Self {
+        fixture_provenance: FixtureRuntimeProvenance,
+    ) -> Result<Self, FixtureProvenanceError> {
+        fixture_provenance.validate_for_receipt(program, &evidence)?;
+        Ok(Self {
             execution_id: evidence.execution_id,
             case_id: evidence.case_id,
             program_id: program.id().clone(),
@@ -705,8 +866,8 @@ impl AuthoritativeTestReceipt {
             post_readback: evidence.post_readback,
             required_readback: program.required_readback().to_owned(),
             cleanup: evidence.cleanup,
-            fixture_volatility,
-        }
+            fixture_provenance,
+        })
     }
 
     pub(super) fn execution_id(&self) -> &str {
@@ -757,21 +918,64 @@ impl AuthoritativeTestReceipt {
         &self.cleanup
     }
 
-    pub(super) const fn fixture_volatility(&self) -> &FixtureVolatilityBoundary {
-        &self.fixture_volatility
+    pub(super) const fn fixture_provenance(&self) -> &FixtureRuntimeProvenance {
+        &self.fixture_provenance
     }
 
-    pub(super) fn replace_pre_readback_repository_head_without_provenance(
-        &mut self,
+    #[cfg(test)]
+    pub(super) fn reconstruct_with_pre_readback_repository_head_before_receipt_for_test(
+        &self,
+        program: &ValidatedPublicProgram,
         repository_head: &str,
-    ) {
-        self.pre_readback.state.git_evidence.repository_head = repository_head.to_owned();
+    ) -> Result<Self, FixtureProvenanceError> {
+        let mut evidence = self.observation_evidence();
+        evidence.pre_readback.state.git_evidence.repository_head = repository_head.to_owned();
+        Self::commit(program, evidence, self.fixture_provenance.clone())
     }
 
-    pub(super) fn replace_pre_readback_status_digest_without_provenance(
-        &mut self,
+    #[cfg(test)]
+    pub(super) fn reconstruct_with_pre_readback_status_digest_before_receipt_for_test(
+        &self,
+        program: &ValidatedPublicProgram,
         status_digest: &str,
-    ) {
-        self.pre_readback.state.git_evidence.status_digest = status_digest.to_owned();
+    ) -> Result<Self, FixtureProvenanceError> {
+        let mut evidence = self.observation_evidence();
+        evidence.pre_readback.state.git_evidence.status_digest = status_digest.to_owned();
+        Self::commit(program, evidence, self.fixture_provenance.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn fixture_provenance_mismatch_probes_fail_for_test(
+        &self,
+        program: &ValidatedPublicProgram,
+        other_program: &ValidatedPublicProgram,
+    ) -> bool {
+        let evidence = self.observation_evidence();
+        let mut missing = self.fixture_provenance.clone();
+        missing.remove_fact_for_test();
+        let mut tampered = self.fixture_provenance.clone();
+        tampered.tamper_fact_for_test();
+        let mut stale = self.fixture_provenance.clone();
+        stale.make_stale_for_test();
+        Self::commit(program, evidence.clone(), missing).is_err()
+            && Self::commit(program, evidence.clone(), tampered).is_err()
+            && Self::commit(program, evidence.clone(), stale).is_err()
+            && Self::commit(other_program, evidence, self.fixture_provenance.clone()).is_err()
+    }
+
+    #[cfg(test)]
+    fn observation_evidence(&self) -> NormalizedObservationEvidence {
+        NormalizedObservationEvidence {
+            execution_id: self.execution_id.clone(),
+            case_id: self.case_id.clone(),
+            program_token: self.program_token.clone(),
+            workspace: self.workspace.clone(),
+            client: self.client.clone(),
+            target: self.target.clone(),
+            result: self.result.clone(),
+            pre_readback: self.pre_readback.clone(),
+            post_readback: self.post_readback.clone(),
+            cleanup: self.cleanup.clone(),
+        }
     }
 }
