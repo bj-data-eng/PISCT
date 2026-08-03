@@ -6,21 +6,16 @@
 - Owning repository: `surgeist-agent`
 - Status: `in_progress`
 - Cycle base: `e6f8f4851717615f40efd8254289a152df97f078`
-- Reviewed specification:
-  `plans/specs/p04-server-owned-hierarchy.md`
-- Specification revision:
-  `339432270b412df42c35e1b925825dd7d52ffafd0ec9b66c9f188e3e60e234b3`
-- Specification commit:
-  `718252893277b2e799f22e9ec3bf9dc474d48344`
+- Reviewed specification: `plans/specs/p04-server-owned-hierarchy.md`
+- Specification revision: `32fc3f86bc647bcbc97e4ab4c4680b1e39d806cd524738769ff91898a2903f9b`
+- Specification commit: `5d8fdeb415e9b5645309cab5d53f7478e38ac4f7`
 - Applicable specification sections: 8, 10-14, 15-16, and dependency,
   replanning, lifecycle, restart, and catalog evidence in acceptance 7-13, 17,
-  and 26.
-- Reviewed sequence:
-  `plans/sequences/p04-server-owned-hierarchy.md`
-- Sequence revision:
-  `eb5c089bb15a583bc3ca713f7a512a8ddf249b3ab3f2211ca7a7365197348805`
-- Sequence commit:
-  `c5e8883f3887164cf1f8ec1eae44a7cd96636e0c`
+  and 26. Structured planning-review reports in Section 11.1 and acceptance 27
+  are excluded and owned by C06.
+- Reviewed sequence: `plans/sequences/p04-server-owned-hierarchy.md`
+- Sequence revision: `d3d0beafd5f964459a7d9deffd8e13d47598d04ca5b6bf27656f9ccbe41b465a`
+- Sequence commit: `f4f560b1a5c2e66d9f1d167503e632ba1824be0e`
 - Sequence entry: `C05 Replanning And Dependency Topology`
 - Bounded outcome: execute the closed dependency graph and active-replanning
   matrix through real public edits, normalized public readbacks, and a
@@ -54,10 +49,12 @@ before the request executes; observation rejects an absent prepared intent.
 
 The following remain outside C05:
 
-- document revision/search/snapshot matrices owned by C06;
-- generated-plan and drift behavior owned by C07;
+- structured planning-review reports, findings/evidence, and `REC-09` owned by
+  C06;
+- document revision/search/snapshot matrices owned by C07 and generated-plan
+  and drift behavior owned by C08;
 - workspace/target, administration, Git, verification, publication-recovery,
-  performance, and concurrency matrices owned by C08-C13;
+  performance, and concurrency matrices owned by C09-C15;
 - schema-v1 grammar expansion, operation inventory changes, or a second runner;
 - root facade, adapters, API artifacts, gitlinks, and sibling repositories; and
 - detailed C06 planning before C05 publication and remote readback.
@@ -90,7 +87,8 @@ or certify a public effect.
 - Replanning contract: one candidate freezes mutable accepted work until its
   review returns or accepts. Rejection preserves the accepted basis and returns
   deterministic authoring. Acceptance derives one atomic preservation,
-  invalidation, reservation-release, evidence-invalidation, and reseeding set.
+  invalidation, reservation-release, and reseeding set. C05 neither creates nor
+  claims findings or review evidence.
 - Dependencies/features/MSRV: no new dependency, feature, build target, external
   software, network acquisition, lockfile change, or MSRV change.
 - Generated artifacts: none. The companion TSV is reviewed authored planning
@@ -102,10 +100,9 @@ or certify a public effect.
 The cycle-owned organizational supplement is
 `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv`,
 SHA-256
-`54d487309805e88625226e1d6312e2612a149225161d0e924289eff60d9ac22d`.
-It contains one header plus 49 case rows: T03 owns 10, T04 owns 14, T05 owns 7,
-T06 owns 9, T07 owns 5, and T08 owns 4. T01 and T02 build the typed authority and
-execution seam consumed by those rows.
+`00ebd4cf6977e49c6b9c3c08ce18dc9884b476c824d384538e08879b2d6cbfa0`.
+It contains one header plus 48 case rows: T03 owns 10, T04 owns 14, T05 owns 7,
+T06 owns 8, T07 owns 5, and T08 owns 4. T01 and T02 build their shared authority.
 
 The Markdown cycle plan remains the sole task, command, review, landing, and
 handoff authority. The TSV owns only exact case IDs and their task/family,
@@ -115,7 +112,7 @@ readback mapping. Its parser must require:
 1. exact UTF-8/LF bytes, one header, eight nonempty columns, and one final
    newline;
 2. unique case IDs in canonical task/family block order `TOP-01..TOP-10`,
-   `NEG-01..NEG-14`, `RPL-01..RPL-07`, `REC-01..REC-09`, `RES-01..RES-05`,
+   `NEG-01..NEG-14`, `RPL-01..RPL-07`, `REC-01..REC-08`, `RES-01..RES-05`,
    then `COV-01..COV-04`, with ascending numeric suffixes inside each block;
 3. an owner in T03-T08 and the exact per-task counts above;
 4. closed result tokens `success`, `coordination_rejected`,
@@ -155,7 +152,7 @@ git fsck --full
   order, duplicate ID, owner/count, result token, missing family, self/cycle,
   unknown/non-task/cross-project, duplicate-set, and source-order mutations each
   fail closed.
-- Acceptance: all 49 rows parse once; the six owning-task counts and five result
+- Acceptance: all 48 rows parse once; the six owning-task counts and five result
   tokens are exact; graph equality is order-independent; batch validation is
   atomic; readiness requires accepted immediate reviews; the model imports no
   production lifecycle semantics and starts no process.
@@ -182,7 +179,8 @@ git fsck --full
 - Acceptance: every row has one validated public program and normalized
   readback owner; no program uses direct store edits or labels as authority;
   success and rejection receipts commit the oracle only after exact result and
-  effect/no-effect readback; fixtures leave no process or database residue.
+  effect/no-effect readback; no program creates or claims findings/review
+  evidence; fixtures leave no process or database residue.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t02_ -- --nocapture`.
 - Dependency: task-clean T01.
@@ -264,16 +262,16 @@ git fsck --full
 ### T06 Prove Atomic Promotion Reconciliation
 
 - Task ID: `P04-I01-S02-C05-T06`
-- Files/area: REC-01 through REC-09 oracle/reconciliation programs, receipt and
+- Files/area: REC-01 through REC-08 oracle/reconciliation programs, receipt and
   observation tests; narrow lifecycle fixes only for demonstrated divergence.
 - Outcome: accept corrected candidates and independently derive preserved,
-  invalidated, released, evidence-invalidated, removed, added, and replacement
-  sets from old/new snapshots plus graph closure. Exercise direct, ancestor, and
-  transitive dependency changes with active and accepted work.
+  invalidated, released, removed, added, and replacement sets from old/new
+  snapshots plus graph closure. Exercise direct, ancestor, and transitive
+  dependency changes with active and accepted work.
 - RED evidence: omitted/extra closure member, over-invalidation of an independent
-  branch, retained superseded assignment/evidence, lost reservation, copied
-  generation, noncanonical order, or old-key acceptance fails before credit.
-- Acceptance: all nine rows close; promotion is one atomic public effect;
+  branch, retained superseded assignment, lost reservation, copied generation,
+  noncanonical order, or old-key acceptance fails before credit.
+- Acceptance: all eight rows close; promotion is one atomic public effect;
   preserved actions keep identity/generation, replacements receive the next
   generation, invalidated assignments are unusable, reservations release only
   inside the closure, and added/removed tasks seed or disappear exactly once.
@@ -292,8 +290,8 @@ git fsck --full
   proposal and promotion pre-commit failures roll back without residue; restart
   a retained store and continue the same returned/corrected candidate through
   public stdio with identical next action and readback.
-- RED evidence: tampered event closure, partial reservation release, candidate or
-  evidence residue after forced failure, changed post-rebuild bytes, fresh
+- RED evidence: tampered event closure, partial reservation release, candidate
+  residue after forced failure, changed post-rebuild bytes, fresh
   generation after restart, leaked process, or retained fixture fails.
 - Acceptance: all five rows close; interruption uses existing cataloged mutation
   procedures and bounded fixture-owned failure injection; rebuild never consults
@@ -310,7 +308,7 @@ git fsck --full
 - Task ID: `P04-I01-S02-C05-T08`
 - Files/area: COV-01 through COV-04, coverage/operation/scenario registries,
   stable reports, `README.md`, `docs/conformance.md`, and `plans/README.md`.
-- Outcome: link all 49 rows to executed receipt or exact negative/no-effect
+- Outcome: link all 48 rows to executed receipt or exact negative/no-effect
   evidence, register one comprehensive imperative overlay without replacing
   mandatory fast rows, document the exact row/rerun contract, remove stale C05
   planning language, and freeze C06 inputs without creating its detailed plan.
@@ -320,7 +318,8 @@ git fsck --full
 - Acceptance: coverage is bidirectional and byte-stable; every row has one owner
   and evidence link; registry/tier/catalog/docs/index agree; the report states
   topology and replanning closure without claiming later matrices; C06 handoff
-  freezes public scenario, graph, snapshot, reconciliation, and receipt types.
+  freezes public scenario, graph, snapshot, reconciliation, and receipt types
+  while naming the structured report writer and `REC-09` as deferred C06 work.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t08_ -- --nocapture`;
   `cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`;
@@ -333,13 +332,17 @@ git fsck --full
 
 1. The coordinator makes only planning/status commits and keeps canonical
    `main`; no task branch or worktree is created.
-2. Tasks execute strictly T01 through T08. Each uses a fresh zero-history
-   `surgeist-worker` on the clean current main and returns committed evidence.
+2. T01-T05 are implemented. Reopen T01 for an append-only correction proving the
+   new digest, 48-row total, and T06 count of eight; then reopen T02 for an
+   append-only correction removing `REC-09` and finding/evidence obligations.
+   Each uses a fresh zero-history worker, reruns acceptance, and receives a fresh
+   task review over its complete original-plus-correction ordered range.
 3. The coordinator independently checks the committed span and acceptance.
 4. A different fresh zero-history `surgeist-task-reviewer` reviews the complete
    ordered task range. Findings return to a fresh worker and append a fix span.
-5. No later task starts until the current task is clean. Status changes are
-   separate coordinator-owned commits and never enter a task range.
+5. T03-T05 retain their clean verdicts because their contracts are unchanged.
+   T06 starts only after both correction ranges are clean; T06-T08 then execute
+   strictly. Status changes are separate coordinator commits outside task ranges.
 6. After all tasks are clean, set this plan `complete`, run final commands, obtain
    one fresh exact-range holistic review, rerun final main gates, publish by
    proven fast-forward CAS, and read back remote main before C06 planning.
@@ -351,9 +354,9 @@ read-only and use current planning revisions plus exact ordered ranges.
 
 ## 7. Completion
 
-C05 is complete only when all 49 matrix rows are closed through independent
+C05 is complete only when all 48 matrix rows are closed through independent
 prepared expectations, real public execution, exact normalized result and
-readback, and stable receipt/report evidence; every T01-T08 review and the exact
+readback, and stable receipt/coverage evidence; every T01-T08 review and the exact
 cycle holistic review are clean; no active fixture/process/resource remains;
 and the immutable candidate is published and remotely read back on `main`.
 
@@ -392,6 +395,6 @@ textual match. Any executable match blocks completion.
 The handoff freezes the matrix digest and case IDs, typed graph/oracle and public
 program vocabulary, exact dependency error/readiness semantics, accepted versus
 candidate basis, reconciliation receipt/report shapes, rerun command, task and
-holistic verdicts, candidate SHA, remote readback SHA, and C06's still-open
-document/revision/search/snapshot rows. No C06 cycle plan is written before this
-handoff is complete.
+holistic verdicts, candidate SHA, remote readback SHA, and C06's structured
+review-report writer plus deferred `REC-09`. No C06 cycle plan is written before
+this handoff is complete.

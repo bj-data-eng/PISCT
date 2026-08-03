@@ -38,13 +38,12 @@ REC-05	T06	reconciliation	added task	accept candidate containing new task	prior 
 REC-06	T06	reconciliation	removed task	accept candidate omitting task	prior task has lifecycle actions	success	removed task actions invalidate and no replacement action is seeded
 REC-07	T06	reconciliation	active reservation release	accept candidate invalidating checked-out work	Git reservation is active	success	reservation releases atomically and replacement generation advances
 REC-08	T06	reconciliation	stale authority after promotion	use invalidated assignment key and generation	candidate accepted and replacement exists	authorization_denied	new action and accepted basis remain unchanged
-REC-09	T06	reconciliation	planning evidence invalidation	accept candidate changing reviewed revision	current findings and review evidence bind old revision	success	only superseded planning findings and evidence cease to be current
 RES-01	T07	resumption	returned candidate rebuild	rebuild projections after review rejection	candidate returned for authoring	success	accepted candidate interrupted stage and replacement author bytes are identical
-RES-02	T07	resumption	accepted reconciliation rebuild	rebuild projections after promotion	mixed preserved invalidated and replacement actions	success	graph readiness actions generations reservations and evidence bytes are identical
+RES-02	T07	resumption	accepted reconciliation rebuild	rebuild projections after promotion	mixed preserved invalidated and replacement actions	success	graph readiness actions generations and reservations are identical
 RES-03	T07	resumption	proposal rollback	force pre-commit failure during proposal	active implementation	retryable backend failure	no candidate review action lifecycle or cursor residue
-RES-04	T07	resumption	promotion rollback	force pre-commit failure during acceptance	completed planning review	retryable backend failure	candidate review reservations findings and accepted basis remain retryable
+RES-04	T07	resumption	promotion rollback	force pre-commit failure during acceptance	completed planning review	retryable backend failure	candidate review reservations and accepted basis remain retryable
 RES-05	T07	resumption	post-restart continuation	continue returned then corrected candidate through public stdio	fresh process over retained store	success	same deterministic next action and normalized readback as uninterrupted execution
 COV-01	T08	coverage	matrix ownership	validate this TSV	all rows loaded	success	every row is unique task-owned and executed or explicitly negative-proved
 COV-02	T08	coverage	report stability	render topology and replanning coverage	all cases executed	success	report is sorted byte-stable and receipt/readback linked
 COV-03	T08	coverage	tier authority	run comprehensive scenario and mandatory fast rows	registry validated	success	C05 evidence supplements and cannot replace mandatory fast coverage
-COV-04	T08	coverage	C06 handoff	freeze dependency and replanning vocabulary	C05 gates clean	success	no C06 document matrix or detailed C06 plan is created before publication
+COV-04	T08	coverage	C06 handoff	freeze dependency and replanning vocabulary	C05 gates clean	success	no structured review-report implementation or detailed C06 plan is created before publication
