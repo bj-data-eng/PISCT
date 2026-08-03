@@ -114,7 +114,7 @@ readback mapping. Its parser must require:
    `COV-01..COV-04`, with ascending numeric suffixes inside each block;
 3. an owner in T03-T07 and the exact per-task counts above;
 4. closed result tokens `success`, `coordination_rejected`,
-   `stale_generation`, `authorization_denied`, or `retryable backend failure`;
+   `stale_generation`, or `retryable backend failure`;
 5. no undeclared row, narrative-only witness, wildcard, fallback, skipped case,
    or implementation-derived expectation; and
 6. exact matrix digest agreement in the planning-index meta-test.
@@ -150,8 +150,8 @@ git fsck --full
   order, duplicate ID, owner/count, result token, missing family, self/cycle,
   unknown/non-task/cross-project, duplicate-set, and source-order mutations each
   fail closed.
-- Acceptance: all 32 rows parse once; the five owning-task counts and closed result
-  tokens are exact; graph equality is order-independent; batch validation is
+- Acceptance: all 32 rows parse once; the five owning-task counts, five family
+  counts, and four result-token counts are exact; graph equality is order-independent; batch validation is
   atomic; readiness requires accepted immediate reviews; the model imports no
   production lifecycle semantics and starts no process.
 - Commands:
