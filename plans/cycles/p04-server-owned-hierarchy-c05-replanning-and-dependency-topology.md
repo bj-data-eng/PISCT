@@ -177,8 +177,9 @@ git fsck --full
   result envelope, or cleanup fails before receipt credit; observation without
   preparation is a named regression.
 - Acceptance: every one of the 32 rows has one validated public program and normalized
-  readback owner; TSV IDs equal the complete authored/program/runner/registry ID
-  sets with no extra or missing case; no program uses direct store edits or labels;
+  readback owner; TSV IDs equal the complete authored, program, variant, mapping,
+  runner, and registry ID sets, and every representation rejects all 17 deferred
+  IDs; no program uses direct store edits or labels;
   success and rejection receipts commit the oracle only after exact result and
   effect/no-effect readback; no program invokes ordinary or administrative
   planning-review return/accept; fixtures leave no process or database residue.
