@@ -1103,13 +1103,28 @@ optional closed field allowed only with `format: "json"`:
 review_page: null | {
   finding_after: null | canonical lowercase hyphenated UUID,
   evidence_after: null | canonical lowercase hyphenated UUID,
-  limit: 1..128
+  limit: 1..128,
+  as_of_sequence: null | u64
 }
 ```
 
-Omitted and JSON `null` normalize to both cursors null and limit 128. A page on
-summary format, an invalid limit/cursor, or a cursor that does not identify a
-record inside the selected scope is `invalid_input` without effect.
+Omitted and JSON `null` normalize to both cursors null, limit 128, and a null
+as-of sequence. `review_page` requires a non-null canonical `path`; supplying it
+for pathless workspace discovery is `invalid_input` and returns no `scope`. A
+page on summary format, an invalid limit/cursor/as-of sequence, or a cursor that
+does not identify a record inside the selected scope at the pinned sequence is
+`invalid_input` without effect.
+
+For a scoped JSON read with null `as_of_sequence`, the server captures the
+workspace's current committed event sequence inside the same read transaction
+that computes review rows and summary. The response exposes it as required JSON
+`u64` `structuredContent.scope.review_as_of_sequence`. A subsequent page request
+with either non-null cursor must send a non-null pinned value; a cursor with null
+as-of sequence rejects. Non-null values greater than the current committed
+workspace sequence reject. Supplying a non-null prior sequence with null cursors
+restarts that historical page walk from its beginning. All non-review status
+fields remain current at each request; only review pages and `review_summary`
+are evaluated at `review_as_of_sequence`.
 
 Review-record scope uses canonical segment boundaries, never string prefix.
 For a planning finding, membership means its target document path (the terminal
@@ -1187,7 +1202,11 @@ records; meta-tests enforce both directions. Therefore
 identity prefix truncates.
 
 Every summary bucket, total count, and identity prefix is computed over the
-complete scoped record sets before either page cursor is applied. JSON page
+complete scoped record sets at `review_as_of_sequence` before either page cursor
+is applied. A row belongs only when `recorded_sequence <= review_as_of_sequence`.
+Its resolved or invalidated state applies only when the corresponding nullable
+sequence is non-null and `<= review_as_of_sequence`; later transitions are
+ignored for that walk. JSON page
 items are the corresponding ordered slices of those same sets. Page-walking
 from null cursors must yield each matching full record exactly once, and the
 walked totals and derived partitions must equal `review_summary`.
@@ -1294,7 +1313,7 @@ receipt are one transaction and replay identically.
 | stale report generation, context, workspace, assignment, or candidate | existing exact `stale_generation`, `stale_workspace`, or `authorization_denied` class | none |
 | exact report retry after committed receipt | original stable result and derived identities | none beyond original effect |
 | changed report retry for one committed assignment | `coordination_rejected`, not retryable; exact assignment authority | none beyond original effect |
-| review page on summary format, zero/over-128 limit, malformed cursor, or cursor outside selected scope | `invalid_input`, not retryable; selected scope when resolved | none |
+| review page without path, on summary format, with zero/over-128 limit, malformed/out-of-scope cursor, cursor without as-of sequence, or future as-of sequence | `invalid_input`, not retryable; selected scope when resolved, otherwise no scope | none |
 | valid import, missing workspace, expected cursor zero | atomic workspace plus packet success with cursor one | one `BootstrapImported` effect |
 | valid import, active workspace, matching cursor | packet success with cursor advanced once | one `BootstrapImported` effect |
 | first project start with an exact active foreign execution workspace | lifecycle success bound to that repository; caller remains owner and later checkout records distinct actor/target provenance | one atomic replayable `ProjectStarted` effect |
@@ -1954,7 +1973,11 @@ Focused Rust tests must prove:
 - finding/evidence page defaults and 1/128/129 bounds; independent cursors,
   unknown/out-of-scope cursor rejection, complete page walks, canonical
   equals-or-descendant membership at project/initiative/sequence/cycle/task
-  scopes, and workspace/project isolation with page totals and summary parity;
+  scopes, pathless rejection, and workspace/project isolation with page totals
+  and summary parity;
+- review pagination as-of capture, historical restart, cursor-without-token and
+  future-token rejection, plus submission, resolution, and promotion mutations
+  between pages proving stable membership/state and unchanged summary totals;
 - cross-snapshot revision, absent section, stale workspace/generation/context,
   wrong assignment, and changed candidate authority with complete public
   error/readback closure;
