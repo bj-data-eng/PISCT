@@ -1823,6 +1823,10 @@ fn validate_c06_handoff_sources() -> Result<(), C05CoverageError> {
     let readme = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"));
     let conformance = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/conformance.md"));
     let planning = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    let cycle_plan = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md"
+    ));
     for (name, document) in [
         ("README.md", readme),
         ("docs/conformance.md", conformance),
@@ -1849,15 +1853,16 @@ fn validate_c06_handoff_sources() -> Result<(), C05CoverageError> {
             }
         }
     }
-    if !planning.contains("T07 implementation is the current")
-        || !planning.contains("action.\nThe C06 handoff vocabulary")
-        || planning.contains("T07 is complete")
-        || planning.contains("C05 is complete")
-    {
-        return Err(rejected(
-            "planning cursor no longer identifies T07 as current and C05 as in progress",
-        ));
-    }
+    let computed_matrix_digest = super::sha256::digest_hex(MATRIX);
+    let computed_matrix_digest = computed_matrix_digest
+        .strip_prefix("sha256:")
+        .ok_or_else(|| rejected("C05 matrix digest omitted the sha256 tag"))?;
+    super::generated_lifecycle_coverage_tests::validate_current_p04_c05_planning_authority(
+        planning,
+        cycle_plan,
+        computed_matrix_digest,
+    )
+    .map_err(|error| rejected(format!("C05 planning closeout authority: {error:?}")))?;
     let cycle_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plans/cycles");
     let premature_c06 = std::fs::read_dir(cycle_root)
         .map_err(|error| rejected(format!("read active cycle plans: {error}")))?
