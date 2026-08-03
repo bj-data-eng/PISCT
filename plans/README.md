@@ -12,7 +12,7 @@ The standalone P04 packet is the only active planning authority.
 | `plans/cycles/p04-server-owned-hierarchy-c02-declarative-harness-foundation.md` | complete | `0f00faac02fba94f693edfffbf5388524b0c0ca2caa1289e734e39d6caf99e7e` | `5f70414b33c713830cfa83eb2d2e1152423b6671` |
 | `plans/cycles/p04-server-owned-hierarchy-c03-lifecycle-authority-matrix.md` | complete | `9001ee145bc93636c1600470cd02f19bd3c111e77401982823cf544b9f3f1b14` | `8d588fff59d6c72c4adebd821d2c616cc5f92a54` |
 | `plans/cycles/p04-server-owned-hierarchy-c04-generated-lifecycle-model-cases.md` | complete | `fe72fddd0cd30279c0d012ec9fd4daaa58192d4c7969d691fb9d1520e86f02a7` | `3368e1fcf6687820f27cb97f46545a9a4c9e8062` |
-| `plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md` | in progress | `9f3cfc2d28ebd0ca3fd12dca2ef00d0050ff22fd1f791aa67081a4c81543684c` | `02ca435fde3ad9b2ad0277c66522686dc6e407a4` |
+| `plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md` | in progress | `6e47465b194b56d94780457c552adef9283f43d7be4cbbc1a0adaa717be40432` | `d19fe26b9af52c7cf7b88fef3ad37ad0a6d923da` |
 | `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv` | reviewed companion matrix | `d7f75dcebfd97984051006bb40ec86b6a9ec1278eb3480acd6bbc5eb436518fa` | `3b6e348e4f49e14c2b453b11af58e37877e4e657` |
 
 `C04 Generated Lifecycle Model Cases` received a clean holistic verdict, was
@@ -21,7 +21,7 @@ published, and was remotely read back at
 types, pair report, template capabilities, receipt schema, and filters while
 leaving dependency topology and active replanning to C05. The current cycle is
 `C05 Replanning And Dependency Topology` at that exact base. Its revised 32-row
-matrix and 373-line cycle plan received a clean planning review. T03 remains
+matrix and 386-line cycle plan received a clean planning review. T03 remains
 task-clean at `86bba2290f8b898fd37ce67f7fad82f895d1a76d`; T04 remains task-clean at
 `0a60c7029ddd97b604c12d79ddc5701e952a4bbd`. The prior T01, T02, and T05 ranges
 at `492e519b5f92e4632f62513691d6d173c8ba888d`,
