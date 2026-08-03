@@ -576,9 +576,6 @@ fn expected_post_stage(cell: &CapabilityCell) -> &'static str {
         | LifecycleAction::Reseed
         | LifecycleAction::RecordCompletion
         | LifecycleAction::Complete => public_stage(cell.stage),
-        LifecycleAction::ReturnAssignment if cell.stage == Stage::PlanningReview => {
-            "planning_review"
-        }
         LifecycleAction::ReturnAssignment => "authored_planning",
         LifecycleAction::RequestCorrection => "authored_planning",
         LifecycleAction::Invalidate => "implementation",
@@ -1193,7 +1190,7 @@ fn authored_correction() -> AuthoredTemplate {
             "return-assignment-readback",
             "primary",
             "P01",
-            "planning_review",
+            "authored_planning",
         ),
         reserve_step("correction-reserve", "primary"),
         readback("correction-reserve-readback", "primary", "P01"),

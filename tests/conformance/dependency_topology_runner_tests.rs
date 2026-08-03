@@ -6,6 +6,31 @@ use super::dependency_topology_runner::{
 };
 
 #[test]
+fn p04_c05_t05_deferred_planning_review_return_accept_paths_are_absent() {
+    let lifecycle = include_str!("../../src/coordination/lifecycle.rs");
+    let mcp = include_str!("../../src/coordination/mcp.rs");
+
+    for deferred_marker in [
+        "transition_assignment_with_planning_review_decision",
+        "return_planning_review_assignment_for_retry",
+        "administrative planning-review return",
+    ] {
+        assert!(
+            !lifecycle.contains(deferred_marker),
+            "C05 retained deferred lifecycle behavior marked by {deferred_marker:?}"
+        );
+    }
+    assert!(
+        !mcp.contains("p04_c05_t05_admin_planning_review_return_is_atomic"),
+        "C05 retained its administrative planning-review return test path"
+    );
+    assert!(
+        lifecycle.contains("transition_planning_snapshot_review"),
+        "pre-T05 planning-review transition behavior must remain available"
+    );
+}
+
+#[test]
 fn p04_c05_t05_replanning_rows_produce_one_real_authoritative_receipt_each() {
     let receipts = execute_reviewed_replanning()
         .expect("RPL-01 through RPL-03 require real stdio execution evidence");
