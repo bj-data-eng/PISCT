@@ -142,6 +142,8 @@ git fsck --full
   `tests/conformance/dependency_replanning_matrix.rs` and focused tests;
   `dependency_replanning_program.rs` and existing program tests only for the
   minimum synchronized 32-ID compatibility bridge required by the all-target gate;
+  `dependency_topology_runner.rs` and its focused tests for the same count bridge;
+  `generated_lifecycle_coverage_tests.rs` for reviewed index/digest expectations;
   `tests/conformance/mod.rs` only for module registration.
 - Outcome: parse the fixed matrix into closed case/family/result types and add a
   test-owned `OracleDependencyGraph` with task identities, canonical edges,
@@ -157,8 +159,9 @@ git fsck --full
   counts, and four result-token counts are exact; graph equality is order-independent; batch validation is
   atomic; readiness requires accepted immediate reviews; the model imports no
   production lifecycle semantics and starts no process. Existing authored-row
-  and runner-count assertions consume the same 32 IDs so the complete task gate
-  is green; removal of residual deferred variants/mappings remains T02-owned.
+  and replanning-runner assertions consume exactly RPL-01..03, planning-index
+  expectations match the reviewed packet/current cursor, and the complete task
+  gate is green; removal of residual deferred variants/mappings remains T02-owned.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t01_ -- --nocapture`.
 - Dependency: reviewed C05 plan and companion digest.
