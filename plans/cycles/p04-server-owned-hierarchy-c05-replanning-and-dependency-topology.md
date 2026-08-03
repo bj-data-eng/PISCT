@@ -164,7 +164,8 @@ git fsck --full
   gate is green; removal of residual deferred variants/mappings remains T02-owned.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t01_ -- --nocapture`.
-- Dependency: reviewed C05 plan and companion digest.
+- Dependency: reviewed C05 plan/companion digest and coordinator-synchronized
+  `plans/README.md` artifact rows/current-cursor narrative at the assignment base.
 - Intended commit: `test(conformance): freeze dependency replanning matrix`.
 
 ### T02 Build Public Programs And Prepared Observation Closure
@@ -255,10 +256,11 @@ git fsck --full
 - Outcome: publish one replacement snapshot during implementation, freeze
   authored mutations, and reject nesting. Preserve the accepted basis without
   submitting or administratively returning the planning review.
-- RED evidence: the composed T05 range initially retains deferred RPL programs
-  and ordinary/admin return branches; exact range inspection plus focused tests
-  fail until those deltas are absent. Missing transition/readback, freeze residue,
-  stale retry advance, or nested candidate replacement is detected.
+- RED evidence: after T02 removes deferred program representations, the composed
+  T05 range still retains C05-added ordinary/admin return/accept branches; exact
+  range inspection plus focused tests fail until those deltas are absent. Missing
+  transition/readback, freeze residue, stale retry advance, or nested candidate
+  replacement is detected.
 - Acceptance: three rows close through public stdio; candidate basis, review
   assignment, generation, context key, lifecycle revision, accepted basis, and
   allocation cursor match the oracle. The complete ordered T05 range retains only
@@ -313,7 +315,8 @@ git fsck --full
 ## 6. Execution And Review Order
 
 1. The coordinator makes only planning/status commits and keeps canonical
-   `main`; no task branch or worktree is created.
+   `main`; no task branch or worktree is created. Before T01, it synchronizes
+   `plans/README.md` to the reviewed plan/matrix revisions and T01 current cursor.
 2. T01-T05 are implemented. Reopen T01 for the digest/counts plus minimum
    synchronized 32-ID program compatibility needed to keep its all-target gate
    green; reopen T02 to remove all residual deferred variants/mappings and prove
