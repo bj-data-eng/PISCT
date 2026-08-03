@@ -202,30 +202,23 @@ fn p04_c05_sentence_records(paragraph: &str) -> Vec<String> {
     records
 }
 
-fn p04_c05_html_end(source: &str, start: usize) -> Option<usize> {
+fn p04_c05_contains_html_syntax(source: &str) -> bool {
     let bytes = source.as_bytes();
-    if source[start..].starts_with("<!--") {
-        return source[start + 4..]
-            .find("-->")
-            .map(|offset| start + 4 + offset + 3);
-    }
-    let next = *bytes.get(start + 1)?;
-    if !(next.is_ascii_alphabetic() || matches!(next, b'/' | b'!' | b'?')) {
-        return None;
-    }
-
-    let mut quote = None;
-    let mut cursor = start + 1;
-    while let Some(&byte) = bytes.get(cursor) {
-        match (quote, byte) {
-            (Some(delimiter), candidate) if candidate == delimiter => quote = None,
-            (None, b'\'' | b'"') => quote = Some(byte),
-            (None, b'>') => return Some(cursor + 1),
-            _ => {}
+    bytes.iter().enumerate().any(|(start, byte)| match *byte {
+        b'<' => {
+            let mut cursor = start + 1;
+            while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
+                cursor += 1;
+            }
+            bytes.get(cursor).is_some_and(|next| {
+                next.is_ascii_alphabetic() || matches!(next, b'/' | b'!' | b'?')
+            })
         }
-        cursor += 1;
-    }
-    None
+        b'&' => bytes
+            .get(start + 1)
+            .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'#'),
+        _ => false,
+    })
 }
 
 fn p04_c05_link_destination_end(source: &str, start: usize) -> Option<usize> {
@@ -254,39 +247,6 @@ fn p04_c05_link_destination_end(source: &str, start: usize) -> Option<usize> {
         cursor += 1;
     }
     None
-}
-
-fn p04_c05_html_entity(source: &str, start: usize) -> Option<(Option<char>, usize)> {
-    let relative_end = source[start + 1..].find(';')?;
-    if relative_end > 16 {
-        return None;
-    }
-    let end = start + 1 + relative_end;
-    let entity = &source[start + 1..end];
-    let value = if let Some(hex) = entity
-        .strip_prefix("#x")
-        .or_else(|| entity.strip_prefix("#X"))
-    {
-        u32::from_str_radix(hex, 16).ok()?
-    } else if let Some(decimal) = entity.strip_prefix('#') {
-        decimal.parse::<u32>().ok()?
-    } else {
-        return match entity {
-            "Tab" | "NewLine" | "nbsp" => Some((Some(' '), end + 1)),
-            _ => None,
-        };
-    };
-    let decoded = char::from_u32(value)?;
-    let rendered = if decoded.is_ascii() {
-        Some(decoded)
-    } else if decoded.is_whitespace() {
-        Some(' ')
-    } else if matches!(value, 0x200b | 0x200c | 0x200d | 0x2060 | 0xfeff) {
-        None
-    } else {
-        return None;
-    };
-    Some((rendered, end + 1))
 }
 
 fn p04_c05_markdown_delimiters(source: &str) -> Vec<bool> {
@@ -344,25 +304,6 @@ fn normalize_p04_c05_authority_markdown(source: &str) -> String {
     let mut cursor = 0;
     while let Some(&byte) = bytes.get(cursor) {
         match byte {
-            b'<' => {
-                if let Some(end) = p04_c05_html_end(source, cursor) {
-                    cursor = end;
-                } else {
-                    rendered.push('<');
-                    cursor += 1;
-                }
-            }
-            b'&' => {
-                if let Some((character, end)) = p04_c05_html_entity(source, cursor) {
-                    if let Some(character) = character {
-                        rendered.push(character);
-                    }
-                    cursor = end;
-                } else {
-                    rendered.push('&');
-                    cursor += 1;
-                }
-            }
             b']' if delimiters[cursor] => {
                 cursor += 1;
                 if let Some(end) = p04_c05_link_destination_end(source, cursor) {
@@ -403,6 +344,11 @@ fn p04_c05_active_packet(index: &str) -> Result<P04C05ActivePacket, P04C05Planni
     {
         return Err(P04C05PlanningIndexError::MissingAuthority(
             "canonical ASCII Markdown structure",
+        ));
+    }
+    if p04_c05_contains_html_syntax(index) {
+        return Err(P04C05PlanningIndexError::MissingAuthority(
+            "HTML-free planning authority",
         ));
     }
     for heading in [ACTIVE_HEADING, HISTORICAL_HEADING] {
@@ -1008,6 +954,103 @@ fn p04_c05_inline_authority_variants(source: &str, marker: &str) -> Vec<(&'stati
     .collect()
 }
 
+fn p04_c05_html_concealed_authority_variants(
+    source: &str,
+    marker: &str,
+) -> Vec<(&'static str, String)> {
+    let split = marker.len() / 2;
+    let named_zero_width_marker =
+        format!("{}&ZeroWidthSpace;{}", &marker[..split], &marker[split..]);
+    let unquoted_source = source
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':') {
+                char::from(byte).to_string()
+            } else {
+                format!("&#{byte};")
+            }
+        })
+        .collect::<String>();
+    let named_entities = [
+        "ZeroWidthSpace",
+        "zwnj",
+        "zwj",
+        "NoBreak",
+        "NegativeVeryThinSpace",
+    ];
+    let mut variants = vec![
+        ("HTML comment", format!("<!-- {source} -->")),
+        (
+            "double-quoted HTML attribute",
+            format!("<span data-authority=\"{source}\">archived</span>"),
+        ),
+        (
+            "single-quoted HTML attribute",
+            format!("<span data-authority='{source}'>archived</span>"),
+        ),
+        (
+            "unquoted HTML attribute",
+            format!("<span data-authority={unquoted_source}>archived</span>"),
+        ),
+        (
+            "nested HTML attribute",
+            format!("<span><em data-authority=\"{source}\">archived</em></span>"),
+        ),
+        ("HTML tag text", format!("<span>{source}</span>")),
+        (
+            "unterminated HTML comment",
+            source.replacen(marker, &format!("<!--{named_zero_width_marker}"), 1),
+        ),
+        (
+            "malformed HTML comment",
+            source.replacen(marker, &format!("<!-{named_zero_width_marker}->"), 1),
+        ),
+        (
+            "unterminated HTML tag",
+            source.replacen(
+                marker,
+                &format!("<span data-authority=\"{named_zero_width_marker}\""),
+                1,
+            ),
+        ),
+        (
+            "unterminated quoted HTML attribute",
+            source.replacen(
+                marker,
+                &format!("<span data-authority=\"{named_zero_width_marker}"),
+                1,
+            ),
+        ),
+        (
+            "numeric HTML entity without semicolon",
+            source.replacen(
+                marker,
+                &format!("{}&#8203{}", &marker[..split], &marker[split..]),
+                1,
+            ),
+        ),
+        (
+            "named HTML entity without semicolon",
+            source.replacen(
+                marker,
+                &format!("{}&nbsp{}", &marker[..split], &marker[split..]),
+                1,
+            ),
+        ),
+    ];
+    variants.extend(named_entities.into_iter().map(|entity| {
+        (
+            "named zero-width HTML entity",
+            source.replacen(
+                marker,
+                &format!("{}&{entity};{}", &marker[..split], &marker[split..]),
+                1,
+            ),
+        )
+    }));
+    variants
+}
+
 fn p04_c05_alternate_authority_claims(
     state: P04C05AdministrativeState,
 ) -> Vec<(&'static str, String, &'static str)> {
@@ -1509,6 +1552,67 @@ fn p04_c05_t07_combined_block_and_inline_authorities_are_rejected_in_both_states
                         "{wrapper} plus inline delimiter conflicting alternate {claim_name} claim in {state:?}"
                     ),
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn p04_c05_t07_html_concealed_authorities_are_rejected_in_both_states() {
+    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    for state in [
+        P04C05AdministrativeState::InProgress,
+        P04C05AdministrativeState::Complete,
+    ] {
+        let index = planning_index_with_administrative_state(checked_in_index, state);
+        for (claim_name, alternate, marker) in p04_c05_alternate_authority_claims(state) {
+            for (concealment, concealed_claim) in
+                p04_c05_html_concealed_authority_variants(&alternate, marker)
+            {
+                let conflicting = planning_index_with_historical_record(&index, &concealed_claim);
+                assert_p04_c05_closeout_authority_rejected(
+                    &conflicting,
+                    state,
+                    &format!("{concealment} conflicting alternate {claim_name} claim in {state:?}"),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn p04_c05_t07_wrapped_html_concealed_authorities_are_rejected_in_both_states() {
+    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    for state in [
+        P04C05AdministrativeState::InProgress,
+        P04C05AdministrativeState::Complete,
+    ] {
+        let index = planning_index_with_administrative_state(checked_in_index, state);
+        for (claim_name, alternate, marker) in p04_c05_alternate_authority_claims(state) {
+            for (concealment, concealed_claim) in
+                p04_c05_html_concealed_authority_variants(&alternate, marker)
+            {
+                for wrapper in [
+                    "list item",
+                    "table cell",
+                    "fenced code",
+                    "blockquote",
+                    "heading",
+                    "indented code",
+                ] {
+                    let conflicting = planning_index_with_wrapped_historical_record(
+                        &index,
+                        wrapper,
+                        &concealed_claim,
+                    );
+                    assert_p04_c05_closeout_authority_rejected(
+                        &conflicting,
+                        state,
+                        &format!(
+                            "{wrapper} plus {concealment} conflicting alternate {claim_name} claim in {state:?}"
+                        ),
+                    );
+                }
             }
         }
     }
