@@ -24,26 +24,11 @@ NEG-12	T04	invalid topology	active candidate freeze	add valid edge while replace
 NEG-13	T04	invalid topology	mixed batch dependency failure	insert valid document section and add self edge	T01 pending with unchanged document	coordination_rejected	document graph readiness lifecycle revision and allocation cursor have no effect
 NEG-14	T04	invalid topology	mixed batch document failure	replace unknown document section and add valid T01 edge to T02	both tasks pending with no dependency	coordination_rejected	document graph readiness lifecycle revision and allocation cursor have no effect
 RPL-01	T05	replanning	active proposal	publish replacement snapshot during implementation	accepted snapshot and active assignments	success	candidate basis and one planning-review action appear atomically
-RPL-02	T05	replanning	candidate freeze	attempt next mutation submit verify correction and dependency edit	candidate under review	coordination_rejected	each operation has exact public no-effect readback
+RPL-02	T05	replanning	candidate freeze	attempt authoring mutation correction and dependency edit	candidate under review	coordination_rejected	each operation has exact public no-effect readback
 RPL-03	T05	replanning	nested proposal	publish a second candidate	one candidate is active	coordination_rejected	candidate basis review action and lifecycle stage are unchanged
-RPL-04	T05	replanning	review rejection	submit planning review as rejected	candidate review checked out	success	accepted basis remains candidate returns to authoring and implementation is interrupted
-RPL-05	T05	replanning	returned author resumption	return and reseed replacement author	candidate returned for correction	success	exact retry retains key and reseed advances generation without changing accepted basis
-RPL-06	T05	replanning	revised candidate after rejection	publish corrected snapshot and reserve review	returned author completed	success	one new review action closes the corrected candidate basis
 RPL-07	T05	replanning	review assignment return	return and reserve planning-review assignment	candidate review pending or checked out	success	exact retry retains assignment and reseed advances only its generation
-REC-01	T06	reconciliation	independent preservation	accept candidate changing T01	T03 independent of T01	success	T03 action assignment and generation are preserved
-REC-02	T06	reconciliation	direct task replacement	accept candidate changing T01	T01 has accepted or active work	success	T01 work and immediate review invalidate and replacement generation advances
-REC-03	T06	reconciliation	dependency closure	accept candidate changing T01	T02 depends transitively on T01	success	T01 and the full dependent closure invalidate and reseed in canonical order
-REC-04	T06	reconciliation	ancestor closure	accept candidate changing cycle or sequence revision	multiple descendant tasks exist	success	all affected descendants invalidate while unrelated branches remain
-REC-05	T06	reconciliation	added task	accept candidate containing new task	prior accepted snapshot lacks task	success	new pending implementation action is seeded without disturbing preserved work
-REC-06	T06	reconciliation	removed task	accept candidate omitting task	prior task has lifecycle actions	success	removed task actions invalidate and no replacement action is seeded
-REC-07	T06	reconciliation	active reservation release	accept candidate invalidating checked-out work	Git reservation is active	success	reservation releases atomically and replacement generation advances
-REC-08	T06	reconciliation	stale authority after promotion	use invalidated assignment key and generation	candidate accepted and replacement exists	authorization_denied	new action and accepted basis remain unchanged
-RES-01	T07	resumption	returned candidate rebuild	rebuild projections after review rejection	candidate returned for authoring	success	accepted candidate interrupted stage and replacement author bytes are identical
-RES-02	T07	resumption	accepted reconciliation rebuild	rebuild projections after promotion	mixed preserved invalidated and replacement actions	success	graph readiness actions generations and reservations are identical
-RES-03	T07	resumption	proposal rollback	force pre-commit failure during proposal	active implementation	retryable backend failure	no candidate review action lifecycle or cursor residue
-RES-04	T07	resumption	promotion rollback	force pre-commit failure during acceptance	completed planning review	retryable backend failure	candidate review reservations and accepted basis remain retryable
-RES-05	T07	resumption	post-restart continuation	continue returned then corrected candidate through public stdio	fresh process over retained store	success	same deterministic next action and normalized readback as uninterrupted execution
-COV-01	T08	coverage	matrix ownership	validate this TSV	all rows loaded	success	every row is unique task-owned and executed or explicitly negative-proved
-COV-02	T08	coverage	report stability	render topology and replanning coverage	all cases executed	success	report is sorted byte-stable and receipt/readback linked
-COV-03	T08	coverage	tier authority	run comprehensive scenario and mandatory fast rows	registry validated	success	C05 evidence supplements and cannot replace mandatory fast coverage
-COV-04	T08	coverage	C06 handoff	freeze dependency and replanning vocabulary	C05 gates clean	success	no structured review-report implementation or detailed C06 plan is created before publication
+RES-03	T06	resumption	proposal rollback	force pre-commit failure during proposal	active implementation	retryable backend failure	no candidate review action lifecycle or cursor residue
+COV-01	T07	coverage	matrix ownership	validate this TSV	all rows loaded	success	every row is unique task-owned and executed or explicitly negative-proved
+COV-02	T07	coverage	report stability	render topology and replanning coverage	all cases executed	success	report is sorted byte-stable and receipt/readback linked
+COV-03	T07	coverage	tier authority	run comprehensive scenario and mandatory fast rows	registry validated	success	C05 evidence supplements and cannot replace mandatory fast coverage
+COV-04	T07	coverage	C06 handoff	freeze dependency and pre-submission candidate vocabulary	C05 gates clean	success	no planning-review submission or detailed C06 plan is created before publication

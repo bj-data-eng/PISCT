@@ -9,18 +9,17 @@
 - Reviewed specification: `plans/specs/p04-server-owned-hierarchy.md`
 - Specification revision: `32fc3f86bc647bcbc97e4ab4c4680b1e39d806cd524738769ff91898a2903f9b`
 - Specification commit: `5d8fdeb415e9b5645309cab5d53f7478e38ac4f7`
-- Applicable specification sections: 8, 10-14, 15-16, and dependency,
-  replanning, lifecycle, restart, and catalog evidence in acceptance 7-13, 17,
-  and 26. Structured planning-review reports in Section 11.1 and acceptance 27
-  are excluded and owned by C06.
+- Applicable specification sections: 8, 10, 11 excluding 11.1, 12-16, and
+  dependency and pre-submission replanning evidence in acceptance 7-13, 17, and
+  26. Section 11.1 and acceptance 27 are excluded and owned by C06.
 - Reviewed sequence: `plans/sequences/p04-server-owned-hierarchy.md`
-- Sequence revision: `d3d0beafd5f964459a7d9deffd8e13d47598d04ca5b6bf27656f9ccbe41b465a`
-- Sequence commit: `f4f560b1a5c2e66d9f1d167503e632ba1824be0e`
+- Sequence revision: `96e73f8bdb355408840153e1c46655518905db48c0b224540d28f56a68937246`
+- Sequence commit: `f08408aa556822adbc12d976148d9f6498703c38`
 - Sequence entry: `C05 Replanning And Dependency Topology`
-- Bounded outcome: execute the closed dependency graph and active-replanning
-  matrix through real public edits, normalized public readbacks, and a
-  test-owned oracle; reject invalid graphs without effect; and prove promotion
-  preserves, invalidates, releases, and reseeds exactly the derived closure.
+- Bounded outcome: execute the closed dependency graph and pre-submission
+  candidate matrix through real public edits, normalized public readbacks, and
+  a test-owned oracle; reject invalid graphs without effect; and prove candidate
+  proposal, freeze, nesting, assignment return, and proposal rollback.
 
 ## 2. Boundary
 
@@ -30,27 +29,27 @@ and label-independent readback rules are immutable inputs. C05 does not add a
 dependency axis to generated lifecycle cases and does not reinterpret C04
 receipts.
 
-C05 owns only dependency topology and active replanning:
+C05 owns only dependency topology and pre-submission candidate behavior:
 
 ```text
 AuthoredTopologyRow -> ValidatedTopologyCase -> OracleDependencyGraph
   -> PublicTopologyProgram -> ExecutedTopologyReceipt
   -> ObservedTopologyClosure
 
-AcceptedPlanningBasis -> CandidatePlanningBasis -> PlanningReviewDecision
-  -> DerivedReconciliation -> ObservedReplanningClosure
+AcceptedPlanningBasis -> CandidatePlanningBasis -> FrozenCandidate
+  -> ReturnedReviewAssignment -> ObservedCandidateClosure
 ```
 
 The test-owned graph/oracle defines expected edges, readiness, eligible action,
-candidate basis, invalidation closure, preservation set, released reservation,
-replacement generation, and no-effect state before transport. Production
-results and status output are observations only. An expectation is prepared
-before the request executes; observation rejects an absent prepared intent.
+candidate basis, frozen state, returned assignment, and no-effect state before
+transport. Production results and status output are observations only. An
+expectation is prepared before execution; observation rejects its absence.
 
 The following remain outside C05:
 
-- structured planning-review reports, findings/evidence, and `REC-09` owned by
-  C06;
+- every returned/accepted planning-review submission, structured report,
+  finding/evidence record, promotion reconciliation, and dependent restart or
+  rollback row owned by C06;
 - document revision/search/snapshot matrices owned by C07 and generated-plan
   and drift behavior owned by C08;
 - workspace/target, administration, Git, verification, publication-recovery,
@@ -84,11 +83,10 @@ or certify a public effect.
 - Readiness contract: a dependent becomes eligible only after every prerequisite
   implementation and immediate task review are accepted. Multiple eligible
   actions use existing lifecycle precedence and numeric path order.
-- Replanning contract: one candidate freezes mutable accepted work until its
-  review returns or accepts. Rejection preserves the accepted basis and returns
-  deterministic authoring. Acceptance derives one atomic preservation,
-  invalidation, reservation-release, and reseeding set. C05 neither creates nor
-  claims findings or review evidence.
+- Candidate contract: one proposal freezes mutable accepted work. Nested
+  proposals and authored mutations reject without effect; returning and
+  reseeding its review assignment is deterministic. C05 makes no planning-review
+  submission and neither creates nor claims findings or review evidence.
 - Dependencies/features/MSRV: no new dependency, feature, build target, external
   software, network acquisition, lockfile change, or MSRV change.
 - Generated artifacts: none. The companion TSV is reviewed authored planning
@@ -100,9 +98,9 @@ or certify a public effect.
 The cycle-owned organizational supplement is
 `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv`,
 SHA-256
-`00ebd4cf6977e49c6b9c3c08ce18dc9884b476c824d384538e08879b2d6cbfa0`.
-It contains one header plus 48 case rows: T03 owns 10, T04 owns 14, T05 owns 7,
-T06 owns 8, T07 owns 5, and T08 owns 4. T01 and T02 build their shared authority.
+`4d8bd4b79e61795f905bc5b5966e18672e559d9a8f443b1915330ecf035c1ff7`.
+It contains one header plus 33 case rows: T03 owns 10, T04 owns 14, T05 owns 4,
+T06 owns 1, and T07 owns 4. T01 and T02 build their shared authority.
 
 The Markdown cycle plan remains the sole task, command, review, landing, and
 handoff authority. The TSV owns only exact case IDs and their task/family,
@@ -111,10 +109,10 @@ readback mapping. Its parser must require:
 
 1. exact UTF-8/LF bytes, one header, eight nonempty columns, and one final
    newline;
-2. unique case IDs in canonical task/family block order `TOP-01..TOP-10`,
-   `NEG-01..NEG-14`, `RPL-01..RPL-07`, `REC-01..REC-08`, `RES-01..RES-05`,
-   then `COV-01..COV-04`, with ascending numeric suffixes inside each block;
-3. an owner in T03-T08 and the exact per-task counts above;
+2. unique case IDs in canonical block order `TOP-01..TOP-10`,
+   `NEG-01..NEG-14`, `RPL-01..RPL-03`, `RPL-07`, `RES-03`, then
+   `COV-01..COV-04`, with ascending numeric suffixes inside each block;
+3. an owner in T03-T07 and the exact per-task counts above;
 4. closed result tokens `success`, `coordination_rejected`,
    `stale_generation`, `authorization_denied`, or `retryable backend failure`;
 5. no undeclared row, narrative-only witness, wildcard, fallback, skipped case,
@@ -127,7 +125,7 @@ or dynamically widen the row.
 
 ## 5. Tasks
 
-Every T01-T08 task runs its task-specific commands plus this exact task gate:
+Every T01-T07 task runs its task-specific commands plus this exact task gate:
 
 ```sh
 cargo fmt --check
@@ -152,7 +150,7 @@ git fsck --full
   order, duplicate ID, owner/count, result token, missing family, self/cycle,
   unknown/non-task/cross-project, duplicate-set, and source-order mutations each
   fail closed.
-- Acceptance: all 48 rows parse once; the six owning-task counts and five result
+- Acceptance: all 33 rows parse once; the five owning-task counts and closed result
   tokens are exact; graph equality is order-independent; batch validation is
   atomic; readiness requires accepted immediate reviews; the model imports no
   production lifecycle semantics and starts no process.
@@ -176,7 +174,7 @@ git fsck --full
 - RED evidence: missing capability, operation, capture, full status readback,
   prepared intent, exact client/target, result envelope, or cleanup fails before
   receipt credit. Calling observation without preparation is a named regression.
-- Acceptance: every row has one validated public program and normalized
+- Acceptance: every one of the 33 rows has one validated public program and normalized
   readback owner; no program uses direct store edits or labels as authority;
   success and rejection receipts commit the oracle only after exact result and
   effect/no-effect readback; no program creates or claims findings/review
@@ -236,113 +234,79 @@ git fsck --full
 - Dependency: task-clean T03.
 - Intended commit: `fix(coordination): validate dependency graph edits`.
 
-### T05 Close Proposal Review Rejection And Return
+### T05 Close Candidate Freeze And Review Assignment Return
 
 - Task ID: `P04-I01-S02-C05-T05`
-- Files/area: RPL-01 through RPL-07 programs, oracle transitions, receipts, and
-  focused tests; production lifecycle code only for a proven divergence.
+- Files/area: RPL-01 through RPL-03 and RPL-07 programs, oracle transitions,
+  receipts, focused tests, and narrow lifecycle fixes for proven divergence.
 - Outcome: publish one replacement snapshot during implementation, freeze
-  accepted mutations, reject nesting, exercise planning-review rejection,
-  return/reseed the replacement author and reviewer, then publish and reserve a
-  corrected candidate. Preserve the accepted basis until acceptance.
-- RED evidence: each missing transition or readback fails; mutations that leave
-  residue during candidate freeze, rejection that changes accepted basis, stale
-  retry that advances incorrectly, or nested publication that replaces the
-  active candidate are detected.
-- Acceptance: seven rows close through public stdio; candidate basis, interrupted
-  stage, review/author assignment, generation, context key, lifecycle revision,
-  accepted basis, and allocation cursor match the oracle after every result;
-  returned and restarted planning select deterministically.
+  authored mutations, reject nesting, and return/reseed its planning-review
+  assignment. Preserve the accepted basis without submitting the review.
+- RED evidence: each missing transition/readback fails; mutation residue during
+  freeze, stale retry advance, nested candidate replacement, or nondeterministic
+  review return/reseed is detected.
+- Acceptance: four rows close through public stdio; candidate basis, review
+  assignment, generation, context key, lifecycle revision, accepted basis, and
+  allocation cursor match the oracle; no program submits a planning review.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t05_ -- --nocapture`;
   `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`.
 - Dependency: task-clean T04.
-- Intended commit: `test(conformance): close active replanning returns`.
+- Intended commit: `test(conformance): close candidate freeze coverage`.
 
-### T06 Prove Atomic Promotion Reconciliation
+### T06 Prove Candidate Proposal Rollback
 
 - Task ID: `P04-I01-S02-C05-T06`
-- Files/area: REC-01 through REC-08 oracle/reconciliation programs, receipt and
-  observation tests; narrow lifecycle fixes only for demonstrated divergence.
-- Outcome: accept corrected candidates and independently derive preserved,
-  invalidated, released, removed, added, and replacement sets from old/new
-  snapshots plus graph closure. Exercise direct, ancestor, and transitive
-  dependency changes with active and accepted work.
-- RED evidence: omitted/extra closure member, over-invalidation of an independent
-  branch, retained superseded assignment, lost reservation, copied generation,
-  noncanonical order, or old-key acceptance fails before credit.
-- Acceptance: all eight rows close; promotion is one atomic public effect;
-  preserved actions keep identity/generation, replacements receive the next
-  generation, invalidated assignments are unusable, reservations release only
-  inside the closure, and added/removed tasks seed or disappear exactly once.
+- Files/area: RES-03 private interruption program, projection assertions, and
+  cleanup checks; narrow lifecycle fixes only for demonstrated divergence.
+- Outcome: force proposal failure before commit and prove candidate, review
+  action, lifecycle, graph, cursor, and receipt state roll back without residue.
+- RED evidence: any candidate/review action, partial event, changed readback,
+  leaked process, or retained fixture after the injected failure blocks credit.
+- Acceptance: RES-03 closes through the cataloged bounded failure injection;
+  public readback equals pre-state and cleanup reports zero live processes.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t06_ -- --nocapture`;
   `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`.
 - Dependency: task-clean T05.
-- Intended commit: `test(conformance): prove replanning reconciliation`.
+- Intended commit: `test(conformance): prove candidate proposal rollback`.
 
-### T07 Close Replay Rollback And Process Resumption
+### T07 Close Coverage Registry Documentation And C06 Handoff
 
 - Task ID: `P04-I01-S02-C05-T07`
-- Files/area: RES-01 through RES-05; private interruption tests, stdio restart
-  programs, projection rebuild assertions, and cleanup checks.
-- Outcome: rebuild returned and accepted planning states byte-for-byte; prove
-  proposal and promotion pre-commit failures roll back without residue; restart
-  a retained store and continue the same returned/corrected candidate through
-  public stdio with identical next action and readback.
-- RED evidence: tampered event closure, partial reservation release, candidate
-  residue after forced failure, changed post-rebuild bytes, fresh
-  generation after restart, leaked process, or retained fixture fails.
-- Acceptance: all five rows close; interruption uses existing cataloged mutation
-  procedures and bounded fixture-owned failure injection; rebuild never consults
-  live Git for semantic authority; restarted execution matches uninterrupted
-  oracle state and cleanup reports zero live processes.
-- Commands:
-  `cargo test --offline --locked --test mcp_conformance p04_c05_t07_ -- --nocapture`;
-  `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`.
-- Dependency: task-clean T06.
-- Intended commit: `test(conformance): close replanning resumption`.
-
-### T08 Close Coverage Registry Documentation And C06 Handoff
-
-- Task ID: `P04-I01-S02-C05-T08`
 - Files/area: COV-01 through COV-04, coverage/operation/scenario registries,
   stable reports, `README.md`, `docs/conformance.md`, and `plans/README.md`.
-- Outcome: link all 48 rows to executed receipt or exact negative/no-effect
-  evidence, register one comprehensive imperative overlay without replacing
-  mandatory fast rows, document the exact row/rerun contract, remove stale C05
-  planning language, and freeze C06 inputs without creating its detailed plan.
-- RED evidence: duplicate/missing/unowned/unexecuted row, report ordering drift,
-  receipt-free credit, comprehensive evidence satisfying fast-only rows, stale
-  matrix digest/count, undocumented rerun, or premature C06 plan fails.
+- Outcome: link all 33 rows to executed receipt or exact negative/no-effect
+  evidence, register one comprehensive imperative overlay, document the rerun
+  contract, and freeze C06 inputs without creating its detailed plan.
+- RED evidence: duplicate/missing/unowned/unexecuted row, report-order drift,
+  receipt-free credit, stale digest/count, undocumented rerun, planning-review
+  submission credit, or premature C06 plan fails.
 - Acceptance: coverage is bidirectional and byte-stable; every row has one owner
-  and evidence link; registry/tier/catalog/docs/index agree; the report states
-  topology and replanning closure without claiming later matrices; C06 handoff
-  freezes public scenario, graph, snapshot, reconciliation, and receipt types
-  while naming the structured report writer and `REC-09` as deferred C06 work.
+  and evidence link; registries/docs/index agree; C06 handoff names all deferred
+  `RPL-04..06`, `REC-01..09`, `RES-01/02/04/05` cases.
 - Commands:
-  `cargo test --offline --locked --test mcp_conformance p04_c05_t08_ -- --nocapture`;
+  `cargo test --offline --locked --test mcp_conformance p04_c05_t07_ -- --nocapture`;
   `cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`;
   `cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`;
   `cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture`.
-- Dependency: task-clean T07.
-- Intended commit: `test(conformance): close dependency replanning coverage`.
+- Dependency: task-clean T06.
+- Intended commit: `test(conformance): close dependency candidate coverage`.
 
 ## 6. Execution And Review Order
 
 1. The coordinator makes only planning/status commits and keeps canonical
    `main`; no task branch or worktree is created.
-2. T01-T05 are implemented. Reopen T01 for an append-only correction proving the
-   new digest, 48-row total, and T06 count of eight; then reopen T02 for an
-   append-only correction removing `REC-09` and finding/evidence obligations.
-   Each uses a fresh zero-history worker, reruns acceptance, and receives a fresh
-   task review over its complete original-plus-correction ordered range.
+2. T01-T05 are implemented. Reopen T01 for the new digest/counts, T02 to remove
+   all 16 deferred programs, and T05 to retain only RPL-01..03/RPL-07 without a
+   review submission. Each append-only correction uses a fresh zero-history
+   worker, reruns acceptance, and receives fresh review over the complete range.
 3. The coordinator independently checks the committed span and acceptance.
 4. A different fresh zero-history `surgeist-task-reviewer` reviews the complete
    ordered task range. Findings return to a fresh worker and append a fix span.
-5. T03-T05 retain their clean verdicts because their contracts are unchanged.
-   T06 starts only after both correction ranges are clean; T06-T08 then execute
-   strictly. Status changes are separate coordinator commits outside task ranges.
+5. T03-T04 retain clean verdicts. T06 starts only after T01, T02, and T05
+   corrections are clean; T06-T07 then execute strictly. Status changes are
+   separate coordinator commits outside task ranges.
 6. After all tasks are clean, set this plan `complete`, run final commands, obtain
    one fresh exact-range holistic review, rerun final main gates, publish by
    proven fast-forward CAS, and read back remote main before C06 planning.
@@ -354,9 +318,9 @@ read-only and use current planning revisions plus exact ordered ranges.
 
 ## 7. Completion
 
-C05 is complete only when all 48 matrix rows are closed through independent
+C05 is complete only when all 33 matrix rows are closed through independent
 prepared expectations, real public execution, exact normalized result and
-readback, and stable receipt/coverage evidence; every T01-T08 review and the exact
+readback, and stable receipt/coverage evidence; every T01-T07 review and the exact
 cycle holistic review are clean; no active fixture/process/resource remains;
 and the immutable candidate is published and remotely read back on `main`.
 
@@ -394,7 +358,7 @@ textual match. Any executable match blocks completion.
 
 The handoff freezes the matrix digest and case IDs, typed graph/oracle and public
 program vocabulary, exact dependency error/readiness semantics, accepted versus
-candidate basis, reconciliation receipt/report shapes, rerun command, task and
+candidate basis, candidate receipt/coverage shapes, rerun command, task and
 holistic verdicts, candidate SHA, remote readback SHA, and C06's structured
-review-report writer plus deferred `REC-09`. No C06 cycle plan is written before
-this handoff is complete.
+review-report writer plus all 16 deferred submission-dependent cases. No C06
+cycle plan is written before this handoff is complete.
