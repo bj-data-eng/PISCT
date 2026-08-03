@@ -42,6 +42,20 @@ const MATRIX: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv"
 ));
+const RUNNER_CASE_IDS: [&str; 32] = [
+    "TOP-01", "TOP-02", "TOP-03", "TOP-04", "TOP-05", "TOP-06", "TOP-07", "TOP-08", "TOP-09",
+    "TOP-10", "NEG-01", "NEG-02", "NEG-03", "NEG-04", "NEG-05", "NEG-06", "NEG-07", "NEG-08",
+    "NEG-09", "NEG-10", "NEG-11", "NEG-12", "NEG-13", "NEG-14", "RPL-01", "RPL-02", "RPL-03",
+    "RES-03", "COV-01", "COV-02", "COV-03", "COV-04",
+];
+
+pub(super) fn runner_case_ids_for_test() -> BTreeSet<&'static str> {
+    RUNNER_CASE_IDS.into_iter().collect()
+}
+
+pub(super) fn runner_accepts_case_id_for_test(case_id: &str) -> bool {
+    RUNNER_CASE_IDS.contains(&case_id)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RequiredNullable<T>(Option<T>);
@@ -1083,6 +1097,21 @@ struct TopologyCaseExecution<'a> {
     mutation_applied: bool,
 }
 
+fn registered_program<'a>(
+    programs: &'a DependencyReplanningPrograms,
+    case: &MatrixCase,
+) -> Result<&'a ValidatedPublicProgram, TopologyExecutionError> {
+    let case_id = case.id().as_str();
+    if !RUNNER_CASE_IDS.contains(&case_id.as_str()) {
+        return Err(TopologyExecutionError::Program(format!(
+            "unregistered C05 case {case_id}"
+        )));
+    }
+    programs
+        .program(&case_id)
+        .ok_or_else(|| TopologyExecutionError::Program(format!("missing program for {case_id}")))
+}
+
 pub(super) fn execute_valid_topology(
     matrix: &DependencyReplanningMatrix,
     programs: &DependencyReplanningPrograms,
@@ -1100,9 +1129,7 @@ pub(super) fn execute_valid_topology(
     }
     let mut receipts = Vec::with_capacity(topology.len());
     for case in topology {
-        let program = programs.program(&case.id().as_str()).ok_or_else(|| {
-            TopologyExecutionError::Program(format!("missing program for {}", case.id().as_str()))
-        })?;
+        let program = registered_program(programs, case)?;
         let execution = TopologyCaseExecution::start(case, program, None)?;
         receipts.push(execution.execute()?);
     }
@@ -1141,12 +1168,7 @@ pub(super) fn execute_reviewed_invalid_topology()
     cases
         .into_iter()
         .map(|case| {
-            let program = programs.program(&case.id().as_str()).ok_or_else(|| {
-                TopologyExecutionError::Program(format!(
-                    "missing program for {}",
-                    case.id().as_str()
-                ))
-            })?;
+            let program = registered_program(&programs, case)?;
             execute_invalid_topology_case(case, program)
         })
         .collect()
@@ -1172,12 +1194,7 @@ pub(super) fn execute_reviewed_replanning()
     cases
         .into_iter()
         .map(|case| {
-            let program = programs.program(&case.id().as_str()).ok_or_else(|| {
-                TopologyExecutionError::Program(format!(
-                    "missing program for {}",
-                    case.id().as_str()
-                ))
-            })?;
+            let program = registered_program(&programs, case)?;
             execute_replanning_case(case, program)
         })
         .collect()
@@ -1296,8 +1313,6 @@ struct PreparedReplanningRow {
     semantic: CaseSemantic,
     pre_status: Value,
     active_worker: Option<Action>,
-    review: Option<Action>,
-    author: Option<Action>,
     revisions: Option<Vec<String>>,
 }
 
@@ -1322,8 +1337,6 @@ fn prepare_and_execute_replanning_row(
     semantic: CaseSemantic,
     active_worker: Option<&Action>,
 ) -> Result<PreparedReplanningRow, TopologyExecutionError> {
-    let mut review = None;
-    let mut author = None;
     let mut revisions = None;
     match semantic {
         CaseSemantic::Rpl01 => {
@@ -1341,66 +1354,6 @@ fn prepare_and_execute_replanning_row(
             publish_planning_snapshot(scenario, &candidate)?;
             revisions = Some(candidate);
         }
-        CaseSemantic::Rpl04 | CaseSemantic::Rpl05 | CaseSemantic::Rpl06 | CaseSemantic::Rpl07 => {
-            let candidate = prepare_replanning_revisions(
-                scenario,
-                "Candidate objective returned for correction.",
-            )?;
-            publish_planning_snapshot(scenario, &candidate)?;
-            let checked_out_review = scenario.next("P01").map_err(fixture)?;
-            require_action(
-                &checked_out_review,
-                "P01",
-                "reviewer",
-                "review",
-                "planning_review",
-            )?;
-            scenario.prompt(&checked_out_review).map_err(fixture)?;
-            if semantic == CaseSemantic::Rpl04 {
-                review = Some(checked_out_review);
-            } else {
-                scenario
-                    .submit(&checked_out_review, "returned")
-                    .map_err(fixture)?;
-                let checked_out_author = scenario.next("P01").map_err(fixture)?;
-                require_action(
-                    &checked_out_author,
-                    "P01",
-                    "coordinator",
-                    "author",
-                    "authored_planning",
-                )?;
-                scenario.prompt(&checked_out_author).map_err(fixture)?;
-                if matches!(semantic, CaseSemantic::Rpl06 | CaseSemantic::Rpl07) {
-                    scenario
-                        .submit(&checked_out_author, "completed")
-                        .map_err(fixture)?;
-                    let corrected = prepare_replanning_revisions(
-                        scenario,
-                        "Corrected replacement candidate objective.",
-                    )?;
-                    if semantic == CaseSemantic::Rpl07 {
-                        publish_planning_snapshot(scenario, &corrected)?;
-                        scenario
-                            .submit(&checked_out_author, "accepted")
-                            .map_err(fixture)?;
-                        let corrected_review = scenario.next("P01").map_err(fixture)?;
-                        require_action(
-                            &corrected_review,
-                            "P01",
-                            "reviewer",
-                            "review",
-                            "planning_review",
-                        )?;
-                        scenario.prompt(&corrected_review).map_err(fixture)?;
-                        review = Some(corrected_review);
-                    } else {
-                        revisions = Some(corrected);
-                    }
-                }
-                author = Some(checked_out_author);
-            }
-        }
         other => {
             return Err(TopologyExecutionError::Program(format!(
                 "non-T05 semantic {other:?} reached replanning execution"
@@ -1413,8 +1366,6 @@ fn prepare_and_execute_replanning_row(
         semantic,
         pre_status,
         active_worker: active_worker.cloned(),
-        review,
-        author,
         revisions,
     })
 }
@@ -1429,10 +1380,6 @@ impl PreparedReplanningRow {
             CaseSemantic::Rpl01 => self.execute_rpl01(scenario),
             CaseSemantic::Rpl02 => self.execute_rpl02(scenario, tasks),
             CaseSemantic::Rpl03 => self.execute_rpl03(scenario),
-            CaseSemantic::Rpl04 => self.execute_rpl04(scenario),
-            CaseSemantic::Rpl05 => self.execute_rpl05(scenario),
-            CaseSemantic::Rpl06 => self.execute_rpl06(scenario),
-            CaseSemantic::Rpl07 => self.execute_rpl07(scenario),
             other => Err(TopologyExecutionError::Program(format!(
                 "non-T05 semantic {other:?} reached replanning row execution"
             ))),
@@ -1568,103 +1515,6 @@ impl PreparedReplanningRow {
         .observe(&record)?;
         Ok((result, scenario.status("P01").map_err(fixture)?))
     }
-
-    fn execute_rpl04(
-        self,
-        scenario: &mut LifecycleScenario,
-    ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
-        let review = self.review.ok_or_else(|| {
-            TopologyExecutionError::Program("RPL-04 review assignment is absent".into())
-        })?;
-        let record = scenario
-            .submit_recorded(&review, "returned")
-            .map_err(fixture)?;
-        let result = PreparedTransportExpectation::for_submission("P01", &review)
-            .observe_success(&record)?;
-        Ok((result, scenario.status("P01").map_err(fixture)?))
-    }
-
-    fn execute_rpl05(
-        self,
-        scenario: &mut LifecycleScenario,
-    ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
-        let author = self.author.ok_or_else(|| {
-            TopologyExecutionError::Program("RPL-05 replacement author is absent".into())
-        })?;
-        let correction = return_assignment_recorded(
-            scenario,
-            &author,
-            "return replacement author for deterministic reseed",
-        )?;
-        PreparedTransportExpectation::success(PublicOperation::AdminCorrect, "P01")
-            .observe_success(&correction)?;
-        let reseeded = scenario.next("P01").map_err(fixture)?;
-        let retried = scenario.next("P01").map_err(fixture)?;
-        require_exact_retry_and_reseed(&author, &reseeded, &retried)?;
-        let prompt = scenario.prompt_recorded(&reseeded).map_err(fixture)?;
-        let result = PreparedTransportExpectation::for_action(
-            PublicOperation::CoordinatorPrompt,
-            "P01",
-            &reseeded,
-        )
-        .observe_success(&prompt)?;
-        Ok((result, scenario.status("P01").map_err(fixture)?))
-    }
-
-    fn execute_rpl06(
-        self,
-        scenario: &mut LifecycleScenario,
-    ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
-        let author = self.author.ok_or_else(|| {
-            TopologyExecutionError::Program("RPL-06 replacement author is absent".into())
-        })?;
-        let revisions = self.revisions.ok_or_else(|| {
-            TopologyExecutionError::Program("RPL-06 corrected revisions are absent".into())
-        })?;
-        let publish = publish_planning_snapshot_recorded(scenario, &revisions)?;
-        PreparedTransportExpectation::success(PublicOperation::CoordinatorPublishPlanning, "P01")
-            .observe_success(&publish)?;
-        scenario.submit(&author, "accepted").map_err(fixture)?;
-        let pending = scenario.status("P01").map_err(fixture)?;
-        require_one_candidate_review(&pending, "pending")?;
-        let review = scenario.next("P01").map_err(fixture)?;
-        require_action(&review, "P01", "reviewer", "review", "planning_review")?;
-        let prompt = scenario.prompt_recorded(&review).map_err(fixture)?;
-        let result = PreparedTransportExpectation::for_action(
-            PublicOperation::CoordinatorPrompt,
-            "P01",
-            &review,
-        )
-        .observe_success(&prompt)?;
-        Ok((result, scenario.status("P01").map_err(fixture)?))
-    }
-
-    fn execute_rpl07(
-        self,
-        scenario: &mut LifecycleScenario,
-    ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
-        let review = self.review.ok_or_else(|| {
-            TopologyExecutionError::Program("RPL-07 corrected review is absent".into())
-        })?;
-        let correction = return_assignment_recorded(
-            scenario,
-            &review,
-            "return corrected planning review without rejecting candidate",
-        )?;
-        PreparedTransportExpectation::success(PublicOperation::AdminCorrect, "P01")
-            .observe_success(&correction)?;
-        let reseeded = scenario.next("P01").map_err(fixture)?;
-        let retried = scenario.next("P01").map_err(fixture)?;
-        require_exact_retry_and_reseed(&review, &reseeded, &retried)?;
-        let prompt = scenario.prompt_recorded(&reseeded).map_err(fixture)?;
-        let result = PreparedTransportExpectation::for_action(
-            PublicOperation::CoordinatorPrompt,
-            "P01",
-            &reseeded,
-        )
-        .observe_success(&prompt)?;
-        Ok((result, scenario.status("P01").map_err(fixture)?))
-    }
 }
 
 fn prepare_replanning_revisions(
@@ -1747,27 +1597,6 @@ fn return_assignment_recorded(
             }),
         )
         .map_err(fixture)
-}
-
-fn require_exact_retry_and_reseed(
-    original: &Action,
-    reseeded: &Action,
-    retried: &Action,
-) -> Result<(), TopologyExecutionError> {
-    if retried != reseeded
-        || reseeded.path != original.path
-        || reseeded.generation != original.generation + 1
-        || reseeded.role != original.role
-        || reseeded.action != original.action
-        || reseeded.stage != original.stage
-        || reseeded.base_commit != original.base_commit
-        || reseeded.context_digest == original.context_digest
-    {
-        return Err(TopologyExecutionError::PublicReadback(format!(
-            "returned assignment retry/reseed was not deterministic: original={original:?} reseeded={reseeded:?} retried={retried:?}"
-        )));
-    }
-    Ok(())
 }
 
 fn observe_rpl02_rejection(
@@ -1858,90 +1687,6 @@ fn predicted_replanning_post(
             ));
         }
         CaseSemantic::Rpl02 | CaseSemantic::Rpl03 => {}
-        CaseSemantic::Rpl04 => {
-            let generation = post
-                .state
-                .planning
-                .author_assignment
-                .as_ref()
-                .map_or(1, |author| author.generation + 1);
-            post.state.stage = "planning".into();
-            post.state.planning.candidate_snapshot_id = None;
-            post.state.planning.candidate_snapshot = None;
-            post.state.planning.interrupted_stage = None;
-            if let Some(review) = &mut post.state.planning.review_assignment {
-                review.state = "returned".into();
-                review.reservation_owner = None;
-            }
-            post.state.planning.author_assignment = Some(predicted_planning_assignment(
-                "coordinator",
-                "author",
-                "planning",
-                "pending",
-                generation,
-                "relation:replacement-author-key",
-            ));
-        }
-        CaseSemantic::Rpl05 => {
-            let author = post
-                .state
-                .planning
-                .author_assignment
-                .as_mut()
-                .ok_or_else(|| {
-                    TopologyExecutionError::Oracle("RPL-05 pre-state omitted author".into())
-                })?;
-            author.generation += 1;
-            author.state = "checked_out".into();
-            author.assignment = Some("relation:assignment-path".into());
-            author.context_digest = Some("relation:assignment-context".into());
-            author.reservation_owner = Some("relation:reservation-owner".into());
-        }
-        CaseSemantic::Rpl06 => {
-            post.state.stage = "replanning_review".into();
-            post.state.planning.candidate_snapshot_id = Some("relation:candidate-id".into());
-            post.state.planning.candidate_snapshot = Some("relation:candidate-digest".into());
-            post.state.planning.interrupted_stage = Some("planning".into());
-            let author = post
-                .state
-                .planning
-                .author_assignment
-                .as_mut()
-                .ok_or_else(|| {
-                    TopologyExecutionError::Oracle("RPL-06 pre-state omitted author".into())
-                })?;
-            author.state = "accepted".into();
-            author.reservation_owner = None;
-            let generation = post
-                .state
-                .planning
-                .review_assignment
-                .as_ref()
-                .map_or(1, |review| review.generation + 1);
-            post.state.planning.review_assignment = Some(predicted_planning_assignment(
-                "reviewer",
-                "review",
-                "replanning_review",
-                "checked_out",
-                generation,
-                "relation:candidate-id",
-            ));
-        }
-        CaseSemantic::Rpl07 => {
-            let review = post
-                .state
-                .planning
-                .review_assignment
-                .as_mut()
-                .ok_or_else(|| {
-                    TopologyExecutionError::Oracle("RPL-07 pre-state omitted review".into())
-                })?;
-            review.generation += 1;
-            review.state = "checked_out".into();
-            review.assignment = Some("relation:assignment-path".into());
-            review.context_digest = Some("relation:assignment-context".into());
-            review.reservation_owner = Some("relation:reservation-owner".into());
-        }
         other => {
             return Err(TopologyExecutionError::Program(format!(
                 "non-T05 semantic {other:?} reached replanning prediction"
@@ -1992,7 +1737,7 @@ fn assert_replanning_relations(
         ));
     }
     match semantic {
-        CaseSemantic::Rpl01 | CaseSemantic::Rpl06 => {
+        CaseSemantic::Rpl01 => {
             let candidate_id = post
                 .state
                 .planning
@@ -2013,58 +1758,18 @@ fn assert_replanning_relations(
                 ));
             }
         }
-        CaseSemantic::Rpl02 | CaseSemantic::Rpl03 if post != pre => {
-            return Err(TopologyExecutionError::Oracle(
-                "rejected replanning operation changed normalized state".into(),
-            ));
-        }
-        CaseSemantic::Rpl04 => {
-            if post.state.planning.candidate_snapshot_id.is_some()
-                || post.state.planning.candidate_snapshot.is_some()
-                || post.state.planning.interrupted_stage.is_some()
-                || post.state.planning.author_assignment.is_none()
-            {
+        CaseSemantic::Rpl02 | CaseSemantic::Rpl03 => {
+            if post != pre {
                 return Err(TopologyExecutionError::Oracle(
-                    "rejected candidate did not return to deterministic authoring".into(),
+                    "rejected replanning operation changed normalized state".into(),
                 ));
             }
         }
-        CaseSemantic::Rpl05 => {
-            let (Some(before), Some(after)) = (
-                pre.state.planning.author_assignment.as_ref(),
-                post.state.planning.author_assignment.as_ref(),
-            ) else {
-                return Err(TopologyExecutionError::Oracle(
-                    "replacement author is absent".into(),
-                ));
-            };
-            if after.context_key != before.context_key || after.generation != before.generation + 1
-            {
-                return Err(TopologyExecutionError::Oracle(
-                    "replacement author reseed changed key or wrong generation".into(),
-                ));
-            }
+        other => {
+            return Err(TopologyExecutionError::Program(format!(
+                "non-T05 semantic {other:?} reached replanning relation validation"
+            )));
         }
-        CaseSemantic::Rpl07 => {
-            let (Some(before), Some(after)) = (
-                pre.state.planning.review_assignment.as_ref(),
-                post.state.planning.review_assignment.as_ref(),
-            ) else {
-                return Err(TopologyExecutionError::Oracle(
-                    "planning review assignment is absent".into(),
-                ));
-            };
-            if post.state.planning.candidate_snapshot_id != pre.state.planning.candidate_snapshot_id
-                || post.state.planning.candidate_snapshot != pre.state.planning.candidate_snapshot
-                || after.context_key != before.context_key
-                || after.generation != before.generation + 1
-            {
-                return Err(TopologyExecutionError::Oracle(
-                    "planning review reseed changed candidate/key or wrong generation".into(),
-                ));
-            }
-        }
-        _ => {}
     }
     Ok(())
 }

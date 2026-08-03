@@ -210,8 +210,8 @@ fn validate_current_p04_c05_planning_index(
             "Its revised 32-row matrix and 386-line cycle plan received a clean planning review.",
         ),
         (
-            "current T01 correction cursor",
-            "T01 correction is the current action.",
+            "current T02 correction cursor",
+            "T02 correction is the current action.",
         ),
     ] {
         if !normalized.contains(required) {
@@ -354,7 +354,7 @@ fn p04_c05_t01_planning_index_rejects_stale_digest_and_authority_mutations() {
         ),
         (
             "missing current correction cursor",
-            replace_planning_index_once(current, "T01 correction is the current action.", ""),
+            replace_planning_index_once(current, "T02 correction is the\ncurrent action.", ""),
         ),
         (
             "wrong C05 status",

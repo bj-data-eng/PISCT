@@ -10,7 +10,7 @@ use serde_json::json;
 use super::{
     dependency_replanning_matrix::{
         CoordinationIdentity, CycleIdentity, DependencyEdit, DependencyReplanningMatrix,
-        MatrixCase, OracleDependencyGraph, ProjectIdentity, TaskIdentity,
+        ExpectedResult, MatrixCase, OracleDependencyGraph, ProjectIdentity, TaskIdentity,
     },
     dependency_replanning_observation::{
         ObservationClosurePhase, ObservationError, ObservationGateTestPoint,
@@ -19,10 +19,10 @@ use super::{
     dependency_replanning_program::{
         AssignmentReference, BasisState, BindingError, CaptureSlot, CapturedBindings,
         CapturedValue, CaseSemantic, DependencyMutationKind, DependencyReplanningPrograms,
-        DescriptorActionState, DocumentMutation, ProgramValidationError, PublicOperation,
-        PublicRequestShape, ReviewLifecycleState, TaskLifecycleState, TaskReference,
-        ValidatedPublicProgram, authored_program_for_test, matrix_case_matches_authored_row,
-        try_authored_program_for_test,
+        DescriptorActionState, DescriptorStage, DocumentMutation, ProgramValidationError,
+        PublicOperation, PublicRequestShape, ReviewLifecycleState, TaskLifecycleState,
+        TaskReference, ValidatedPublicProgram, authored_case_ids_for_test,
+        authored_program_for_test, matrix_case_matches_authored_row, try_authored_program_for_test,
     },
     dependency_replanning_receipt::{
         CapturedAssignmentState, CapturedPlanningState, CapturedPublicReadback,
@@ -30,6 +30,7 @@ use super::{
         NormalizedActionState, NormalizedFindingState, NormalizedGitEvidenceState,
         NormalizedGitOperationState, NormalizedStage, ObservationEvidence, PublicResultClass,
     },
+    dependency_topology_runner::{runner_accepts_case_id_for_test, runner_case_ids_for_test},
     lifecycle::LifecycleScenario,
 };
 
@@ -37,6 +38,11 @@ const MATRIX: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv"
 ));
+
+const C06_DEFERRED_CASE_IDS: [&str; 17] = [
+    "RPL-04", "RPL-05", "RPL-06", "RPL-07", "REC-01", "REC-02", "REC-03", "REC-04", "REC-05",
+    "REC-06", "REC-07", "REC-08", "REC-09", "RES-01", "RES-02", "RES-04", "RES-05",
+];
 
 fn matrix() -> DependencyReplanningMatrix {
     DependencyReplanningMatrix::parse(MATRIX).expect("reviewed C05 matrix")
@@ -196,29 +202,10 @@ fn oracle_fixture(
         ),
         Case::Neg10 | Case::Neg11 | Case::Neg12 | Case::Neg14 => (vec![], vec![], true),
         Case::Neg13 => (vec![], vec![add(1, 1)], false),
-        Case::Rpl02 | Case::Rpl03 | Case::Rec08 | Case::Res03 | Case::Res04 => {
-            (vec![], vec![], true)
+        Case::Rpl02 | Case::Rpl03 | Case::Res03 => (vec![], vec![], true),
+        Case::Rpl01 | Case::Cov01 | Case::Cov02 | Case::Cov03 | Case::Cov04 => {
+            (vec![], vec![], false)
         }
-        Case::Rpl01
-        | Case::Rpl04
-        | Case::Rpl05
-        | Case::Rpl06
-        | Case::Rpl07
-        | Case::Rec01
-        | Case::Rec02
-        | Case::Rec03
-        | Case::Rec04
-        | Case::Rec05
-        | Case::Rec06
-        | Case::Rec07
-        | Case::Rec09
-        | Case::Res01
-        | Case::Res02
-        | Case::Res05
-        | Case::Cov01
-        | Case::Cov02
-        | Case::Cov03
-        | Case::Cov04 => (vec![], vec![], false),
     };
     oracle
         .apply_proposed_batch(&pre_edits)
@@ -265,24 +252,7 @@ enum RawCaptureCase {
     Rpl01,
     Rpl02,
     Rpl03,
-    Rpl04,
-    Rpl05,
-    Rpl06,
-    Rpl07,
-    Rec01,
-    Rec02,
-    Rec03,
-    Rec04,
-    Rec05,
-    Rec06,
-    Rec07,
-    Rec08,
-    Rec09,
-    Res01,
-    Res02,
     Res03,
-    Res04,
-    Res05,
     Cov01,
     Cov02,
     Cov03,
@@ -293,59 +263,7 @@ enum RawCaptureCase {
 struct UnknownRawCaptureCase;
 
 impl RawCaptureCase {
-    const ALL: [Self; 49] = [
-        Self::Top01,
-        Self::Top02,
-        Self::Top03,
-        Self::Top04,
-        Self::Top05,
-        Self::Top06,
-        Self::Top07,
-        Self::Top08,
-        Self::Top09,
-        Self::Top10,
-        Self::Neg01,
-        Self::Neg02,
-        Self::Neg03,
-        Self::Neg04,
-        Self::Neg05,
-        Self::Neg06,
-        Self::Neg07,
-        Self::Neg08,
-        Self::Neg09,
-        Self::Neg10,
-        Self::Neg11,
-        Self::Neg12,
-        Self::Neg13,
-        Self::Neg14,
-        Self::Rpl01,
-        Self::Rpl02,
-        Self::Rpl03,
-        Self::Rpl04,
-        Self::Rpl05,
-        Self::Rpl06,
-        Self::Rpl07,
-        Self::Rec01,
-        Self::Rec02,
-        Self::Rec03,
-        Self::Rec04,
-        Self::Rec05,
-        Self::Rec06,
-        Self::Rec07,
-        Self::Rec08,
-        Self::Rec09,
-        Self::Res01,
-        Self::Res02,
-        Self::Res03,
-        Self::Res04,
-        Self::Res05,
-        Self::Cov01,
-        Self::Cov02,
-        Self::Cov03,
-        Self::Cov04,
-    ];
-
-    const ACTIVE_C05: [Self; 32] = [
+    const ALL: [Self; 32] = [
         Self::Top01,
         Self::Top02,
         Self::Top03,
@@ -409,24 +327,7 @@ impl RawCaptureCase {
             "RPL-01" => Ok(Self::Rpl01),
             "RPL-02" => Ok(Self::Rpl02),
             "RPL-03" => Ok(Self::Rpl03),
-            "RPL-04" => Ok(Self::Rpl04),
-            "RPL-05" => Ok(Self::Rpl05),
-            "RPL-06" => Ok(Self::Rpl06),
-            "RPL-07" => Ok(Self::Rpl07),
-            "REC-01" => Ok(Self::Rec01),
-            "REC-02" => Ok(Self::Rec02),
-            "REC-03" => Ok(Self::Rec03),
-            "REC-04" => Ok(Self::Rec04),
-            "REC-05" => Ok(Self::Rec05),
-            "REC-06" => Ok(Self::Rec06),
-            "REC-07" => Ok(Self::Rec07),
-            "REC-08" => Ok(Self::Rec08),
-            "REC-09" => Ok(Self::Rec09),
-            "RES-01" => Ok(Self::Res01),
-            "RES-02" => Ok(Self::Res02),
             "RES-03" => Ok(Self::Res03),
-            "RES-04" => Ok(Self::Res04),
-            "RES-05" => Ok(Self::Res05),
             "COV-01" => Ok(Self::Cov01),
             "COV-02" => Ok(Self::Cov02),
             "COV-03" => Ok(Self::Cov03),
@@ -440,6 +341,43 @@ impl RawCaptureCase {
             panic!("raw capture received unrecognized case {case_id}")
         })
     }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Top01 => "TOP-01",
+            Self::Top02 => "TOP-02",
+            Self::Top03 => "TOP-03",
+            Self::Top04 => "TOP-04",
+            Self::Top05 => "TOP-05",
+            Self::Top06 => "TOP-06",
+            Self::Top07 => "TOP-07",
+            Self::Top08 => "TOP-08",
+            Self::Top09 => "TOP-09",
+            Self::Top10 => "TOP-10",
+            Self::Neg01 => "NEG-01",
+            Self::Neg02 => "NEG-02",
+            Self::Neg03 => "NEG-03",
+            Self::Neg04 => "NEG-04",
+            Self::Neg05 => "NEG-05",
+            Self::Neg06 => "NEG-06",
+            Self::Neg07 => "NEG-07",
+            Self::Neg08 => "NEG-08",
+            Self::Neg09 => "NEG-09",
+            Self::Neg10 => "NEG-10",
+            Self::Neg11 => "NEG-11",
+            Self::Neg12 => "NEG-12",
+            Self::Neg13 => "NEG-13",
+            Self::Neg14 => "NEG-14",
+            Self::Rpl01 => "RPL-01",
+            Self::Rpl02 => "RPL-02",
+            Self::Rpl03 => "RPL-03",
+            Self::Res03 => "RES-03",
+            Self::Cov01 => "COV-01",
+            Self::Cov02 => "COV-02",
+            Self::Cov03 => "COV-03",
+            Self::Cov04 => "COV-04",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -449,16 +387,6 @@ enum CapturedLifecycleKind {
     CheckedOut,
     CandidateReviewPending,
     CandidateReview,
-    CandidateReturned,
-    ReturnedAuthorReserved,
-    ReturnedAuthorAccepted,
-    CorrectedReviewReturned,
-    CorrectedReview,
-    CorrectedReviewAccepted,
-    PromotedPending,
-    PromotedPlanningPending,
-    PromotedPreserved,
-    PromotedInvalidated,
     Complete,
 }
 
@@ -495,22 +423,7 @@ fn captured_lifecycle_kinds(
         Case::Rpl01 => (Kind::CheckedOut, Kind::CandidateReviewPending),
         Case::Rpl02 => (Kind::CandidateReview, Kind::CandidateReview),
         Case::Rpl03 => (Kind::CandidateReviewPending, Kind::CandidateReviewPending),
-        Case::Rpl04 => (Kind::CandidateReview, Kind::CandidateReturned),
-        Case::Rpl05 => (Kind::CandidateReturned, Kind::ReturnedAuthorReserved),
-        Case::Rpl06 => (Kind::ReturnedAuthorAccepted, Kind::CorrectedReview),
-        Case::Rpl07 => (Kind::CorrectedReviewReturned, Kind::CorrectedReview),
-        Case::Rec01 => (Kind::CorrectedReview, Kind::PromotedPreserved),
-        Case::Rec02 | Case::Rec03 | Case::Rec06 | Case::Rec07 => {
-            (Kind::CorrectedReview, Kind::PromotedInvalidated)
-        }
-        Case::Rec04 => (Kind::CorrectedReview, Kind::PromotedPlanningPending),
-        Case::Rec05 | Case::Rec09 => (Kind::CorrectedReview, Kind::PromotedPending),
-        Case::Rec08 => (Kind::PromotedInvalidated, Kind::PromotedInvalidated),
-        Case::Res01 => (Kind::CandidateReturned, Kind::CandidateReturned),
-        Case::Res02 => (Kind::PromotedPending, Kind::PromotedPending),
         Case::Res03 => (Kind::CheckedOut, Kind::CheckedOut),
-        Case::Res04 => (Kind::CorrectedReviewAccepted, Kind::CorrectedReviewAccepted),
-        Case::Res05 => (Kind::CandidateReturned, Kind::PromotedPending),
         Case::Cov01 | Case::Cov02 | Case::Cov03 | Case::Cov04 => (Kind::Complete, Kind::Complete),
     }
 }
@@ -597,24 +510,7 @@ fn captured_edges(
         | Case::Rpl01
         | Case::Rpl02
         | Case::Rpl03
-        | Case::Rpl04
-        | Case::Rpl05
-        | Case::Rpl06
-        | Case::Rpl07
-        | Case::Rec01
-        | Case::Rec02
-        | Case::Rec03
-        | Case::Rec04
-        | Case::Rec05
-        | Case::Rec06
-        | Case::Rec07
-        | Case::Rec08
-        | Case::Rec09
-        | Case::Res01
-        | Case::Res02
         | Case::Res03
-        | Case::Res04
-        | Case::Res05
         | Case::Cov01
         | Case::Cov02
         | Case::Cov03
@@ -659,21 +555,7 @@ fn captured_result_operations(case: RawCaptureCase) -> Vec<&'static str> {
             "coordinator_edit",
         ],
         Case::Rpl03 => vec!["coordinator_publish"],
-        Case::Rpl04 => vec!["coordinator_submit"],
-        Case::Rpl05 | Case::Rpl06 | Case::Rpl07 => vec!["coordinator_prompt"],
-        Case::Rec01
-        | Case::Rec02
-        | Case::Rec03
-        | Case::Rec04
-        | Case::Rec05
-        | Case::Rec06
-        | Case::Rec07
-        | Case::Rec08
-        | Case::Rec09 => {
-            vec!["coordinator_submit"]
-        }
-        Case::Res01 | Case::Res02 => vec!["coordinator_status"],
-        Case::Res03 | Case::Res04 | Case::Res05 => vec!["coordinator_publish"],
+        Case::Res03 => vec!["coordinator_publish"],
         Case::Cov01 | Case::Cov02 | Case::Cov04 => vec!["coordinator_status"],
         Case::Cov03 => vec!["coordinator_next"],
     }
@@ -698,8 +580,7 @@ fn captured_result_class(case: RawCaptureCase, bindings: &CapturedBindings) -> P
             expected: bindings.number(CaptureSlot::RequestedGeneration),
             observed: bindings.number(CaptureSlot::ObservedGeneration),
         },
-        Case::Rec08 => PublicResultClass::AuthorizationDenied,
-        Case::Res03 | Case::Res04 => PublicResultClass::RetryableBackendFailure,
+        Case::Res03 => PublicResultClass::RetryableBackendFailure,
         Case::Top01
         | Case::Top02
         | Case::Top03
@@ -714,21 +595,6 @@ fn captured_result_class(case: RawCaptureCase, bindings: &CapturedBindings) -> P
         | Case::Neg02
         | Case::Neg03
         | Case::Rpl01
-        | Case::Rpl04
-        | Case::Rpl05
-        | Case::Rpl06
-        | Case::Rpl07
-        | Case::Rec01
-        | Case::Rec02
-        | Case::Rec03
-        | Case::Rec04
-        | Case::Rec05
-        | Case::Rec06
-        | Case::Rec07
-        | Case::Rec09
-        | Case::Res01
-        | Case::Res02
-        | Case::Res05
         | Case::Cov01
         | Case::Cov02
         | Case::Cov03
@@ -801,106 +667,6 @@ fn lifecycle_capture(
             vec![task(1)],
             vec![task(1)],
         ),
-        CapturedLifecycleKind::CandidateReturned => (
-            "interrupted",
-            "returned",
-            "author",
-            "revise_planning",
-            observed,
-            true,
-            vec![],
-            vec![task(1)],
-        ),
-        CapturedLifecycleKind::ReturnedAuthorReserved => (
-            "interrupted",
-            "checked_out",
-            "author",
-            "revise_planning",
-            observed,
-            true,
-            vec![],
-            vec![task(1)],
-        ),
-        CapturedLifecycleKind::ReturnedAuthorAccepted => (
-            "interrupted",
-            "accepted",
-            "author",
-            "revise_planning",
-            observed,
-            true,
-            vec![],
-            vec![task(1)],
-        ),
-        CapturedLifecycleKind::CorrectedReview => (
-            "replanning_review",
-            "checked_out",
-            "reviewer",
-            "review_planning",
-            observed + 1,
-            true,
-            vec![],
-            vec![task(1)],
-        ),
-        CapturedLifecycleKind::CorrectedReviewReturned => (
-            "replanning_review",
-            "returned",
-            "reviewer",
-            "review_planning",
-            observed,
-            true,
-            vec![],
-            vec![task(1)],
-        ),
-        CapturedLifecycleKind::CorrectedReviewAccepted => (
-            "replanning_review",
-            "accepted",
-            "reviewer",
-            "review_planning",
-            observed,
-            true,
-            vec![task(1)],
-            vec![task(1)],
-        ),
-        CapturedLifecycleKind::PromotedPending => (
-            "implementation",
-            "pending",
-            "worker",
-            "implement",
-            observed + 1,
-            false,
-            vec![],
-            vec![task(1)],
-        ),
-        CapturedLifecycleKind::PromotedPlanningPending => (
-            "planning",
-            "pending",
-            "worker",
-            "invalidated_implementation",
-            observed + 1,
-            false,
-            vec![],
-            vec![],
-        ),
-        CapturedLifecycleKind::PromotedPreserved => (
-            "implementation",
-            "checked_out",
-            "worker",
-            "implement",
-            observed,
-            false,
-            vec![task(1)],
-            vec![task(1), task(3)],
-        ),
-        CapturedLifecycleKind::PromotedInvalidated => (
-            "implementation",
-            "invalidated",
-            "worker",
-            "invalidated_implementation",
-            observed + 1,
-            false,
-            vec![],
-            vec![],
-        ),
         CapturedLifecycleKind::Complete => (
             "complete",
             "accepted",
@@ -928,20 +694,7 @@ fn captured_revision_delta(case: RawCaptureCase, post: bool) -> u64 {
         | Case::Top07
         | Case::Top09
         | Case::Neg01
-        | Case::Rpl01
-        | Case::Rpl04
-        | Case::Rpl05
-        | Case::Rpl06
-        | Case::Rpl07
-        | Case::Rec01
-        | Case::Rec02
-        | Case::Rec03
-        | Case::Rec04
-        | Case::Rec05
-        | Case::Rec06
-        | Case::Rec07
-        | Case::Rec09 => 1,
-        Case::Res05 => 2,
+        | Case::Rpl01 => 1,
         Case::Top01
         | Case::Top08
         | Case::Top10
@@ -960,11 +713,7 @@ fn captured_revision_delta(case: RawCaptureCase, post: bool) -> u64 {
         | Case::Neg14
         | Case::Rpl02
         | Case::Rpl03
-        | Case::Rec08
-        | Case::Res01
-        | Case::Res02
         | Case::Res03
-        | Case::Res04
         | Case::Cov01
         | Case::Cov02
         | Case::Cov03
@@ -986,18 +735,7 @@ struct CapturedClosureReferences {
 #[derive(Debug, Clone, Copy)]
 enum RawClosureProfile {
     Empty,
-    ReturnedAuthor,
-    ReseededAuthor,
-    PreserveThree,
-    ReplaceOne,
-    ReplaceClosure,
-    ReplaceClosurePreserveFour,
-    AddFour,
-    RemoveOne,
-    ReleaseOne,
     PreserveAll,
-    InvalidateEvidence,
-    ReseedOne,
 }
 
 fn captured_closure_profile(case: RawCaptureCase) -> RawClosureProfile {
@@ -1030,25 +768,11 @@ fn captured_closure_profile(case: RawCaptureCase) -> RawClosureProfile {
         | Case::Rpl01
         | Case::Rpl02
         | Case::Rpl03
-        | Case::Rpl06
         | Case::Cov01
         | Case::Cov02
         | Case::Cov03
         | Case::Cov04 => RawClosureProfile::Empty,
-        Case::Rpl04 => RawClosureProfile::ReturnedAuthor,
-        Case::Rpl05 | Case::Rpl07 => RawClosureProfile::ReseededAuthor,
-        Case::Rec01 => RawClosureProfile::PreserveThree,
-        Case::Rec02 => RawClosureProfile::ReplaceOne,
-        Case::Rec03 => RawClosureProfile::ReplaceClosure,
-        Case::Rec04 => RawClosureProfile::ReplaceClosurePreserveFour,
-        Case::Rec05 => RawClosureProfile::AddFour,
-        Case::Rec06 => RawClosureProfile::RemoveOne,
-        Case::Rec07 => RawClosureProfile::ReleaseOne,
-        Case::Rec08 | Case::Res01 | Case::Res02 | Case::Res03 | Case::Res04 => {
-            RawClosureProfile::PreserveAll
-        }
-        Case::Rec09 => RawClosureProfile::InvalidateEvidence,
-        Case::Res05 => RawClosureProfile::ReseedOne,
+        Case::Res03 => RawClosureProfile::PreserveAll,
     }
 }
 
@@ -1066,87 +790,6 @@ fn captured_closure_references(case: RawCaptureCase) -> CapturedClosureReference
                 empty(),
                 empty(),
             ),
-            RawClosureProfile::ReturnedAuthor => (
-                empty(),
-                empty(),
-                set(&[1]),
-                empty(),
-                empty(),
-                empty(),
-                set(&[1]),
-            ),
-            RawClosureProfile::ReseededAuthor => (
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                set(&[1]),
-            ),
-            RawClosureProfile::PreserveThree => (
-                set(&[3]),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-            ),
-            RawClosureProfile::ReplaceOne => (
-                empty(),
-                set(&[1]),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                set(&[1]),
-            ),
-            RawClosureProfile::ReplaceClosure => (
-                empty(),
-                set(&[1, 2, 3]),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                set(&[1, 2, 3]),
-            ),
-            RawClosureProfile::ReplaceClosurePreserveFour => (
-                set(&[4]),
-                set(&[1, 2, 3]),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                set(&[1, 2, 3]),
-            ),
-            RawClosureProfile::AddFour => (
-                set(&[1, 2, 3]),
-                empty(),
-                empty(),
-                empty(),
-                set(&[4]),
-                empty(),
-                set(&[4]),
-            ),
-            RawClosureProfile::RemoveOne => (
-                set(&[2, 3, 4]),
-                set(&[1]),
-                empty(),
-                empty(),
-                empty(),
-                set(&[1]),
-                empty(),
-            ),
-            RawClosureProfile::ReleaseOne => (
-                set(&[3]),
-                set(&[1]),
-                set(&[1]),
-                empty(),
-                empty(),
-                empty(),
-                set(&[1]),
-            ),
             RawClosureProfile::PreserveAll => (
                 set(&[1, 2, 3, 4]),
                 empty(),
@@ -1155,24 +798,6 @@ fn captured_closure_references(case: RawCaptureCase) -> CapturedClosureReference
                 empty(),
                 empty(),
                 empty(),
-            ),
-            RawClosureProfile::InvalidateEvidence => (
-                set(&[1, 2, 3, 4]),
-                empty(),
-                empty(),
-                set(&[1]),
-                empty(),
-                empty(),
-                empty(),
-            ),
-            RawClosureProfile::ReseedOne => (
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                empty(),
-                set(&[1]),
             ),
         };
     CapturedClosureReferences {
@@ -1211,19 +836,7 @@ fn captured_generation(case: RawCaptureCase, post: bool, bindings: &CapturedBind
         | Case::Neg09
         | Case::Neg13
         | Case::Neg14 => bindings.number(CaptureSlot::RequestedGeneration),
-        Case::Res02 => observed + 1,
-        Case::Rpl01
-        | Case::Rpl05
-        | Case::Rpl06
-        | Case::Rpl07
-        | Case::Rec02
-        | Case::Rec03
-        | Case::Rec04
-        | Case::Rec05
-        | Case::Rec06
-        | Case::Rec07
-        | Case::Rec09
-        | Case::Res05 => match post {
+        Case::Rpl01 => match post {
             false => observed,
             true => observed + 1,
         },
@@ -1232,12 +845,7 @@ fn captured_generation(case: RawCaptureCase, post: bool, bindings: &CapturedBind
         | Case::Neg12
         | Case::Rpl02
         | Case::Rpl03
-        | Case::Rpl04
-        | Case::Rec01
-        | Case::Rec08
-        | Case::Res01
         | Case::Res03
-        | Case::Res04
         | Case::Cov01
         | Case::Cov02
         | Case::Cov03
@@ -1245,23 +853,12 @@ fn captured_generation(case: RawCaptureCase, post: bool, bindings: &CapturedBind
     }
 }
 
-fn captured_reservations(case: RawCaptureCase, post: bool) -> BTreeSet<TaskIdentity> {
+fn captured_reservations(case: RawCaptureCase, _post: bool) -> BTreeSet<TaskIdentity> {
     use RawCaptureCase as Case;
     match case {
-        Case::Neg11
-        | Case::Neg12
-        | Case::Rpl01
-        | Case::Rpl02
-        | Case::Rec01
-        | Case::Res03
-        | Case::Res04 => BTreeSet::from([task(1)]),
-        Case::Rpl04 | Case::Rec02 | Case::Rec03 | Case::Rec04 | Case::Rec06 | Case::Rec07 => {
-            match post {
-                false => BTreeSet::from([task(1)]),
-                true => BTreeSet::new(),
-            }
+        Case::Neg11 | Case::Neg12 | Case::Rpl01 | Case::Rpl02 | Case::Res03 => {
+            BTreeSet::from([task(1)])
         }
-        Case::Res02 => BTreeSet::from([task(3)]),
         Case::Top01
         | Case::Top02
         | Case::Top03
@@ -1285,14 +882,6 @@ fn captured_reservations(case: RawCaptureCase, post: bool) -> BTreeSet<TaskIdent
         | Case::Neg13
         | Case::Neg14
         | Case::Rpl03
-        | Case::Rpl05
-        | Case::Rpl06
-        | Case::Rpl07
-        | Case::Rec05
-        | Case::Rec08
-        | Case::Rec09
-        | Case::Res01
-        | Case::Res05
         | Case::Cov01
         | Case::Cov02
         | Case::Cov03
@@ -1300,36 +889,10 @@ fn captured_reservations(case: RawCaptureCase, post: bool) -> BTreeSet<TaskIdent
     }
 }
 
-fn captured_evidence(case: RawCaptureCase, post: bool) -> BTreeSet<TaskIdentity> {
+fn captured_evidence(case: RawCaptureCase, _post: bool) -> BTreeSet<TaskIdentity> {
     use RawCaptureCase as Case;
     let numbers: &[u16] = match case {
-        Case::Rec01 => &[1, 3],
-        Case::Rec04 => match post {
-            false => &[1, 3],
-            true => &[],
-        },
-        Case::Rec09 => match post {
-            false => &[1, 3],
-            true => &[3],
-        },
-        Case::Res02 => &[3],
-        Case::Rec02 | Case::Rec03 | Case::Rec06 | Case::Rec07 => match post {
-            false => &[1],
-            true => &[],
-        },
-        Case::Neg12
-        | Case::Rpl01
-        | Case::Rpl02
-        | Case::Rpl03
-        | Case::Rpl04
-        | Case::Rpl05
-        | Case::Rpl06
-        | Case::Rpl07
-        | Case::Rec05
-        | Case::Res01
-        | Case::Res03
-        | Case::Res04
-        | Case::Res05 => &[1],
+        Case::Neg12 | Case::Rpl01 | Case::Rpl02 | Case::Rpl03 | Case::Res03 => &[1],
         Case::Top01
         | Case::Top02
         | Case::Top03
@@ -1353,7 +916,6 @@ fn captured_evidence(case: RawCaptureCase, post: bool) -> BTreeSet<TaskIdentity>
         | Case::Neg11
         | Case::Neg13
         | Case::Neg14
-        | Case::Rec08
         | Case::Cov01
         | Case::Cov02
         | Case::Cov03
@@ -1372,42 +934,18 @@ fn captured_task_lifecycle(
         .map(|number| (number, "not_started"))
         .collect::<BTreeMap<_, _>>();
     match kind {
-        CapturedLifecycleKind::Pending
-        | CapturedLifecycleKind::Stale
-        | CapturedLifecycleKind::PromotedPending
-        | CapturedLifecycleKind::PromotedPlanningPending => {}
+        CapturedLifecycleKind::Pending | CapturedLifecycleKind::Stale => {}
         CapturedLifecycleKind::CandidateReviewPending => {
             reviews.insert(1, "pending");
         }
-        CapturedLifecycleKind::CorrectedReviewReturned => {
-            tasks.insert(1, "returned");
-            reviews.insert(1, "pending");
-        }
-        CapturedLifecycleKind::CheckedOut
-        | CapturedLifecycleKind::ReturnedAuthorReserved
-        | CapturedLifecycleKind::PromotedPreserved => {
+        CapturedLifecycleKind::CheckedOut => {
             tasks.insert(1, "checked_out");
         }
-        CapturedLifecycleKind::CandidateReview | CapturedLifecycleKind::CorrectedReview => {
+        CapturedLifecycleKind::CandidateReview => {
             tasks.insert(1, "checked_out");
             reviews.insert(1, "checked_out");
         }
-        CapturedLifecycleKind::CandidateReturned => {
-            tasks.insert(1, "returned");
-        }
-        CapturedLifecycleKind::PromotedInvalidated => {
-            tasks.insert(1, "invalidated");
-            reviews.insert(1, "invalidated");
-        }
         CapturedLifecycleKind::Complete => {
-            tasks.insert(1, "completed");
-            reviews.insert(1, "accepted");
-        }
-        CapturedLifecycleKind::CorrectedReviewAccepted => {
-            tasks.insert(1, "completed");
-            reviews.insert(1, "pending");
-        }
-        CapturedLifecycleKind::ReturnedAuthorAccepted => {
             tasks.insert(1, "completed");
             reviews.insert(1, "accepted");
         }
@@ -1419,19 +957,10 @@ fn captured_context(kind: CapturedLifecycleKind) -> &'static str {
     match kind {
         CapturedLifecycleKind::Pending | CapturedLifecycleKind::CheckedOut => "accepted",
         CapturedLifecycleKind::Stale => "stale",
-        CapturedLifecycleKind::CandidateReviewPending
-        | CapturedLifecycleKind::CandidateReview
-        | CapturedLifecycleKind::CorrectedReviewReturned
-        | CapturedLifecycleKind::CorrectedReview
-        | CapturedLifecycleKind::CorrectedReviewAccepted => "candidate",
-        CapturedLifecycleKind::CandidateReturned
-        | CapturedLifecycleKind::ReturnedAuthorReserved
-        | CapturedLifecycleKind::ReturnedAuthorAccepted => "returned",
-        CapturedLifecycleKind::PromotedPending
-        | CapturedLifecycleKind::PromotedPlanningPending
-        | CapturedLifecycleKind::PromotedPreserved
-        | CapturedLifecycleKind::PromotedInvalidated
-        | CapturedLifecycleKind::Complete => "promoted",
+        CapturedLifecycleKind::CandidateReviewPending | CapturedLifecycleKind::CandidateReview => {
+            "candidate"
+        }
+        CapturedLifecycleKind::Complete => "promoted",
     }
 }
 
@@ -1923,6 +1452,89 @@ fn p04_c05_t02_every_matrix_row_has_one_fresh_validated_public_program_and_readb
 }
 
 #[test]
+fn p04_c05_t02_all_inventories_equal_the_reviewed_matrix_and_reject_c06_deferred_ids() {
+    let matrix = matrix();
+    let matrix_ids = matrix
+        .cases()
+        .iter()
+        .map(|case| case.id().as_str())
+        .collect::<BTreeSet<_>>();
+    let programs = DependencyReplanningPrograms::lower(&matrix).expect("active catalog");
+    assert!(
+        matrix
+            .cases()
+            .iter()
+            .all(|case| case.expected_result() != ExpectedResult::AuthorizationDenied),
+        "the C05 matrix must reject the C06-only authorization-denied result"
+    );
+    let program_ids = programs
+        .programs()
+        .iter()
+        .map(|program| program.case_id().as_str())
+        .collect::<BTreeSet<_>>();
+    let raw_capture_ids = RawCaptureCase::ALL
+        .into_iter()
+        .map(|case| case.as_str().to_owned())
+        .collect::<BTreeSet<_>>();
+    let authored_ids = authored_case_ids_for_test()
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    let semantic_variant_ids = CaseSemantic::ALL
+        .into_iter()
+        .map(|semantic| semantic.as_str().to_owned())
+        .collect::<BTreeSet<_>>();
+    let semantic_mapping_ids = matrix_ids
+        .iter()
+        .filter(|case_id| CaseSemantic::try_from_case_id(case_id).is_some())
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let runner_ids = runner_case_ids_for_test()
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+
+    assert_eq!(
+        authored_ids, matrix_ids,
+        "authored-row inventory drifted from TSV"
+    );
+    assert_eq!(
+        program_ids, matrix_ids,
+        "program inventory drifted from TSV"
+    );
+    assert_eq!(
+        semantic_variant_ids, matrix_ids,
+        "semantic variant inventory drifted from TSV"
+    );
+    assert_eq!(
+        semantic_mapping_ids, matrix_ids,
+        "semantic mapping inventory drifted from TSV"
+    );
+    assert_eq!(
+        raw_capture_ids, matrix_ids,
+        "raw-capture variant/registry inventory drifted from TSV"
+    );
+    assert_eq!(runner_ids, matrix_ids, "runner registry drifted from TSV");
+
+    let program_source = include_str!("dependency_replanning_program.rs");
+    let runner_source = include_str!("dependency_topology_runner.rs");
+    for deferred in C06_DEFERRED_CASE_IDS {
+        assert!(programs.program(deferred).is_none());
+        assert!(CaseSemantic::try_from_case_id(deferred).is_none());
+        assert!(RawCaptureCase::try_from_case_id(deferred).is_err());
+        assert!(!runner_accepts_case_id_for_test(deferred));
+        assert!(
+            !program_source.contains(deferred),
+            "program authored-row/variant/mapping inventory retained {deferred}"
+        );
+        assert!(
+            !runner_source.contains(deferred),
+            "runner registration/dispatch retained {deferred}"
+        );
+    }
+}
+
+#[test]
 fn p04_c05_t02_swapped_or_family_replaced_descriptors_fail_before_execution() {
     let matrix = matrix();
     for (case_id, replacement_id) in [
@@ -2193,14 +1805,10 @@ fn p04_c05_t02_all_exact_rows_classify_every_independent_raw_capture_axis() {
     }
     assert_eq!(
         classified,
-        RawCaptureCase::ACTIVE_C05.into_iter().collect(),
+        RawCaptureCase::ALL.into_iter().collect(),
         "the exact 32 authored IDs must map one-to-one onto the active raw-capture cases"
     );
-    assert!(
-        RawCaptureCase::ACTIVE_C05
-            .into_iter()
-            .all(|case| RawCaptureCase::ALL.contains(&case))
-    );
+    assert!(RawCaptureCase::ALL.len() == 32);
     assert!(RawCaptureCase::try_from_case_id("TOP-11").is_err());
 }
 
@@ -2325,6 +1933,49 @@ fn p04_c05_t02_active_cases_preserve_task_membership() {
 
 #[test]
 fn p04_c05_t02_normalized_readback_vocabulary_is_closed_for_all_replanning_phases() {
+    assert_eq!(
+        [
+            AssignmentReference::Active,
+            AssignmentReference::ReturnedAuthor,
+            AssignmentReference::PlanningReview,
+            AssignmentReference::Invalidated,
+        ]
+        .len(),
+        4
+    );
+    assert_eq!(
+        [
+            DescriptorStage::Planning,
+            DescriptorStage::Implementation,
+            DescriptorStage::ReplanningReview,
+            DescriptorStage::Interrupted,
+            DescriptorStage::Complete,
+        ]
+        .len(),
+        5
+    );
+    assert_eq!(
+        [
+            DescriptorActionState::Pending,
+            DescriptorActionState::Reserved,
+            DescriptorActionState::Returned,
+            DescriptorActionState::Accepted,
+            DescriptorActionState::Invalidated,
+        ]
+        .len(),
+        5
+    );
+    assert_eq!(
+        [
+            BasisState::AcceptedOnly,
+            BasisState::CandidateUnderReview,
+            BasisState::CandidateReturned,
+            BasisState::CorrectedCandidate,
+            BasisState::Promoted,
+        ]
+        .len(),
+        5
+    );
     assert_eq!(
         [
             NormalizedStage::Planning,
