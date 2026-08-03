@@ -1047,16 +1047,16 @@ fn planning_index_with_historical_record(index: &str, record: &str) -> String {
 }
 
 fn p04_c05_closeout_authority_fixtures(
+    index: &str,
     state: P04C05AdministrativeState,
 ) -> Vec<(&'static str, String, String)> {
     let closeout = match state {
         P04C05AdministrativeState::InProgress => P04_C05_IN_PROGRESS_CLOSEOUT_SOURCE,
         P04C05AdministrativeState::Complete => P04_C05_COMPLETE_CLOSEOUT_SOURCE,
     };
-    let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
-    let packet = p04_c05_active_packet(index).expect("checked-in P04 C05 active packet");
+    let packet = p04_c05_active_packet(index).expect("canonical P04 C05 active packet");
     let t07_head = parse_p04_c05_t07_task_clean_head(&packet.paragraph_records[2][6])
-        .expect("checked-in T07 task-clean head");
+        .expect("canonical T07 task-clean head");
     let task_clean_heads = p04_c05_task_clean_heads_source(t07_head);
     vec![
         (
@@ -1101,25 +1101,110 @@ fn p04_c05_closeout_authority_fixtures(
     ]
 }
 
-fn assert_p04_c05_closeout_authority_rejected(
-    index: &str,
-    state: P04C05AdministrativeState,
-    context: &str,
-) {
-    let checked_in_cycle = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md"
-    ));
-    let cycle_plan = cycle_plan_with_administrative_state(checked_in_cycle, state);
-    assert!(
-        validate_current_p04_c05_planning_authority(
-            index,
+struct P04C05CloseoutMutationFixture {
+    repository: P04C05GitFixture,
+    index: String,
+    cycle_plan: String,
+}
+
+impl P04C05CloseoutMutationFixture {
+    fn from_sources(
+        source_index: &str,
+        source_cycle_plan: &str,
+        state: P04C05AdministrativeState,
+    ) -> Self {
+        let repository = P04C05GitFixture::new();
+        let task_clean_head = repository.head();
+        let index = planning_index_with_t07_task_clean_head(
+            &planning_index_with_administrative_state(source_index, state),
+            &task_clean_head,
+        );
+        let cycle_plan = cycle_plan_with_administrative_state(source_cycle_plan, state);
+        if state == P04C05AdministrativeState::Complete {
+            repository.commit_path("plans/README.md", &index, "index status");
+            repository.commit_path(P04_C05_CYCLE_PATH, &cycle_plan, "cycle status");
+        }
+        validate_p04_c05_planning_authority_at_repository(
+            &index,
             &cycle_plan,
             super::dependency_replanning_matrix::P04_C05_T01_REVIEWED_MATRIX_SHA256,
+            &repository.root,
+        )
+        .expect("canonical closeout mutation fixture must have faithful Git authority");
+        Self {
+            repository,
+            index,
+            cycle_plan,
+        }
+    }
+
+    fn from_checked_in(state: P04C05AdministrativeState) -> Self {
+        Self::from_sources(
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md")),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md"
+            )),
+            state,
+        )
+    }
+}
+
+fn assert_p04_c05_closeout_authority_rejected(
+    fixture: &P04C05CloseoutMutationFixture,
+    index: &str,
+    context: &str,
+) {
+    assert!(
+        validate_p04_c05_planning_authority_at_repository(
+            index,
+            &fixture.cycle_plan,
+            super::dependency_replanning_matrix::P04_C05_T01_REVIEWED_MATRIX_SHA256,
+            &fixture.repository.root,
         )
         .is_err(),
         "planning-index validator accepted {context}"
     );
+}
+
+fn assert_p04_c05_primary_closeout_mutation_suite_rejected(
+    fixture: &P04C05CloseoutMutationFixture,
+    state: P04C05AdministrativeState,
+    source_state: P04C05AdministrativeState,
+) {
+    for (name, canonical, alternate) in p04_c05_closeout_authority_fixtures(&fixture.index, state) {
+        let stale_canonical = replace_planning_index_once(&fixture.index, &canonical, &alternate);
+        let transplanted = planning_index_with_historical_record(&stale_canonical, &canonical);
+        assert_p04_c05_closeout_authority_rejected(
+            fixture,
+            &transplanted,
+            &format!(
+                "stale canonical {name} plus a transplanted expected value in {state:?} from {source_state:?}"
+            ),
+        );
+
+        let duplicate = planning_index_with_historical_record(&fixture.index, &canonical);
+        assert_p04_c05_closeout_authority_rejected(
+            fixture,
+            &duplicate,
+            &format!("duplicate exact {name} claim in {state:?} from {source_state:?}"),
+        );
+
+        let conflicting = planning_index_with_historical_record(&fixture.index, &alternate);
+        assert_p04_c05_closeout_authority_rejected(
+            fixture,
+            &conflicting,
+            &format!("conflicting alternate {name} claim in {state:?} from {source_state:?}"),
+        );
+
+        let without_canonical = replace_planning_index_once(&fixture.index, &canonical, "");
+        let relocated = planning_index_with_historical_record(&without_canonical, &canonical);
+        assert_p04_c05_closeout_authority_rejected(
+            fixture,
+            &relocated,
+            &format!("wrong-section relocation of {name} in {state:?} from {source_state:?}"),
+        );
+    }
 }
 
 fn planning_index_with_wrapped_historical_record(
@@ -1295,9 +1380,10 @@ fn p04_c05_html_concealed_authority_variants(
 }
 
 fn p04_c05_alternate_authority_claims(
+    index: &str,
     state: P04C05AdministrativeState,
 ) -> Vec<(&'static str, String, &'static str)> {
-    let mut claims = p04_c05_closeout_authority_fixtures(state)
+    let mut claims = p04_c05_closeout_authority_fixtures(index, state)
         .into_iter()
         .map(|(name, _, alternate)| {
             let marker = match name {
@@ -1723,76 +1809,111 @@ fn p04_c05_t01_planning_index_rejects_stale_digest_and_authority_mutations() {
 }
 
 #[test]
-fn p04_c05_t07_stale_canonical_closeout_authority_cannot_borrow_transplanted_value() {
-    let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
-    for (name, canonical, stale) in
-        p04_c05_closeout_authority_fixtures(P04C05AdministrativeState::InProgress)
-    {
-        let stale_canonical = replace_planning_index_once(index, &canonical, &stale);
-        let transplanted = planning_index_with_historical_record(&stale_canonical, &canonical);
-        assert_p04_c05_closeout_authority_rejected(
-            &transplanted,
+fn p04_c05_t07_closeout_mutation_suite_is_independent_of_canonical_source_state() {
+    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    let checked_in_cycle = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md"
+    ));
+    for source_state in [
+        P04C05AdministrativeState::InProgress,
+        P04C05AdministrativeState::Complete,
+    ] {
+        let source_index = planning_index_with_administrative_state(checked_in_index, source_state);
+        let source_cycle = cycle_plan_with_administrative_state(checked_in_cycle, source_state);
+        for state in [
             P04C05AdministrativeState::InProgress,
-            &format!("stale canonical {name} plus a transplanted expected value"),
-        );
+            P04C05AdministrativeState::Complete,
+        ] {
+            let fixture =
+                P04C05CloseoutMutationFixture::from_sources(&source_index, &source_cycle, state);
+            assert_p04_c05_primary_closeout_mutation_suite_rejected(&fixture, state, source_state);
+        }
+    }
+}
+
+#[test]
+fn p04_c05_t07_stale_canonical_closeout_authority_cannot_borrow_transplanted_value() {
+    for state in [
+        P04C05AdministrativeState::InProgress,
+        P04C05AdministrativeState::Complete,
+    ] {
+        let fixture = P04C05CloseoutMutationFixture::from_checked_in(state);
+        for (name, canonical, stale) in p04_c05_closeout_authority_fixtures(&fixture.index, state) {
+            let stale_canonical = replace_planning_index_once(&fixture.index, &canonical, &stale);
+            let transplanted = planning_index_with_historical_record(&stale_canonical, &canonical);
+            assert_p04_c05_closeout_authority_rejected(
+                &fixture,
+                &transplanted,
+                &format!("stale canonical {name} plus a transplanted expected value in {state:?}"),
+            );
+        }
     }
 }
 
 #[test]
 fn p04_c05_t07_duplicate_exact_closeout_authority_is_rejected() {
-    let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
-    for (name, canonical, _) in
-        p04_c05_closeout_authority_fixtures(P04C05AdministrativeState::InProgress)
-    {
-        let duplicate = planning_index_with_historical_record(index, &canonical);
-        assert_p04_c05_closeout_authority_rejected(
-            &duplicate,
-            P04C05AdministrativeState::InProgress,
-            &format!("duplicate exact {name} claim"),
-        );
+    for state in [
+        P04C05AdministrativeState::InProgress,
+        P04C05AdministrativeState::Complete,
+    ] {
+        let fixture = P04C05CloseoutMutationFixture::from_checked_in(state);
+        for (name, canonical, _) in p04_c05_closeout_authority_fixtures(&fixture.index, state) {
+            let duplicate = planning_index_with_historical_record(&fixture.index, &canonical);
+            assert_p04_c05_closeout_authority_rejected(
+                &fixture,
+                &duplicate,
+                &format!("duplicate exact {name} claim in {state:?}"),
+            );
+        }
     }
 }
 
 #[test]
 fn p04_c05_t07_conflicting_alternate_closeout_authority_is_rejected() {
-    let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
-    for (name, _, alternate) in
-        p04_c05_closeout_authority_fixtures(P04C05AdministrativeState::InProgress)
-    {
-        let conflicting = planning_index_with_historical_record(index, &alternate);
-        assert_p04_c05_closeout_authority_rejected(
-            &conflicting,
-            P04C05AdministrativeState::InProgress,
-            &format!("conflicting alternate {name} claim"),
-        );
+    for state in [
+        P04C05AdministrativeState::InProgress,
+        P04C05AdministrativeState::Complete,
+    ] {
+        let fixture = P04C05CloseoutMutationFixture::from_checked_in(state);
+        for (name, _, alternate) in p04_c05_closeout_authority_fixtures(&fixture.index, state) {
+            let conflicting = planning_index_with_historical_record(&fixture.index, &alternate);
+            assert_p04_c05_closeout_authority_rejected(
+                &fixture,
+                &conflicting,
+                &format!("conflicting alternate {name} claim in {state:?}"),
+            );
+        }
     }
 }
 
 #[test]
 fn p04_c05_t07_wrong_section_closeout_authority_relocation_is_rejected() {
-    let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
-    for (name, canonical, _) in
-        p04_c05_closeout_authority_fixtures(P04C05AdministrativeState::InProgress)
-    {
-        let without_canonical = replace_planning_index_once(index, &canonical, "");
-        let relocated = planning_index_with_historical_record(&without_canonical, &canonical);
-        assert_p04_c05_closeout_authority_rejected(
-            &relocated,
-            P04C05AdministrativeState::InProgress,
-            &format!("wrong-section relocation of {name}"),
-        );
+    for state in [
+        P04C05AdministrativeState::InProgress,
+        P04C05AdministrativeState::Complete,
+    ] {
+        let fixture = P04C05CloseoutMutationFixture::from_checked_in(state);
+        for (name, canonical, _) in p04_c05_closeout_authority_fixtures(&fixture.index, state) {
+            let without_canonical = replace_planning_index_once(&fixture.index, &canonical, "");
+            let relocated = planning_index_with_historical_record(&without_canonical, &canonical);
+            assert_p04_c05_closeout_authority_rejected(
+                &fixture,
+                &relocated,
+                &format!("wrong-section relocation of {name} in {state:?}"),
+            );
+        }
     }
 }
 
 #[test]
 fn p04_c05_t07_markdown_wrapped_duplicate_authorities_are_rejected_in_both_states() {
-    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
     for state in [
         P04C05AdministrativeState::InProgress,
         P04C05AdministrativeState::Complete,
     ] {
-        let index = planning_index_with_administrative_state(checked_in_index, state);
-        for (name, canonical, _) in p04_c05_closeout_authority_fixtures(state) {
+        let fixture = P04C05CloseoutMutationFixture::from_checked_in(state);
+        for (name, canonical, _) in p04_c05_closeout_authority_fixtures(&fixture.index, state) {
             for wrapper in [
                 "list item",
                 "table cell",
@@ -1801,11 +1922,14 @@ fn p04_c05_t07_markdown_wrapped_duplicate_authorities_are_rejected_in_both_state
                 "heading",
                 "indented code",
             ] {
-                let duplicate =
-                    planning_index_with_wrapped_historical_record(&index, wrapper, &canonical);
+                let duplicate = planning_index_with_wrapped_historical_record(
+                    &fixture.index,
+                    wrapper,
+                    &canonical,
+                );
                 assert_p04_c05_closeout_authority_rejected(
+                    &fixture,
                     &duplicate,
-                    state,
                     &format!("{wrapper} duplicate exact {name} claim in {state:?}"),
                 );
             }
@@ -1815,13 +1939,12 @@ fn p04_c05_t07_markdown_wrapped_duplicate_authorities_are_rejected_in_both_state
 
 #[test]
 fn p04_c05_t07_markdown_wrapped_conflicting_authorities_are_rejected_in_both_states() {
-    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
     for state in [
         P04C05AdministrativeState::InProgress,
         P04C05AdministrativeState::Complete,
     ] {
-        let index = planning_index_with_administrative_state(checked_in_index, state);
-        for (name, _, alternate) in p04_c05_closeout_authority_fixtures(state) {
+        let fixture = P04C05CloseoutMutationFixture::from_checked_in(state);
+        for (name, _, alternate) in p04_c05_closeout_authority_fixtures(&fixture.index, state) {
             for wrapper in [
                 "list item",
                 "table cell",
@@ -1830,11 +1953,14 @@ fn p04_c05_t07_markdown_wrapped_conflicting_authorities_are_rejected_in_both_sta
                 "heading",
                 "indented code",
             ] {
-                let conflicting =
-                    planning_index_with_wrapped_historical_record(&index, wrapper, &alternate);
+                let conflicting = planning_index_with_wrapped_historical_record(
+                    &fixture.index,
+                    wrapper,
+                    &alternate,
+                );
                 assert_p04_c05_closeout_authority_rejected(
+                    &fixture,
                     &conflicting,
-                    state,
                     &format!("{wrapper} conflicting alternate {name} claim in {state:?}"),
                 );
             }
@@ -1844,20 +1970,22 @@ fn p04_c05_t07_markdown_wrapped_conflicting_authorities_are_rejected_in_both_sta
 
 #[test]
 fn p04_c05_t07_inline_markdown_conflicting_authorities_are_rejected_in_both_states() {
-    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
     for state in [
         P04C05AdministrativeState::InProgress,
         P04C05AdministrativeState::Complete,
     ] {
-        let index = planning_index_with_administrative_state(checked_in_index, state);
-        for (claim_name, alternate, marker) in p04_c05_alternate_authority_claims(state) {
+        let fixture = P04C05CloseoutMutationFixture::from_checked_in(state);
+        for (claim_name, alternate, marker) in
+            p04_c05_alternate_authority_claims(&fixture.index, state)
+        {
             for (inline_name, rendered_claim) in
                 p04_c05_inline_authority_variants(&alternate, marker)
             {
-                let conflicting = planning_index_with_historical_record(&index, &rendered_claim);
+                let conflicting =
+                    planning_index_with_historical_record(&fixture.index, &rendered_claim);
                 assert_p04_c05_closeout_authority_rejected(
+                    &fixture,
                     &conflicting,
-                    state,
                     &format!("{inline_name} conflicting alternate {claim_name} claim in {state:?}"),
                 );
             }
@@ -1867,13 +1995,14 @@ fn p04_c05_t07_inline_markdown_conflicting_authorities_are_rejected_in_both_stat
 
 #[test]
 fn p04_c05_t07_combined_block_and_inline_authorities_are_rejected_in_both_states() {
-    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
     for state in [
         P04C05AdministrativeState::InProgress,
         P04C05AdministrativeState::Complete,
     ] {
-        let index = planning_index_with_administrative_state(checked_in_index, state);
-        for (claim_name, alternate, marker) in p04_c05_alternate_authority_claims(state) {
+        let fixture = P04C05CloseoutMutationFixture::from_checked_in(state);
+        for (claim_name, alternate, marker) in
+            p04_c05_alternate_authority_claims(&fixture.index, state)
+        {
             let (_, delimiter_claim) = p04_c05_inline_authority_variants(&alternate, marker)
                 .into_iter()
                 .find(|(name, _)| *name == "delimiter split")
@@ -1887,13 +2016,13 @@ fn p04_c05_t07_combined_block_and_inline_authorities_are_rejected_in_both_states
                 "indented code",
             ] {
                 let conflicting = planning_index_with_wrapped_historical_record(
-                    &index,
+                    &fixture.index,
                     wrapper,
                     &delimiter_claim,
                 );
                 assert_p04_c05_closeout_authority_rejected(
+                    &fixture,
                     &conflicting,
-                    state,
                     &format!(
                         "{wrapper} plus inline delimiter conflicting alternate {claim_name} claim in {state:?}"
                     ),
@@ -1905,20 +2034,22 @@ fn p04_c05_t07_combined_block_and_inline_authorities_are_rejected_in_both_states
 
 #[test]
 fn p04_c05_t07_html_concealed_authorities_are_rejected_in_both_states() {
-    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
     for state in [
         P04C05AdministrativeState::InProgress,
         P04C05AdministrativeState::Complete,
     ] {
-        let index = planning_index_with_administrative_state(checked_in_index, state);
-        for (claim_name, alternate, marker) in p04_c05_alternate_authority_claims(state) {
+        let fixture = P04C05CloseoutMutationFixture::from_checked_in(state);
+        for (claim_name, alternate, marker) in
+            p04_c05_alternate_authority_claims(&fixture.index, state)
+        {
             for (concealment, concealed_claim) in
                 p04_c05_html_concealed_authority_variants(&alternate, marker)
             {
-                let conflicting = planning_index_with_historical_record(&index, &concealed_claim);
+                let conflicting =
+                    planning_index_with_historical_record(&fixture.index, &concealed_claim);
                 assert_p04_c05_closeout_authority_rejected(
+                    &fixture,
                     &conflicting,
-                    state,
                     &format!("{concealment} conflicting alternate {claim_name} claim in {state:?}"),
                 );
             }
@@ -1928,13 +2059,14 @@ fn p04_c05_t07_html_concealed_authorities_are_rejected_in_both_states() {
 
 #[test]
 fn p04_c05_t07_wrapped_html_concealed_authorities_are_rejected_in_both_states() {
-    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
     for state in [
         P04C05AdministrativeState::InProgress,
         P04C05AdministrativeState::Complete,
     ] {
-        let index = planning_index_with_administrative_state(checked_in_index, state);
-        for (claim_name, alternate, marker) in p04_c05_alternate_authority_claims(state) {
+        let fixture = P04C05CloseoutMutationFixture::from_checked_in(state);
+        for (claim_name, alternate, marker) in
+            p04_c05_alternate_authority_claims(&fixture.index, state)
+        {
             for (concealment, concealed_claim) in
                 p04_c05_html_concealed_authority_variants(&alternate, marker)
             {
@@ -1947,13 +2079,13 @@ fn p04_c05_t07_wrapped_html_concealed_authorities_are_rejected_in_both_states() 
                     "indented code",
                 ] {
                     let conflicting = planning_index_with_wrapped_historical_record(
-                        &index,
+                        &fixture.index,
                         wrapper,
                         &concealed_claim,
                     );
                     assert_p04_c05_closeout_authority_rejected(
+                        &fixture,
                         &conflicting,
-                        state,
                         &format!(
                             "{wrapper} plus {concealment} conflicting alternate {claim_name} claim in {state:?}"
                         ),
@@ -1986,13 +2118,12 @@ fn p04_c05_t07_non_markdown_punctuation_does_not_create_authority_equivalence() 
 
 #[test]
 fn p04_c05_t07_noncanonical_case_and_whitespace_authorities_are_rejected() {
-    let checked_in_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
     for state in [
         P04C05AdministrativeState::InProgress,
         P04C05AdministrativeState::Complete,
     ] {
-        let index = planning_index_with_administrative_state(checked_in_index, state);
-        for (name, canonical, _) in p04_c05_closeout_authority_fixtures(state) {
+        let fixture = P04C05CloseoutMutationFixture::from_checked_in(state);
+        for (name, canonical, _) in p04_c05_closeout_authority_fixtures(&fixture.index, state) {
             for (mutation, malformed) in [
                 ("ASCII case-folded", canonical.to_ascii_lowercase()),
                 ("repeated ASCII space", canonical.replacen(' ', "  ", 1)),
@@ -2001,11 +2132,14 @@ fn p04_c05_t07_noncanonical_case_and_whitespace_authorities_are_rejected() {
                     canonical.replacen(' ', "\u{a0}", 1),
                 ),
             ] {
-                let wrapped =
-                    planning_index_with_wrapped_historical_record(&index, "blockquote", &malformed);
+                let wrapped = planning_index_with_wrapped_historical_record(
+                    &fixture.index,
+                    "blockquote",
+                    &malformed,
+                );
                 assert_p04_c05_closeout_authority_rejected(
+                    &fixture,
                     &wrapped,
-                    state,
                     &format!("{mutation} {name} claim in {state:?}"),
                 );
             }
