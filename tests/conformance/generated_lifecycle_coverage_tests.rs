@@ -1,4 +1,12 @@
-use std::sync::OnceLock;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use super::{
     generated_lifecycle_coverage::{CoverageClosureError, GeneratedCoverageAudit},
@@ -135,6 +143,11 @@ pub(super) enum P04C05PlanningIndexError {
     ComputedMatrixDigest,
     CyclePlanDigest,
     CyclePlanStatus,
+    TaskCleanHead,
+    TaskCleanHeadObject,
+    TaskCleanHeadAncestry,
+    TaskCleanHeadDescendants,
+    GitInspection,
     StatusDisagreement,
     MissingAuthority(&'static str),
     LaterDetailedCycle(u8),
@@ -146,7 +159,6 @@ const P04_C05_CYCLE_PATH: &str =
 const P04_C05_REVIEWED_CYCLE_SHA256: &str =
     "6e47465b194b56d94780457c552adef9283f43d7be4cbbc1a0adaa717be40432";
 const P04_C05_REVIEWED_CYCLE_COMMIT: &str = "d19fe26b9af52c7cf7b88fef3ad37ad0a6d923da";
-const P04_C05_T07_TASK_CLEAN_HEAD: &str = "595513f94d5e44edf52438e57496019fa3374620";
 const P04_C05_T07_REPORT_SHA256: &str =
     "sha256:ded8a7e98216edb7941de6bf2000e628ad1340ea7b6b44008a83f0ff73018ba9";
 const P04_C05_IN_PROGRESS_ROW_FRAGMENT: &str =
@@ -159,7 +171,7 @@ const P04_C05_COMPLETE_CLOSEOUT: &str =
 const P04_C05_IN_PROGRESS_CLOSEOUT_SOURCE: &str = "Final verification returned C05\nto `in_progress` for a closeout-cursor compatibility correction.";
 const P04_C05_COMPLETE_CLOSEOUT_SOURCE: &str =
     "Final verification and holistic\nreview are the current action.";
-const P04_C05_TASK_CLEAN_HEADS_SOURCE: &str = "T01 is task-clean through its\ncorrection head `e9ca804ac2ac7e9c9788ccfc456c179ac6f9f1e2`; T02 is task-clean through\nits correction head `35a479cb67da95c38a8e5e9ef076c0841c487006`; T05 is task-clean through its\ncorrection head `52a83fff3af3b4abf1d41730fdc40423cfd908d3`; T06 is task-clean through\n`70bdc52c7eee605a2642c5838f85445e28caae0c`; T07 is task-clean through\n`595513f94d5e44edf52438e57496019fa3374620`.";
+const P04_C05_TASK_CLEAN_HEADS_PREFIX_SOURCE: &str = "T01 is task-clean through its\ncorrection head `e9ca804ac2ac7e9c9788ccfc456c179ac6f9f1e2`; T02 is task-clean through\nits correction head `35a479cb67da95c38a8e5e9ef076c0841c487006`; T05 is task-clean through its\ncorrection head `52a83fff3af3b4abf1d41730fdc40423cfd908d3`; T06 is task-clean through\n`70bdc52c7eee605a2642c5838f85445e28caae0c`; T07 is task-clean through\n`";
 const P04_C05_C06_HANDOFF_SOURCE: &str = "The C06 handoff vocabulary is frozen at `RPL-04..07`, `REC-01..09`,\n`RES-01/02/04/05`, and the C06 structured review-report writer.\nNo detailed C06 plan exists before C05 publication.";
 const P04_C05_T07_REPORT_SOURCE: &str = "The current T07 authority reruns `replanning-dependency-topology` for exact rows\n`TOP-01..10`, `NEG-01..14`, `RPL-01..03`, `RES-03`, and `COV-01..04`, requires\nzero residue, and freezes report digest\n`sha256:ded8a7e98216edb7941de6bf2000e628ad1340ea7b6b44008a83f0ff73018ba9`.";
 
@@ -187,6 +199,95 @@ fn normalize_p04_c05_record(record: &str) -> String {
         .split_ascii_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn p04_c05_task_clean_heads_source(t07_head: &str) -> String {
+    format!("{P04_C05_TASK_CLEAN_HEADS_PREFIX_SOURCE}{t07_head}`.")
+}
+
+fn parse_p04_c05_t07_task_clean_head(record: &str) -> Result<&str, P04C05PlanningIndexError> {
+    let prefix = normalize_p04_c05_record(P04_C05_TASK_CLEAN_HEADS_PREFIX_SOURCE);
+    let head = record
+        .strip_prefix(&prefix)
+        .and_then(|remainder| remainder.strip_suffix("`."))
+        .ok_or(P04C05PlanningIndexError::TaskCleanHead)?;
+    if head.len() != 40
+        || !head
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(P04C05PlanningIndexError::TaskCleanHead);
+    }
+    Ok(head)
+}
+
+fn p04_c05_git_output(
+    repository: &Path,
+    arguments: &[&str],
+) -> Result<std::process::Output, P04C05PlanningIndexError> {
+    Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(arguments)
+        .output()
+        .map_err(|_| P04C05PlanningIndexError::GitInspection)
+}
+
+fn verify_p04_c05_t07_task_clean_head(
+    repository: &Path,
+    t07_head: &str,
+    state: P04C05AdministrativeState,
+) -> Result<(), P04C05PlanningIndexError> {
+    let object_type = p04_c05_git_output(repository, &["cat-file", "-t", t07_head])?;
+    if !object_type.status.success() || object_type.stdout != b"commit\n" {
+        return Err(P04C05PlanningIndexError::TaskCleanHeadObject);
+    }
+
+    let ancestry = p04_c05_git_output(
+        repository,
+        &["merge-base", "--is-ancestor", t07_head, "HEAD"],
+    )?;
+    if !ancestry.status.success() {
+        return Err(P04C05PlanningIndexError::TaskCleanHeadAncestry);
+    }
+    if state == P04C05AdministrativeState::InProgress {
+        return Ok(());
+    }
+
+    let revision_range = format!("{t07_head}..HEAD");
+    let commits = p04_c05_git_output(repository, &["rev-list", &revision_range])?;
+    if !commits.status.success() {
+        return Err(P04C05PlanningIndexError::GitInspection);
+    }
+    let commits =
+        String::from_utf8(commits.stdout).map_err(|_| P04C05PlanningIndexError::GitInspection)?;
+    for commit in commits.lines() {
+        let changed_paths = p04_c05_git_output(
+            repository,
+            &[
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "-m",
+                "--diff-filter=ACDMRTUXB",
+                commit,
+            ],
+        )?;
+        if !changed_paths.status.success() {
+            return Err(P04C05PlanningIndexError::GitInspection);
+        }
+        let changed_paths = String::from_utf8(changed_paths.stdout)
+            .map_err(|_| P04C05PlanningIndexError::GitInspection)?;
+        if changed_paths
+            .lines()
+            .any(|path| !matches!(path, "plans/README.md" | P04_C05_CYCLE_PATH))
+        {
+            return Err(P04C05PlanningIndexError::TaskCleanHeadDescendants);
+        }
+    }
+    Ok(())
 }
 
 fn p04_c05_sentence_records(paragraph: &str) -> Vec<String> {
@@ -652,6 +753,20 @@ pub(super) fn validate_current_p04_c05_planning_authority(
     cycle_plan: &str,
     computed_matrix_digest: &str,
 ) -> Result<(), P04C05PlanningIndexError> {
+    validate_p04_c05_planning_authority_at_repository(
+        index,
+        cycle_plan,
+        computed_matrix_digest,
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+    )
+}
+
+fn validate_p04_c05_planning_authority_at_repository(
+    index: &str,
+    cycle_plan: &str,
+    computed_matrix_digest: &str,
+    repository: &Path,
+) -> Result<(), P04C05PlanningIndexError> {
     let cycle_state = validate_p04_c05_planning_index(index, cycle_plan, computed_matrix_digest)?;
     let packet = p04_c05_active_packet(index)?;
     require_canonical_p04_c05_active_packet_structure(&packet)?;
@@ -675,7 +790,14 @@ pub(super) fn validate_current_p04_c05_planning_authority(
         "no later detailed cycle plan",
     )?;
 
-    let task_clean_heads = normalize_p04_c05_record(P04_C05_TASK_CLEAN_HEADS_SOURCE);
+    let task_clean_record = packet
+        .paragraph_records
+        .get(2)
+        .and_then(|records| records.get(6))
+        .ok_or(P04C05PlanningIndexError::TaskCleanHead)?;
+    let t07_task_clean_head = parse_p04_c05_t07_task_clean_head(task_clean_record)?.to_owned();
+    let task_clean_heads =
+        normalize_p04_c05_record(&p04_c05_task_clean_heads_source(&t07_task_clean_head));
     require_p04_c05_record_position(
         &packet,
         2,
@@ -688,6 +810,11 @@ pub(super) fn validate_current_p04_c05_planning_authority(
         P04C05AuthorityKind::TaskCleanHeads,
         &task_clean_heads,
         "task-clean prerequisite heads",
+    )?;
+    require_unique_p04_c05_authority_anchor(
+        &packet,
+        "T07 is task-clean through",
+        "T07 task-clean head",
     )?;
 
     let required_closeout = match cycle_state {
@@ -774,7 +901,7 @@ pub(super) fn validate_current_p04_c05_planning_authority(
             "T06 task-clean head",
             "70bdc52c7eee605a2642c5838f85445e28caae0c",
         ),
-        ("T07 task-clean head", P04_C05_T07_TASK_CLEAN_HEAD),
+        ("T07 task-clean head", t07_task_clean_head.as_str()),
         ("tagged report digest", "sha256:"),
         ("TOP report range", "TOP-01..10"),
         ("NEG report range", "NEG-01..14"),
@@ -787,6 +914,7 @@ pub(super) fn validate_current_p04_c05_planning_authority(
     ] {
         require_unique_p04_c05_authority_anchor(&packet, anchor, name)?;
     }
+    verify_p04_c05_t07_task_clean_head(repository, &t07_task_clean_head, cycle_state)?;
     Ok(())
 }
 
@@ -797,6 +925,116 @@ fn replace_planning_index_once(index: &str, from: &str, to: &str) -> String {
         "planning-index fixture must mutate exactly one occurrence of {from:?}"
     );
     index.replacen(from, to, 1)
+}
+
+fn p04_c05_t07_task_clean_head_from_index(index: &str) -> String {
+    let packet = p04_c05_active_packet(index).expect("planning-index fixture active packet");
+    parse_p04_c05_t07_task_clean_head(&packet.paragraph_records[2][6])
+        .expect("planning-index fixture T07 task-clean head")
+        .to_owned()
+}
+
+fn planning_index_with_t07_task_clean_head(index: &str, t07_head: &str) -> String {
+    let prior_head = p04_c05_t07_task_clean_head_from_index(index);
+    replace_planning_index_once(index, &prior_head, t07_head)
+}
+
+struct P04C05GitFixture {
+    root: PathBuf,
+}
+
+impl P04C05GitFixture {
+    fn new() -> Self {
+        static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "surgeist-p04-c05-t07-git-{}-{}",
+            std::process::id(),
+            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).expect("create isolated T07 Git fixture");
+        let fixture = Self { root };
+        fixture.git(&["init", "--quiet", "--initial-branch=main"]);
+        fixture.git(&["config", "user.name", "Surgeist Conformance"]);
+        fixture.git(&["config", "user.email", "conformance@example.invalid"]);
+        fixture.commit_path("fixture.txt", "base\n", "fixture base");
+        fixture
+    }
+
+    fn git(&self, arguments: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&self.root)
+            .args(arguments)
+            .output()
+            .expect("installed Git must execute the T07 fixture command");
+        assert!(
+            output.status.success(),
+            "T07 Git fixture command failed: git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("T07 Git fixture output must be UTF-8")
+            .trim()
+            .to_owned()
+    }
+
+    fn head(&self) -> String {
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    fn commit_path(&self, path: &str, contents: &str, message: &str) -> String {
+        let target = self.root.join(path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).expect("create T07 Git fixture parent");
+        }
+        fs::write(&target, contents).expect("write T07 Git fixture path");
+        self.git(&["add", "--", path]);
+        self.git(&["commit", "--quiet", "-m", message]);
+        self.head()
+    }
+
+    fn tree(&self) -> String {
+        self.git(&["rev-parse", "HEAD^{tree}"])
+    }
+
+    fn unrelated_commit(&self) -> String {
+        let tree = self.tree();
+        self.git(&["commit-tree", &tree, "-m", "unrelated commit"])
+    }
+}
+
+impl Drop for P04C05GitFixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.root).expect("remove isolated T07 Git fixture");
+    }
+}
+
+fn p04_c05_complete_authority_fixture(t07_head: &str) -> (String, String) {
+    let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    let cycle = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md"
+    ));
+    (
+        planning_index_with_administrative_state(
+            &planning_index_with_t07_task_clean_head(index, t07_head),
+            P04C05AdministrativeState::Complete,
+        ),
+        cycle_plan_with_administrative_state(cycle, P04C05AdministrativeState::Complete),
+    )
+}
+
+fn validate_p04_c05_complete_authority_fixture(
+    fixture: &P04C05GitFixture,
+    t07_head: &str,
+) -> Result<(), P04C05PlanningIndexError> {
+    let (index, cycle) = p04_c05_complete_authority_fixture(t07_head);
+    validate_p04_c05_planning_authority_at_repository(
+        &index,
+        &cycle,
+        super::dependency_replanning_matrix::P04_C05_T01_REVIEWED_MATRIX_SHA256,
+        &fixture.root,
+    )
 }
 
 fn planning_index_with_historical_record(index: &str, record: &str) -> String {
@@ -810,16 +1048,21 @@ fn planning_index_with_historical_record(index: &str, record: &str) -> String {
 
 fn p04_c05_closeout_authority_fixtures(
     state: P04C05AdministrativeState,
-) -> Vec<(&'static str, &'static str, String)> {
+) -> Vec<(&'static str, String, String)> {
     let closeout = match state {
         P04C05AdministrativeState::InProgress => P04_C05_IN_PROGRESS_CLOSEOUT_SOURCE,
         P04C05AdministrativeState::Complete => P04_C05_COMPLETE_CLOSEOUT_SOURCE,
     };
+    let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+    let packet = p04_c05_active_packet(index).expect("checked-in P04 C05 active packet");
+    let t07_head = parse_p04_c05_t07_task_clean_head(&packet.paragraph_records[2][6])
+        .expect("checked-in T07 task-clean head");
+    let task_clean_heads = p04_c05_task_clean_heads_source(t07_head);
     vec![
         (
             "task-clean heads",
-            P04_C05_TASK_CLEAN_HEADS_SOURCE,
-            P04_C05_TASK_CLEAN_HEADS_SOURCE.replacen(
+            task_clean_heads.clone(),
+            task_clean_heads.replacen(
                 "e9ca804ac2ac7e9c9788ccfc456c179ac6f9f1e2",
                 "0000000000000000000000000000000000000000",
                 1,
@@ -827,7 +1070,7 @@ fn p04_c05_closeout_authority_fixtures(
         ),
         (
             "frozen report digest",
-            P04_C05_T07_REPORT_SOURCE,
+            P04_C05_T07_REPORT_SOURCE.to_owned(),
             P04_C05_T07_REPORT_SOURCE.replacen(
                 P04_C05_T07_REPORT_SHA256,
                 "sha256:0000000000000000000000000000000000000000000000000000000000000000",
@@ -836,12 +1079,12 @@ fn p04_c05_closeout_authority_fixtures(
         ),
         (
             "C06 handoff",
-            P04_C05_C06_HANDOFF_SOURCE,
+            P04_C05_C06_HANDOFF_SOURCE.to_owned(),
             P04_C05_C06_HANDOFF_SOURCE.replacen("RPL-04..07", "RPL-04..06", 1),
         ),
         (
             "status-bound closeout",
-            closeout,
+            closeout.to_owned(),
             match state {
                 P04C05AdministrativeState::InProgress => closeout.replacen(
                     "closeout-cursor compatibility correction",
@@ -1251,14 +1494,27 @@ fn p04_c05_t01_planning_index_accepts_a_later_c05_current_action() {
 }
 
 #[test]
-fn p04_c05_t01_planning_authority_accepts_status_only_complete_closeout() {
+fn p04_c05_t07_complete_closeout_accepts_actual_latest_task_head() {
     let current_index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
     let current_cycle = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md"
     ));
+    let current_head = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("installed Git must inspect the current conformance checkout");
+    assert!(
+        current_head.status.success(),
+        "Git must resolve current HEAD"
+    );
+    let current_head = String::from_utf8(current_head.stdout)
+        .expect("Git HEAD must be UTF-8")
+        .trim()
+        .to_owned();
     let complete_index = planning_index_with_administrative_state(
-        current_index,
+        &planning_index_with_t07_task_clean_head(current_index, &current_head),
         P04C05AdministrativeState::Complete,
     );
     let complete_cycle =
@@ -1269,7 +1525,99 @@ fn p04_c05_t01_planning_authority_accepts_status_only_complete_closeout() {
         &complete_cycle,
         super::dependency_replanning_matrix::P04_C05_T01_REVIEWED_MATRIX_SHA256,
     )
-    .expect("the canonical status-only complete closeout must retain C05 authority");
+    .expect("the actual latest T07 head must support a status-only complete closeout");
+}
+
+#[test]
+fn p04_c05_t07_complete_closeout_accepts_only_status_file_descendants() {
+    let fixture = P04C05GitFixture::new();
+    let task_clean_head = fixture.head();
+    fixture.commit_path("plans/README.md", "status complete\n", "index status");
+    fixture.commit_path(P04_C05_CYCLE_PATH, "- Status: `complete`\n", "cycle status");
+
+    validate_p04_c05_complete_authority_fixture(&fixture, &task_clean_head)
+        .expect("status-only planning descendants must preserve the cited T07 head");
+}
+
+#[test]
+fn p04_c05_t07_complete_closeout_rejects_stale_head_after_implementation_change() {
+    let fixture = P04C05GitFixture::new();
+    let stale_head = fixture.head();
+    fixture.commit_path(
+        "tests/conformance/intervening.rs",
+        "fn implementation_change() {}\n",
+        "intervening implementation",
+    );
+
+    assert_eq!(
+        validate_p04_c05_complete_authority_fixture(&fixture, &stale_head),
+        Err(P04C05PlanningIndexError::TaskCleanHeadDescendants)
+    );
+}
+
+#[test]
+fn p04_c05_t07_complete_closeout_rejects_unrelated_planning_descendant() {
+    let fixture = P04C05GitFixture::new();
+    let stale_head = fixture.head();
+    fixture.commit_path(
+        "plans/unrelated.md",
+        "unrelated planning change\n",
+        "unrelated planning",
+    );
+
+    assert_eq!(
+        validate_p04_c05_complete_authority_fixture(&fixture, &stale_head),
+        Err(P04C05PlanningIndexError::TaskCleanHeadDescendants)
+    );
+}
+
+#[test]
+fn p04_c05_t07_closeout_rejects_invalid_object_ancestry_and_abbreviation() {
+    let fixture = P04C05GitFixture::new();
+    let head = fixture.head();
+    let tree = fixture.tree();
+    let unrelated = fixture.unrelated_commit();
+    let abbreviated = &head[..12];
+    let malformed = format!("Z{}", &head[1..]);
+
+    assert_eq!(
+        validate_p04_c05_complete_authority_fixture(
+            &fixture,
+            "0000000000000000000000000000000000000000",
+        ),
+        Err(P04C05PlanningIndexError::TaskCleanHeadObject)
+    );
+    assert_eq!(
+        validate_p04_c05_complete_authority_fixture(&fixture, &tree),
+        Err(P04C05PlanningIndexError::TaskCleanHeadObject)
+    );
+    assert_eq!(
+        validate_p04_c05_complete_authority_fixture(&fixture, &unrelated),
+        Err(P04C05PlanningIndexError::TaskCleanHeadAncestry)
+    );
+    for invalid in [abbreviated, malformed.as_str()] {
+        let index = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
+        let malformed_index = planning_index_with_t07_task_clean_head(index, invalid);
+        let malformed_index = planning_index_with_administrative_state(
+            &malformed_index,
+            P04C05AdministrativeState::Complete,
+        );
+        let cycle = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md"
+        ));
+        let cycle =
+            cycle_plan_with_administrative_state(cycle, P04C05AdministrativeState::Complete);
+        assert_eq!(
+            validate_p04_c05_planning_authority_at_repository(
+                &malformed_index,
+                &cycle,
+                super::dependency_replanning_matrix::P04_C05_T01_REVIEWED_MATRIX_SHA256,
+                &fixture.root,
+            ),
+            Err(P04C05PlanningIndexError::TaskCleanHead)
+        );
+    }
 }
 
 #[test]
@@ -1288,6 +1636,8 @@ fn p04_c05_t01_planning_index_rejects_stale_digest_and_authority_mutations() {
         P04C05AdministrativeState::InProgress,
     );
     let digest = super::dependency_replanning_matrix::P04_C05_T01_REVIEWED_MATRIX_SHA256;
+    let t07_task_clean_head = p04_c05_t07_task_clean_head_from_index(&current);
+    let task_clean_heads = p04_c05_task_clean_heads_source(&t07_task_clean_head);
     let mutations = [
         (
             "stale C04 pre-publication text",
@@ -1327,17 +1677,13 @@ fn p04_c05_t01_planning_index_rejects_stale_digest_and_authority_mutations() {
         ),
         (
             "missing current T07 closeout cursor",
-            replace_planning_index_once(
-                &current,
-                "T07 is task-clean through\n`595513f94d5e44edf52438e57496019fa3374620`. Final verification returned C05\nto `in_progress` for a closeout-cursor compatibility correction.",
-                "",
-            ),
+            replace_planning_index_once(&current, &task_clean_heads, ""),
         ),
         (
             "mutated T07 task-clean head",
             replace_planning_index_once(
                 &current,
-                P04_C05_T07_TASK_CLEAN_HEAD,
+                &t07_task_clean_head,
                 "0000000000000000000000000000000000000000",
             ),
         ),
@@ -1382,8 +1728,8 @@ fn p04_c05_t07_stale_canonical_closeout_authority_cannot_borrow_transplanted_val
     for (name, canonical, stale) in
         p04_c05_closeout_authority_fixtures(P04C05AdministrativeState::InProgress)
     {
-        let stale_canonical = replace_planning_index_once(index, canonical, &stale);
-        let transplanted = planning_index_with_historical_record(&stale_canonical, canonical);
+        let stale_canonical = replace_planning_index_once(index, &canonical, &stale);
+        let transplanted = planning_index_with_historical_record(&stale_canonical, &canonical);
         assert_p04_c05_closeout_authority_rejected(
             &transplanted,
             P04C05AdministrativeState::InProgress,
@@ -1398,7 +1744,7 @@ fn p04_c05_t07_duplicate_exact_closeout_authority_is_rejected() {
     for (name, canonical, _) in
         p04_c05_closeout_authority_fixtures(P04C05AdministrativeState::InProgress)
     {
-        let duplicate = planning_index_with_historical_record(index, canonical);
+        let duplicate = planning_index_with_historical_record(index, &canonical);
         assert_p04_c05_closeout_authority_rejected(
             &duplicate,
             P04C05AdministrativeState::InProgress,
@@ -1428,8 +1774,8 @@ fn p04_c05_t07_wrong_section_closeout_authority_relocation_is_rejected() {
     for (name, canonical, _) in
         p04_c05_closeout_authority_fixtures(P04C05AdministrativeState::InProgress)
     {
-        let without_canonical = replace_planning_index_once(index, canonical, "");
-        let relocated = planning_index_with_historical_record(&without_canonical, canonical);
+        let without_canonical = replace_planning_index_once(index, &canonical, "");
+        let relocated = planning_index_with_historical_record(&without_canonical, &canonical);
         assert_p04_c05_closeout_authority_rejected(
             &relocated,
             P04C05AdministrativeState::InProgress,
@@ -1456,7 +1802,7 @@ fn p04_c05_t07_markdown_wrapped_duplicate_authorities_are_rejected_in_both_state
                 "indented code",
             ] {
                 let duplicate =
-                    planning_index_with_wrapped_historical_record(&index, wrapper, canonical);
+                    planning_index_with_wrapped_historical_record(&index, wrapper, &canonical);
                 assert_p04_c05_closeout_authority_rejected(
                     &duplicate,
                     state,
