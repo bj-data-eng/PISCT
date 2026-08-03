@@ -1828,10 +1828,18 @@ async fn prove_planning_snapshot_proposed(point: InterruptionPoint) -> ReplayEqu
         before,
         role_event_count(&store).await,
     );
-    store
-        .publish_planning_snapshot(command)
-        .await
-        .expect("planning-snapshot retry");
+    let retry = store.publish_planning_snapshot(command).await;
+    match point {
+        InterruptionPoint::BeforeCommit => {
+            let _ = retry.expect("planning-snapshot retry before commit");
+        }
+        InterruptionPoint::AfterCommitBeforeAcknowledge => {
+            assert!(matches!(
+                retry,
+                Err(LifecycleError::PlanningCandidateActive(_))
+            ));
+        }
+    };
     assert_eq!(role_event_count(&store).await, before + 1);
     let committed = store
         .role_projection_bytes()

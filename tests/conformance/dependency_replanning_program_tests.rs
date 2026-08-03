@@ -1612,6 +1612,8 @@ fn captured_state(
                 .then(|| bindings.text(CaptureSlot::CandidateSnapshot).to_owned()),
             basis_digest: bindings.text(CaptureSlot::ContextDigest).to_owned(),
             interrupted_stage: (stage == "interrupted").then(|| "implementation".into()),
+            author_assignment: None,
+            review_assignment: None,
         },
         reservations: captured_reservations(case, post),
         evidence_digests: captured_evidence(case, post)

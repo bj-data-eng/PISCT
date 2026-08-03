@@ -5034,7 +5034,7 @@
         {
           "kind": "pointer_equals",
           "pointer": "/structuredContent/operation",
-          "value": "coordinator_submit"
+          "value": "admin_correct"
         },
         {
           "kind": "pointer_equals",
@@ -5077,7 +5077,7 @@
           {
             "kind": "pointer_equals",
             "pointer": "/structuredContent/scope/lifecycle_stage",
-            "value": "authored_planning"
+            "value": "planning_review"
           },
           {
             "kind": "pointer_equals",
@@ -5087,33 +5087,121 @@
           {
             "kind": "pointer_equals",
             "pointer": "/structuredContent/scope/actions/1/generation",
-            "value": 2
+            "capture": "planning-review-generation"
           },
           {
             "kind": "pointer_equals",
             "pointer": "/structuredContent/scope/actions/1/role",
-            "value": "coordinator"
+            "value": "reviewer"
           },
           {
             "kind": "pointer_equals",
             "pointer": "/structuredContent/scope/actions/1/action",
-            "value": "author"
+            "value": "review"
           },
           {
             "kind": "pointer_equals",
             "pointer": "/structuredContent/scope/actions/1/stage",
-            "value": "authored_planning"
+            "value": "planning_review"
           },
           {
             "kind": "pointer_equals",
             "pointer": "/structuredContent/scope/actions/1/state",
-            "value": "pending"
+            "value": "returned"
           }
         ]
       }
     },
     {
       "id": "setup-next-planning-review-two",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_next",
+      "arguments": {
+        "path": "P01"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/role",
+          "value": "reviewer"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/stage",
+          "value": "planning_review"
+        },
+        {
+          "kind": "pointer_equals",
+          "pointer": "/structuredContent/state",
+          "value": "checked_out"
+        }
+      ],
+      "captures": [
+        {
+          "id": "administrative-review-retry-path",
+          "pointer": "/structuredContent/path"
+        },
+        {
+          "id": "administrative-review-retry-generation",
+          "pointer": "/structuredContent/generation"
+        },
+        {
+          "id": "administrative-review-retry-context",
+          "pointer": "/structuredContent/context_digest"
+        }
+      ],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        }
+      }
+    },
+    {
+      "id": "setup-return-administrative-review-retry",
+      "kind": "mcp_call",
+      "client": "primary",
+      "tool": "coordinator_submit",
+      "arguments": {
+        "path": {
+          "$ref": "administrative-review-retry-path"
+        },
+        "generation": {
+          "$ref": "administrative-review-retry-generation"
+        },
+        "context_digest": {
+          "$ref": "administrative-review-retry-context"
+        },
+        "outcome": "returned",
+        "summary": "reject retried planning review"
+      },
+      "expected": "success",
+      "assertions": [
+        {
+          "kind": "pointer_present",
+          "pointer": "/structuredContent"
+        }
+      ],
+      "captures": [],
+      "state_effect": {
+        "kind": "readback",
+        "tool": "coordinator_status",
+        "arguments": {
+          "path": "P01",
+          "format": "json"
+        }
+      }
+    },
+    {
+      "id": "setup-next-replacement-author-two",
       "kind": "mcp_call",
       "client": "primary",
       "tool": "coordinator_next",

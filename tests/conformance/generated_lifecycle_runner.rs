@@ -660,8 +660,11 @@ pub(super) fn run_full_coverage_audit_for_test() -> Result<GeneratedCoverageAudi
         None,
         &mut |receipt| receipt,
     )?;
-    if execution.evidence.failure.is_some() {
-        return Err("full generated execution produced a receipt mismatch".to_owned());
+    if let Some(failure) = execution.evidence.failure.as_ref() {
+        return Err(format!(
+            "full generated execution produced a receipt mismatch: case={} prefix={} step={} mismatch={:?}",
+            failure.case_ordinal, failure.case, failure.step, failure.mismatch,
+        ));
     }
     execution
         .audit

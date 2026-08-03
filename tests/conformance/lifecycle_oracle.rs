@@ -1933,7 +1933,11 @@ fn lower_submit(
     };
     let requested_lifecycle = match branch {
         IntentBranch::CoordinatorSubmitReturned => {
-            Some(LifecycleAction::return_assignment(current.clone()))
+            Some(if current.kind == ActionKind::PlanningReview {
+                LifecycleAction::request_correction(current.clone())
+            } else {
+                LifecycleAction::return_assignment(current.clone())
+            })
         }
         IntentBranch::CoordinatorSubmitCompleted => Some(
             if matches!(current.kind, ActionKind::Implement | ActionKind::Correct) {
@@ -1975,10 +1979,14 @@ fn lower_submit(
     }
     match branch {
         IntentBranch::CoordinatorSubmitBlocked => mutate_intent(branch, MutationEffect::None),
-        IntentBranch::CoordinatorSubmitReturned => mutate_intent(
-            branch,
-            MutationEffect::Lifecycle(LifecycleAction::return_assignment(current)),
-        ),
+        IntentBranch::CoordinatorSubmitReturned => {
+            let lifecycle = if current.kind == ActionKind::PlanningReview {
+                LifecycleAction::request_correction(current)
+            } else {
+                LifecycleAction::return_assignment(current)
+            };
+            mutate_intent(branch, MutationEffect::Lifecycle(lifecycle))
+        }
         IntentBranch::CoordinatorSubmitCompleted => {
             let lifecycle = if matches!(current.kind, ActionKind::Implement | ActionKind::Correct) {
                 LifecycleAction::complete(current)
@@ -2031,12 +2039,6 @@ fn lower_admin_return(
     }
     if before.reservation != ReservationState::Reserved {
         return rejected_intent(IntentRejectionCode::AuthorizationDenied);
-    }
-    if current.kind == ActionKind::PlanningReview {
-        return mutate_intent(
-            branch,
-            MutationEffect::Lifecycle(LifecycleAction::request_correction(current)),
-        );
     }
     mutate_intent(
         branch,
@@ -4411,7 +4413,7 @@ impl LifecycleOracle {
         };
         for state in [
             LifecycleState::Work(Work::Author),
-            LifecycleState::Work(Work::Author),
+            LifecycleState::Work(Work::PlanningReview),
             LifecycleState::Work(Work::PlanningReview),
             LifecycleState::Work(Work::PlanningReview),
         ] {

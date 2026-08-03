@@ -1652,18 +1652,7 @@ mod tests {
             ])
         };
         let checked_out = status("planning_review", 5, planning_actions("checked_out"));
-        let authored = status(
-            "authored_planning",
-            5,
-            json!([action(
-                "P01",
-                2,
-                "coordinator",
-                "author",
-                "authored_planning",
-                "pending"
-            )]),
-        );
+        let returned = status("planning_review", 5, planning_actions("returned"));
 
         let mut missing = adapter_with_oracle(before.clone());
         missing.last_public_state = Some(checked_out.clone());
@@ -1707,17 +1696,17 @@ mod tests {
                 "admin_correct",
                 &arguments,
                 &result,
-                Some(&authored),
+                Some(&returned),
             )
-            .expect("exact authored correction readback closes");
+            .expect("exact administrative return readback closes");
         assert_ne!(closed.oracle, before);
         assert_eq!(
             closed.oracle.observation().reservation(),
-            ReservationState::Available
+            ReservationState::Returned
         );
         assert_eq!(
             closed.oracle.observation().stage(),
-            OracleStage::AuthoredPlanning
+            OracleStage::PlanningReview
         );
     }
 

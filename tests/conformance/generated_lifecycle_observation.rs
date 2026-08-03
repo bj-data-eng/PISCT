@@ -742,7 +742,15 @@ fn validate_raw_success(
             let operation = exact_string(correction.get("operation"), ReceiptMismatch::Result)?;
             let (operation, context, detail) = match operation {
                 "return_assignment" => (
-                    "coordinator_submit",
+                    if semantic
+                        .pointer("/oracle_transition/before/stage")
+                        .and_then(Value::as_str)
+                        == Some("planning_review")
+                    {
+                        "admin_correct"
+                    } else {
+                        "coordinator_submit"
+                    },
                     correction.get("context_digest").and_then(Value::as_str),
                     exact_string(correction.get("reason"), ReceiptMismatch::Result)?,
                 ),

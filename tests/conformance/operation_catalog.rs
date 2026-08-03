@@ -3699,7 +3699,7 @@ fn t05_result_contract(
         ),
         "success-admin-correct-return-assignment" => (
             ExactEvidence::Capture("planning-review-path"),
-            "coordinator_submit",
+            "admin_correct",
             "return blocked review",
             ExactEvidence::Capture("planning-review-context"),
             6,
@@ -3817,7 +3817,7 @@ fn validate_t05_state_predicates(
         ),
         "success-admin-correct-return-assignment" => (
             "/structuredContent/scope/actions/1/state",
-            ExactEvidence::Value("pending"),
+            ExactEvidence::Value("returned"),
         ),
         "success-admin-correct-release-reservation" => (
             "/structuredContent/scope/actions/1/state",

@@ -829,7 +829,7 @@
       "pre_state": "coordinator_assignment_reserved",
       "pre_state_evidence": {
         "scenario_id": "public-operation-contract",
-        "step_id": "setup-next-planning-review-two"
+        "step_id": "setup-next-replacement-author-two"
       },
       "discriminators": [
         {

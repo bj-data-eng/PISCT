@@ -35,6 +35,8 @@ const RERUN: &str =
     "cargo test --offline --locked --test mcp_conformance p04_c05_t03_ -- --nocapture";
 const INVALID_RERUN: &str =
     "cargo test --offline --locked --test mcp_conformance p04_c05_t04_ -- --nocapture";
+const REPLANNING_RERUN: &str =
+    "cargo test --offline --locked --test mcp_conformance p04_c05_t05_ -- --nocapture";
 const CLIENT: &str = "stdio:primary";
 const MATRIX: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -1150,6 +1152,923 @@ pub(super) fn execute_reviewed_invalid_topology()
         .collect()
 }
 
+pub(super) fn execute_reviewed_replanning()
+-> Result<Vec<AuthoritativeTestReceipt>, TopologyExecutionError> {
+    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+        .map_err(|error| TopologyExecutionError::Matrix(format!("{error:?}")))?;
+    let programs = DependencyReplanningPrograms::lower(&matrix)
+        .map_err(|error| TopologyExecutionError::Program(format!("{error:?}")))?;
+    let cases = matrix
+        .cases()
+        .iter()
+        .filter(|case| case.family() == CaseFamily::Replanning)
+        .collect::<Vec<_>>();
+    if cases.len() != 7 {
+        return Err(TopologyExecutionError::Matrix(format!(
+            "expected seven replanning rows, found {}",
+            cases.len()
+        )));
+    }
+    cases
+        .into_iter()
+        .map(|case| {
+            let program = programs.program(&case.id().as_str()).ok_or_else(|| {
+                TopologyExecutionError::Program(format!(
+                    "missing program for {}",
+                    case.id().as_str()
+                ))
+            })?;
+            execute_replanning_case(case, program)
+        })
+        .collect()
+}
+
+fn execute_replanning_case(
+    case: &MatrixCase,
+    program: &ValidatedPublicProgram,
+) -> Result<AuthoritativeTestReceipt, TopologyExecutionError> {
+    let tasks = TopologyTasks::new();
+    let oracle = OracleDependencyGraph::try_new(tasks.project, tasks.identities)
+        .map_err(|error| TopologyExecutionError::Oracle(format!("{error:?}")))?;
+    let expectation = PreparedObservationExpectation::current(case, &oracle);
+    let label = format!("p04-c05-t05-{}", case.id().as_str().to_lowercase());
+    let schematic_bindings = schematic_bindings(program, &tasks, &label)?;
+    let mut observation = PreparedObservationClosure::new();
+    observation
+        .prepare_deferred_relational(program, expectation, &schematic_bindings)
+        .map_err(|error| {
+            TopologyExecutionError::Receipt(format!("replanning bind failed: {error:?}"))
+        })?;
+    let mut scenario = LifecycleScenario::new(&label, REPLANNING_RERUN).map_err(fixture)?;
+    scenario
+        .install_observation_phase_gate(observation.phase_gate())
+        .map_err(fixture)?;
+    establish_four_task_project(&mut scenario, "P01")?;
+
+    let semantic = program.descriptor().semantic;
+    let active_worker = (semantic == CaseSemantic::Rpl02)
+        .then(|| reserve_replanning_worker(&mut scenario))
+        .transpose()?;
+    let result = prepare_and_execute_replanning_row(
+        &mut scenario,
+        &tasks,
+        semantic,
+        active_worker.as_ref(),
+    )?;
+
+    let pre_status = result.pre_status.clone();
+    let pre_readback = captured_readback(&pre_status, &tasks, 0)?;
+    let bindings = captured_bindings(program, &pre_readback, &tasks, &label)?;
+    let expected_post = predicted_replanning_post(semantic, &pre_readback)?;
+    let relations = BTreeSet::from([
+        ObservationRelation::Workspace,
+        ObservationRelation::AcceptedSnapshotId,
+        ObservationRelation::AcceptedSnapshotDigest,
+    ]);
+    observation
+        .bind_deferred_relational(
+            &bindings,
+            &oracle,
+            pre_readback.clone(),
+            expected_post.clone(),
+            relations.clone(),
+        )
+        .map_err(|error| {
+            TopologyExecutionError::Receipt(format!("replanning materialize failed: {error:?}"))
+        })?;
+
+    let (transport_result, post_status) = result.execute(&mut scenario, &tasks)?;
+    let post_readback = captured_readback(
+        &post_status,
+        &tasks,
+        u64::from(!matches!(
+            semantic,
+            CaseSemantic::Rpl02 | CaseSemantic::Rpl03
+        )),
+    )?;
+    assert_replanning_relations(semantic, &pre_readback, &post_readback)?;
+    observation
+        .materialize_relational_post(post_readback.clone(), relations)
+        .map_err(|error| {
+            TopologyExecutionError::Receipt(format!(
+                "{error:?}; semantic={semantic:?}; expected={expected_post:?}; actual={post_readback:?}"
+            ))
+        })?;
+
+    let repeated = scenario.status("P01").map_err(fixture)?;
+    if repeated != post_status {
+        return Err(TopologyExecutionError::PublicReadback(
+            "replanning final status was not byte-stable".into(),
+        ));
+    }
+    let workspace = bindings.text(CaptureSlot::Workspace).to_owned();
+    let cleanup = scenario.finish_with_cleanup_report().map_err(fixture)?;
+    let evidence = ObservationEvidence {
+        execution_id: format!("stdio:{}:{workspace}", case.id().as_str()),
+        case_id: case.id().as_str(),
+        program_token: program.token(),
+        workspace: workspace.clone(),
+        client: CLIENT.into(),
+        target: "P01".into(),
+        result: transport_result,
+        pre_readback,
+        post_readback,
+        cleanup: CleanupReport {
+            owner: bindings.text(CaptureSlot::CleanupOwner).to_owned(),
+            workspace,
+            spawned_processes: cleanup.spawned_processes,
+            database_residue: cleanup.database_residue,
+        },
+    };
+    let receipt = observation
+        .observe(evidence.clone())
+        .map_err(|error| TopologyExecutionError::Receipt(format!("{error:?}")))?
+        .clone();
+    if observation.observe(evidence) != Err(ObservationError::SecondCommit) {
+        return Err(TopologyExecutionError::Receipt(
+            "replanning receipt was reusable".into(),
+        ));
+    }
+    Ok(receipt)
+}
+
+struct PreparedReplanningRow {
+    semantic: CaseSemantic,
+    pre_status: Value,
+    active_worker: Option<Action>,
+    review: Option<Action>,
+    author: Option<Action>,
+    revisions: Option<Vec<String>>,
+}
+
+fn reserve_replanning_worker(
+    scenario: &mut LifecycleScenario,
+) -> Result<Action, TopologyExecutionError> {
+    let worker = scenario.next("P01").map_err(fixture)?;
+    require_action(
+        &worker,
+        "P01/I01/S01/C01/T01",
+        "worker",
+        "implement",
+        "implementation",
+    )?;
+    scenario.prompt(&worker).map_err(fixture)?;
+    Ok(worker)
+}
+
+fn prepare_and_execute_replanning_row(
+    scenario: &mut LifecycleScenario,
+    tasks: &TopologyTasks,
+    semantic: CaseSemantic,
+    active_worker: Option<&Action>,
+) -> Result<PreparedReplanningRow, TopologyExecutionError> {
+    let mut review = None;
+    let mut author = None;
+    let mut revisions = None;
+    match semantic {
+        CaseSemantic::Rpl01 => {
+            revisions = Some(prepare_replanning_revisions(
+                scenario,
+                "Replacement candidate objective.",
+            )?);
+        }
+        CaseSemantic::Rpl02 => {
+            let candidate = prepare_replanning_revisions(scenario, "Frozen candidate objective.")?;
+            publish_planning_snapshot(scenario, &candidate)?;
+        }
+        CaseSemantic::Rpl03 => {
+            let candidate = prepare_replanning_revisions(scenario, "Nested-candidate objective.")?;
+            publish_planning_snapshot(scenario, &candidate)?;
+            revisions = Some(candidate);
+        }
+        CaseSemantic::Rpl04 | CaseSemantic::Rpl05 | CaseSemantic::Rpl06 | CaseSemantic::Rpl07 => {
+            let candidate = prepare_replanning_revisions(
+                scenario,
+                "Candidate objective returned for correction.",
+            )?;
+            publish_planning_snapshot(scenario, &candidate)?;
+            let checked_out_review = scenario.next("P01").map_err(fixture)?;
+            require_action(
+                &checked_out_review,
+                "P01",
+                "reviewer",
+                "review",
+                "planning_review",
+            )?;
+            scenario.prompt(&checked_out_review).map_err(fixture)?;
+            if semantic == CaseSemantic::Rpl04 {
+                review = Some(checked_out_review);
+            } else {
+                scenario
+                    .submit(&checked_out_review, "returned")
+                    .map_err(fixture)?;
+                let checked_out_author = scenario.next("P01").map_err(fixture)?;
+                require_action(
+                    &checked_out_author,
+                    "P01",
+                    "coordinator",
+                    "author",
+                    "authored_planning",
+                )?;
+                scenario.prompt(&checked_out_author).map_err(fixture)?;
+                if matches!(semantic, CaseSemantic::Rpl06 | CaseSemantic::Rpl07) {
+                    scenario
+                        .submit(&checked_out_author, "completed")
+                        .map_err(fixture)?;
+                    let corrected = prepare_replanning_revisions(
+                        scenario,
+                        "Corrected replacement candidate objective.",
+                    )?;
+                    if semantic == CaseSemantic::Rpl07 {
+                        publish_planning_snapshot(scenario, &corrected)?;
+                        scenario
+                            .submit(&checked_out_author, "accepted")
+                            .map_err(fixture)?;
+                        let corrected_review = scenario.next("P01").map_err(fixture)?;
+                        require_action(
+                            &corrected_review,
+                            "P01",
+                            "reviewer",
+                            "review",
+                            "planning_review",
+                        )?;
+                        scenario.prompt(&corrected_review).map_err(fixture)?;
+                        review = Some(corrected_review);
+                    } else {
+                        revisions = Some(corrected);
+                    }
+                }
+                author = Some(checked_out_author);
+            }
+        }
+        other => {
+            return Err(TopologyExecutionError::Program(format!(
+                "non-T05 semantic {other:?} reached replanning execution"
+            )));
+        }
+    }
+    let pre_status = scenario.status("P01").map_err(fixture)?;
+    let _ = captured_readback(&pre_status, tasks, 0)?;
+    Ok(PreparedReplanningRow {
+        semantic,
+        pre_status,
+        active_worker: active_worker.cloned(),
+        review,
+        author,
+        revisions,
+    })
+}
+
+impl PreparedReplanningRow {
+    fn execute(
+        self,
+        scenario: &mut LifecycleScenario,
+        tasks: &TopologyTasks,
+    ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
+        match self.semantic {
+            CaseSemantic::Rpl01 => self.execute_rpl01(scenario),
+            CaseSemantic::Rpl02 => self.execute_rpl02(scenario, tasks),
+            CaseSemantic::Rpl03 => self.execute_rpl03(scenario),
+            CaseSemantic::Rpl04 => self.execute_rpl04(scenario),
+            CaseSemantic::Rpl05 => self.execute_rpl05(scenario),
+            CaseSemantic::Rpl06 => self.execute_rpl06(scenario),
+            CaseSemantic::Rpl07 => self.execute_rpl07(scenario),
+            other => Err(TopologyExecutionError::Program(format!(
+                "non-T05 semantic {other:?} reached replanning row execution"
+            ))),
+        }
+    }
+
+    fn execute_rpl01(
+        self,
+        scenario: &mut LifecycleScenario,
+    ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
+        let revisions = self.revisions.ok_or_else(|| {
+            TopologyExecutionError::Program("RPL-01 candidate revisions are absent".into())
+        })?;
+        let publish = publish_planning_snapshot_recorded(scenario, &revisions)?;
+        PreparedTransportExpectation::success(PublicOperation::CoordinatorPublishPlanning, "P01")
+            .observe_success(&publish)?;
+        let published = scenario.status("P01").map_err(fixture)?;
+        require_one_candidate_review(&published, "pending")?;
+        let (next, review) = scenario.next_recorded("P01").map_err(fixture)?;
+        require_action(&review, "P01", "reviewer", "review", "planning_review")?;
+        let result = PreparedTransportExpectation::for_action(
+            PublicOperation::CoordinatorNext,
+            "P01",
+            &review,
+        )
+        .observe_success(&next)?;
+        Ok((result, scenario.status("P01").map_err(fixture)?))
+    }
+
+    fn execute_rpl02(
+        self,
+        scenario: &mut LifecycleScenario,
+        tasks: &TopologyTasks,
+    ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
+        let active_worker = self.active_worker.as_ref().ok_or_else(|| {
+            TopologyExecutionError::Program("RPL-02 active worker is absent".into())
+        })?;
+        let mut operation_names = Vec::new();
+        let next = scenario
+            .call_recorded("coordinator_next", json!({"path": tasks.paths[1]}))
+            .map_err(fixture)?;
+        observe_rpl02_rejection(
+            scenario,
+            &self.pre_status,
+            "coordinator_next",
+            &next,
+            &mut operation_names,
+        )?;
+        let prompt = scenario
+            .call_recorded(
+                "worker_prompt",
+                json!({"path": active_worker.path, "format": "json"}),
+            )
+            .map_err(fixture)?;
+        observe_rpl02_rejection(
+            scenario,
+            &self.pre_status,
+            "worker_prompt",
+            &prompt,
+            &mut operation_names,
+        )?;
+        let verify = scenario.verify_recorded(active_worker).map_err(fixture)?;
+        observe_rpl02_rejection(
+            scenario,
+            &self.pre_status,
+            "worker_verify",
+            &verify,
+            &mut operation_names,
+        )?;
+        let submit = scenario
+            .submit_recorded(active_worker, "completed")
+            .map_err(fixture)?;
+        observe_rpl02_rejection(
+            scenario,
+            &self.pre_status,
+            "worker_submit",
+            &submit,
+            &mut operation_names,
+        )?;
+        let correction = return_assignment_recorded(
+            scenario,
+            active_worker,
+            "candidate freeze must reject correction",
+        )?;
+        observe_rpl02_rejection(
+            scenario,
+            &self.pre_status,
+            "admin_correct",
+            &correction,
+            &mut operation_names,
+        )?;
+        let dependency_edit = apply_dependency_edit_direct(
+            scenario,
+            tasks,
+            &[DependencyMutation {
+                kind: DependencyMutationKind::Add,
+                target: TaskReference::Two,
+                prerequisite: TaskReference::One,
+            }],
+            Some(1),
+            None,
+        )?;
+        observe_rpl02_rejection(
+            scenario,
+            &self.pre_status,
+            "coordinator_update_dependencies",
+            &dependency_edit,
+            &mut operation_names,
+        )?;
+        Ok((
+            CapturedTransportResult {
+                operation_names,
+                target: "P01".into(),
+                class: PublicResultClass::CoordinationRejected,
+            },
+            scenario.status("P01").map_err(fixture)?,
+        ))
+    }
+
+    fn execute_rpl03(
+        self,
+        scenario: &mut LifecycleScenario,
+    ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
+        let revisions = self.revisions.ok_or_else(|| {
+            TopologyExecutionError::Program("RPL-03 nested revisions are absent".into())
+        })?;
+        let record = publish_planning_snapshot_recorded(scenario, &revisions)?;
+        let result = PreparedFailureExpectation {
+            operation: PublicOperation::CoordinatorPublishPlanning,
+            target: "P01".into(),
+            class: PublicResultClass::CoordinationRejected,
+        }
+        .observe(&record)?;
+        Ok((result, scenario.status("P01").map_err(fixture)?))
+    }
+
+    fn execute_rpl04(
+        self,
+        scenario: &mut LifecycleScenario,
+    ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
+        let review = self.review.ok_or_else(|| {
+            TopologyExecutionError::Program("RPL-04 review assignment is absent".into())
+        })?;
+        let record = scenario
+            .submit_recorded(&review, "returned")
+            .map_err(fixture)?;
+        let result = PreparedTransportExpectation::for_submission("P01", &review)
+            .observe_success(&record)?;
+        Ok((result, scenario.status("P01").map_err(fixture)?))
+    }
+
+    fn execute_rpl05(
+        self,
+        scenario: &mut LifecycleScenario,
+    ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
+        let author = self.author.ok_or_else(|| {
+            TopologyExecutionError::Program("RPL-05 replacement author is absent".into())
+        })?;
+        let correction = return_assignment_recorded(
+            scenario,
+            &author,
+            "return replacement author for deterministic reseed",
+        )?;
+        PreparedTransportExpectation::success(PublicOperation::AdminCorrect, "P01")
+            .observe_success(&correction)?;
+        let reseeded = scenario.next("P01").map_err(fixture)?;
+        let retried = scenario.next("P01").map_err(fixture)?;
+        require_exact_retry_and_reseed(&author, &reseeded, &retried)?;
+        let prompt = scenario.prompt_recorded(&reseeded).map_err(fixture)?;
+        let result = PreparedTransportExpectation::for_action(
+            PublicOperation::CoordinatorPrompt,
+            "P01",
+            &reseeded,
+        )
+        .observe_success(&prompt)?;
+        Ok((result, scenario.status("P01").map_err(fixture)?))
+    }
+
+    fn execute_rpl06(
+        self,
+        scenario: &mut LifecycleScenario,
+    ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
+        let author = self.author.ok_or_else(|| {
+            TopologyExecutionError::Program("RPL-06 replacement author is absent".into())
+        })?;
+        let revisions = self.revisions.ok_or_else(|| {
+            TopologyExecutionError::Program("RPL-06 corrected revisions are absent".into())
+        })?;
+        let publish = publish_planning_snapshot_recorded(scenario, &revisions)?;
+        PreparedTransportExpectation::success(PublicOperation::CoordinatorPublishPlanning, "P01")
+            .observe_success(&publish)?;
+        scenario.submit(&author, "accepted").map_err(fixture)?;
+        let pending = scenario.status("P01").map_err(fixture)?;
+        require_one_candidate_review(&pending, "pending")?;
+        let review = scenario.next("P01").map_err(fixture)?;
+        require_action(&review, "P01", "reviewer", "review", "planning_review")?;
+        let prompt = scenario.prompt_recorded(&review).map_err(fixture)?;
+        let result = PreparedTransportExpectation::for_action(
+            PublicOperation::CoordinatorPrompt,
+            "P01",
+            &review,
+        )
+        .observe_success(&prompt)?;
+        Ok((result, scenario.status("P01").map_err(fixture)?))
+    }
+
+    fn execute_rpl07(
+        self,
+        scenario: &mut LifecycleScenario,
+    ) -> Result<(CapturedTransportResult, Value), TopologyExecutionError> {
+        let review = self.review.ok_or_else(|| {
+            TopologyExecutionError::Program("RPL-07 corrected review is absent".into())
+        })?;
+        let correction = return_assignment_recorded(
+            scenario,
+            &review,
+            "return corrected planning review without rejecting candidate",
+        )?;
+        PreparedTransportExpectation::success(PublicOperation::AdminCorrect, "P01")
+            .observe_success(&correction)?;
+        let reseeded = scenario.next("P01").map_err(fixture)?;
+        let retried = scenario.next("P01").map_err(fixture)?;
+        require_exact_retry_and_reseed(&review, &reseeded, &retried)?;
+        let prompt = scenario.prompt_recorded(&reseeded).map_err(fixture)?;
+        let result = PreparedTransportExpectation::for_action(
+            PublicOperation::CoordinatorPrompt,
+            "P01",
+            &reseeded,
+        )
+        .observe_success(&prompt)?;
+        Ok((result, scenario.status("P01").map_err(fixture)?))
+    }
+}
+
+fn prepare_replanning_revisions(
+    scenario: &mut LifecycleScenario,
+    objective: &str,
+) -> Result<Vec<String>, TopologyExecutionError> {
+    let path = "P01/I01/S01/C01/T04";
+    let document = scenario.document(path).map_err(fixture)?;
+    let content = document.get("structuredContent").ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("candidate document omitted content".into())
+    })?;
+    let generation = required_u64(content, "/generation")?;
+    let section_id = required_array(content, "/sections")?
+        .iter()
+        .find(|section| section.get("kind").and_then(Value::as_str) == Some("objective"))
+        .and_then(|section| section.get("section_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            TopologyExecutionError::PublicReadback("candidate objective is absent".into())
+        })?;
+    scenario
+        .replace_objective(path, generation, section_id, objective)
+        .map_err(fixture)?;
+    scenario
+        .publish_revision(path, generation + 1)
+        .map_err(fixture)?;
+    Ok(revision_paths("P01", 4, 1)
+        .into_iter()
+        .map(|revision| {
+            if revision.starts_with(&format!("{path}/V")) {
+                format!("{path}/V{:02}", generation + 1)
+            } else {
+                revision
+            }
+        })
+        .collect())
+}
+
+fn publish_planning_snapshot(
+    scenario: &mut LifecycleScenario,
+    revisions: &[String],
+) -> Result<(), TopologyExecutionError> {
+    scenario.publish_snapshot("P01", revisions).map_err(fixture)
+}
+
+fn publish_planning_snapshot_recorded(
+    scenario: &mut LifecycleScenario,
+    revisions: &[String],
+) -> Result<ToolCallWireRecord, TopologyExecutionError> {
+    scenario
+        .call_recorded(
+            "coordinator_publish",
+            json!({
+                "command": {
+                    "operation": "planning_snapshot",
+                    "path": "P01",
+                    "revisions": revisions,
+                }
+            }),
+        )
+        .map_err(fixture)
+}
+
+fn return_assignment_recorded(
+    scenario: &mut LifecycleScenario,
+    action: &Action,
+    reason: &str,
+) -> Result<ToolCallWireRecord, TopologyExecutionError> {
+    scenario
+        .call_recorded(
+            "admin_correct",
+            json!({
+                "correction": {
+                    "operation": "return_assignment",
+                    "path": action.path,
+                    "generation": action.generation,
+                    "context_digest": action.context_digest,
+                    "reason": reason,
+                }
+            }),
+        )
+        .map_err(fixture)
+}
+
+fn require_exact_retry_and_reseed(
+    original: &Action,
+    reseeded: &Action,
+    retried: &Action,
+) -> Result<(), TopologyExecutionError> {
+    if retried != reseeded
+        || reseeded.path != original.path
+        || reseeded.generation != original.generation + 1
+        || reseeded.role != original.role
+        || reseeded.action != original.action
+        || reseeded.stage != original.stage
+        || reseeded.base_commit != original.base_commit
+        || reseeded.context_digest == original.context_digest
+    {
+        return Err(TopologyExecutionError::PublicReadback(format!(
+            "returned assignment retry/reseed was not deterministic: original={original:?} reseeded={reseeded:?} retried={retried:?}"
+        )));
+    }
+    Ok(())
+}
+
+fn observe_rpl02_rejection(
+    scenario: &mut LifecycleScenario,
+    expected_status: &Value,
+    operation: &str,
+    record: &ToolCallWireRecord,
+    operation_names: &mut Vec<String>,
+) -> Result<(), TopologyExecutionError> {
+    let observed = captured_failure_result(record).map_err(|error| {
+        TopologyExecutionError::PublicReadback(format!(
+            "RPL-02 {operation} did not reject: {error:?}"
+        ))
+    })?;
+    if observed.class != PublicResultClass::CoordinationRejected || observed.target != "P01" {
+        return Err(TopologyExecutionError::PublicReadback(format!(
+            "RPL-02 {operation} expected coordination_rejected, observed {observed:?}"
+        )));
+    }
+    operation_names.extend(observed.operation_names);
+    let checkpoint = scenario.status("P01").map_err(fixture)?;
+    if checkpoint != *expected_status {
+        return Err(TopologyExecutionError::PublicReadback(format!(
+            "RPL-02 rejected {operation} changed full public state"
+        )));
+    }
+    Ok(())
+}
+
+fn require_one_candidate_review(
+    status: &Value,
+    expected_state: &str,
+) -> Result<(), TopologyExecutionError> {
+    let scope = status.pointer("/structuredContent/scope").ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("replanning status omitted scope".into())
+    })?;
+    let candidate_id = required_str(scope, "/planning/candidate/snapshot_id")?;
+    let matches = required_array(scope, "/actions")?
+        .iter()
+        .filter(|action| {
+            action.get("path").and_then(Value::as_str) == Some("P01")
+                && action.get("role").and_then(Value::as_str) == Some("reviewer")
+                && action.get("action").and_then(Value::as_str) == Some("review")
+                && action.get("stage").and_then(Value::as_str) == Some("planning_review")
+                && action.get("state").and_then(Value::as_str) == Some(expected_state)
+                && action
+                    .pointer("/selected_snapshot/snapshot_id")
+                    .and_then(Value::as_str)
+                    == Some(candidate_id)
+        })
+        .count();
+    if matches != 1 {
+        return Err(TopologyExecutionError::PublicReadback(format!(
+            "candidate basis {candidate_id} has {matches} {expected_state} planning-review actions"
+        )));
+    }
+    Ok(())
+}
+
+fn predicted_replanning_post(
+    semantic: CaseSemantic,
+    pre: &CapturedPublicReadback,
+) -> Result<CapturedPublicReadback, TopologyExecutionError> {
+    let mut post = pre.clone();
+    post.state.lifecycle_revision = u64::from(!matches!(
+        semantic,
+        CaseSemantic::Rpl02 | CaseSemantic::Rpl03
+    ));
+    match semantic {
+        CaseSemantic::Rpl01 => {
+            let generation = post
+                .state
+                .planning
+                .review_assignment
+                .as_ref()
+                .map_or(1, |review| review.generation + 1);
+            post.state.stage = "replanning_review".into();
+            post.state.planning.candidate_snapshot_id = Some("relation:candidate-id".into());
+            post.state.planning.candidate_snapshot = Some("relation:candidate-digest".into());
+            post.state.planning.interrupted_stage = Some("implementation".into());
+            post.state.planning.review_assignment = Some(predicted_planning_assignment(
+                "reviewer",
+                "review",
+                "replanning_review",
+                "checked_out",
+                generation,
+                "relation:candidate-id",
+            ));
+        }
+        CaseSemantic::Rpl02 | CaseSemantic::Rpl03 => {}
+        CaseSemantic::Rpl04 => {
+            let generation = post
+                .state
+                .planning
+                .author_assignment
+                .as_ref()
+                .map_or(1, |author| author.generation + 1);
+            post.state.stage = "planning".into();
+            post.state.planning.candidate_snapshot_id = None;
+            post.state.planning.candidate_snapshot = None;
+            post.state.planning.interrupted_stage = None;
+            if let Some(review) = &mut post.state.planning.review_assignment {
+                review.state = "returned".into();
+                review.reservation_owner = None;
+            }
+            post.state.planning.author_assignment = Some(predicted_planning_assignment(
+                "coordinator",
+                "author",
+                "planning",
+                "pending",
+                generation,
+                "relation:replacement-author-key",
+            ));
+        }
+        CaseSemantic::Rpl05 => {
+            let author = post
+                .state
+                .planning
+                .author_assignment
+                .as_mut()
+                .ok_or_else(|| {
+                    TopologyExecutionError::Oracle("RPL-05 pre-state omitted author".into())
+                })?;
+            author.generation += 1;
+            author.state = "checked_out".into();
+            author.assignment = Some("relation:assignment-path".into());
+            author.context_digest = Some("relation:assignment-context".into());
+            author.reservation_owner = Some("relation:reservation-owner".into());
+        }
+        CaseSemantic::Rpl06 => {
+            post.state.stage = "replanning_review".into();
+            post.state.planning.candidate_snapshot_id = Some("relation:candidate-id".into());
+            post.state.planning.candidate_snapshot = Some("relation:candidate-digest".into());
+            post.state.planning.interrupted_stage = Some("planning".into());
+            let author = post
+                .state
+                .planning
+                .author_assignment
+                .as_mut()
+                .ok_or_else(|| {
+                    TopologyExecutionError::Oracle("RPL-06 pre-state omitted author".into())
+                })?;
+            author.state = "accepted".into();
+            author.reservation_owner = None;
+            let generation = post
+                .state
+                .planning
+                .review_assignment
+                .as_ref()
+                .map_or(1, |review| review.generation + 1);
+            post.state.planning.review_assignment = Some(predicted_planning_assignment(
+                "reviewer",
+                "review",
+                "replanning_review",
+                "checked_out",
+                generation,
+                "relation:candidate-id",
+            ));
+        }
+        CaseSemantic::Rpl07 => {
+            let review = post
+                .state
+                .planning
+                .review_assignment
+                .as_mut()
+                .ok_or_else(|| {
+                    TopologyExecutionError::Oracle("RPL-07 pre-state omitted review".into())
+                })?;
+            review.generation += 1;
+            review.state = "checked_out".into();
+            review.assignment = Some("relation:assignment-path".into());
+            review.context_digest = Some("relation:assignment-context".into());
+            review.reservation_owner = Some("relation:reservation-owner".into());
+        }
+        other => {
+            return Err(TopologyExecutionError::Program(format!(
+                "non-T05 semantic {other:?} reached replanning prediction"
+            )));
+        }
+    }
+    Ok(post)
+}
+
+fn predicted_planning_assignment(
+    role: &str,
+    action: &str,
+    stage: &str,
+    state: &str,
+    generation: u64,
+    context_key: &str,
+) -> CapturedAssignmentState {
+    let checked_out = state == "checked_out";
+    CapturedAssignmentState {
+        assignment: checked_out.then(|| "relation:assignment-path".into()),
+        generation,
+        context_key: context_key.into(),
+        context_digest: checked_out.then(|| "relation:assignment-context".into()),
+        role: role.into(),
+        action: action.into(),
+        stage: stage.into(),
+        state: state.into(),
+        dependencies: Vec::new(),
+        reservation_owner: checked_out.then(|| "relation:reservation-owner".into()),
+        persisted_gate_digest: None,
+    }
+}
+
+fn assert_replanning_relations(
+    semantic: CaseSemantic,
+    pre: &CapturedPublicReadback,
+    post: &CapturedPublicReadback,
+) -> Result<(), TopologyExecutionError> {
+    if post.state.planning.accepted_snapshot_id != pre.state.planning.accepted_snapshot_id
+        || post.state.planning.accepted_snapshot != pre.state.planning.accepted_snapshot
+        || post.state.allocation_cursor != pre.state.allocation_cursor
+        || post.state.assignments != pre.state.assignments
+        || post.state.dependencies != pre.state.dependencies
+    {
+        return Err(TopologyExecutionError::Oracle(
+            "replanning changed accepted basis, allocation cursor, task assignments, or graph"
+                .into(),
+        ));
+    }
+    match semantic {
+        CaseSemantic::Rpl01 | CaseSemantic::Rpl06 => {
+            let candidate_id = post
+                .state
+                .planning
+                .candidate_snapshot_id
+                .as_ref()
+                .ok_or_else(|| TopologyExecutionError::Oracle("candidate id is absent".into()))?;
+            let review = post
+                .state
+                .planning
+                .review_assignment
+                .as_ref()
+                .ok_or_else(|| {
+                    TopologyExecutionError::Oracle("candidate review is absent".into())
+                })?;
+            if &review.context_key != candidate_id {
+                return Err(TopologyExecutionError::Oracle(
+                    "planning review context key does not equal candidate snapshot id".into(),
+                ));
+            }
+        }
+        CaseSemantic::Rpl02 | CaseSemantic::Rpl03 if post != pre => {
+            return Err(TopologyExecutionError::Oracle(
+                "rejected replanning operation changed normalized state".into(),
+            ));
+        }
+        CaseSemantic::Rpl04 => {
+            if post.state.planning.candidate_snapshot_id.is_some()
+                || post.state.planning.candidate_snapshot.is_some()
+                || post.state.planning.interrupted_stage.is_some()
+                || post.state.planning.author_assignment.is_none()
+            {
+                return Err(TopologyExecutionError::Oracle(
+                    "rejected candidate did not return to deterministic authoring".into(),
+                ));
+            }
+        }
+        CaseSemantic::Rpl05 => {
+            let (Some(before), Some(after)) = (
+                pre.state.planning.author_assignment.as_ref(),
+                post.state.planning.author_assignment.as_ref(),
+            ) else {
+                return Err(TopologyExecutionError::Oracle(
+                    "replacement author is absent".into(),
+                ));
+            };
+            if after.context_key != before.context_key || after.generation != before.generation + 1
+            {
+                return Err(TopologyExecutionError::Oracle(
+                    "replacement author reseed changed key or wrong generation".into(),
+                ));
+            }
+        }
+        CaseSemantic::Rpl07 => {
+            let (Some(before), Some(after)) = (
+                pre.state.planning.review_assignment.as_ref(),
+                post.state.planning.review_assignment.as_ref(),
+            ) else {
+                return Err(TopologyExecutionError::Oracle(
+                    "planning review assignment is absent".into(),
+                ));
+            };
+            if post.state.planning.candidate_snapshot_id != pre.state.planning.candidate_snapshot_id
+                || post.state.planning.candidate_snapshot != pre.state.planning.candidate_snapshot
+                || after.context_key != before.context_key
+                || after.generation != before.generation + 1
+            {
+                return Err(TopologyExecutionError::Oracle(
+                    "planning review reseed changed candidate/key or wrong generation".into(),
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn execute_invalid_topology_case(
     case: &MatrixCase,
     program: &ValidatedPublicProgram,
@@ -1579,7 +2498,7 @@ impl<'a> TopologyCaseExecution<'a> {
         let mut initial_status = recorded_success_payload(&initial_status_record)?.clone();
         let initial_git_mutation_applied = evidence_mutation
             .is_some_and(|mutation| mutate_initial_git_source(&mut initial_status, mutation));
-        let initial_readback = captured_readback(&initial_status, &tasks, 0)?;
+        let initial_readback = captured_topology_readback(&initial_status, &tasks, 0)?;
         let bindings = captured_bindings(program, &initial_readback, &tasks, &label)?;
         receipt_intent.bind_initial_status(&initial_readback)?;
         let authored_expected = independently_expected_pre_readback(
@@ -1620,7 +2539,7 @@ impl<'a> TopologyCaseExecution<'a> {
                 })?;
             status_expectation.observe_success(&seeded_status_record)?;
             let seeded_status = recorded_success_payload(&seeded_status_record)?;
-            let seeded = captured_readback(seeded_status, &tasks, 0)?;
+            let seeded = captured_topology_readback(seeded_status, &tasks, 0)?;
             receipt_intent.verify_readback_relations(&seeded, seeded_status, &tasks)?;
             if seeded != expected_pre_readback {
                 return Err(TopologyExecutionError::PublicReadback(
@@ -1755,7 +2674,7 @@ impl<'a> TopologyCaseExecution<'a> {
         status_expectation.observe_success(&repeated_status_record)?;
         let repeated_status = recorded_success_payload(&repeated_status_record)?;
         let repeated_post =
-            captured_readback(repeated_status, &self.tasks, self.lifecycle_revision)?;
+            captured_topology_readback(repeated_status, &self.tasks, self.lifecycle_revision)?;
         if repeated_post != final_expected {
             return Err(TopologyExecutionError::PublicReadback(
                 "repeated final normalized public status was not byte-stable".into(),
@@ -1885,7 +2804,8 @@ impl<'a> TopologyCaseExecution<'a> {
         {
             self.mutation_applied = true;
         }
-        let mut readback = captured_readback(&status, &self.tasks, self.lifecycle_revision)?;
+        let mut readback =
+            captured_topology_readback(&status, &self.tasks, self.lifecycle_revision)?;
         if !self.mutation_applied {
             match self.evidence_mutation {
                 Some(TopologyExpectationMutation::ReadbackOwner) => {
@@ -2442,6 +3362,8 @@ fn independently_expected_pre_readback(
                 candidate_snapshot: None,
                 basis_digest: accepted_snapshot,
                 interrupted_stage: None,
+                author_assignment: None,
+                review_assignment: None,
             },
             reservations: BTreeSet::new(),
             evidence_digests: BTreeMap::new(),
@@ -3319,6 +4241,12 @@ fn request_target(record: &ToolCallWireRecord) -> Result<String, TopologyExecuti
                 .pointer("/command/path")
                 .and_then(Value::as_str)
         })
+        .or_else(|| {
+            record
+                .arguments
+                .pointer("/correction/path")
+                .and_then(Value::as_str)
+        })
         .ok_or_else(|| {
             TopologyExecutionError::PublicReadback(format!(
                 "recorded request omitted its target path: {:?}",
@@ -3936,6 +4864,17 @@ fn schematic_bindings(
     .map_err(|error| TopologyExecutionError::Program(format!("schematic binding: {error:?}")))
 }
 
+fn captured_topology_readback(
+    value: &Value,
+    tasks: &TopologyTasks,
+    lifecycle_revision: u64,
+) -> Result<CapturedPublicReadback, TopologyExecutionError> {
+    let mut readback = captured_readback(value, tasks, lifecycle_revision)?;
+    readback.state.planning.author_assignment = None;
+    readback.state.planning.review_assignment = None;
+    Ok(readback)
+}
+
 fn captured_readback(
     status: &Value,
     tasks: &TopologyTasks,
@@ -3959,6 +4898,17 @@ fn captured_readback(
         .get("scope")
         .ok_or_else(|| TopologyExecutionError::PublicReadback("status omitted scope".into()))?;
     let actions = required_array(scope, "/actions")?;
+    let accepted_snapshot_id = strict
+        .scope
+        .as_ref()
+        .and_then(|scope| scope.planning.accepted.as_ref())
+        .ok_or_else(|| {
+            TopologyExecutionError::PublicReadback(
+                "topology status omitted accepted planning basis".into(),
+            )
+        })?
+        .snapshot_id
+        .clone();
     let accepted_snapshot = required_str(scope, "/planning/accepted/snapshot_digest")?.to_owned();
     let candidate_snapshot = scope
         .pointer("/planning/candidate/snapshot_digest")
@@ -3973,11 +4923,13 @@ fn captured_readback(
     let mut public_states = BTreeMap::<TaskIdentity, String>::new();
     for (index, task) in tasks.identities.iter().copied().enumerate() {
         let path = &tasks.paths[index];
-        let implement = unique_action(actions, path, "implement")?;
+        let implement =
+            unique_action_for_snapshot(actions, path, "implement", &accepted_snapshot_id)?;
         let implementation_state = required_field_str(implement, "state")?.to_owned();
         public_states.insert(task, implementation_state.clone());
         task_lifecycle.insert(task, implementation_state.clone());
-        let review = optional_unique_action(actions, path, "review")?;
+        let review =
+            optional_unique_action_for_snapshot(actions, path, "review", &accepted_snapshot_id)?;
         let review_state = review
             .map(|action| required_field_str(action, "state"))
             .transpose()?
@@ -4147,6 +5099,7 @@ fn captured_readback(
                 candidate_snapshot.is_some(),
             ) {
                 ("planning_review", true) => "replanning_review".to_owned(),
+                ("authored_planning", _) => "planning".to_owned(),
                 (stage, _) => stage.to_owned(),
             },
             task_paths,
@@ -4156,19 +5109,7 @@ fn captured_readback(
             eligible,
             assignments,
             planning: CapturedPlanningState {
-                accepted_snapshot_id: Some(
-                    strict
-                        .scope
-                        .as_ref()
-                        .and_then(|scope| scope.planning.accepted.as_ref())
-                        .ok_or_else(|| {
-                            TopologyExecutionError::PublicReadback(
-                                "topology status omitted accepted planning basis".into(),
-                            )
-                        })?
-                        .snapshot_id
-                        .clone(),
-                ),
+                accepted_snapshot_id: Some(accepted_snapshot_id),
                 accepted_snapshot: accepted_snapshot.clone(),
                 candidate_snapshot_id: scope
                     .pointer("/planning/candidate/snapshot_id")
@@ -4179,7 +5120,22 @@ fn captured_readback(
                 interrupted_stage: scope
                     .pointer("/planning/interrupted_stage")
                     .and_then(Value::as_str)
-                    .map(str::to_owned),
+                    .map(|stage| match stage {
+                        "authored_planning" => "planning".to_owned(),
+                        other => other.to_owned(),
+                    }),
+                author_assignment: captured_planning_assignment(
+                    actions,
+                    "coordinator",
+                    "author",
+                    "authored_planning",
+                )?,
+                review_assignment: captured_planning_assignment(
+                    actions,
+                    "reviewer",
+                    "review",
+                    "planning_review",
+                )?,
             },
             reservations,
             evidence_digests,
@@ -4203,6 +5159,98 @@ fn captured_readback(
             publication: None,
         },
     })
+}
+
+fn captured_planning_assignment(
+    actions: &[Value],
+    role: &str,
+    action_kind: &str,
+    stage: &str,
+) -> Result<Option<CapturedAssignmentState>, TopologyExecutionError> {
+    let Some(action) = optional_unique_action_for_role(actions, "P01", role, action_kind, stage)?
+    else {
+        return Ok(None);
+    };
+    let assignment = action.get("assignment").filter(|value| !value.is_null());
+    let reservation_owner = action
+        .get("reservation")
+        .filter(|value| !value.is_null())
+        .filter(|reservation| reservation.get("active").and_then(Value::as_bool) == Some(true))
+        .map(|reservation| required_str(reservation, "/worktree_root").map(str::to_owned))
+        .transpose()?;
+    Ok(Some(CapturedAssignmentState {
+        assignment: assignment
+            .map(|assignment| required_str(assignment, "/path").map(str::to_owned))
+            .transpose()?,
+        generation: required_field_u64(action, "generation")?,
+        context_key: action
+            .pointer("/selected_snapshot/snapshot_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                TopologyExecutionError::PublicReadback(format!(
+                    "{role} {action_kind} planning action omitted selected snapshot identity"
+                ))
+            })?
+            .to_owned(),
+        context_digest: assignment
+            .map(|assignment| required_str(assignment, "/context_digest").map(str::to_owned))
+            .transpose()?,
+        role: role.to_owned(),
+        action: action_kind.to_owned(),
+        stage: match stage {
+            "authored_planning" => "planning",
+            "planning_review" => "replanning_review",
+            other => other,
+        }
+        .to_owned(),
+        state: required_field_str(action, "state")?.to_owned(),
+        dependencies: required_field_array(action, "dependencies")?
+            .iter()
+            .map(|dependency| {
+                dependency.as_str().map(str::to_owned).ok_or_else(|| {
+                    TopologyExecutionError::PublicReadback(
+                        "planning assignment dependency is not text".into(),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        reservation_owner,
+        persisted_gate_digest: action
+            .pointer("/persisted_gate/bundle_digest")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    }))
+}
+
+fn optional_unique_action_for_role<'a>(
+    actions: &'a [Value],
+    path: &str,
+    role: &str,
+    action_kind: &str,
+    stage: &str,
+) -> Result<Option<&'a Value>, TopologyExecutionError> {
+    let mut matches = actions
+        .iter()
+        .filter(|action| {
+            action.get("path").and_then(Value::as_str) == Some(path)
+                && action.get("role").and_then(Value::as_str) == Some(role)
+                && action.get("action").and_then(Value::as_str) == Some(action_kind)
+                && action.get("stage").and_then(Value::as_str) == Some(stage)
+        })
+        .collect::<Vec<_>>();
+    matches.sort_by_key(|action| action.get("generation").and_then(Value::as_u64));
+    let selected = matches.pop();
+    if selected.is_some()
+        && matches
+            .last()
+            .and_then(|action| action.get("generation").and_then(Value::as_u64))
+            == selected.and_then(|action| action.get("generation").and_then(Value::as_u64))
+    {
+        return Err(TopologyExecutionError::PublicReadback(format!(
+            "duplicate latest {role} {action_kind} generation exists at {path}"
+        )));
+    }
+    Ok(selected)
 }
 
 fn strict_status_content(value: &Value) -> Result<StrictStatusContent, TopologyExecutionError> {
@@ -4237,13 +5285,18 @@ fn strict_status_content(value: &Value) -> Result<StrictStatusContent, TopologyE
     let has_interrupted_stage = !scope.planning.interrupted_stage.is_none();
     let candidate_state_is_coherent = if has_candidate {
         has_interrupted_stage
-            && scope.lifecycle_stage == "planning_review"
-            && scope
-                .planning
-                .interrupted_stage
-                .as_ref()
-                .map(String::as_str)
-                == Some("implementation")
+            && matches!(
+                scope.lifecycle_stage.as_str(),
+                "authored_planning" | "planning_review"
+            )
+            && matches!(
+                scope
+                    .planning
+                    .interrupted_stage
+                    .as_ref()
+                    .map(String::as_str),
+                Some("authored_planning" | "implementation")
+            )
     } else {
         !has_interrupted_stage
     };
@@ -4556,6 +5609,42 @@ fn unique_action<'a>(
     optional_unique_action(actions, path, action)?.ok_or_else(|| {
         TopologyExecutionError::PublicReadback(format!("missing {action} action for {path}"))
     })
+}
+
+fn unique_action_for_snapshot<'a>(
+    actions: &'a [Value],
+    path: &str,
+    action: &str,
+    snapshot_id: &str,
+) -> Result<&'a Value, TopologyExecutionError> {
+    optional_unique_action_for_snapshot(actions, path, action, snapshot_id)?.ok_or_else(|| {
+        TopologyExecutionError::PublicReadback(format!(
+            "missing {action} action for {path} on snapshot {snapshot_id}"
+        ))
+    })
+}
+
+fn optional_unique_action_for_snapshot<'a>(
+    actions: &'a [Value],
+    path: &str,
+    action: &str,
+    snapshot_id: &str,
+) -> Result<Option<&'a Value>, TopologyExecutionError> {
+    let mut matches = actions.iter().filter(|entry| {
+        entry.get("path").and_then(Value::as_str) == Some(path)
+            && entry.get("action").and_then(Value::as_str) == Some(action)
+            && entry
+                .pointer("/selected_snapshot/snapshot_id")
+                .and_then(Value::as_str)
+                == Some(snapshot_id)
+    });
+    let value = matches.next();
+    if matches.next().is_some() {
+        return Err(TopologyExecutionError::PublicReadback(format!(
+            "duplicate {action} action for {path} on snapshot {snapshot_id}"
+        )));
+    }
+    Ok(value)
 }
 
 fn optional_unique_action<'a>(

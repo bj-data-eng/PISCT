@@ -75,6 +75,8 @@ pub(super) struct NormalizedPlanningState {
     pub(super) candidate_snapshot: Option<String>,
     pub(super) basis_digest: String,
     pub(super) interrupted_stage: Option<NormalizedStage>,
+    pub(super) author_assignment: Option<NormalizedAssignmentState>,
+    pub(super) review_assignment: Option<NormalizedAssignmentState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +176,8 @@ pub(super) struct CapturedPlanningState {
     pub(super) candidate_snapshot: Option<String>,
     pub(super) basis_digest: String,
     pub(super) interrupted_stage: Option<String>,
+    pub(super) author_assignment: Option<CapturedAssignmentState>,
+    pub(super) review_assignment: Option<CapturedAssignmentState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -346,6 +350,33 @@ impl CapturedPublicReadback {
             .into_iter()
             .map(|(task, state)| Ok((task, parse_review_lifecycle(&state)?)))
             .collect::<Result<BTreeMap<_, _>, CaptureNormalizationError>>()?;
+        let normalize_assignment = |assignment: CapturedAssignmentState| {
+            Ok(NormalizedAssignmentState {
+                assignment: assignment.assignment,
+                generation: assignment.generation,
+                context_key: assignment.context_key,
+                context_digest: assignment.context_digest,
+                role: assignment.role,
+                action: assignment.action,
+                stage: parse_stage(&assignment.stage)?,
+                state: parse_action_state(&assignment.state)?,
+                dependencies: assignment.dependencies,
+                reservation_owner: assignment.reservation_owner,
+                persisted_gate_digest: assignment.persisted_gate_digest,
+            })
+        };
+        let author_assignment = self
+            .state
+            .planning
+            .author_assignment
+            .map(&normalize_assignment)
+            .transpose()?;
+        let review_assignment = self
+            .state
+            .planning
+            .review_assignment
+            .map(normalize_assignment)
+            .transpose()?;
         Ok(NormalizedPublicReadback {
             owner: ReadbackOwner {
                 client: self.client,
@@ -379,6 +410,8 @@ impl CapturedPublicReadback {
                         .as_deref()
                         .map(parse_stage)
                         .transpose()?,
+                    author_assignment,
+                    review_assignment,
                 },
                 reservations: self.state.reservations,
                 evidence_digests: self.state.evidence_digests,

@@ -2744,6 +2744,51 @@ impl CoordinationService {
             } => {
                 let path = parse_path(&path)?;
                 let context = parse_context(&context_digest)?;
+                let workspace_id = self.resolve_workspace(caller, &path).await?;
+                let _planning_transition = self.store.planning_transition_guard().await;
+                let validated = validate_frozen_assignment(
+                    &self.store,
+                    &workspace_id,
+                    &path,
+                    None,
+                    generation,
+                    &context,
+                )
+                .await
+                .map_err(|error| assignment_validation_error(error, &path))?;
+                require_same_worktree(&validated.frozen, caller)?;
+                self.store
+                    .require_action_mutation_allowed(&validated.action)
+                    .await
+                    .map_err(tool_error)?;
+                if validated.action.stage == LifecycleStage::PlanningReview {
+                    let assignment_id = validated
+                        .action
+                        .assignment_id
+                        .as_ref()
+                        .ok_or_else(|| invalid("assignment has no reservation"))?;
+                    self.store
+                        .release_git_reservation(assignment_id, ReservationRelease::CheckIn)
+                        .await
+                        .map_err(tool_error)?;
+                    self.store
+                        .return_assignment_for_retry(&workspace_id, &path, generation, &context)
+                        .await
+                        .map_err(tool_error)?;
+                    return Ok(OperationResult {
+                        path: path.to_string(),
+                        operation: "admin_correct".into(),
+                        workspace_cursor: self
+                            .store
+                            .workspace_cursor(&workspace_id)
+                            .await
+                            .map_err(tool_error)?,
+                        context_digest: Some(context.as_str().to_owned()),
+                        detail: reason,
+                        publication_preparation: None,
+                    });
+                }
+                drop(_planning_transition);
                 self.submit(
                     CoordinatorSubmitRequest {
                         path: path.to_string(),
@@ -8748,7 +8793,7 @@ mod tests {
                 caller_metadata(&repository.canonical_path()),
             )
             .await
-            .expect("accepted-basis worker prompt remains valid");
+            .expect_err("candidate review freezes the accepted-basis worker prompt");
         let second_during_review = active_action(
             &service.store,
             &workspace_id,
@@ -9190,7 +9235,7 @@ mod tests {
             .map(|(_, revision)| revision.to_string())
             .collect::<Vec<_>>();
 
-        service
+        let retry = service
             .publish(
                 CoordinatorPublishRequest {
                     command: CoordinatorPublishOperation::PlanningSnapshot {
@@ -9201,7 +9246,9 @@ mod tests {
                 &caller,
             )
             .await
-            .expect("exact active candidate retry");
+            .expect_err("an active candidate rejects even an identical proposal")
+            .into_failure();
+        assert!(retry.message.contains("planning candidate under review"));
         assert_eq!(
             planning_basis(&service.store, &workspace_id, &project).await,
             initial_basis
@@ -9802,7 +9849,7 @@ mod tests {
                 .scope
                 .expect("scoped status")
                 .lifecycle_stage,
-            LifecycleStageInput::Implementation
+            LifecycleStageInput::AuthoredPlanning
         );
         let returned = planning_basis(&service.store, &workspace_id, &project).await;
         assert_eq!(returned.0, accepted_before.0);
@@ -9850,7 +9897,7 @@ mod tests {
                 caller_metadata(&repository.canonical_path()),
             )
             .await
-            .expect("accepted-basis worker remains valid");
+            .expect_err("accepted-basis worker is interrupted during authored correction");
         submit_outcome(&service, &review_assignment, SubmissionOutcome::Returned)
             .await
             .expect_err("returned candidate result must be stale");
@@ -10050,7 +10097,7 @@ mod tests {
                 caller_metadata(&repository.canonical_path()),
             )
             .await
-            .expect("worker remains valid after failed promotion");
+            .expect_err("candidate freeze remains active after failed promotion");
 
         submit_outcome(&service, &review_assignment, SubmissionOutcome::Accepted)
             .await

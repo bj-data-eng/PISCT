@@ -171,34 +171,34 @@ additional overlay ID is `generated-lifecycle-model`, with minimum tier
 `comprehensive`.
 
 Every unfiltered generated run derives its inventory and bounds from the closed
-test model, executes the 20 selected cases through fresh production stdio
+test model, executes the 21 selected cases through fresh production stdio
 fixtures, and constructs one `ObservedLifecycleReceipt` only after the
 `ExecutedLifecycleReceipt`, public readback, oracle expectation, and fixture
-and process cleanup are closed. The stable report currently derives 166
-required pairs, 376 excluded pairs, 18 generated transitions, a case bound of
-20, a step bound of 2300, and a minimization-evaluation bound of 20. These
+and process cleanup are closed. The stable report currently derives 168
+required pairs, 374 excluded pairs, 19 generated transitions, a case bound of
+21, a step bound of 2415, and a minimization-evaluation bound of 21. These
 numbers are report output checked against the live inventories; they are not
 generator inputs or copied acceptance authority.
 
 ```text
 generated_lifecycle_coverage=v1
 seed=5040342d47454e31
-selected_cases=20
-executed_receipts=20
-required_pairs=166
-excluded_pairs=376
-generated_transitions=18
-case_bound=20
-step_bound=2300
-minimization_evaluation_bound=20
-pair_report_digest=sha256:7e381f5b8b54663a851748a452679eae7c88808f9986592890fa855aef9846a0
-covering_report_digest=sha256:0f4763ba0d95ac597645062c47f7ea1294e1c7ea3198d4ad7c1df1f43d3f4578
+selected_cases=21
+executed_receipts=21
+required_pairs=168
+excluded_pairs=374
+generated_transitions=19
+case_bound=21
+step_bound=2415
+minimization_evaluation_bound=21
+pair_report_digest=sha256:f3b9cf5c63198c0ff510021151a16dec29ef32c263c8d08327cc7b36c9a4dcd8
+covering_report_digest=sha256:175e00ddb0072d8162bd5c8b3960f0df7593eae20743a8372c7638374fd7580e
 ```
 
 The exact derived pair report digest is
-`sha256:7e381f5b8b54663a851748a452679eae7c88808f9986592890fa855aef9846a0`.
+`sha256:f3b9cf5c63198c0ff510021151a16dec29ef32c263c8d08327cc7b36c9a4dcd8`.
 The exact greedy covering report digest is
-`sha256:0f4763ba0d95ac597645062c47f7ea1294e1c7ea3198d4ad7c1df1f43d3f4578`.
+`sha256:175e00ddb0072d8162bd5c8b3960f0df7593eae20743a8372c7638374fd7580e`.
 The runtime report validates each authoritative semantic digest internally,
 then emits receipt witnesses as ordinal plus derived tuple. Receipt witnesses
 are ordered by ordinal and pair and transition witnesses by their typed keys,
