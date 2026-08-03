@@ -33,7 +33,10 @@ its correction head `35a479cb67da95c38a8e5e9ef076c0841c487006`; T05 is task-clea
 correction head `52a83fff3af3b4abf1d41730fdc40423cfd908d3`; T06 is task-clean through
 `70bdc52c7eee605a2642c5838f85445e28caae0c`; T07 implementation is the current
 action.
-No later detailed cycle plan exists.
+The C06 handoff vocabulary is frozen at `RPL-04..07`, `REC-01..09`,
+`RES-01/02/04/05`, and the C06 structured review-report writer.
+No detailed C06 plan exists before C05 publication. No later detailed cycle
+plan exists.
 
 ## 2. Historical Evidence
 

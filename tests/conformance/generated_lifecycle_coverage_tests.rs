@@ -210,8 +210,12 @@ fn validate_current_p04_c05_planning_index(
             "Its revised 32-row matrix and 386-line cycle plan received a clean planning review.",
         ),
         (
-            "current T06 cursor with clean T01/T02/T05 heads",
-            "T01 is task-clean through its correction head `e9ca804ac2ac7e9c9788ccfc456c179ac6f9f1e2`; T02 is task-clean through its correction head `35a479cb67da95c38a8e5e9ef076c0841c487006`; T05 is task-clean through its correction head `52a83fff3af3b4abf1d41730fdc40423cfd908d3`; T06 implementation is the current action.",
+            "current T07 cursor with clean T01/T02/T05/T06 heads",
+            "T01 is task-clean through its correction head `e9ca804ac2ac7e9c9788ccfc456c179ac6f9f1e2`; T02 is task-clean through its correction head `35a479cb67da95c38a8e5e9ef076c0841c487006`; T05 is task-clean through its correction head `52a83fff3af3b4abf1d41730fdc40423cfd908d3`; T06 is task-clean through `70bdc52c7eee605a2642c5838f85445e28caae0c`; T07 implementation is the current action.",
+        ),
+        (
+            "frozen C06 handoff without a detailed plan",
+            "The C06 handoff vocabulary is frozen at `RPL-04..07`, `REC-01..09`, `RES-01/02/04/05`, and the C06 structured review-report writer. No detailed C06 plan exists before C05 publication.",
         ),
     ] {
         if !normalized.contains(required) {
@@ -353,8 +357,16 @@ fn p04_c05_t01_planning_index_rejects_stale_digest_and_authority_mutations() {
             ),
         ),
         (
-            "missing current T06 cursor",
-            replace_planning_index_once(current, "T06 implementation is the\ncurrent action.", ""),
+            "missing current T07 cursor",
+            replace_planning_index_once(current, "T07 implementation is the current\naction.", ""),
+        ),
+        (
+            "missing frozen C06 handoff",
+            replace_planning_index_once(
+                current,
+                "The C06 handoff vocabulary is frozen at `RPL-04..07`, `REC-01..09`,\n`RES-01/02/04/05`, and the C06 structured review-report writer.\nNo detailed C06 plan exists before C05 publication.",
+                "",
+            ),
         ),
         (
             "wrong C05 status",

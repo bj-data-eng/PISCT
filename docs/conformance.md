@@ -26,7 +26,8 @@ cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
 Comprehensive conformance is ignored by the ordinary gate. It runs the same
 foundation, every declarative `fast` and `comprehensive` member, the retained
 fast imperative overlay, the generated lifecycle matrix, and the comprehensive
-observability, replanning, and topology overlays:
+observability, replanning, topology, and C05 dependency/replanning coverage
+overlays:
 
 ```sh
 cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
@@ -51,6 +52,7 @@ SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-observability cargo test --of
 SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-replanning cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
 SURGEIST_CONFORMANCE_SCENARIO=legacy-comprehensive-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
 SURGEIST_CONFORMANCE_SCENARIO=generated-lifecycle-model cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
 SURGEIST_CONFORMANCE_SCENARIO=legacy-stress-seventeen-processes cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture
 ```
 
@@ -222,10 +224,63 @@ The C05 input is frozen at these owned sources:
 - Generated filtering is only the exact seed/prefix pair documented above;
   there is no canonical fallback, narrative witness, silent omission, or
   dependency-topology axis.
-- C05 still owns no-dependency, add/remove, chain, fan-in, fan-out, independent
-  branch, duplicate, self, cycle, unknown-target, ordering, readiness/no-effect
-  readbacks, and active replanning proposal, acceptance, rejection,
-  invalidation, and reseeding rows. No C05 cycle plan exists at this handoff.
+- At the C04 handoff, C05 still owned no-dependency, add/remove, chain, fan-in,
+  fan-out, independent branch, duplicate, self, cycle, unknown-target,
+  ordering, readiness/no-effect readbacks, and active replanning proposal,
+  freeze, nesting, and rollback rows. The active reviewed C05 plan now closes
+  that bounded pre-submission scope.
+
+## C05 Dependency And Replanning Coverage
+
+The C05 authority contains exactly 32 rows in reviewed matrix block order:
+`TOP-01..10`, `NEG-01..14`, `RPL-01..03`, `RES-03`, and `COV-01..04`.
+Owner counts are T03 10, T04 14, T05 3, T06 1, and T07 4; family counts are
+topology 10, invalid topology 14, replanning 3, resumption 1, and coverage 4.
+The matrix, typed program inventory, runner registration, coverage entries,
+report rows, and evidence links must be bidirectionally equal. Duplicate,
+missing, unowned, extra, unexecuted, stale-count/digest, wrong-case/link,
+receipt-free, or planning-review-submission credit fails closed.
+
+The `replanning-dependency-topology` imperative overlay has minimum tier
+`comprehensive` and is registered exactly once. Its exact reproduction is:
+
+```sh
+SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+```
+
+The named tier contracts remain:
+
+```sh
+cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture
+cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+cargo test --offline --locked --test mcp_conformance stress -- --ignored --exact --nocapture
+```
+
+The overlay executes the real TOP, NEG, RPL, and RES evidence functions. Each
+of those 28 rows contributes one committed receipt linked to its exact result,
+normalized repeated public readback, and cleanup result. `RES-03` consumes the
+T06 private interruption receipt bridge rather than reconstructing a label or
+descriptor. Only after all 28 close are exactly four `COV` meta receipts
+derived. C05 comprehensive evidence supplements and cannot replace mandatory
+fast-only coverage; stress remains supplementary.
+
+The report begins `c05_dependency_topology_coverage=v1`, records the reviewed
+matrix digest and exact counts, and emits one pipe-delimited row per case in
+matrix block order. Every row contains owner, family, result, evidence class,
+stable evidence link, receipt closure, readback closure, and cleanup closure.
+No timestamp, random workspace, temporary path, or descriptive label enters the
+report. Reordered equivalent evidence renders byte-identically; a semantic
+result, case, link, count, or closure mutation rejects.
+
+Zero residue is a coverage condition, not advisory cleanup: successful evidence
+has no live process, pending reaper, retained fixture, database residue, or
+temporary fixture root. Failure-only retention remains governed by the earlier
+diagnostic contract and receives no coverage credit.
+
+The C06 handoff freezes `RPL-04..07`, `REC-01..09`, and `RES-01/02/04/05` plus
+the C06 structured review-report writer. Those 17 submission-dependent cases
+receive no C05 evidence.
+No detailed C06 plan exists before C05 publication.
 
 ## Contract Coverage
 

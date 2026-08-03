@@ -17,7 +17,7 @@ use super::{
     validate_discovery, validate_normal_cutover_coverage,
 };
 use super::{
-    dependency_topology_runner::execute_reviewed_topology,
+    dependency_topology_coverage::execute_reviewed_coverage,
     operation_catalog::{run_t04_catalog_coverage, run_t05_mutation_boundary_characterization},
     scenario_runner::run_checked_in_scenario_by_id,
     scenario_tiers::{
@@ -184,13 +184,64 @@ fn run_imperative_overlay(_authority: &ValidatedDispatch, id: &str) {
             run_comprehensive_replanning_and_correction_preserve_only_unaffected_work();
         }
         "replanning-dependency-topology" => {
-            let receipts = execute_reviewed_topology()
+            let report = execute_reviewed_coverage()
                 .unwrap_or_else(|error| panic!("{error:?}\nrerun: {DEPENDENCY_TOPOLOGY_COMMAND}"));
-            assert_eq!(receipts.len(), 10, "TOP-01 through TOP-10 receipts");
+            assert_eq!(report.row_count(), 32, "reviewed C05 coverage rows");
+            assert_eq!(report.operational_receipt_count(), 28);
+            assert_eq!(report.meta_receipt_count(), 4);
+            eprintln!("{}", report.rendered());
+            eprintln!("C05_COVERAGE_REPORT_DIGEST {}", report.digest());
         }
         "legacy-stress-seventeen-processes" => run_stress_imperative_overlay(),
         _ => panic!("unregistered imperative conformance overlay {id:?}"),
     }
+}
+
+pub(super) fn validate_c05_overlay_contract() -> Result<(), String> {
+    let matches = IMPERATIVE_OVERLAYS
+        .iter()
+        .filter(|entry| entry.id == "replanning-dependency-topology")
+        .collect::<Vec<_>>();
+    let [overlay] = matches.as_slice() else {
+        return Err(format!(
+            "expected exactly one replanning-dependency-topology overlay, found {}",
+            matches.len()
+        ));
+    };
+    if overlay.minimum_tier != super::scenario_model::Tier::Comprehensive {
+        return Err("replanning-dependency-topology is not comprehensive-only".into());
+    }
+    let registry = ScenarioRegistry::checked_in(&IMPERATIVE_OVERLAYS)?;
+    let selected = registry.select(
+        RunnerTier::Comprehensive,
+        Some("replanning-dependency-topology"),
+    )?;
+    if selected.len() != 1
+        || selected[0].authority != ScenarioAuthority::ImperativeOverlay
+        || registry
+            .select(RunnerTier::Fast, Some("replanning-dependency-topology"))
+            .is_ok()
+        || registry
+            .select(RunnerTier::Stress, Some("replanning-dependency-topology"))
+            .is_ok()
+    {
+        return Err("C05 overlay crossed its comprehensive tier authority".into());
+    }
+    if exact_filter(RunnerTier::Comprehensive, "replanning-dependency-topology")
+        != DEPENDENCY_TOPOLOGY_COMMAND
+    {
+        return Err("C05 overlay filter drifted from its documented exact command".into());
+    }
+    if super::scenario_tiers::validate_mandatory_tier(
+        "mandatory-fast-row",
+        super::scenario_model::Tier::Fast,
+        &[super::scenario_model::Tier::Comprehensive],
+    )
+    .is_ok()
+    {
+        return Err("C05 comprehensive evidence replaced mandatory fast coverage".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -313,6 +364,7 @@ fn documented_tiers_match_registered_commands() {
         OBSERVABILITY_COMMAND,
         TOPOLOGY_COMMAND,
         REPLANNING_COMMAND,
+        DEPENDENCY_TOPOLOGY_COMMAND,
         STRESS_COMMAND,
         "SURGEIST_CONFORMANCE_RETAIN_FAILURES=1",
         "repository_task",

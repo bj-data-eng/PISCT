@@ -1288,6 +1288,10 @@ pub(super) struct ReviewedResumptionReceipt {
 }
 
 impl ReviewedResumptionReceipt {
+    pub(super) const fn authoritative_receipt(&self) -> &AuthoritativeTestReceipt {
+        &self.receipt
+    }
+
     pub(super) fn case_id(&self) -> &str {
         self.receipt.case_id()
     }

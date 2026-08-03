@@ -119,3 +119,27 @@ exact seed/prefix reproduction, measured costs, failure-only fixture retention
 and cleanup, imperative/Node parity boundaries, and platform-specific
 repository-task behavior are documented in the
 [conformance guide](docs/conformance.md).
+
+C05 adds one comprehensive imperative overlay,
+`replanning-dependency-topology`, for the exact 32-row authority
+`TOP-01..10`, `NEG-01..14`, `RPL-01..03`, `RES-03`, and `COV-01..04`.
+It executes 28 committed operational receipts through their real public or
+cataloged interruption paths, then derives exactly four coverage receipts. The
+canonical report is rendered in matrix block order and links every row to its
+result, normalized readback, and zero-residue cleanup closure; equal evidence
+renders byte-identically regardless of input order, while semantic mutation is
+rejected. Run the exact overlay with:
+
+```sh
+SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture
+```
+
+The fast, comprehensive, and stress commands above remain mandatory tier
+contracts. C05 comprehensive evidence supplements and cannot replace mandatory
+fast rows; stress remains supplementary. Every successful C05 run requires
+zero residue: no live or reaper-owned child, retained fixture, database sidecar,
+or temporary fixture root.
+
+The pre-publication C06 handoff freezes `RPL-04..07`, `REC-01..09`, and
+`RES-01/02/04/05` for the C06 structured review-report writer.
+No detailed C06 plan exists before C05 publication.
