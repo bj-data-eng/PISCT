@@ -26,7 +26,6 @@ NEG-14	T04	invalid topology	mixed batch document failure	replace unknown documen
 RPL-01	T05	replanning	active proposal	publish replacement snapshot during implementation	accepted snapshot and active assignments	success	candidate basis and one planning-review action appear atomically
 RPL-02	T05	replanning	candidate freeze	attempt authoring mutation correction and dependency edit	candidate under review	coordination_rejected	each operation has exact public no-effect readback
 RPL-03	T05	replanning	nested proposal	publish a second candidate	one candidate is active	coordination_rejected	candidate basis review action and lifecycle stage are unchanged
-RPL-07	T05	replanning	review assignment return	return and reserve planning-review assignment	candidate review pending or checked out	success	exact retry retains assignment and reseed advances only its generation
 RES-03	T06	resumption	proposal rollback	force pre-commit failure during proposal	active implementation	retryable backend failure	no candidate review action lifecycle or cursor residue
 COV-01	T07	coverage	matrix ownership	validate this TSV	all rows loaded	success	every row is unique task-owned and executed or explicitly negative-proved
 COV-02	T07	coverage	report stability	render topology and replanning coverage	all cases executed	success	report is sorted byte-stable and receipt/readback linked

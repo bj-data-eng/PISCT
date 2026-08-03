@@ -13,13 +13,13 @@
   dependency and pre-submission replanning evidence in acceptance 7-13, 17, and
   26. Section 11.1 and acceptance 27 are excluded and owned by C06.
 - Reviewed sequence: `plans/sequences/p04-server-owned-hierarchy.md`
-- Sequence revision: `96e73f8bdb355408840153e1c46655518905db48c0b224540d28f56a68937246`
-- Sequence commit: `f08408aa556822adbc12d976148d9f6498703c38`
+- Sequence revision: `2dc3ac8c7b51365f87cd5f9eab518fd9954e1b22b4a78f18dbfd1ea6ab7e80d5`
+- Sequence commit: `cbfe3c1a9e67a62a89303f4eea18e9644ab717d7`
 - Sequence entry: `C05 Replanning And Dependency Topology`
 - Bounded outcome: execute the closed dependency graph and pre-submission
   candidate matrix through real public edits, normalized public readbacks, and
   a test-owned oracle; reject invalid graphs without effect; and prove candidate
-  proposal, freeze, nesting, assignment return, and proposal rollback.
+  proposal, freeze, nesting, and proposal rollback.
 
 ## 2. Boundary
 
@@ -37,11 +37,11 @@ AuthoredTopologyRow -> ValidatedTopologyCase -> OracleDependencyGraph
   -> ObservedTopologyClosure
 
 AcceptedPlanningBasis -> CandidatePlanningBasis -> FrozenCandidate
-  -> ReturnedReviewAssignment -> ObservedCandidateClosure
+  -> ObservedCandidateClosure
 ```
 
 The test-owned graph/oracle defines expected edges, readiness, eligible action,
-candidate basis, frozen state, returned assignment, and no-effect state before
+candidate basis, frozen state, and no-effect state before
 transport. Production results and status output are observations only. An
 expectation is prepared before execution; observation rejects its absence.
 
@@ -84,9 +84,9 @@ or certify a public effect.
   implementation and immediate task review are accepted. Multiple eligible
   actions use existing lifecycle precedence and numeric path order.
 - Candidate contract: one proposal freezes mutable accepted work. Nested
-  proposals and authored mutations reject without effect; returning and
-  reseeding its review assignment is deterministic. C05 makes no planning-review
-  submission and neither creates nor claims findings or review evidence.
+  proposals and authored mutations reject without effect. C05 makes no planning-
+  review submission by ordinary or administrative route and neither creates nor
+  claims findings or review evidence.
 - Dependencies/features/MSRV: no new dependency, feature, build target, external
   software, network acquisition, lockfile change, or MSRV change.
 - Generated artifacts: none. The companion TSV is reviewed authored planning
@@ -98,8 +98,8 @@ or certify a public effect.
 The cycle-owned organizational supplement is
 `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv`,
 SHA-256
-`4d8bd4b79e61795f905bc5b5966e18672e559d9a8f443b1915330ecf035c1ff7`.
-It contains one header plus 33 case rows: T03 owns 10, T04 owns 14, T05 owns 4,
+`d7f75dcebfd97984051006bb40ec86b6a9ec1278eb3480acd6bbc5eb436518fa`.
+It contains one header plus 32 case rows: T03 owns 10, T04 owns 14, T05 owns 3,
 T06 owns 1, and T07 owns 4. T01 and T02 build their shared authority.
 
 The Markdown cycle plan remains the sole task, command, review, landing, and
@@ -110,7 +110,7 @@ readback mapping. Its parser must require:
 1. exact UTF-8/LF bytes, one header, eight nonempty columns, and one final
    newline;
 2. unique case IDs in canonical block order `TOP-01..TOP-10`,
-   `NEG-01..NEG-14`, `RPL-01..RPL-03`, `RPL-07`, `RES-03`, then
+   `NEG-01..NEG-14`, `RPL-01..RPL-03`, `RES-03`, then
    `COV-01..COV-04`, with ascending numeric suffixes inside each block;
 3. an owner in T03-T07 and the exact per-task counts above;
 4. closed result tokens `success`, `coordination_rejected`,
@@ -150,7 +150,7 @@ git fsck --full
   order, duplicate ID, owner/count, result token, missing family, self/cycle,
   unknown/non-task/cross-project, duplicate-set, and source-order mutations each
   fail closed.
-- Acceptance: all 33 rows parse once; the five owning-task counts and closed result
+- Acceptance: all 32 rows parse once; the five owning-task counts and closed result
   tokens are exact; graph equality is order-independent; batch validation is
   atomic; readiness requires accepted immediate reviews; the model imports no
   production lifecycle semantics and starts no process.
@@ -174,7 +174,7 @@ git fsck --full
 - RED evidence: missing capability, operation, capture, full status readback,
   prepared intent, exact client/target, result envelope, or cleanup fails before
   receipt credit. Calling observation without preparation is a named regression.
-- Acceptance: every one of the 33 rows has one validated public program and normalized
+- Acceptance: every one of the 32 rows has one validated public program and normalized
   readback owner; no program uses direct store edits or labels as authority;
   success and rejection receipts commit the oracle only after exact result and
   effect/no-effect readback; no program creates or claims findings/review
@@ -234,25 +234,24 @@ git fsck --full
 - Dependency: task-clean T03.
 - Intended commit: `fix(coordination): validate dependency graph edits`.
 
-### T05 Close Candidate Freeze And Review Assignment Return
+### T05 Close Candidate Proposal And Freeze
 
 - Task ID: `P04-I01-S02-C05-T05`
-- Files/area: RPL-01 through RPL-03 and RPL-07 programs, oracle transitions,
+- Files/area: RPL-01 through RPL-03 programs, oracle transitions,
   receipts, focused tests, and narrow lifecycle fixes for proven divergence.
 - Outcome: publish one replacement snapshot during implementation, freeze
-  authored mutations, reject nesting, and return/reseed its planning-review
-  assignment. Preserve the accepted basis without submitting the review.
+  authored mutations, and reject nesting. Preserve the accepted basis without
+  submitting or administratively returning the planning review.
 - RED evidence: each missing transition/readback fails; mutation residue during
-  freeze, stale retry advance, nested candidate replacement, or nondeterministic
-  review return/reseed is detected.
-- Acceptance: four rows close through public stdio; candidate basis, review
+  freeze, stale retry advance, or nested candidate replacement is detected.
+- Acceptance: three rows close through public stdio; candidate basis, review
   assignment, generation, context key, lifecycle revision, accepted basis, and
-  allocation cursor match the oracle; no program submits a planning review.
+  allocation cursor match the oracle; no program submits or returns a review.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t05_ -- --nocapture`;
   `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`.
 - Dependency: task-clean T04.
-- Intended commit: `test(conformance): close candidate freeze coverage`.
+- Intended commit: `test(conformance): close candidate proposal coverage`.
 
 ### T06 Prove Candidate Proposal Rollback
 
@@ -276,7 +275,7 @@ git fsck --full
 - Task ID: `P04-I01-S02-C05-T07`
 - Files/area: COV-01 through COV-04, coverage/operation/scenario registries,
   stable reports, `README.md`, `docs/conformance.md`, and `plans/README.md`.
-- Outcome: link all 33 rows to executed receipt or exact negative/no-effect
+- Outcome: link all 32 rows to executed receipt or exact negative/no-effect
   evidence, register one comprehensive imperative overlay, document the rerun
   contract, and freeze C06 inputs without creating its detailed plan.
 - RED evidence: duplicate/missing/unowned/unexecuted row, report-order drift,
@@ -284,7 +283,7 @@ git fsck --full
   submission credit, or premature C06 plan fails.
 - Acceptance: coverage is bidirectional and byte-stable; every row has one owner
   and evidence link; registries/docs/index agree; C06 handoff names all deferred
-  `RPL-04..06`, `REC-01..09`, `RES-01/02/04/05` cases.
+  `RPL-04..07`, `REC-01..09`, `RES-01/02/04/05` cases.
 - Commands:
   `cargo test --offline --locked --test mcp_conformance p04_c05_t07_ -- --nocapture`;
   `cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`;
@@ -298,9 +297,9 @@ git fsck --full
 1. The coordinator makes only planning/status commits and keeps canonical
    `main`; no task branch or worktree is created.
 2. T01-T05 are implemented. Reopen T01 for the new digest/counts, T02 to remove
-   all 16 deferred programs, and T05 to retain only RPL-01..03/RPL-07 without a
-   review submission. Each append-only correction uses a fresh zero-history
-   worker, reruns acceptance, and receives fresh review over the complete range.
+   all 17 deferred programs, and T05 to retain only RPL-01..03, removing deferred
+   program and production-only behavior. Each append-only correction uses a
+   fresh worker, reruns acceptance, and receives fresh complete-range review.
 3. The coordinator independently checks the committed span and acceptance.
 4. A different fresh zero-history `surgeist-task-reviewer` reviews the complete
    ordered task range. Findings return to a fresh worker and append a fix span.
@@ -318,7 +317,7 @@ read-only and use current planning revisions plus exact ordered ranges.
 
 ## 7. Completion
 
-C05 is complete only when all 33 matrix rows are closed through independent
+C05 is complete only when all 32 matrix rows are closed through independent
 prepared expectations, real public execution, exact normalized result and
 readback, and stable receipt/coverage evidence; every T01-T07 review and the exact
 cycle holistic review are clean; no active fixture/process/resource remains;
@@ -360,5 +359,5 @@ The handoff freezes the matrix digest and case IDs, typed graph/oracle and publi
 program vocabulary, exact dependency error/readiness semantics, accepted versus
 candidate basis, candidate receipt/coverage shapes, rerun command, task and
 holistic verdicts, candidate SHA, remote readback SHA, and C06's structured
-review-report writer plus all 16 deferred submission-dependent cases. No C06
+review-report writer plus all 17 deferred submission-dependent cases. No C06
 cycle plan is written before this handoff is complete.
