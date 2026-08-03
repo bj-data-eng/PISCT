@@ -130,7 +130,8 @@ defects they reveal, but they do not reopen the public hierarchy design.
   portions of acceptance 7-13, 17, and 26.
 - Outcome: exhaust dependency topology and active replanning through real edits,
   oracle-owned readiness, proposal review, acceptance, rejection, invalidation,
-  and reseeding.
+  and reseeding for every reviewed C05 matrix row except `REC-09`. C05 does not
+  create, seed, or claim planning findings or review evidence.
 - Prerequisites: clean published C03 and C04 verdicts plus their reviewed oracle,
   scenario-language, and executed-receipt contracts.
 - Entry state: ordinary and generated lifecycle transitions are closed, while
@@ -139,7 +140,8 @@ defects they reveal, but they do not reopen the public hierarchy design.
   add/remove, duplicate, self, cycle, unknown-target, and ordering cases execute
   exact successful or rejected edits and normalized readiness/no-effect
   readbacks; every active-replanning transition and stale authority path closes
-  against the oracle.
+  against the oracle. Exactly the 48 rows other than `REC-09` close in C05;
+  `REC-09` is excluded from C05 acceptance and owned exclusively by C06.
 - Handoff: publish before C06 with the constructible topology and replanning
   rows closed and the missing structured review-report writer isolated to C06.
 
