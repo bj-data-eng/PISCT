@@ -133,11 +133,12 @@ scanner, generator, CI rule, or external acquisition.
   registration. Before T03 begins, replace every compiled include, parse, hash,
   or semantic derivation from the historical TSV with the test-owned catalog;
   the four coordination rows remain historical and inert.
-- RED evidence: record assertion failures for
-  `duplicate_or_missing_product_binding_is_rejected_before_transport`,
-  `res03_requires_private_interruption_without_driver_owned_evidence`, and
-  `ordinary_driver_divergence_cannot_change_prepared_product_expectation`
-  before the complete bindings exist.
+- RED/characterization evidence: at the cycle base, add the three
+  condition/outcome tests below and record their intended failures before the
+  C05 product catalog and bindings exist. The later movement of already-green
+  product definitions from a planning artifact to the test-owned catalog is a
+  behavior-preserving authority correction and receives existing focused
+  behavior characterization rather than a manufactured second RED.
 - Acceptance: stable registry order is TOP, NEG, RPL, RES; all 28 product keys
   have exactly one independent provider and driver; ordinary programs are not
   enumerated in a second match; `RES-03` records the exact exceptional
