@@ -1,25 +1,19 @@
 use std::collections::BTreeSet;
 
 use super::{
-    dependency_replanning_matrix::{CaseFamily, DependencyReplanningMatrix},
     dependency_topology_legacy_characterization::execute_fresh_legacy_characterization,
+    dependency_topology_product_catalog::C05ProductCatalog,
 };
-
-const MATRIX: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv"
-));
 
 #[test]
 fn fresh_legacy_product_execution_projects_28_cleanup_closed_characterizations() {
     let characterization = execute_fresh_legacy_characterization()
         .expect("retained raw legacy product execution must remain independently observable");
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
-        .expect("the immutable historical C05 artifact must parse");
-    let expected_ids = matrix
+    let catalog = C05ProductCatalog::load().expect("typed C05 product catalog must validate");
+    let expected_ids = catalog
+        .legacy_characterization_view()
         .cases()
         .iter()
-        .filter(|row| row.family() != CaseFamily::Coverage)
         .map(|row| row.id().as_str())
         .collect::<Vec<_>>();
     let observed_ids = characterization

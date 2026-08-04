@@ -23,10 +23,6 @@ use super::{
         PublicReadbackRequest, RawDriverResult, RegistryError, ReproductionSelector, ResourceOwner,
         ScenarioId, SemanticDefinition, ValidatedDriverBinding,
     },
-    dependency_replanning_matrix::{
-        CaseFamily as MatrixCaseFamily, DependencyReplanningMatrix, ExpectedResult, MatrixCase,
-        MatrixParseError,
-    },
     dependency_replanning_program::{
         DependencyMutation, DependencyMutationKind, DependencyReplanningPrograms,
         DependencyRequestShape, ProgramCatalogError, TaskReference,
@@ -34,6 +30,12 @@ use super::{
     dependency_topology_legacy_characterization::{
         LegacyCharacterization, LegacyInterruptionCharacterization,
         execute_fresh_legacy_characterization,
+    },
+    dependency_topology_model::{
+        CaseFamily as ProductCaseFamily, ExpectedResult, ProductCaseDefinition,
+    },
+    dependency_topology_product_catalog::{
+        C05ProductCatalog, KernelProductCatalog, ProductCatalogError,
     },
     dependency_topology_runner::{
         IndependentC05Expectation, IndependentExpectationSemantics, InvalidExpectationFixture,
@@ -876,9 +878,10 @@ pub(super) enum TopologyKernelExecutionError {
 
 pub(super) fn execute_replanning_through_kernel()
 -> Result<ReplanningKernelRun, TopologyKernelExecutionError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+    let catalog = C05ProductCatalog::load()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
+    let matrix = catalog.kernel_view();
+    let programs = DependencyReplanningPrograms::lower(matrix.cases())
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let mut suite = register_c05_product_cases()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
@@ -888,7 +891,7 @@ pub(super) fn execute_replanning_through_kernel()
     for case in matrix
         .cases()
         .iter()
-        .filter(|case| case.family() == MatrixCaseFamily::Replanning)
+        .filter(|case| case.family() == ProductCaseFamily::Replanning)
     {
         let case_id = case.id().as_str();
         let program = programs.program(&case_id).ok_or_else(|| {
@@ -915,9 +918,10 @@ pub(super) fn execute_replanning_through_kernel()
 pub(super) fn execute_replanning_with_actual_readback_divergence_for_test(
     divergence: ReplanningReadbackDivergence,
 ) -> Result<ReadbackDivergenceKernelEvidence, TopologyKernelExecutionError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+    let catalog = C05ProductCatalog::load()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
+    let matrix = catalog.kernel_view();
+    let programs = DependencyReplanningPrograms::lower(matrix.cases())
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let case = matrix
         .cases()
@@ -956,9 +960,10 @@ pub(super) fn execute_replanning_with_actual_readback_divergence_for_test(
 
 pub(super) fn execute_res03_through_kernel() -> Result<Res03KernelRun, TopologyKernelExecutionError>
 {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+    let catalog = C05ProductCatalog::load()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
+    let matrix = catalog.kernel_view();
+    let programs = DependencyReplanningPrograms::lower(matrix.cases())
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let case = matrix
         .cases()
@@ -993,9 +998,10 @@ pub(super) fn execute_res03_through_kernel() -> Result<Res03KernelRun, TopologyK
 pub(super) fn execute_res03_with_actual_readback_divergence_for_test(
     divergence: Res03ReadbackDivergence,
 ) -> Result<ReadbackDivergenceKernelEvidence, TopologyKernelExecutionError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+    let catalog = C05ProductCatalog::load()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
+    let matrix = catalog.kernel_view();
+    let programs = DependencyReplanningPrograms::lower(matrix.cases())
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let case = matrix
         .cases()
@@ -1078,9 +1084,10 @@ pub(super) fn execute_res03_without_prepared_intent_for_test()
 
 pub(super) fn execute_invalid_topology_through_kernel()
 -> Result<InvalidTopologyKernelRun, TopologyKernelExecutionError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+    let catalog = C05ProductCatalog::load()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
+    let matrix = catalog.kernel_view();
+    let programs = DependencyReplanningPrograms::lower(matrix.cases())
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let mut suite = register_c05_product_cases()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
@@ -1090,7 +1097,7 @@ pub(super) fn execute_invalid_topology_through_kernel()
     for case in matrix
         .cases()
         .iter()
-        .filter(|case| case.family() == MatrixCaseFamily::InvalidTopology)
+        .filter(|case| case.family() == ProductCaseFamily::InvalidTopology)
     {
         let case_id = case.id().as_str();
         let program = programs.program(&case_id).ok_or_else(|| {
@@ -1117,9 +1124,10 @@ pub(super) fn execute_invalid_topology_through_kernel()
 pub(super) fn execute_invalid_topology_with_divergence_for_test(
     divergence: InvalidTopologyEvidenceDivergence,
 ) -> Result<(), TopologyKernelExecutionError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+    let catalog = C05ProductCatalog::load()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
+    let matrix = catalog.kernel_view();
+    let programs = DependencyReplanningPrograms::lower(matrix.cases())
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let case_id = match divergence {
         InvalidTopologyEvidenceDivergence::PartialBatch(
@@ -1157,9 +1165,10 @@ pub(super) fn execute_partial_batch_evidence_mutation_for_test()
 pub(super) fn execute_partial_batch_half_evidence_mutation_for_test(
     half: PartialBatchMutationHalf,
 ) -> Result<PartialBatchMutationKernelEvidence, TopologyKernelExecutionError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+    let catalog = C05ProductCatalog::load()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
+    let matrix = catalog.kernel_view();
+    let programs = DependencyReplanningPrograms::lower(matrix.cases())
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let case_id = match half {
         PartialBatchMutationHalf::ValidDocument => "NEG-13",
@@ -1236,9 +1245,10 @@ pub(super) fn execute_partial_batch_half_evidence_mutation_for_test(
 
 pub(super) fn execute_topology_through_kernel()
 -> Result<TopologyKernelRun, TopologyKernelExecutionError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+    let catalog = C05ProductCatalog::load()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
+    let matrix = catalog.kernel_view();
+    let programs = DependencyReplanningPrograms::lower(matrix.cases())
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let mut suite = register_c05_product_cases()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
@@ -1248,7 +1258,7 @@ pub(super) fn execute_topology_through_kernel()
     for case in matrix
         .cases()
         .iter()
-        .filter(|case| case.family() == MatrixCaseFamily::Topology)
+        .filter(|case| case.family() == ProductCaseFamily::Topology)
     {
         let program = programs.program(&case.id().as_str()).ok_or_else(|| {
             TopologyKernelExecutionError::Registration(format!(
@@ -1274,9 +1284,10 @@ pub(super) fn execute_topology_through_kernel()
 #[cfg(test)]
 pub(super) fn execute_topology_before_preparation_for_test()
 -> Result<UnpreparedTopologyEvidence, TopologyKernelExecutionError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+    let catalog = C05ProductCatalog::load()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
+    let matrix = catalog.kernel_view();
+    let programs = DependencyReplanningPrograms::lower(matrix.cases())
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let case = matrix
         .cases()
@@ -1337,9 +1348,10 @@ pub(super) struct UnpreparedTopologyEvidence {
 pub(super) fn execute_topology_with_divergence_for_test(
     divergence: TopologyEvidenceDivergence,
 ) -> Result<(), TopologyKernelExecutionError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+    let catalog = C05ProductCatalog::load()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
+    let matrix = catalog.kernel_view();
+    let programs = DependencyReplanningPrograms::lower(matrix.cases())
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let case = matrix
         .cases()
@@ -1359,11 +1371,12 @@ pub(super) fn execute_topology_with_divergence_for_test(
 #[cfg(test)]
 pub(super) fn probe_divergent_program_after_expectation_selection_for_test()
 -> Result<DivergentProgramOracleProbe, TopologyKernelExecutionError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+    let catalog = C05ProductCatalog::load()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
+    let matrix = catalog.kernel_view();
+    let programs = DependencyReplanningPrograms::lower(matrix.cases())
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let independent_expectations = independent_expectation_records(&matrix)
+    let independent_expectations = independent_expectation_records(matrix)
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let case = matrix
         .cases()
@@ -1429,11 +1442,6 @@ pub(super) const P04_C07_C05_KERNEL_REPORT_SHA256: &str =
 pub(super) const RES03_EXCEPTION_JUSTIFICATION: &str =
     "force a private before-commit interruption and capture its failure artifact";
 
-const MATRIX: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv"
-));
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DriverEvidenceAuthority {
     ActualTransportAndReadbackOnly,
@@ -1478,9 +1486,6 @@ impl ProductRegistration {
 pub(super) struct DependencyTopologyKernel {
     registry: CaseRegistry,
     registrations: Vec<ProductRegistration>,
-    expectation_keys: BTreeSet<CaseKey>,
-    declarative_program_keys: BTreeSet<CaseKey>,
-    exceptional_driver_keys: BTreeSet<CaseKey>,
     topology_expectations: BTreeMap<CaseKey, PreparedTopologyKernelExpectation>,
     invalid_topology_expectations: BTreeMap<CaseKey, PreparedInvalidTopologyKernelExpectation>,
     replanning_expectations: BTreeMap<CaseKey, PreparedReplanningKernelExpectation>,
@@ -1490,15 +1495,40 @@ pub(super) struct DependencyTopologyKernel {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ProductRegistrationError {
-    Matrix(MatrixParseError),
+    Catalog(ProductCatalogError),
     Program(ProgramCatalogError),
     Registry(RegistryError),
     Topology(TopologyExecutionError),
 }
 
-impl From<MatrixParseError> for ProductRegistrationError {
-    fn from(value: MatrixParseError) -> Self {
-        Self::Matrix(value)
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProductBindingFault {
+    DuplicateExpectation,
+    MissingDriver,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ProductBindingBoundaryProbe {
+    duplicate_error: ProductRegistrationError,
+    missing_error: ProductRegistrationError,
+}
+
+#[cfg(test)]
+impl ProductBindingBoundaryProbe {
+    pub(super) const fn duplicate_error(&self) -> &ProductRegistrationError {
+        &self.duplicate_error
+    }
+
+    pub(super) const fn missing_error(&self) -> &ProductRegistrationError {
+        &self.missing_error
+    }
+}
+
+impl From<ProductCatalogError> for ProductRegistrationError {
+    fn from(value: ProductCatalogError) -> Self {
+        Self::Catalog(value)
     }
 }
 
@@ -1531,18 +1561,6 @@ impl DependencyTopologyKernel {
             .find(|registration| registration.case_id() == case_id)
     }
 
-    pub(super) fn expectation_keys(&self) -> &BTreeSet<CaseKey> {
-        &self.expectation_keys
-    }
-
-    pub(super) fn declarative_program_keys(&self) -> &BTreeSet<CaseKey> {
-        &self.declarative_program_keys
-    }
-
-    pub(super) fn exceptional_driver_keys(&self) -> &BTreeSet<CaseKey> {
-        &self.exceptional_driver_keys
-    }
-
     pub(super) fn try_admit_execution(&self, key: &CaseKey) -> Result<(), KernelError> {
         self.registry.try_admit_execution(key).map(|_| ())
     }
@@ -1559,14 +1577,6 @@ impl DependencyTopologyKernel {
         }
     }
 
-    pub(super) fn prepare(
-        &mut self,
-        key: &CaseKey,
-        inputs: PreparationInputs,
-    ) -> Result<(), KernelError> {
-        self.registry.prepare(key, inputs).map(|_| ())
-    }
-
     fn topology_coverage_requirements(
         &self,
     ) -> Result<Vec<CoverageRequirement>, TopologyKernelExecutionError> {
@@ -1581,7 +1591,7 @@ impl DependencyTopologyKernel {
                 })?;
                 Ok(CoverageRequirement::new(
                     product_obligation_id(key.case_id().as_str()),
-                    product_family(MatrixCaseFamily::Topology),
+                    product_family(ProductCaseFamily::Topology),
                     RawDriverResult::new(expectation.raw_result()),
                     operation,
                     NormalizedPublicPreState::new(expectation.public_pre_readback()),
@@ -1606,7 +1616,7 @@ impl DependencyTopologyKernel {
                 })?;
                 Ok(CoverageRequirement::new(
                     product_obligation_id(key.case_id().as_str()),
-                    product_family(MatrixCaseFamily::InvalidTopology),
+                    product_family(ProductCaseFamily::InvalidTopology),
                     RawDriverResult::new(expectation.raw_result()),
                     operation,
                     NormalizedPublicPreState::new(expectation.public_pre_readback()),
@@ -1631,7 +1641,7 @@ impl DependencyTopologyKernel {
                 })?;
                 Ok(CoverageRequirement::new(
                     product_obligation_id(key.case_id().as_str()),
-                    product_family(MatrixCaseFamily::Replanning),
+                    product_family(ProductCaseFamily::Replanning),
                     RawDriverResult::new(expectation.raw_result()),
                     operation,
                     NormalizedPublicPreState::new(expectation.public_pre_readback()),
@@ -1655,7 +1665,7 @@ impl DependencyTopologyKernel {
         })?;
         Ok(vec![CoverageRequirement::new(
             product_obligation_id("RES-03"),
-            product_family(MatrixCaseFamily::Resumption),
+            product_family(ProductCaseFamily::Resumption),
             RawDriverResult::new(expectation.raw_result()),
             operation,
             NormalizedPublicPreState::new(expectation.public_pre_readback()),
@@ -1676,7 +1686,7 @@ impl DependencyTopologyKernel {
 
     fn execute_replanning_case(
         &mut self,
-        case: &MatrixCase,
+        case: &ProductCaseDefinition,
         program: &super::dependency_replanning_program::ValidatedPublicProgram,
     ) -> Result<AuthoritativeCaseReceipt, TopologyKernelExecutionError> {
         self.execute_replanning_case_with_options(case, program, None)
@@ -1684,7 +1694,7 @@ impl DependencyTopologyKernel {
 
     fn execute_replanning_case_with_options(
         &mut self,
-        case: &MatrixCase,
+        case: &ProductCaseDefinition,
         program: &super::dependency_replanning_program::ValidatedPublicProgram,
         divergence: Option<ReplanningReadbackDivergence>,
     ) -> Result<AuthoritativeCaseReceipt, TopologyKernelExecutionError> {
@@ -1782,7 +1792,7 @@ impl DependencyTopologyKernel {
 
     fn execute_res03_case(
         &mut self,
-        case: &MatrixCase,
+        case: &ProductCaseDefinition,
         program: &super::dependency_replanning_program::ValidatedPublicProgram,
     ) -> Result<(AuthoritativeCaseReceipt, Res03KernelDriverEvidence), TopologyKernelExecutionError>
     {
@@ -1791,7 +1801,7 @@ impl DependencyTopologyKernel {
 
     fn execute_res03_case_with_divergence(
         &mut self,
-        _case: &MatrixCase,
+        _case: &ProductCaseDefinition,
         _program: &super::dependency_replanning_program::ValidatedPublicProgram,
     ) -> Result<(AuthoritativeCaseReceipt, Res03KernelDriverEvidence), TopologyKernelExecutionError>
     {
@@ -1916,7 +1926,7 @@ impl DependencyTopologyKernel {
 
     fn execute_topology_case(
         &mut self,
-        case: &MatrixCase,
+        case: &ProductCaseDefinition,
         program: &super::dependency_replanning_program::ValidatedPublicProgram,
         divergence: Option<TopologyEvidenceDivergence>,
     ) -> Result<AuthoritativeCaseReceipt, TopologyKernelExecutionError> {
@@ -2020,7 +2030,7 @@ impl DependencyTopologyKernel {
 
     fn execute_invalid_topology_case(
         &mut self,
-        case: &MatrixCase,
+        case: &ProductCaseDefinition,
         program: &super::dependency_replanning_program::ValidatedPublicProgram,
         divergence: Option<InvalidTopologyEvidenceDivergence>,
         evidence_probe: Option<Rc<RefCell<InvalidTopologyEvidenceProbe>>>,
@@ -2139,29 +2149,29 @@ impl DependencyTopologyKernel {
 
 pub(super) fn register_c05_product_cases()
 -> Result<DependencyTopologyKernel, ProductRegistrationError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)?;
-    let independent_expectations = independent_expectation_records(&matrix)?;
+    let catalog = C05ProductCatalog::load()?;
+    register_c05_product_cases_from_catalog(catalog.kernel_view(), None)
+}
+
+fn register_c05_product_cases_from_catalog(
+    catalog: KernelProductCatalog<'_>,
+    binding_fault: Option<ProductBindingFault>,
+) -> Result<DependencyTopologyKernel, ProductRegistrationError> {
+    let programs = DependencyReplanningPrograms::lower(catalog.cases())?;
+    let independent_expectations = independent_expectation_records(catalog)?;
     let scenario_id = ScenarioId::new(SCENARIO_ID).expect("stable scenario ID");
-    let known_obligations = product_obligations(&matrix);
+    let known_obligations = product_obligations(catalog);
     let mut case_registrations = Vec::new();
     let mut expectation_bindings = Vec::new();
     let mut driver_bindings = Vec::new();
     let mut registrations = Vec::new();
-    let mut expectation_keys = BTreeSet::new();
-    let mut declarative_program_keys = BTreeSet::new();
-    let mut exceptional_driver_keys = BTreeSet::new();
     let mut topology_expectations = BTreeMap::new();
     let mut invalid_topology_expectations = BTreeMap::new();
     let mut replanning_expectations = BTreeMap::new();
     let mut res03_expectation = None;
     let res03_capture = Rc::new(RefCell::new(Res03TransportCapture::default()));
 
-    for row in matrix
-        .cases()
-        .iter()
-        .filter(|row| row.family() != MatrixCaseFamily::Coverage)
-    {
+    for row in catalog.cases() {
         let case_id = row.id().as_str();
         let key = CaseKey::new(
             scenario_id.clone(),
@@ -2193,16 +2203,16 @@ pub(super) fn register_c05_product_cases()
                 "missing independent expectation {case_id}"
             )))
         })?;
-        let topology_expectation = (row.family() == MatrixCaseFamily::Topology)
+        let topology_expectation = (row.family() == ProductCaseFamily::Topology)
             .then(|| prepare_topology_kernel_expectation(row, independent_expectation))
             .transpose()?;
-        let invalid_topology_expectation = (row.family() == MatrixCaseFamily::InvalidTopology)
+        let invalid_topology_expectation = (row.family() == ProductCaseFamily::InvalidTopology)
             .then(|| prepare_invalid_topology_kernel_expectation(row, independent_expectation))
             .transpose()?;
-        let replanning_expectation = (row.family() == MatrixCaseFamily::Replanning)
+        let replanning_expectation = (row.family() == ProductCaseFamily::Replanning)
             .then(|| prepare_replanning_kernel_expectation(row, independent_expectation))
             .transpose()?;
-        let row_res03_expectation = (row.family() == MatrixCaseFamily::Resumption)
+        let row_res03_expectation = (row.family() == ProductCaseFamily::Resumption)
             .then(|| prepare_res03_kernel_expectation(row, independent_expectation))
             .transpose()?;
         expectation_bindings.push(ExpectationBinding::new(
@@ -2214,6 +2224,17 @@ pub(super) fn register_c05_product_cases()
                 row_res03_expectation.clone(),
             )),
         ));
+        if binding_fault == Some(ProductBindingFault::DuplicateExpectation) && case_id == "TOP-01" {
+            expectation_bindings.push(ExpectationBinding::new(
+                key.clone(),
+                Box::new(IndependentProductExpectationProvider::new(
+                    topology_expectation.clone(),
+                    invalid_topology_expectation.clone(),
+                    replanning_expectation.clone(),
+                    row_res03_expectation.clone(),
+                )),
+            ));
+        }
         if let Some(expectation) = topology_expectation {
             topology_expectations.insert(key.clone(), expectation);
         }
@@ -2226,10 +2247,7 @@ pub(super) fn register_c05_product_cases()
         if let Some(expectation) = row_res03_expectation {
             res03_expectation = Some(expectation);
         }
-        expectation_keys.insert(key.clone());
-
-        let driver = if row.family() == MatrixCaseFamily::Resumption {
-            exceptional_driver_keys.insert(key.clone());
+        let driver = if row.family() == ProductCaseFamily::Resumption {
             driver_bindings.push(DriverBindingDraft::exceptional(
                 key,
                 Some(ExceptionalCapability::PrivateInterruption),
@@ -2249,7 +2267,6 @@ pub(super) fn register_c05_product_cases()
                 .operations()
                 .map(|operation| operation.tool())
                 .collect::<Vec<_>>();
-            declarative_program_keys.insert(key.clone());
             driver_bindings.push(DriverBindingDraft::ordinary(
                 key,
                 DeclarativeProgram::new(&operations),
@@ -2281,6 +2298,10 @@ pub(super) fn register_c05_product_cases()
         });
     }
 
+    if binding_fault == Some(ProductBindingFault::MissingDriver) {
+        driver_bindings.pop();
+    }
+
     let registry = CaseRegistry::validate(
         known_obligations,
         case_registrations,
@@ -2290,9 +2311,6 @@ pub(super) fn register_c05_product_cases()
     Ok(DependencyTopologyKernel {
         registry,
         registrations,
-        expectation_keys,
-        declarative_program_keys,
-        exceptional_driver_keys,
         topology_expectations,
         invalid_topology_expectations,
         replanning_expectations,
@@ -2301,10 +2319,33 @@ pub(super) fn register_c05_product_cases()
     })
 }
 
+#[cfg(test)]
+pub(super) fn probe_duplicate_and_missing_product_bindings_before_transport()
+-> Result<ProductBindingBoundaryProbe, ProductRegistrationError> {
+    let duplicate_catalog = C05ProductCatalog::load()?;
+    let duplicate_error = register_c05_product_cases_from_catalog(
+        duplicate_catalog.kernel_view(),
+        Some(ProductBindingFault::DuplicateExpectation),
+    )
+    .err()
+    .expect("duplicate expectation binding must be rejected");
+    let missing_catalog = C05ProductCatalog::load()?;
+    let missing_error = register_c05_product_cases_from_catalog(
+        missing_catalog.kernel_view(),
+        Some(ProductBindingFault::MissingDriver),
+    )
+    .err()
+    .expect("missing driver binding must be rejected");
+    Ok(ProductBindingBoundaryProbe {
+        duplicate_error,
+        missing_error,
+    })
+}
+
 fn independent_expectation_records(
-    matrix: &DependencyReplanningMatrix,
+    catalog: KernelProductCatalog<'_>,
 ) -> Result<
-    BTreeMap<super::dependency_replanning_matrix::CaseId, IndependentC05Expectation>,
+    BTreeMap<super::dependency_topology_model::CaseId, IndependentC05Expectation>,
     ProductRegistrationError,
 > {
     use DependencyMutationKind::{Add, Remove};
@@ -2574,16 +2615,12 @@ fn independent_expectation_records(
     let mut records = BTreeMap::new();
     for (id, expected_result, semantics) in typed {
         let case_id =
-            super::dependency_replanning_matrix::CaseId::parse(id).expect("typed expectation key");
-        let row = matrix
-            .cases()
-            .iter()
-            .find(|row| row.id() == case_id)
-            .ok_or_else(|| {
-                ProductRegistrationError::Topology(TopologyExecutionError::Oracle(format!(
-                    "matrix row {id} is absent"
-                )))
-            })?;
+            super::dependency_topology_model::CaseId::parse(id).expect("typed expectation key");
+        let row = catalog.case(&case_id.as_str()).ok_or_else(|| {
+            ProductRegistrationError::Topology(TopologyExecutionError::Oracle(format!(
+                "product definition {id} is absent"
+            )))
+        })?;
         if records
             .insert(
                 case_id,
@@ -2612,23 +2649,17 @@ fn independent_expectation_records(
     Ok(records)
 }
 
-fn product_obligations(matrix: &DependencyReplanningMatrix) -> BTreeSet<CoverageObligation> {
-    matrix
-        .cases()
-        .iter()
-        .filter(|row| row.family() != MatrixCaseFamily::Coverage)
-        .map(product_obligation)
-        .collect()
+fn product_obligations(catalog: KernelProductCatalog<'_>) -> BTreeSet<CoverageObligation> {
+    catalog.cases().iter().map(product_obligation).collect()
 }
 
-fn product_obligation(row: &MatrixCase) -> CoverageObligation {
+fn product_obligation(row: &ProductCaseDefinition) -> CoverageObligation {
     match row.family() {
-        MatrixCaseFamily::Topology => product_obligation_id(&row.id().as_str()),
-        MatrixCaseFamily::InvalidTopology => product_obligation_id(&row.id().as_str()),
-        MatrixCaseFamily::Replanning | MatrixCaseFamily::Resumption => {
+        ProductCaseFamily::Topology => product_obligation_id(&row.id().as_str()),
+        ProductCaseFamily::InvalidTopology => product_obligation_id(&row.id().as_str()),
+        ProductCaseFamily::Replanning | ProductCaseFamily::Resumption => {
             product_obligation_id(&row.id().as_str())
         }
-        MatrixCaseFamily::Coverage => panic!("coordination rows have no product obligation"),
     }
 }
 
@@ -2637,18 +2668,17 @@ fn product_obligation_id(case_id: &str) -> CoverageObligation {
         .expect("stable product obligation")
 }
 
-fn product_family(family: MatrixCaseFamily) -> case_kernel::CaseFamily {
+fn product_family(family: ProductCaseFamily) -> case_kernel::CaseFamily {
     let value = match family {
-        MatrixCaseFamily::Topology => "topology",
-        MatrixCaseFamily::InvalidTopology => "invalid-topology",
-        MatrixCaseFamily::Replanning => "replanning",
-        MatrixCaseFamily::Resumption => "resumption",
-        MatrixCaseFamily::Coverage => panic!("coordination rows have no product family"),
+        ProductCaseFamily::Topology => "topology",
+        ProductCaseFamily::InvalidTopology => "invalid-topology",
+        ProductCaseFamily::Replanning => "replanning",
+        ProductCaseFamily::Resumption => "resumption",
     };
     case_kernel::CaseFamily::new(value).expect("stable product family")
 }
 
-fn semantic_definition(row: &MatrixCase) -> SemanticDefinition {
+fn semantic_definition(row: &ProductCaseDefinition) -> SemanticDefinition {
     SemanticDefinition::new(&format!(
         "{}\t{}\t{}\t{}\t{}\t{:?}",
         row.id().as_str(),
@@ -2764,7 +2794,7 @@ struct TopologyTransportCapture {
 }
 
 struct TopologyTransportDriver {
-    case: MatrixCase,
+    case: ProductCaseDefinition,
     program: super::dependency_replanning_program::ValidatedPublicProgram,
     divergence: Option<TopologyEvidenceDivergence>,
     capture: Rc<RefCell<TopologyTransportCapture>>,
@@ -2772,7 +2802,7 @@ struct TopologyTransportDriver {
 
 impl TopologyTransportDriver {
     fn new(
-        case: MatrixCase,
+        case: ProductCaseDefinition,
         program: super::dependency_replanning_program::ValidatedPublicProgram,
         divergence: Option<TopologyEvidenceDivergence>,
         capture: Rc<RefCell<TopologyTransportCapture>>,
@@ -2849,7 +2879,7 @@ struct InvalidTopologyEvidenceProbe {
 }
 
 struct InvalidTopologyTransportDriver {
-    case: MatrixCase,
+    case: ProductCaseDefinition,
     program: super::dependency_replanning_program::ValidatedPublicProgram,
     divergence: Option<InvalidTopologyEvidenceDivergence>,
     capture: Rc<RefCell<InvalidTopologyTransportCapture>>,
@@ -2861,7 +2891,7 @@ struct ReplanningTransportCapture {
 }
 
 struct ReplanningTransportDriver {
-    case: MatrixCase,
+    case: ProductCaseDefinition,
     program: super::dependency_replanning_program::ValidatedPublicProgram,
     divergence: Option<ReplanningReadbackDivergence>,
     capture: Rc<RefCell<ReplanningTransportCapture>>,
@@ -2869,7 +2899,7 @@ struct ReplanningTransportDriver {
 
 impl ReplanningTransportDriver {
     fn new(
-        case: MatrixCase,
+        case: ProductCaseDefinition,
         program: super::dependency_replanning_program::ValidatedPublicProgram,
         divergence: Option<ReplanningReadbackDivergence>,
         capture: Rc<RefCell<ReplanningTransportCapture>>,
@@ -2941,7 +2971,7 @@ impl CaseDriver for ReplanningTransportDriver {
 
 impl InvalidTopologyTransportDriver {
     fn new(
-        case: MatrixCase,
+        case: ProductCaseDefinition,
         program: super::dependency_replanning_program::ValidatedPublicProgram,
         divergence: Option<InvalidTopologyEvidenceDivergence>,
         capture: Rc<RefCell<InvalidTopologyTransportCapture>>,

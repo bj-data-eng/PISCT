@@ -10,11 +10,6 @@ use serde_json::{Value, json};
 
 use super::{
     client::{ToolCallOutcome, ToolCallWireRecord},
-    dependency_replanning_matrix::{
-        CaseFamily, CoordinationIdentity, CycleIdentity, DependencyEdge, DependencyEdit,
-        DependencyReplanningMatrix, ExpectedResult, MatrixCase, OracleDependencyGraph,
-        ProjectIdentity, TaskIdentity, TaskReadiness,
-    },
     dependency_replanning_observation::{
         LegacyCapturePhase, LegacyObservationCapture, ObservationError, ObservationRelation,
         PreparedObservationExpectation, RelationalObservationPreparation,
@@ -31,6 +26,12 @@ use super::{
         LegacyExecutionOutput, NormalizedGitEvidenceState, NormalizedPublicReadback,
         ObservationEvidence, PublicResultClass,
     },
+    dependency_topology_model::{
+        CaseFamily, CoordinationIdentity, CycleIdentity, DependencyEdge, DependencyEdit,
+        ExpectedResult, OracleDependencyGraph, ProductCaseDefinition, ProjectIdentity,
+        TaskIdentity, TaskReadiness,
+    },
+    dependency_topology_product_catalog::LegacyCharacterizationCatalog,
     fixture::ScenarioFixture,
     lifecycle::{Action, LifecycleScenario, revision_paths},
     metrics::ScenarioMetrics,
@@ -51,11 +52,6 @@ const RES03_EXECUTION_TIMEOUT: Duration = Duration::from_secs(10);
 const RES03_PRIVATE_TEST: &str =
     "coordination::role_tests::p04_c05_t06_res03_private_execution_emits_observation_artifact";
 const CLIENT: &str = "stdio:primary";
-const MATRIX: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv"
-));
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReplanningExecutionMode {
     PublishCandidate,
@@ -89,7 +85,7 @@ pub(super) enum IndependentExpectationSemantics {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct IndependentC05Expectation {
-    case_id: super::dependency_replanning_matrix::CaseId,
+    case_id: super::dependency_topology_model::CaseId,
     expected_result: ExpectedResult,
     required_readback: Box<str>,
     semantics: IndependentExpectationSemantics,
@@ -97,7 +93,7 @@ pub(super) struct IndependentC05Expectation {
 
 impl IndependentC05Expectation {
     pub(super) fn new(
-        case_id: super::dependency_replanning_matrix::CaseId,
+        case_id: super::dependency_topology_model::CaseId,
         expected_result: ExpectedResult,
         required_readback: &str,
         semantics: IndependentExpectationSemantics,
@@ -110,7 +106,7 @@ impl IndependentC05Expectation {
         }
     }
 
-    pub(super) const fn case_id(&self) -> super::dependency_replanning_matrix::CaseId {
+    pub(super) const fn case_id(&self) -> super::dependency_topology_model::CaseId {
         self.case_id
     }
 
@@ -1025,7 +1021,7 @@ struct ReplanningKernelReadback {
 }
 
 pub(super) fn prepare_topology_kernel_expectation(
-    case: &MatrixCase,
+    case: &ProductCaseDefinition,
     expectation: &IndependentC05Expectation,
 ) -> Result<PreparedTopologyKernelExpectation, TopologyExecutionError> {
     let IndependentExpectationSemantics::Topology {
@@ -1097,7 +1093,7 @@ pub(super) fn prepare_topology_kernel_expectation(
 }
 
 pub(super) fn execute_topology_for_kernel(
-    case: &MatrixCase,
+    case: &ProductCaseDefinition,
     program: &ValidatedPublicProgram,
 ) -> Result<TopologyKernelDriverEvidence, TopologyExecutionError> {
     let (observation, transport_trace) =
@@ -1118,7 +1114,7 @@ pub(super) fn execute_topology_for_kernel(
 }
 
 pub(super) fn prepare_invalid_topology_kernel_expectation(
-    case: &MatrixCase,
+    case: &ProductCaseDefinition,
     expectation: &IndependentC05Expectation,
 ) -> Result<PreparedInvalidTopologyKernelExpectation, TopologyExecutionError> {
     let IndependentExpectationSemantics::InvalidTopology {
@@ -1218,7 +1214,7 @@ pub(super) fn prepare_invalid_topology_kernel_expectation(
 }
 
 pub(super) fn execute_invalid_topology_for_kernel(
-    case: &MatrixCase,
+    case: &ProductCaseDefinition,
     program: &ValidatedPublicProgram,
 ) -> Result<InvalidTopologyKernelDriverEvidence, TopologyExecutionError> {
     let execution = execute_invalid_topology_case_with_evidence(case, program)?;
@@ -1249,7 +1245,7 @@ pub(super) fn execute_invalid_topology_for_kernel(
 }
 
 pub(super) fn prepare_replanning_kernel_expectation(
-    case: &MatrixCase,
+    case: &ProductCaseDefinition,
     expectation: &IndependentC05Expectation,
 ) -> Result<PreparedReplanningKernelExpectation, TopologyExecutionError> {
     let IndependentExpectationSemantics::Replanning(mode) = expectation.semantics() else {
@@ -1279,7 +1275,7 @@ pub(super) fn prepare_replanning_kernel_expectation(
 }
 
 pub(super) fn execute_replanning_for_kernel(
-    case: &MatrixCase,
+    case: &ProductCaseDefinition,
     program: &ValidatedPublicProgram,
 ) -> Result<ReplanningKernelDriverEvidence, TopologyExecutionError> {
     if case.family() != CaseFamily::Replanning || program.case_id() != case.id() {
@@ -1336,7 +1332,7 @@ pub(super) fn execute_replanning_for_kernel(
 }
 
 pub(super) fn prepare_res03_kernel_expectation(
-    case: &MatrixCase,
+    case: &ProductCaseDefinition,
     expectation: &IndependentC05Expectation,
 ) -> Result<PreparedRes03KernelExpectation, TopologyExecutionError> {
     if case.family() != CaseFamily::Resumption
@@ -2294,7 +2290,7 @@ enum IntentVerificationSurface {
 
 impl LegacyTopologyObservationIntent {
     fn prepare(
-        case: &MatrixCase,
+        case: &ProductCaseDefinition,
         program: &ValidatedPublicProgram,
         final_oracle: &OracleDependencyGraph,
         selected_tasks: &[TaskIdentity],
@@ -2790,7 +2786,7 @@ impl TopologyTasks {
 }
 
 struct TopologyCaseExecution<'a> {
-    case: &'a MatrixCase,
+    case: &'a ProductCaseDefinition,
     program: &'a ValidatedPublicProgram,
     scenario: LifecycleScenario,
     tasks: TopologyTasks,
@@ -2810,7 +2806,7 @@ struct TopologyCaseExecution<'a> {
 
 fn registered_program<'a>(
     programs: &'a DependencyReplanningPrograms,
-    case: &MatrixCase,
+    case: &ProductCaseDefinition,
 ) -> Result<&'a ValidatedPublicProgram, TopologyExecutionError> {
     let case_id = case.id().as_str();
     programs
@@ -2830,15 +2826,14 @@ pub(super) struct RetainedLegacyC05Execution {
     pub(super) cleanup_closed: bool,
 }
 
-pub(super) fn execute_retained_legacy_c05_product_cases()
--> Result<Vec<RetainedLegacyC05Execution>, TopologyExecutionError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
-        .map_err(|error| TopologyExecutionError::Matrix(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
+pub(super) fn execute_retained_legacy_c05_product_cases(
+    catalog: LegacyCharacterizationCatalog<'_>,
+) -> Result<Vec<RetainedLegacyC05Execution>, TopologyExecutionError> {
+    let programs = DependencyReplanningPrograms::lower(catalog.cases())
         .map_err(|error| TopologyExecutionError::Program(format!("{error:?}")))?;
     let mut executions = Vec::with_capacity(28);
 
-    for case in matrix
+    for case in catalog
         .cases()
         .iter()
         .filter(|case| case.family() == CaseFamily::Topology)
@@ -2861,7 +2856,7 @@ pub(super) fn execute_retained_legacy_c05_product_cases()
         });
     }
 
-    for case in matrix
+    for case in catalog
         .cases()
         .iter()
         .filter(|case| case.family() == CaseFamily::InvalidTopology)
@@ -2895,7 +2890,7 @@ pub(super) fn execute_retained_legacy_c05_product_cases()
         });
     }
 
-    for case in matrix
+    for case in catalog
         .cases()
         .iter()
         .filter(|case| case.family() == CaseFamily::Replanning)
@@ -2918,7 +2913,7 @@ pub(super) fn execute_retained_legacy_c05_product_cases()
         });
     }
 
-    let resumption = execute_legacy_resumption_observation()?;
+    let resumption = execute_legacy_resumption_observation(catalog, &programs)?;
     let observation = resumption.characterization().clone();
     let operation_trace = observation.result().operation_names.clone();
     let cleanup = resumption.cleanup();
@@ -3044,13 +3039,11 @@ impl LegacyResumptionExecution {
     }
 }
 
-fn execute_legacy_resumption_observation()
--> Result<LegacyResumptionExecution, TopologyExecutionError> {
-    let matrix = DependencyReplanningMatrix::parse(MATRIX)
-        .map_err(|error| TopologyExecutionError::Matrix(format!("{error:?}")))?;
-    let programs = DependencyReplanningPrograms::lower(&matrix)
-        .map_err(|error| TopologyExecutionError::Program(format!("{error:?}")))?;
-    let cases = matrix
+fn execute_legacy_resumption_observation(
+    catalog: LegacyCharacterizationCatalog<'_>,
+    programs: &DependencyReplanningPrograms,
+) -> Result<LegacyResumptionExecution, TopologyExecutionError> {
+    let cases = catalog
         .cases()
         .iter()
         .filter(|case| case.family() == CaseFamily::Resumption)
@@ -3061,7 +3054,7 @@ fn execute_legacy_resumption_observation()
             cases.len()
         )));
     };
-    let program = registered_program(&programs, case)?;
+    let program = registered_program(programs, case)?;
     if case.id().as_str() != "RES-03"
         || program.operations().collect::<Vec<_>>()
             != [
@@ -3625,7 +3618,7 @@ fn prove_res03_artifact_tampering_is_rejected(
 }
 
 fn execute_replanning_case(
-    case: &MatrixCase,
+    case: &ProductCaseDefinition,
     program: &ValidatedPublicProgram,
 ) -> Result<LegacyExecutionOutput, TopologyExecutionError> {
     let tasks = TopologyTasks::new();
@@ -4182,7 +4175,7 @@ struct InvalidTopologyCaseExecution {
 }
 
 fn execute_invalid_topology_case_with_evidence(
-    case: &MatrixCase,
+    case: &ProductCaseDefinition,
     program: &ValidatedPublicProgram,
 ) -> Result<InvalidTopologyCaseExecution, TopologyExecutionError> {
     let tasks = TopologyTasks::new();
@@ -4393,7 +4386,7 @@ fn execute_invalid_topology_case_with_evidence(
 
 impl<'a> TopologyCaseExecution<'a> {
     fn start(
-        case: &'a MatrixCase,
+        case: &'a ProductCaseDefinition,
         program: &'a ValidatedPublicProgram,
     ) -> Result<Self, TopologyExecutionError> {
         let label = format!("p04-c05-t03-{}", case.id().as_str().to_lowercase());
@@ -5664,7 +5657,7 @@ fn author_four_task_project_for(
 }
 
 fn invalid_oracle_expectation(
-    case: &MatrixCase,
+    case: &ProductCaseDefinition,
     program: &ValidatedPublicProgram,
     tasks: &TopologyTasks,
 ) -> Result<(OracleDependencyGraph, PreparedObservationExpectation), TopologyExecutionError> {

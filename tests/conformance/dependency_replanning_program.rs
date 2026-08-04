@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::dependency_replanning_matrix::{
-    CaseFamily, CaseId, DependencyReplanningMatrix, MatrixCase,
-};
+use super::dependency_topology_model::{CaseId, ProductCaseDefinition};
 
 const MAX_PUBLIC_STEPS: usize = 12;
 
@@ -774,7 +772,7 @@ pub(super) struct AuthoredPublicProgram {
 
 impl AuthoredPublicProgram {
     fn lower(
-        case: &MatrixCase,
+        case: &ProductCaseDefinition,
         record: DeclarativeProgramRecord,
         fixture_ordinal: usize,
     ) -> Result<Self, ProgramValidationError> {
@@ -1033,7 +1031,9 @@ pub(super) struct DependencyReplanningPrograms {
 }
 
 impl DependencyReplanningPrograms {
-    pub(super) fn lower(matrix: &DependencyReplanningMatrix) -> Result<Self, ProgramCatalogError> {
+    pub(super) fn lower(
+        catalog_cases: &[ProductCaseDefinition],
+    ) -> Result<Self, ProgramCatalogError> {
         let mut records = declarative_program_records();
         if records.len() != 27 {
             return Err(ProgramCatalogError::ProgramCount(records.len()));
@@ -1043,12 +1043,7 @@ impl DependencyReplanningPrograms {
         let mut cases = BTreeSet::new();
         let mut ids = BTreeSet::new();
         let mut fixtures = BTreeSet::new();
-        for (index, case) in matrix
-            .cases()
-            .iter()
-            .filter(|case| case.family() != CaseFamily::Coverage)
-            .enumerate()
-        {
+        for (index, case) in catalog_cases.iter().enumerate() {
             let record = records
                 .iter()
                 .find(|record| record.case_id == case.id())

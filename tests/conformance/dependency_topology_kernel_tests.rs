@@ -8,18 +8,16 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     case_kernel::{
-        CaseId as KernelCaseId, CaseKey, CoverageRejectionKind, ExceptionalCapability,
-        FixtureFacts, IndependentOracleState, KernelError, NormalizedPublicPreState,
-        PreparationInputs, ScenarioId,
+        CaseId as KernelCaseId, CaseKey, CoverageRejectionKind, ExceptionalCapability, KernelError,
+        RegistryError, ScenarioId,
     },
-    dependency_replanning_matrix::{CaseFamily, DependencyReplanningMatrix, ExpectedResult},
     dependency_topology_kernel::{
         C05KernelReportMutationOutcome, DriverEvidenceAuthority, InvalidTopologyEvidenceDivergence,
         P04_C07_C05_KERNEL_REPORT_SHA256, PartialBatchMutationBoundary, PartialBatchMutationHalf,
-        ProductDriverRegistration, RES03_EXCEPTION_JUSTIFICATION, ReplanningReadbackDivergence,
-        Res03ReadbackDivergence, SCENARIO_ID, TopologyEvidenceDivergence,
-        TopologyKernelExecutionError, execute_invalid_topology_through_kernel,
-        execute_invalid_topology_with_divergence_for_test,
+        ProductDriverRegistration, ProductRegistrationError, RES03_EXCEPTION_JUSTIFICATION,
+        ReplanningReadbackDivergence, Res03ReadbackDivergence, SCENARIO_ID,
+        TopologyEvidenceDivergence, TopologyKernelExecutionError,
+        execute_invalid_topology_through_kernel, execute_invalid_topology_with_divergence_for_test,
         execute_partial_batch_evidence_mutation_for_test,
         execute_partial_batch_half_evidence_mutation_for_test, execute_replanning_through_kernel,
         execute_replanning_with_actual_readback_divergence_for_test, execute_res03_through_kernel,
@@ -28,19 +26,17 @@ use super::{
         execute_topology_before_preparation_for_test, execute_topology_through_kernel,
         execute_topology_with_divergence_for_test,
         probe_divergent_program_after_expectation_selection_for_test,
+        probe_duplicate_and_missing_product_bindings_before_transport,
         probe_fresh_legacy_claim_boundary, probe_mutated_actual_evidence_for_kernel_report,
         probe_post_receipt_interruption_report_authority, prove_fresh_legacy_kernel_equivalence,
         register_c05_product_cases, render_equal_c05_kernel_reports,
     },
+    dependency_topology_model::{CaseFamily, ExpectedResult},
+    dependency_topology_product_catalog::C05ProductCatalog,
 };
 
-const MATRIX: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv"
-));
-
-fn matrix() -> DependencyReplanningMatrix {
-    DependencyReplanningMatrix::parse(MATRIX).expect("reviewed C05 matrix must validate")
+fn product_catalog() -> C05ProductCatalog {
+    C05ProductCatalog::load().expect("typed C05 product catalog must validate")
 }
 
 #[test]
@@ -54,7 +50,7 @@ fn kernel_receipts_match_fresh_legacy_characterization_for_28_product_cases() {
 }
 
 #[test]
-fn divergent_program_after_expectation_selection_preserves_oracle_and_blocks_credit() {
+fn ordinary_driver_divergence_cannot_change_prepared_product_expectation() {
     let probe = probe_divergent_program_after_expectation_selection_for_test()
         .expect("the typed divergent program must reach execution after expectation selection");
 
@@ -83,13 +79,10 @@ fn divergent_program_after_expectation_selection_preserves_oracle_and_blocks_cre
 
 #[test]
 fn equal_kernel_receipts_render_byte_identical_28_case_report() {
-    let matrix = matrix();
+    let catalog = product_catalog();
+    let matrix = catalog.kernel_view();
     let suite = register_c05_product_cases().expect("C05 product registry must validate");
-    let product_rows = matrix
-        .cases()
-        .iter()
-        .filter(|row| row.family() != CaseFamily::Coverage)
-        .collect::<Vec<_>>();
+    let product_rows = matrix.cases().iter().collect::<Vec<_>>();
     assert_eq!(product_rows.len(), suite.product_registrations().len());
 
     let reports = render_equal_c05_kernel_reports()
@@ -131,7 +124,6 @@ fn equal_kernel_receipts_render_byte_identical_28_case_report() {
             CaseFamily::InvalidTopology => "invalid-topology",
             CaseFamily::Replanning => "replanning",
             CaseFamily::Resumption => "resumption",
-            CaseFamily::Coverage => unreachable!("coordination rows are not product rows"),
         };
         assert_eq!(row.family, family);
         let expected_result_class = match matrix_row.expected_result() {
@@ -319,38 +311,22 @@ fn key(case_id: &str) -> CaseKey {
     )
 }
 
-fn preparation_inputs(case_id: &str) -> PreparationInputs {
-    PreparationInputs::new(
-        FixtureFacts::new(&format!("fixture:{case_id}")),
-        NormalizedPublicPreState::new(&format!("pre:{case_id}")),
-        IndependentOracleState::new(&format!("oracle:{case_id}")),
-    )
-}
-
 #[test]
-fn product_rows_register_once_while_coordination_rows_remain_inert() {
+fn product_definitions_register_once_in_stable_order() {
     let suite = register_c05_product_cases().expect("C05 product registry must validate");
+    let catalog = product_catalog();
 
-    for row in matrix().cases() {
+    for row in catalog.kernel_view().cases() {
         let case_id = row.id().as_str();
         let admission = suite.try_admit_execution(&key(&case_id));
-        if row.family() == CaseFamily::Coverage {
-            assert_eq!(
-                admission,
-                Err(KernelError::UnknownCase(key(&case_id))),
-                "historical coordination row {case_id} must remain inert"
-            );
-            assert!(suite.registration(&case_id).is_none());
-        } else {
-            assert!(
-                matches!(admission, Err(KernelError::PreparationRequired(_))),
-                "product row {case_id} must be registered exactly once"
-            );
-            let registration = suite
-                .registration(&case_id)
-                .expect("matrix-backed product registration");
-            assert_eq!(registration.expected_result(), row.expected_result());
-        }
+        assert!(
+            matches!(admission, Err(KernelError::PreparationRequired(_))),
+            "product definition {case_id} must be registered exactly once"
+        );
+        let registration = suite
+            .registration(&case_id)
+            .expect("catalog-backed product registration");
+        assert_eq!(registration.expected_result(), row.expected_result());
     }
 }
 
@@ -360,31 +336,16 @@ fn coordination_rows_cannot_register_mint_report_or_earn_credit() {
     let report = render_equal_c05_kernel_reports()
         .expect("kernel receipts must independently render the successor report");
 
-    for row in matrix()
-        .cases()
-        .iter()
-        .filter(|row| row.family() == CaseFamily::Coverage)
-    {
-        let case_id = row.id().as_str();
-        let coordination_key = key(&case_id);
-        assert_eq!(
-            suite.try_admit_execution(&coordination_key),
-            Err(KernelError::UnknownCase(coordination_key.clone())),
-            "coordination row {case_id} must not register with the kernel",
-        );
-        assert_eq!(
-            suite.reject_non_receipt_credit(coordination_key),
-            CoverageRejectionKind::NonAuthoritativeClaim,
-            "coordination row {case_id} must not earn kernel credit",
-        );
-        assert!(
-            !report
-                .canonical()
-                .windows(case_id.len())
-                .any(|bytes| bytes == case_id.as_bytes()),
-            "coordination row {case_id} must not enter the kernel report",
-        );
-    }
+    let coordination_key = key("COV-01");
+    assert_eq!(
+        suite.try_admit_execution(&coordination_key),
+        Err(KernelError::UnknownCase(coordination_key.clone())),
+    );
+    assert_eq!(
+        suite.reject_non_receipt_credit(coordination_key),
+        CoverageRejectionKind::NonAuthoritativeClaim,
+    );
+    assert!(!report.canonical().windows(4).any(|bytes| bytes == b"COV-"));
     assert_eq!(
         std::str::from_utf8(report.canonical())
             .expect("kernel report is UTF-8")
@@ -435,57 +396,23 @@ fn res03_requires_private_interruption_without_driver_owned_evidence() {
 }
 
 #[test]
-fn matrix_program_expectation_and_driver_keys_form_one_bijection() {
-    let matrix = matrix();
-    let product_keys = matrix
-        .cases()
-        .iter()
-        .filter(|row| row.family() != CaseFamily::Coverage)
-        .map(|row| key(&row.id().as_str()))
-        .collect::<BTreeSet<_>>();
-    let mut suite = register_c05_product_cases().expect("C05 product registry must validate");
-    let ordered_product_ids = matrix
-        .cases()
-        .iter()
-        .filter(|row| row.family() != CaseFamily::Coverage)
-        .map(|row| row.id().as_str())
-        .collect::<Vec<_>>();
-    let registered_order = suite
-        .product_registrations()
-        .iter()
-        .map(|registration| registration.case_id().to_owned())
-        .collect::<Vec<_>>();
-    let registered_keys = suite
-        .product_registrations()
-        .iter()
-        .map(|registration| key(registration.case_id()))
-        .collect::<BTreeSet<_>>();
-    let driver_keys = suite
-        .declarative_program_keys()
-        .union(suite.exceptional_driver_keys())
-        .cloned()
-        .collect::<BTreeSet<_>>();
-
-    assert_eq!(registered_order, ordered_product_ids);
-    assert_eq!(registered_keys, product_keys);
-    assert_eq!(suite.expectation_keys(), &product_keys);
-    assert_eq!(driver_keys, product_keys);
-    assert!(
-        suite
-            .declarative_program_keys()
-            .is_disjoint(suite.exceptional_driver_keys()),
-        "each product key must select one driver kind"
+fn duplicate_or_missing_product_binding_is_rejected_before_transport() {
+    let probe = probe_duplicate_and_missing_product_bindings_before_transport()
+        .expect("typed catalog fault probes must reach registry validation");
+    assert_eq!(
+        probe.duplicate_error(),
+        &ProductRegistrationError::Registry(RegistryError::ExpectationBindingCount {
+            key: key("TOP-01"),
+            actual: 2,
+        })
     );
-    for row in matrix
-        .cases()
-        .iter()
-        .filter(|row| row.family() != CaseFamily::Coverage)
-    {
-        let case_id = row.id().as_str();
-        suite
-            .prepare(&key(&case_id), preparation_inputs(&case_id))
-            .expect("independent expectation must prepare before transport");
-    }
+    assert_eq!(
+        probe.missing_error(),
+        &ProductRegistrationError::Registry(RegistryError::DriverBindingCount {
+            key: key("RES-03"),
+            actual: 0,
+        })
+    );
 }
 
 #[test]

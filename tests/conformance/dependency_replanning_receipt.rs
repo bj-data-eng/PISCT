@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    dependency_replanning_matrix::{DependencyEdge, TaskIdentity},
     dependency_replanning_program::{
         CleanupExpectation, FixtureDefinitionIdentity, ProgramId, ProgramToken, PublicOperation,
         ReadbackOwner, ReviewLifecycleState, TaskLifecycleState, ValidatedPublicProgram,
     },
+    dependency_topology_model::{DependencyEdge, TaskIdentity},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,11 +1,12 @@
 use serde_json::{Value, json};
 
 use super::{
-    dependency_replanning_matrix::CaseFamily,
     dependency_replanning_program::{ReviewLifecycleState, TaskLifecycleState},
     dependency_replanning_receipt::{
         NormalizedActionState, NormalizedPublicReadback, NormalizedStage, PublicResultClass,
     },
+    dependency_topology_model::CaseFamily,
+    dependency_topology_product_catalog::C05ProductCatalog,
     dependency_topology_runner::{
         RetainedLegacyC05Execution, TopologyExecutionError,
         execute_retained_legacy_c05_product_cases,
@@ -33,7 +34,9 @@ pub(super) struct LegacyCharacterization {
 
 pub(super) fn execute_fresh_legacy_characterization()
 -> Result<Vec<LegacyCharacterization>, TopologyExecutionError> {
-    execute_retained_legacy_c05_product_cases()?
+    let catalog = C05ProductCatalog::load()
+        .map_err(|error| TopologyExecutionError::Matrix(format!("{error:?}")))?;
+    execute_retained_legacy_c05_product_cases(catalog.legacy_characterization_view())?
         .into_iter()
         .map(characterize_retained_execution)
         .collect()
@@ -170,9 +173,6 @@ fn legacy_readback(
                 "task_one_state": task_one_state,
             }))
         }
-        CaseFamily::Coverage => Err(TopologyExecutionError::PublicReadback(
-            "coordination rows have no retained legacy characterization".into(),
-        )),
     }
 }
 
@@ -202,7 +202,6 @@ fn family_name(family: CaseFamily) -> &'static str {
         CaseFamily::InvalidTopology => "invalid-topology",
         CaseFamily::Replanning => "replanning",
         CaseFamily::Resumption => "resumption",
-        CaseFamily::Coverage => "coverage",
     }
 }
 

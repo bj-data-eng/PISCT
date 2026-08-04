@@ -2,7 +2,6 @@ mod case_kernel;
 mod client;
 mod contract;
 mod coverage_registry;
-mod dependency_replanning_matrix;
 mod dependency_replanning_observation;
 mod dependency_replanning_program;
 mod dependency_replanning_receipt;
@@ -12,6 +11,8 @@ mod dependency_topology_kernel_tests;
 mod dependency_topology_legacy_characterization;
 #[cfg(test)]
 mod dependency_topology_legacy_characterization_tests;
+mod dependency_topology_model;
+mod dependency_topology_product_catalog;
 mod dependency_topology_runner;
 mod error;
 mod fixture;

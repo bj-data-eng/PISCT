@@ -1,8 +1,4 @@
 use super::{
-    dependency_replanning_matrix::{
-        CaseId, ExpectedResult, MatrixCase, OracleDependencyGraph, PreparedOracleExpectation,
-        ProjectIdentity, TaskIdentity,
-    },
     dependency_replanning_program::{
         CaptureSlot, CapturedBindings, ProgramToken, ValidatedPublicProgram,
     },
@@ -10,6 +6,10 @@ use super::{
         CaptureNormalizationError, CapturedPublicReadback, CleanupReport, FixtureProvenanceError,
         FixtureRuntimeProvenance, LegacyExecutionOutput, NormalizedPublicReadback,
         NormalizedPublicState, ObservationEvidence, PublicResultClass, PublicResultEnvelope,
+    },
+    dependency_topology_model::{
+        CaseId, ExpectedResult, OracleDependencyGraph, PreparedOracleExpectation,
+        ProductCaseDefinition, ProjectIdentity, TaskIdentity,
     },
 };
 use std::{
@@ -21,7 +21,7 @@ use std::{
 pub(super) struct PreparedObservationExpectation {
     case_id: CaseId,
     expected_result: ExpectedResult,
-    expected_edges: BTreeSet<super::dependency_replanning_matrix::DependencyEdge>,
+    expected_edges: BTreeSet<super::dependency_topology_model::DependencyEdge>,
     expected_eligible: Vec<TaskIdentity>,
 }
 
@@ -36,7 +36,7 @@ impl PreparedObservationExpectation {
     }
 
     pub(super) fn external_no_effect(
-        case: &MatrixCase,
+        case: &ProductCaseDefinition,
         oracle: &OracleDependencyGraph,
     ) -> Result<Self, ObservationError> {
         if case.expected_result() == ExpectedResult::Success {
@@ -50,7 +50,7 @@ impl PreparedObservationExpectation {
         })
     }
 
-    pub(super) fn current(case: &MatrixCase, oracle: &OracleDependencyGraph) -> Self {
+    pub(super) fn current(case: &ProductCaseDefinition, oracle: &OracleDependencyGraph) -> Self {
         Self {
             case_id: case.id(),
             expected_result: case.expected_result(),
@@ -69,7 +69,7 @@ impl PreparedObservationExpectation {
 
     pub(super) fn expected_edges(
         &self,
-    ) -> &BTreeSet<super::dependency_replanning_matrix::DependencyEdge> {
+    ) -> &BTreeSet<super::dependency_topology_model::DependencyEdge> {
         &self.expected_edges
     }
 
