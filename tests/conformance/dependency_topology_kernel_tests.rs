@@ -8,12 +8,12 @@ use super::{
     },
     dependency_replanning_matrix::{CaseFamily, DependencyReplanningMatrix},
     dependency_topology_kernel::{
-        DriverEvidenceAuthority, InvalidTopologyEvidenceDivergence, PersistedPartialBatchHalf,
-        ProductDriverRegistration, RES03_EXCEPTION_JUSTIFICATION, SCENARIO_ID,
-        TopologyEvidenceDivergence, TopologyKernelExecutionError,
+        DriverEvidenceAuthority, InvalidTopologyEvidenceDivergence, PartialBatchMutationBoundary,
+        PartialBatchMutationHalf, ProductDriverRegistration, RES03_EXCEPTION_JUSTIFICATION,
+        SCENARIO_ID, TopologyEvidenceDivergence, TopologyKernelExecutionError,
         execute_invalid_topology_through_kernel, execute_invalid_topology_with_divergence_for_test,
-        execute_persisted_partial_batch_effect_for_test,
-        execute_persisted_partial_batch_half_for_test,
+        execute_partial_batch_evidence_mutation_for_test,
+        execute_partial_batch_half_evidence_mutation_for_test,
         execute_topology_before_preparation_for_test, execute_topology_through_kernel,
         execute_topology_with_divergence_for_test, register_c05_product_cases,
     },
@@ -365,12 +365,12 @@ fn rejected_dependency_edit_without_no_effect_readback_produces_no_receipt() {
 
 #[test]
 fn partial_batch_effect_cannot_earn_kernel_credit() {
-    let partial = execute_persisted_partial_batch_effect_for_test()
-        .expect("NEG-13 must expose its persisted half-batch through public readback");
+    let partial = execute_partial_batch_evidence_mutation_for_test()
+        .expect("NEG-13 must expose its typed captured-evidence mutation");
     assert_eq!(
         partial.failure(),
         Some(&TopologyKernelExecutionError::PublicReadbackDivergence),
-        "a persisted half-batch must diverge from the prepared atomic readback"
+        "a captured document-half mutation must diverge from the prepared atomic readback"
     );
     assert!(!partial.receipt_minted());
     assert_eq!(
@@ -389,7 +389,62 @@ fn partial_batch_effect_cannot_earn_kernel_credit() {
         "the real coverage audit must retain NEG-13 as uncredited"
     );
 
-    let driver = partial.driver();
+    assert_eq!(
+        partial.mutation_provenance().boundary(),
+        PartialBatchMutationBoundary::CaseDriverCapturedNormalizedEvidence,
+    );
+    assert_eq!(
+        partial.mutation_provenance().half(),
+        PartialBatchMutationHalf::ValidDocument,
+    );
+
+    let genuine = partial.genuine_driver();
+    let arguments = genuine.coordinator_edit_arguments();
+    assert!(
+        arguments["document_operations"]
+            .as_array()
+            .is_some_and(|operations| !operations.is_empty()),
+        "the actual wire request must contain the valid document half"
+    );
+    assert!(
+        arguments["dependency_operations"]
+            .as_array()
+            .is_some_and(|operations| !operations.is_empty()),
+        "the actual wire request must contain the rejected dependency half"
+    );
+    assert_eq!(
+        genuine
+            .production_response()
+            .pointer("/result/structuredContent/code")
+            .and_then(serde_json::Value::as_str),
+        Some("coordination_rejected"),
+    );
+    assert!(
+        !genuine
+            .production_response()
+            .to_string()
+            .contains("faulted"),
+        "captured evidence must retain the unchanged production response"
+    );
+    assert_eq!(
+        genuine
+            .operation_trace()
+            .iter()
+            .filter(|operation| operation.as_str() == "coordinator_edit")
+            .count(),
+        1,
+        "one full mixed coordinator_edit must cross stdio"
+    );
+    let genuine_pre: serde_json::Value = serde_json::from_str(genuine.public_pre_readback())
+        .expect("genuine partial-batch pre-readback");
+    let genuine_post: serde_json::Value = serde_json::from_str(genuine.public_post_readback())
+        .expect("genuine partial-batch post-readback");
+    assert_eq!(genuine_post["state"], genuine_pre["state"]);
+    assert_eq!(genuine_post["assignments"], genuine_pre["assignments"]);
+    assert_eq!(genuine_post["document"], genuine_pre["document"]);
+
+    let driver = partial.mutated_driver();
+    assert_eq!(driver.production_response(), genuine.production_response());
     assert_eq!(
         driver.operation_trace(),
         [
@@ -400,7 +455,7 @@ fn partial_batch_effect_cannot_earn_kernel_credit() {
             "coordinator_status",
             "document_read",
         ],
-        "the faulted mixed batch must be the only logical coordinator_edit"
+        "the genuine mixed batch must be the only logical coordinator_edit"
     );
     let raw: serde_json::Value =
         serde_json::from_str(driver.raw_result()).expect("partial-batch RawDriverResult");
@@ -436,9 +491,10 @@ fn partial_batch_effect_cannot_earn_kernel_credit() {
     assert_eq!(driver.cleanup().spawned_processes, 0);
     assert_eq!(driver.cleanup().database_residue, 0);
 
-    let graph_partial =
-        execute_persisted_partial_batch_half_for_test(PersistedPartialBatchHalf::ValidDependency)
-            .expect("NEG-14 must expose its persisted dependency half through public readback");
+    let graph_partial = execute_partial_batch_half_evidence_mutation_for_test(
+        PartialBatchMutationHalf::ValidDependency,
+    )
+    .expect("NEG-14 must expose its typed captured-evidence mutation");
     assert_eq!(
         graph_partial.failure(),
         Some(&TopologyKernelExecutionError::PublicReadbackDivergence)
@@ -459,7 +515,59 @@ fn partial_batch_effect_cannot_earn_kernel_credit() {
             }),
         "the real coverage audit must retain NEG-14 as uncredited"
     );
-    let graph_driver = graph_partial.driver();
+    assert_eq!(
+        graph_partial.mutation_provenance().boundary(),
+        PartialBatchMutationBoundary::CaseDriverCapturedNormalizedEvidence,
+    );
+    assert_eq!(
+        graph_partial.mutation_provenance().half(),
+        PartialBatchMutationHalf::ValidDependency,
+    );
+    let graph_genuine = graph_partial.genuine_driver();
+    assert!(
+        graph_genuine.coordinator_edit_arguments()["document_operations"]
+            .as_array()
+            .is_some_and(|operations| !operations.is_empty())
+    );
+    assert!(
+        graph_genuine.coordinator_edit_arguments()["dependency_operations"]
+            .as_array()
+            .is_some_and(|operations| !operations.is_empty())
+    );
+    assert_eq!(
+        graph_genuine
+            .operation_trace()
+            .iter()
+            .filter(|operation| operation.as_str() == "coordinator_edit")
+            .count(),
+        1,
+    );
+    assert!(
+        !graph_genuine
+            .production_response()
+            .to_string()
+            .contains("faulted")
+    );
+    let graph_genuine_pre: serde_json::Value =
+        serde_json::from_str(graph_genuine.public_pre_readback())
+            .expect("genuine graph-half pre-readback");
+    let graph_genuine_post: serde_json::Value =
+        serde_json::from_str(graph_genuine.public_post_readback())
+            .expect("genuine graph-half post-readback");
+    assert_eq!(graph_genuine_post["state"], graph_genuine_pre["state"]);
+    assert_eq!(
+        graph_genuine_post["assignments"],
+        graph_genuine_pre["assignments"]
+    );
+    assert_eq!(
+        graph_genuine_post["document"],
+        graph_genuine_pre["document"]
+    );
+    let graph_driver = graph_partial.mutated_driver();
+    assert_eq!(
+        graph_driver.production_response(),
+        graph_genuine.production_response()
+    );
     assert_eq!(graph_driver.operation_trace(), driver.operation_trace());
     let graph_raw: serde_json::Value =
         serde_json::from_str(graph_driver.raw_result()).expect("graph-half RawDriverResult");

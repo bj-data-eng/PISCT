@@ -6,10 +6,7 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
-    client::{
-        McpClient, MixedBatchPartialCommitFault, PendingToolCall, ToolCallOutcome,
-        ToolCallWireRecord,
-    },
+    client::{McpClient, PendingToolCall, ToolCallOutcome, ToolCallWireRecord},
     dependency_replanning_observation::ObservationPhaseGate,
     error::{FailureClass, HarnessError},
     fixture::ScenarioFixture,
@@ -1103,45 +1100,14 @@ impl LifecycleScenario {
         let record = client
             .call_tool_recorded(tool, arguments.clone(), Some(metadata.clone()))
             .map_err(|error| self.decorate(format!("{tool}: {error}")))?;
-        self.record_tool_call(tool, &arguments, &metadata, &record);
-        Ok(record)
-    }
-
-    pub(crate) fn call_recorded_with_mixed_batch_partial_commit_fault(
-        &mut self,
-        tool: &str,
-        arguments: Value,
-        fault: MixedBatchPartialCommitFault,
-    ) -> Result<ToolCallWireRecord, String> {
-        let client = self.client.clone();
-        let metadata = self.metadata.clone();
-        let record = client
-            .call_tool_recorded_with_mixed_batch_partial_commit_fault(
-                tool,
-                arguments.clone(),
-                Some(metadata.clone()),
-                fault,
-            )
-            .map_err(|error| self.decorate(format!("{tool}: {error}")))?;
-        self.record_tool_call(tool, &arguments, &metadata, &record);
-        Ok(record)
-    }
-
-    fn record_tool_call(
-        &mut self,
-        tool: &str,
-        arguments: &Value,
-        metadata: &Value,
-        record: &ToolCallWireRecord,
-    ) {
         let (response, outcome) = match &record.outcome {
             ToolCallOutcome::Success(result) => (result, "success"),
             ToolCallOutcome::Failure(error) => {
                 let response = error_trace_value(error);
                 self.trace.push(tool_trace_entry(
-                    tool, arguments, metadata, &response, None, "failure",
+                    tool, &arguments, &metadata, &response, None, "failure",
                 ));
-                return;
+                return Ok(record);
             }
         };
         let cursor = response
@@ -1149,8 +1115,9 @@ impl LifecycleScenario {
             .or_else(|| response.pointer("/structuredContent/workspace/cursor"))
             .and_then(Value::as_u64);
         self.trace.push(tool_trace_entry(
-            tool, arguments, metadata, response, cursor, outcome,
+            tool, &arguments, &metadata, response, cursor, outcome,
         ));
+        Ok(record)
     }
 
     fn call_with_client(

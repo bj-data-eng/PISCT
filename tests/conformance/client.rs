@@ -76,12 +76,6 @@ pub(crate) struct ToolCallWireRecord {
     pub(crate) outcome: ToolCallOutcome,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MixedBatchPartialCommitFault {
-    PersistDocumentRejectDependency,
-    PersistDependencyRejectDocument,
-}
-
 impl ToolCallWireRecord {
     pub(crate) fn into_result(self) -> Result<Value, HarnessError> {
         match self.outcome {
@@ -323,111 +317,6 @@ impl McpClient {
     ) -> Result<ToolCallWireRecord, HarnessError> {
         let pending = self.begin_tool_call(name, arguments, caller_metadata)?;
         self.finish_tool_call_recorded(pending)
-    }
-
-    pub(crate) fn call_tool_recorded_with_mixed_batch_partial_commit_fault(
-        &self,
-        name: &str,
-        arguments: Value,
-        caller_metadata: Option<Value>,
-        fault: MixedBatchPartialCommitFault,
-    ) -> Result<ToolCallWireRecord, HarnessError> {
-        if name != "coordinator_edit" {
-            return Err(self.error(
-                FailureClass::Harness,
-                "mixed-batch partial-commit fault requires coordinator_edit",
-            ));
-        }
-        let document_operations = arguments
-            .get("document_operations")
-            .and_then(Value::as_array)
-            .filter(|operations| !operations.is_empty())
-            .ok_or_else(|| {
-                self.error(
-                    FailureClass::Harness,
-                    "mixed-batch partial-commit fault requires document operations",
-                )
-            })?;
-        let dependency_operations = arguments
-            .get("dependency_operations")
-            .and_then(Value::as_array)
-            .filter(|operations| !operations.is_empty())
-            .ok_or_else(|| {
-                self.error(
-                    FailureClass::Harness,
-                    "mixed-batch partial-commit fault requires dependency operations",
-                )
-            })?;
-        debug_assert!(!document_operations.is_empty());
-        debug_assert!(!dependency_operations.is_empty());
-
-        let mut persisted_arguments = arguments.clone();
-        let omitted_half = match fault {
-            MixedBatchPartialCommitFault::PersistDocumentRejectDependency => {
-                "dependency_operations"
-            }
-            MixedBatchPartialCommitFault::PersistDependencyRejectDocument => "document_operations",
-        };
-        persisted_arguments
-            .as_object_mut()
-            .expect("validated coordinator_edit arguments object")
-            .insert(omitted_half.into(), json!([]));
-
-        let mut params = json!({
-            "name": name,
-            "arguments": persisted_arguments,
-        });
-        if let Some(metadata) = caller_metadata {
-            params
-                .as_object_mut()
-                .expect("tool params object")
-                .insert("_meta".into(), metadata);
-        }
-        let observation_gate = self.observation_phase_gate()?;
-        let pending = if let Some(gate) = observation_gate {
-            gate.with_pending_admission(|| {
-                self.begin_admitted_tool_call(name, arguments.clone(), params)
-            })
-            .map_err(|error| self.observation_admission_error(error))??
-        } else {
-            self.begin_admitted_tool_call(name, arguments.clone(), params)?
-        };
-        let mut record = self.finish_tool_call_recorded(pending)?;
-        if !matches!(record.outcome, ToolCallOutcome::Success(_)) {
-            return Err(self.error(
-                FailureClass::Harness,
-                "mixed-batch partial-commit fault could not persist its selected valid half",
-            ));
-        }
-
-        let path = arguments
-            .get("path")
-            .and_then(Value::as_str)
-            .expect("validated coordinator_edit path");
-        let rejected_result = json!({
-            "isError": true,
-            "structuredContent": {
-                "code": "coordination_rejected",
-                "message": "faulted mixed batch rejected after persisting one valid half",
-                "path": path,
-                "retryable": false,
-            }
-        });
-        let result = record.raw_response.get_mut("result").ok_or_else(|| {
-            self.error(
-                FailureClass::Harness,
-                "faulted coordinator_edit response omitted its JSON-RPC result",
-            )
-        })?;
-        *result = rejected_result.clone();
-        record.outcome = ToolCallOutcome::Failure(
-            self.error(
-                FailureClass::McpTool,
-                "coordinator_edit returned an injected MCP tool rejection after partial commit",
-            )
-            .with_response(rejected_result),
-        );
-        Ok(record)
     }
 
     pub(crate) fn finish_tool_call_recorded(

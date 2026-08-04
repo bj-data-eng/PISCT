@@ -47,22 +47,32 @@ pub(super) struct InvalidTopologyKernelRun {
 }
 
 #[cfg(test)]
-pub(super) struct PartialBatchEffectKernelEvidence {
+pub(super) struct PartialBatchMutationKernelEvidence {
     failure: Option<TopologyKernelExecutionError>,
-    driver: InvalidTopologyKernelDriverEvidence,
+    genuine_driver: InvalidTopologyKernelDriverEvidence,
+    mutated_driver: InvalidTopologyKernelDriverEvidence,
+    mutation_provenance: PartialBatchMutationProvenance,
     receipt_minted: bool,
     coverage_admission_rejection: Option<CoverageRejectionKind>,
     coverage_incomplete: CoverageIncomplete,
 }
 
 #[cfg(test)]
-impl PartialBatchEffectKernelEvidence {
+impl PartialBatchMutationKernelEvidence {
     pub(super) fn failure(&self) -> Option<&TopologyKernelExecutionError> {
         self.failure.as_ref()
     }
 
-    pub(super) const fn driver(&self) -> &InvalidTopologyKernelDriverEvidence {
-        &self.driver
+    pub(super) const fn genuine_driver(&self) -> &InvalidTopologyKernelDriverEvidence {
+        &self.genuine_driver
+    }
+
+    pub(super) const fn mutated_driver(&self) -> &InvalidTopologyKernelDriverEvidence {
+        &self.mutated_driver
+    }
+
+    pub(super) const fn mutation_provenance(&self) -> PartialBatchMutationProvenance {
+        self.mutation_provenance
     }
 
     pub(super) const fn receipt_minted(&self) -> bool {
@@ -92,14 +102,45 @@ pub(super) enum InvalidTopologyEvidenceDivergence {
     Cursor,
     PostState,
     MissingNoEffectReadback,
-    PartialBatchEffect,
+    PartialBatch(PartialBatchMutationHalf),
 }
 
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PersistedPartialBatchHalf {
+pub(super) enum PartialBatchMutationHalf {
     ValidDocument,
     ValidDependency,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PartialBatchMutationBoundary {
+    CaseDriverCapturedNormalizedEvidence,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PartialBatchMutationProvenance {
+    boundary: PartialBatchMutationBoundary,
+    half: PartialBatchMutationHalf,
+}
+
+#[cfg(test)]
+impl PartialBatchMutationProvenance {
+    pub(super) const fn new(half: PartialBatchMutationHalf) -> Self {
+        Self {
+            boundary: PartialBatchMutationBoundary::CaseDriverCapturedNormalizedEvidence,
+            half,
+        }
+    }
+
+    pub(super) const fn boundary(self) -> PartialBatchMutationBoundary {
+        self.boundary
+    }
+
+    pub(super) const fn half(self) -> PartialBatchMutationHalf {
+        self.half
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,10 +210,14 @@ pub(super) fn execute_invalid_topology_with_divergence_for_test(
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let programs = DependencyReplanningPrograms::lower(&matrix)
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
-    let case_id = if divergence == InvalidTopologyEvidenceDivergence::PartialBatchEffect {
-        "NEG-13"
-    } else {
-        "NEG-04"
+    let case_id = match divergence {
+        InvalidTopologyEvidenceDivergence::PartialBatch(
+            PartialBatchMutationHalf::ValidDocument,
+        ) => "NEG-13",
+        InvalidTopologyEvidenceDivergence::PartialBatch(
+            PartialBatchMutationHalf::ValidDependency,
+        ) => "NEG-14",
+        _ => "NEG-04",
     };
     let case = matrix
         .cases()
@@ -192,22 +237,22 @@ pub(super) fn execute_invalid_topology_with_divergence_for_test(
 }
 
 #[cfg(test)]
-pub(super) fn execute_persisted_partial_batch_effect_for_test()
--> Result<PartialBatchEffectKernelEvidence, TopologyKernelExecutionError> {
-    execute_persisted_partial_batch_half_for_test(PersistedPartialBatchHalf::ValidDocument)
+pub(super) fn execute_partial_batch_evidence_mutation_for_test()
+-> Result<PartialBatchMutationKernelEvidence, TopologyKernelExecutionError> {
+    execute_partial_batch_half_evidence_mutation_for_test(PartialBatchMutationHalf::ValidDocument)
 }
 
 #[cfg(test)]
-pub(super) fn execute_persisted_partial_batch_half_for_test(
-    half: PersistedPartialBatchHalf,
-) -> Result<PartialBatchEffectKernelEvidence, TopologyKernelExecutionError> {
+pub(super) fn execute_partial_batch_half_evidence_mutation_for_test(
+    half: PartialBatchMutationHalf,
+) -> Result<PartialBatchMutationKernelEvidence, TopologyKernelExecutionError> {
     let matrix = DependencyReplanningMatrix::parse(MATRIX)
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let programs = DependencyReplanningPrograms::lower(&matrix)
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let case_id = match half {
-        PersistedPartialBatchHalf::ValidDocument => "NEG-13",
-        PersistedPartialBatchHalf::ValidDependency => "NEG-14",
+        PartialBatchMutationHalf::ValidDocument => "NEG-13",
+        PartialBatchMutationHalf::ValidDependency => "NEG-14",
     };
     let case = matrix
         .cases()
@@ -223,16 +268,22 @@ pub(super) fn execute_persisted_partial_batch_half_for_test(
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let requirements = suite.invalid_topology_coverage_requirements()?;
     let mut audit = CoverageAudit::new(&suite.registry, requirements);
-    let driver_capture = Rc::new(RefCell::new(None));
+    let driver_capture = Rc::new(RefCell::new(InvalidTopologyEvidenceProbe::default()));
     let outcome = suite.execute_invalid_topology_case(
         case,
         program,
-        Some(InvalidTopologyEvidenceDivergence::PartialBatchEffect),
+        Some(InvalidTopologyEvidenceDivergence::PartialBatch(half)),
         Some(driver_capture.clone()),
     );
-    let driver = driver_capture.borrow_mut().take().ok_or_else(|| {
+    let mut driver_capture = driver_capture.borrow_mut();
+    let genuine_driver = driver_capture.genuine.take().ok_or_else(|| {
         TopologyKernelExecutionError::Runner(
-            "persisted partial batch probe captured no driver evidence".into(),
+            "partial batch probe captured no genuine evidence".into(),
+        )
+    })?;
+    let mutated_driver = driver_capture.mutated.take().ok_or_else(|| {
+        TopologyKernelExecutionError::Runner(
+            "partial batch probe captured no mutated evidence".into(),
         )
     })?;
     let (failure, receipt_minted, coverage_admission_rejection) = match outcome {
@@ -261,9 +312,11 @@ pub(super) fn execute_persisted_partial_batch_half_for_test(
     let coverage_incomplete = audit.finish().expect_err(
         "one partial invalid-topology execution cannot complete the product coverage audit",
     );
-    Ok(PartialBatchEffectKernelEvidence {
+    Ok(PartialBatchMutationKernelEvidence {
         failure,
-        driver,
+        genuine_driver,
+        mutated_driver,
+        mutation_provenance: PartialBatchMutationProvenance::new(half),
         receipt_minted,
         coverage_admission_rejection,
         coverage_incomplete,
@@ -682,7 +735,7 @@ impl DependencyTopologyKernel {
         case: &MatrixCase,
         program: &super::dependency_replanning_program::ValidatedPublicProgram,
         divergence: Option<InvalidTopologyEvidenceDivergence>,
-        evidence_probe: Option<Rc<RefCell<Option<InvalidTopologyKernelDriverEvidence>>>>,
+        evidence_probe: Option<Rc<RefCell<InvalidTopologyEvidenceProbe>>>,
     ) -> Result<AuthoritativeCaseReceipt, TopologyKernelExecutionError> {
         let key = product_key(&case.id().as_str());
         let expectation = self
@@ -732,8 +785,13 @@ impl DependencyTopologyKernel {
             .map_err(|failure| {
                 TopologyKernelExecutionError::Kernel(format!("{:?}", failure.kind()))
             })?;
+        let mut capture = capture.borrow_mut();
+        let genuine_evidence = capture.genuine.take().ok_or_else(|| {
+            TopologyKernelExecutionError::Runner(
+                "admitted invalid topology driver retained no genuine transport evidence".into(),
+            )
+        })?;
         let evidence = capture
-            .borrow_mut()
             .outcome
             .take()
             .ok_or_else(|| {
@@ -743,7 +801,9 @@ impl DependencyTopologyKernel {
             })?
             .map_err(|error| TopologyKernelExecutionError::Runner(format!("{error:?}")))?;
         if let Some(probe) = evidence_probe {
-            *probe.borrow_mut() = Some(evidence.clone());
+            let mut probe = probe.borrow_mut();
+            probe.genuine = Some(genuine_evidence);
+            probe.mutated = Some(evidence.clone());
         }
         if evidence.operation_trace() != expectation.operation_trace() {
             return Err(TopologyKernelExecutionError::OperationTraceDivergence);
@@ -1120,7 +1180,15 @@ impl CaseDriver for TopologyTransportDriver {
 
 #[derive(Default)]
 struct InvalidTopologyTransportCapture {
+    genuine: Option<InvalidTopologyKernelDriverEvidence>,
     outcome: Option<Result<InvalidTopologyKernelDriverEvidence, TopologyExecutionError>>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct InvalidTopologyEvidenceProbe {
+    genuine: Option<InvalidTopologyKernelDriverEvidence>,
+    mutated: Option<InvalidTopologyKernelDriverEvidence>,
 }
 
 struct InvalidTopologyTransportDriver {
@@ -1157,15 +1225,13 @@ impl CaseDriver for InvalidTopologyTransportDriver {
     ) -> DriverExecution {
         debug_assert_eq!(permit.key(), binding.key());
         debug_assert!(binding.program().is_some());
-        let outcome = execute_invalid_topology_for_kernel(
-            &self.case,
-            &self.program,
-            self.divergence == Some(InvalidTopologyEvidenceDivergence::PartialBatchEffect),
-        )
-        .and_then(|mut evidence| {
-            apply_invalid_topology_divergence(&mut evidence, self.divergence)?;
-            Ok(evidence)
-        });
+        let outcome = execute_invalid_topology_for_kernel(&self.case, &self.program).and_then(
+            |mut evidence| {
+                self.capture.borrow_mut().genuine = Some(evidence.clone());
+                apply_invalid_topology_divergence(&mut evidence, self.divergence)?;
+                Ok(evidence)
+            },
+        );
         let execution = match &outcome {
             Ok(evidence) => {
                 let operations = evidence
@@ -1213,9 +1279,15 @@ fn apply_invalid_topology_divergence(
         Some(InvalidTopologyEvidenceDivergence::MissingNoEffectReadback) => {
             evidence.omit_no_effect_readback_for_test();
         }
-        Some(InvalidTopologyEvidenceDivergence::PartialBatchEffect) => {
-            // The driver already persisted NEG-13's valid document half through
-            // the public transport before collecting this concrete readback.
+        Some(InvalidTopologyEvidenceDivergence::PartialBatch(
+            PartialBatchMutationHalf::ValidDocument,
+        )) => {
+            evidence.apply_valid_document_half_for_test()?;
+        }
+        Some(InvalidTopologyEvidenceDivergence::PartialBatch(
+            PartialBatchMutationHalf::ValidDependency,
+        )) => {
+            evidence.apply_valid_dependency_half_for_test()?;
         }
         None => {}
     }
