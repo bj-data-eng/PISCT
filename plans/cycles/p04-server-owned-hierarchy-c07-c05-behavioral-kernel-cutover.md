@@ -10,11 +10,11 @@
   normalized SHA-256
   `0c9fbbd9ec9e5cfe382392f0af6ffb8c6c23bc83fcbc5fdd39dc513727ef8d64`,
   commit `a1f7d597d1d4d2f85329f6a6b240ab5768b47758`, Sections 13.9-16 and
-  acceptance 29-31 and 35.
+  acceptance 29-31, 33, and 35.
 - Reviewed sequence: `plans/sequences/p04-server-owned-hierarchy.md` at
   normalized SHA-256
-  `fd1ff97297f13865137791c147f10933aee0884d4f26a7dcb537b48b286db504`,
-  commit `1016919184a5c2693057a801e144393b1e72e76a`, entry `C07 C05
+  `108ffb3d3ab152d761824f36b1bb418c2996d3cc55d61a47f5376894573129f3`,
+  commit `ee2943e994e5275a8a52ebdf9a753c293aa727b7`, entry `C07 C05
   Behavioral Kernel Cutover`.
 - Bounded outcome: the 28 C05 product cases execute through the sealed kernel,
   produce equivalent cleanup-closed receipts and one stable 28-case report,
@@ -30,12 +30,15 @@ inputs. C07 may add a read-only view over minted receipt evidence needed by a
 suite report, but it may not add a receipt constructor, alternate lifecycle,
 driver-owned comparison or credit, or change the kernel's phase vocabulary.
 
-The immutable C05 TSV remains byte-for-byte historical characterization. Its 28
-product rows (`TOP-01..10`, `NEG-01..14`, `RPL-01..03`, and `RES-03`) supply the
-matrix-backed semantic definitions used for registration and independent
-expectation preparation; the four `COV` rows are never registered and are not
-inputs to coverage or the successor report. No second matrix, case-ID mirror,
-per-case semantic enum, or runner inventory is introduced.
+The immutable C05 TSV remains byte-for-byte historical characterization only.
+No compiled test includes, parses, hashes, or derives a case, program,
+expectation, registry entry, report row, tier result, or coverage claim from any
+file under `plans/`. One test-owned typed product catalog under
+`tests/conformance/` carries exactly the 28 active semantic definitions
+(`TOP-01..10`, `NEG-01..14`, `RPL-01..03`, and `RES-03`) and contains no `COV`
+entry. It is the sole join point for each case's independently owned expectation
+and program/driver binding; no case-ID mirror, per-case semantic enum, or runner
+inventory is introduced.
 
 Twenty-seven cases are ordinary declarative programs. `RES-03` alone uses an
 exceptional driver with capability `PrivateInterruption` because its cataloged
@@ -87,8 +90,8 @@ scanner, generator, CI rule, or external acquisition.
 | --- | --- |
 | Public API and compatibility | internal-only test-harness cutover; no library, binary, MCP, schema, or annotation change |
 | Dependencies and features | unchanged; no lockfile, feature, dev-dependency, or external tool |
-| Test artifacts | add one C05 kernel adapter/report surface; retire legacy C05 receipt, coverage, semantic-routing, and executable `COV` authority after equivalence |
-| Generated artifacts | none; historical TSV and old digest remain unmodified evidence |
+| Test artifacts | add one test-owned 28-case product catalog and C05 kernel adapter/report surface; retire the plan-backed parser plus legacy receipt, coverage, semantic-routing, and executable `COV` authority after equivalence |
+| Generated artifacts | none; historical TSV and old digest remain unmodified, unconsumed planning evidence |
 | Docs and examples | update the C05 comprehensive rerun/result text to the kernel-backed 28-case report; no public product example change |
 | MSRV | remains Cargo's exact Rust 1.97 authority |
 | Root follow-up | none |
@@ -120,27 +123,32 @@ scanner, generator, CI rule, or external acquisition.
 ### T02 Register The 28 Product Cases
 
 - Files/area: new `tests/conformance/dependency_topology_kernel.rs`, its focused
-  test module, `tests/conformance/mod.rs`, and the existing matrix/program
-  surfaces only where required to replace the 32-case `CaseSemantic` routing
-  enum with domain values derived from validated product rows.
+  test module, `tests/conformance/mod.rs`, one test-owned typed 28-case product
+  catalog under `tests/conformance/`, and every compiled C05 program, runner,
+  kernel, focused-test, scenario, and fresh legacy-characterization consumer.
 - Outcome: build one `CaseRegistry` for scenario
-  `replanning-dependency-topology`; bind 28 unique matrix-backed definitions and
+  `replanning-dependency-topology`; bind 28 unique test-owned definitions and
   independent providers, 27 ordinary programs, and one justified `RES-03`
   exceptional driver. Metadata and obligations are derived once from each
-  registration; the four coordination rows remain historical and inert.
+  registration. Before T03 begins, replace every compiled include, parse, hash,
+  or semantic derivation from the historical TSV with the test-owned catalog;
+  the four coordination rows remain historical and inert.
 - RED evidence: record assertion failures for
-  `product_rows_register_once_while_coordination_rows_remain_inert`,
+  `duplicate_or_missing_product_binding_is_rejected_before_transport`,
   `res03_requires_private_interruption_without_driver_owned_evidence`, and
-  `matrix_program_expectation_and_driver_keys_form_one_bijection` before the
-  complete bindings exist.
+  `ordinary_driver_divergence_cannot_change_prepared_product_expectation`
+  before the complete bindings exist.
 - Acceptance: stable registry order is TOP, NEG, RPL, RES; all 28 product keys
   have exactly one independent provider and driver; ordinary programs are not
   enumerated in a second match; `RES-03` records the exact exceptional
   capability and justification; `COV-01..04` cannot register or become a claim.
+  Kernel execution and fresh legacy characterization consume separate typed
+  views of the same test-owned product catalog; no active test reads a planning
+  artifact, and expected values remain unavailable to every driver.
 - Focused commands:
-  - `cargo test --offline --locked --test mcp_conformance 'conformance::dependency_topology_kernel_tests::product_rows_register_once_while_coordination_rows_remain_inert' -- --exact --nocapture`
+  - `cargo test --offline --locked --test mcp_conformance 'conformance::dependency_topology_kernel_tests::duplicate_or_missing_product_binding_is_rejected_before_transport' -- --exact --nocapture`
   - `cargo test --offline --locked --test mcp_conformance 'conformance::dependency_topology_kernel_tests::res03_requires_private_interruption_without_driver_owned_evidence' -- --exact --nocapture`
-  - `cargo test --offline --locked --test mcp_conformance 'conformance::dependency_topology_kernel_tests::matrix_program_expectation_and_driver_keys_form_one_bijection' -- --exact --nocapture`
+  - `cargo test --offline --locked --test mcp_conformance 'conformance::dependency_topology_kernel_tests::ordinary_driver_divergence_cannot_change_prepared_product_expectation' -- --exact --nocapture`
 - Dependencies: T01.
 - Intended commit: `test(conformance): register C05 product cases`
 
@@ -265,13 +273,16 @@ scanner, generator, CI rule, or external acquisition.
 
 - Files/area: `dependency_replanning_observation.rs`,
   `dependency_replanning_receipt.rs`, `dependency_topology_coverage.rs`, their
-  tests/callers, the per-case `CaseSemantic` and runner inventories, and touched
-  C05 program/runner tests.
+  tests/callers, `dependency_replanning_matrix.rs`, every compiled include or
+  parser for the historical TSV, the per-case `CaseSemantic` and runner
+  inventories, and touched C05 program/runner tests.
 - Outcome: remove the legacy receipt constructor, committed-observation state,
   operational/meta coverage authority, `COV-01..04` executable machinery,
   per-case semantic routing, planning/index closeout tests, and source-shape
-  proxies. Retain only domain normalization and raw execution helpers consumed
-  by kernel providers/drivers.
+  proxies. After T06 equivalence, delete the now-unused plan-backed matrix parser,
+  its historical digest assertions, and obsolete matrix-only types. Retain only
+  domain normalization and raw execution helpers consumed by kernel
+  providers/drivers.
 - RED evidence: use the green T06 equivalence/report as replacement evidence;
   deletion itself does not manufacture product RED. Add behavioral regressions
   `coordination_rows_cannot_register_mint_report_or_earn_credit` and
@@ -280,9 +291,11 @@ scanner, generator, CI rule, or external acquisition.
 - Acceptance: only kernel phases can mint C05 evidence or award credit; no
   `AuthoritativeTestReceipt`, `PreparedObservationClosure`, `C05CoverageReport`,
   `Cov*Proof`, 32-case semantic enum, independent runner ID set, or executable
-  coordination row remains; every materially touched retained test has a
+  coordination row remains; no runtime consumer is rewired in T07 because T02
+  already severed every plan input; every materially touched retained test has a
   condition/outcome name and behavioral or declared-artifact authority; exact
-  range inspection, not a source-scanning test, confirms deletion.
+  range inspection and a coordinator gate, not a permanent source-scanning test,
+  confirm that compiled tests no longer consume the historical TSV.
 - Focused commands:
   - `cargo test --offline --locked --test mcp_conformance 'conformance::dependency_topology_kernel_tests::coordination_rows_cannot_register_mint_report_or_earn_credit' -- --exact --nocapture`
   - `cargo test --offline --locked --test mcp_conformance 'conformance::dependency_topology_kernel_tests::legacy_and_kernel_receipts_cannot_be_combined' -- --exact --nocapture`
@@ -293,22 +306,24 @@ scanner, generator, CI rule, or external acquisition.
 ### T08 Cut Over The Comprehensive Overlay
 
 - Files/area: `tests/conformance/scenarios.rs`, scenario-tier consumers only for
-  the existing comprehensive selector, C05 kernel report callers, `README.md`,
-  `docs/conformance.md`, and focused integration tests.
+  the existing comprehensive selector, C05 kernel report callers, the final
+  test-owned product-catalog consumers, `README.md`, `docs/conformance.md`, and
+  focused integration tests.
 - Outcome: keep the stable selector `replanning-dependency-topology` and its
   comprehensive tier, but execute only the 28 kernel registrations and print the
   new report/digest. Historical 32-row bytes/digest remain documented as inert
-  C05 evidence and cannot satisfy current coverage.
+  C05 evidence, are never read by compiled tests, and cannot satisfy current
+  coverage.
 - RED evidence: record failures for
   `comprehensive_selector_executes_28_kernel_receipts_and_prints_successor_report`
-  and `historical_coordination_rows_do_not_affect_tier_or_report_outcome` before
+  and `unregistered_coordination_claim_cannot_change_tier_or_report` before
   dispatch cutover. Documentation is checked by the selected comprehensive
   command and `git diff --check`, not an artificial byte assertion.
 - Acceptance: the exact selector produces 28 compared cleanup-closed receipts,
   one stable successor report, zero `COV` rows, and zero residue; mandatory fast
   evidence remains independent; no parallel C05 dispatch/credit authority or
-  stale 32-row current-result claim remains; C08 inputs are the published kernel
-  registry and receipt/report vocabulary.
+  stale 32-row current-result claim remains; no selected path reads a plan file;
+  C08 inputs are the published kernel registry and receipt/report vocabulary.
 - Focused commands:
   - `SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture`
   - `cargo test --offline --locked --test mcp_conformance fast -- --exact --nocapture`
@@ -323,7 +338,9 @@ zero-residue cleanup, authoritative receipts, and receipt-only coverage; the
 fresh legacy equivalence gate and stable 28-case report are green; `COV-01..04`
 produce no executable case, receipt, row, or credit; and all duplicate C05
 construction, routing, inventory, coverage, and planning-state authorities are
-absent. C08 generated migration remains untouched.
+absent; and no compiled test consumes the historical TSV or another planning
+artifact as case or expectation authority. C08 generated migration remains
+untouched.
 
 Final commands:
 
@@ -338,6 +355,7 @@ cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
 cargo run --offline --locked --bin surgeist-agent-mcp -- --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
+! rg -n 'p04-server-owned-hierarchy-c05-topology-replanning-matrix\.tsv' src tests
 manifest_path=/tmp/surgeist-agent-p04-c07-owned-rust.txt
 git ls-files '*.rs' > "$manifest_path"
 git ls-files --others --exclude-standard -- '*.rs' | rg -v '^tmp/' >> "$manifest_path" || true
