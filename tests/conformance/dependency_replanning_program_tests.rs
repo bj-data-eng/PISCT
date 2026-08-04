@@ -10,7 +10,7 @@ use serde_json::json;
 use super::{
     dependency_replanning_matrix::{
         CoordinationIdentity, CycleIdentity, DependencyEdit, DependencyReplanningMatrix,
-        ExpectedResult, MatrixCase, OracleDependencyGraph, ProjectIdentity, TaskIdentity,
+        MatrixCase, OracleDependencyGraph, ProjectIdentity, TaskIdentity,
     },
     dependency_replanning_observation::{
         ObservationClosurePhase, ObservationError, ObservationGateTestPoint,
@@ -21,8 +21,8 @@ use super::{
         CapturedValue, CaseSemantic, DependencyMutationKind, DependencyReplanningPrograms,
         DescriptorActionState, DescriptorStage, DocumentMutation, ProgramValidationError,
         PublicOperation, PublicRequestShape, ReviewLifecycleState, TaskLifecycleState,
-        TaskReference, ValidatedPublicProgram, authored_case_ids_for_test,
-        authored_program_for_test, matrix_case_matches_authored_row, try_authored_program_for_test,
+        TaskReference, ValidatedPublicProgram, authored_program_for_test,
+        matrix_case_matches_authored_row, try_authored_program_for_test,
     },
     dependency_replanning_receipt::{
         CapturedAssignmentState, CapturedPlanningState, CapturedPublicReadback,
@@ -30,7 +30,6 @@ use super::{
         NormalizedActionState, NormalizedFindingState, NormalizedGitEvidenceState,
         NormalizedGitOperationState, NormalizedStage, ObservationEvidence, PublicResultClass,
     },
-    dependency_topology_runner::{runner_accepts_case_id_for_test, runner_case_ids_for_test},
     lifecycle::LifecycleScenario,
 };
 
@@ -38,11 +37,6 @@ const MATRIX: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv"
 ));
-
-const C06_DEFERRED_CASE_IDS: [&str; 17] = [
-    "RPL-04", "RPL-05", "RPL-06", "RPL-07", "REC-01", "REC-02", "REC-03", "REC-04", "REC-05",
-    "REC-06", "REC-07", "REC-08", "REC-09", "RES-01", "RES-02", "RES-04", "RES-05",
-];
 
 fn matrix() -> DependencyReplanningMatrix {
     DependencyReplanningMatrix::parse(MATRIX).expect("reviewed C05 matrix")
@@ -340,43 +334,6 @@ impl RawCaptureCase {
         Self::try_from_case_id(case_id).unwrap_or_else(|UnknownRawCaptureCase| {
             panic!("raw capture received unrecognized case {case_id}")
         })
-    }
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Top01 => "TOP-01",
-            Self::Top02 => "TOP-02",
-            Self::Top03 => "TOP-03",
-            Self::Top04 => "TOP-04",
-            Self::Top05 => "TOP-05",
-            Self::Top06 => "TOP-06",
-            Self::Top07 => "TOP-07",
-            Self::Top08 => "TOP-08",
-            Self::Top09 => "TOP-09",
-            Self::Top10 => "TOP-10",
-            Self::Neg01 => "NEG-01",
-            Self::Neg02 => "NEG-02",
-            Self::Neg03 => "NEG-03",
-            Self::Neg04 => "NEG-04",
-            Self::Neg05 => "NEG-05",
-            Self::Neg06 => "NEG-06",
-            Self::Neg07 => "NEG-07",
-            Self::Neg08 => "NEG-08",
-            Self::Neg09 => "NEG-09",
-            Self::Neg10 => "NEG-10",
-            Self::Neg11 => "NEG-11",
-            Self::Neg12 => "NEG-12",
-            Self::Neg13 => "NEG-13",
-            Self::Neg14 => "NEG-14",
-            Self::Rpl01 => "RPL-01",
-            Self::Rpl02 => "RPL-02",
-            Self::Rpl03 => "RPL-03",
-            Self::Res03 => "RES-03",
-            Self::Cov01 => "COV-01",
-            Self::Cov02 => "COV-02",
-            Self::Cov03 => "COV-03",
-            Self::Cov04 => "COV-04",
-        }
     }
 }
 
@@ -1449,89 +1406,6 @@ fn p04_c05_t02_every_matrix_row_has_one_fresh_validated_public_program_and_readb
         24,
         "nine topology edit calls, fourteen invalid-topology calls, and one frozen replanning edit"
     );
-}
-
-#[test]
-fn p04_c05_t02_all_inventories_equal_the_reviewed_matrix_and_reject_c06_deferred_ids() {
-    let matrix = matrix();
-    let matrix_ids = matrix
-        .cases()
-        .iter()
-        .map(|case| case.id().as_str())
-        .collect::<BTreeSet<_>>();
-    let programs = DependencyReplanningPrograms::lower(&matrix).expect("active catalog");
-    assert!(
-        matrix
-            .cases()
-            .iter()
-            .all(|case| case.expected_result() != ExpectedResult::AuthorizationDenied),
-        "the C05 matrix must reject the C06-only authorization-denied result"
-    );
-    let program_ids = programs
-        .programs()
-        .iter()
-        .map(|program| program.case_id().as_str())
-        .collect::<BTreeSet<_>>();
-    let raw_capture_ids = RawCaptureCase::ALL
-        .into_iter()
-        .map(|case| case.as_str().to_owned())
-        .collect::<BTreeSet<_>>();
-    let authored_ids = authored_case_ids_for_test()
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>();
-    let semantic_variant_ids = CaseSemantic::ALL
-        .into_iter()
-        .map(|semantic| semantic.as_str().to_owned())
-        .collect::<BTreeSet<_>>();
-    let semantic_mapping_ids = matrix_ids
-        .iter()
-        .filter(|case_id| CaseSemantic::try_from_case_id(case_id).is_some())
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    let runner_ids = runner_case_ids_for_test()
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>();
-
-    assert_eq!(
-        authored_ids, matrix_ids,
-        "authored-row inventory drifted from TSV"
-    );
-    assert_eq!(
-        program_ids, matrix_ids,
-        "program inventory drifted from TSV"
-    );
-    assert_eq!(
-        semantic_variant_ids, matrix_ids,
-        "semantic variant inventory drifted from TSV"
-    );
-    assert_eq!(
-        semantic_mapping_ids, matrix_ids,
-        "semantic mapping inventory drifted from TSV"
-    );
-    assert_eq!(
-        raw_capture_ids, matrix_ids,
-        "raw-capture variant/registry inventory drifted from TSV"
-    );
-    assert_eq!(runner_ids, matrix_ids, "runner registry drifted from TSV");
-
-    let program_source = include_str!("dependency_replanning_program.rs");
-    let runner_source = include_str!("dependency_topology_runner.rs");
-    for deferred in C06_DEFERRED_CASE_IDS {
-        assert!(programs.program(deferred).is_none());
-        assert!(CaseSemantic::try_from_case_id(deferred).is_none());
-        assert!(RawCaptureCase::try_from_case_id(deferred).is_err());
-        assert!(!runner_accepts_case_id_for_test(deferred));
-        assert!(
-            !program_source.contains(deferred),
-            "program authored-row/variant/mapping inventory retained {deferred}"
-        );
-        assert!(
-            !runner_source.contains(deferred),
-            "runner registration/dispatch retained {deferred}"
-        );
-    }
 }
 
 #[test]

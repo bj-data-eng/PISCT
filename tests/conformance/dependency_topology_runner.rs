@@ -65,10 +65,6 @@ pub(super) fn runner_case_ids_for_test() -> BTreeSet<&'static str> {
     RUNNER_CASE_IDS.into_iter().collect()
 }
 
-pub(super) fn runner_accepts_case_id_for_test(case_id: &str) -> bool {
-    RUNNER_CASE_IDS.contains(&case_id)
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RequiredNullable<T>(Option<T>);
 

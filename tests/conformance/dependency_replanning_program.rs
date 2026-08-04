@@ -137,162 +137,7 @@ pub(super) enum SubmitOutcome {
     Completed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum CaseSemantic {
-    Top01,
-    Top02,
-    Top03,
-    Top04,
-    Top05,
-    Top06,
-    Top07,
-    Top08,
-    Top09,
-    Top10,
-    Neg01,
-    Neg02,
-    Neg03,
-    Neg04,
-    Neg05,
-    Neg06,
-    Neg07,
-    Neg08,
-    Neg09,
-    Neg10,
-    Neg11,
-    Neg12,
-    Neg13,
-    Neg14,
-    Rpl01,
-    Rpl02,
-    Rpl03,
-    Res03,
-    Cov01,
-    Cov02,
-    Cov03,
-    Cov04,
-}
-
-impl CaseSemantic {
-    pub(super) const ALL: [Self; 32] = [
-        Self::Top01,
-        Self::Top02,
-        Self::Top03,
-        Self::Top04,
-        Self::Top05,
-        Self::Top06,
-        Self::Top07,
-        Self::Top08,
-        Self::Top09,
-        Self::Top10,
-        Self::Neg01,
-        Self::Neg02,
-        Self::Neg03,
-        Self::Neg04,
-        Self::Neg05,
-        Self::Neg06,
-        Self::Neg07,
-        Self::Neg08,
-        Self::Neg09,
-        Self::Neg10,
-        Self::Neg11,
-        Self::Neg12,
-        Self::Neg13,
-        Self::Neg14,
-        Self::Rpl01,
-        Self::Rpl02,
-        Self::Rpl03,
-        Self::Res03,
-        Self::Cov01,
-        Self::Cov02,
-        Self::Cov03,
-        Self::Cov04,
-    ];
-
-    fn from_case_id(case_id: CaseId) -> Self {
-        Self::try_from_case_id(&case_id.as_str())
-            .expect("matrix parser admitted a case outside the C05 program inventory")
-    }
-
-    pub(super) fn try_from_case_id(case_id: &str) -> Option<Self> {
-        match case_id {
-            "TOP-01" => Some(Self::Top01),
-            "TOP-02" => Some(Self::Top02),
-            "TOP-03" => Some(Self::Top03),
-            "TOP-04" => Some(Self::Top04),
-            "TOP-05" => Some(Self::Top05),
-            "TOP-06" => Some(Self::Top06),
-            "TOP-07" => Some(Self::Top07),
-            "TOP-08" => Some(Self::Top08),
-            "TOP-09" => Some(Self::Top09),
-            "TOP-10" => Some(Self::Top10),
-            "NEG-01" => Some(Self::Neg01),
-            "NEG-02" => Some(Self::Neg02),
-            "NEG-03" => Some(Self::Neg03),
-            "NEG-04" => Some(Self::Neg04),
-            "NEG-05" => Some(Self::Neg05),
-            "NEG-06" => Some(Self::Neg06),
-            "NEG-07" => Some(Self::Neg07),
-            "NEG-08" => Some(Self::Neg08),
-            "NEG-09" => Some(Self::Neg09),
-            "NEG-10" => Some(Self::Neg10),
-            "NEG-11" => Some(Self::Neg11),
-            "NEG-12" => Some(Self::Neg12),
-            "NEG-13" => Some(Self::Neg13),
-            "NEG-14" => Some(Self::Neg14),
-            "RPL-01" => Some(Self::Rpl01),
-            "RPL-02" => Some(Self::Rpl02),
-            "RPL-03" => Some(Self::Rpl03),
-            "RES-03" => Some(Self::Res03),
-            "COV-01" => Some(Self::Cov01),
-            "COV-02" => Some(Self::Cov02),
-            "COV-03" => Some(Self::Cov03),
-            "COV-04" => Some(Self::Cov04),
-            _ => None,
-        }
-    }
-
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Top01 => "TOP-01",
-            Self::Top02 => "TOP-02",
-            Self::Top03 => "TOP-03",
-            Self::Top04 => "TOP-04",
-            Self::Top05 => "TOP-05",
-            Self::Top06 => "TOP-06",
-            Self::Top07 => "TOP-07",
-            Self::Top08 => "TOP-08",
-            Self::Top09 => "TOP-09",
-            Self::Top10 => "TOP-10",
-            Self::Neg01 => "NEG-01",
-            Self::Neg02 => "NEG-02",
-            Self::Neg03 => "NEG-03",
-            Self::Neg04 => "NEG-04",
-            Self::Neg05 => "NEG-05",
-            Self::Neg06 => "NEG-06",
-            Self::Neg07 => "NEG-07",
-            Self::Neg08 => "NEG-08",
-            Self::Neg09 => "NEG-09",
-            Self::Neg10 => "NEG-10",
-            Self::Neg11 => "NEG-11",
-            Self::Neg12 => "NEG-12",
-            Self::Neg13 => "NEG-13",
-            Self::Neg14 => "NEG-14",
-            Self::Rpl01 => "RPL-01",
-            Self::Rpl02 => "RPL-02",
-            Self::Rpl03 => "RPL-03",
-            Self::Res03 => "RES-03",
-            Self::Cov01 => "COV-01",
-            Self::Cov02 => "COV-02",
-            Self::Cov03 => "COV-03",
-            Self::Cov04 => "COV-04",
-        }
-    }
-
-    const fn authored_row_index(self) -> usize {
-        self as usize
-    }
-}
+pub(super) type CaseSemantic = CaseId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TaskReference {
@@ -1305,13 +1150,6 @@ pub(super) fn matrix_case_matches_authored_row(case: &MatrixCase, row: &str) -> 
         && fields[7] == case.required_readback()
 }
 
-pub(super) fn authored_case_ids_for_test() -> BTreeSet<&'static str> {
-    AUTHORED_MATRIX_ROWS
-        .iter()
-        .map(|row| row.split_once('\t').expect("authored row has a case ID").0)
-        .collect()
-}
-
 const fn owner_token(family: CaseFamily) -> &'static str {
     match family {
         CaseFamily::Topology => "T03",
@@ -1517,6 +1355,7 @@ fn result_operation_indexes(case_id: CaseId, operations: &[PublicOperation]) -> 
         | CaseSemantic::Cov02
         | CaseSemantic::Cov03
         | CaseSemantic::Cov04 => vec![operations.len() - 1],
+        _ => unreachable!("matrix validation prevents unknown case semantics"),
     }
 }
 
@@ -1876,6 +1715,7 @@ fn requests_for_semantic(semantic: CaseSemantic) -> Vec<PublicRequestShape> {
         CaseSemantic::Cov02 => vec![status(semantic)],
         CaseSemantic::Cov03 => vec![next(semantic)],
         CaseSemantic::Cov04 => vec![status(semantic)],
+        _ => unreachable!("matrix validation prevents unknown case semantics"),
     }
 }
 
@@ -2180,6 +2020,7 @@ fn lifecycle_for_semantic(
             );
             (pre.clone(), pre, TransitionEffect::HandoffFrozen)
         }
+        _ => unreachable!("matrix validation prevents unknown case semantics"),
     }
 }
 
@@ -2217,6 +2058,7 @@ fn expected_results(semantic: CaseSemantic, request_count: usize) -> Vec<Expecte
         | CaseSemantic::Cov02
         | CaseSemantic::Cov03
         | CaseSemantic::Cov04 => ExpectedResult::Success,
+        _ => unreachable!("matrix validation prevents unknown case semantics"),
     };
     if semantic == CaseSemantic::Rpl02 {
         vec![result; request_count]
@@ -2288,6 +2130,7 @@ fn transition_sets(semantic: CaseSemantic) -> TransitionSets {
             empty(),
             empty(),
         ),
+        _ => unreachable!("matrix validation prevents unknown case semantics"),
     }
 }
 

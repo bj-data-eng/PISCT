@@ -11,6 +11,9 @@ mod dependency_replanning_receipt;
 mod dependency_topology_coverage;
 #[cfg(test)]
 mod dependency_topology_coverage_tests;
+mod dependency_topology_kernel;
+#[cfg(test)]
+mod dependency_topology_kernel_tests;
 mod dependency_topology_runner;
 #[cfg(test)]
 mod dependency_topology_runner_tests;
