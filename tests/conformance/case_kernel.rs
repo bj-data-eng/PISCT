@@ -442,21 +442,112 @@ struct RegisteredCase {
     driver: DriverBinding,
 }
 
-enum RegistrationState {
-    Registered(Option<RegisteredCase>),
-    ExternalActivity(ExternalActivity),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExternalActivity {
+    PublicCall,
+    DriverCall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KernelPhase {
+    Registered,
+    ExternalActivity,
     Prepared,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum KernelOperation {
+    Registration,
+    ExecutionAdmission,
+    ExpectationPreparation,
+    RecordExternalActivity(ExternalActivity),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct KernelDiagnosticContext {
+    key: CaseKey,
+    phase: KernelPhase,
+    reproduction_selector: ReproductionSelector,
+    activity: Option<ExternalActivity>,
+    operation: KernelOperation,
+}
+
+impl KernelDiagnosticContext {
+    fn registered(case: &RegisteredCase) -> Self {
+        Self {
+            key: case.key.clone(),
+            phase: KernelPhase::Registered,
+            reproduction_selector: case.metadata.reproduction_selector().clone(),
+            activity: None,
+            operation: KernelOperation::Registration,
+        }
+    }
+
+    fn for_operation(&self, operation: KernelOperation) -> Self {
+        let mut context = self.clone();
+        context.operation = operation;
+        context
+    }
+
+    fn after_external_activity(&self, activity: ExternalActivity) -> Self {
+        let mut context = self.clone();
+        context.phase = KernelPhase::ExternalActivity;
+        context.activity = Some(activity);
+        context.operation = KernelOperation::RecordExternalActivity(activity);
+        context
+    }
+
+    fn after_preparation(&self) -> Self {
+        let mut context = self.clone();
+        context.phase = KernelPhase::Prepared;
+        context.activity = None;
+        context.operation = KernelOperation::ExpectationPreparation;
+        context
+    }
+
+    pub(super) fn key(&self) -> &CaseKey {
+        &self.key
+    }
+
+    pub(super) fn phase(&self) -> KernelPhase {
+        self.phase
+    }
+
+    pub(super) fn reproduction_selector(&self) -> &ReproductionSelector {
+        &self.reproduction_selector
+    }
+
+    pub(super) fn activity(&self) -> Option<ExternalActivity> {
+        self.activity
+    }
+
+    pub(super) fn operation(&self) -> KernelOperation {
+        self.operation
+    }
+}
+
+enum RegistrationState {
+    Registered {
+        case: Option<RegisteredCase>,
+        context: KernelDiagnosticContext,
+    },
+    ExternalActivity(KernelDiagnosticContext),
+    Prepared(KernelDiagnosticContext),
+}
+
+impl RegistrationState {
+    fn context(&self) -> &KernelDiagnosticContext {
+        match self {
+            Self::Registered { context, .. }
+            | Self::ExternalActivity(context)
+            | Self::Prepared(context) => context,
+        }
+    }
 }
 
 pub(super) struct CaseRegistry {
     known_obligations: BTreeSet<CoverageObligation>,
     cases: BTreeMap<CaseKey, RegistrationState>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ExternalActivity {
-    PublicCall,
-    DriverCall,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -485,14 +576,11 @@ pub(super) enum RegistryError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum KernelError {
     UnknownCase(CaseKey),
-    PreparationRequired(CaseKey),
-    PreparationTooLate {
-        key: CaseKey,
-        activity: ExternalActivity,
-    },
-    ExpectationAlreadyPrepared(CaseKey),
+    PreparationRequired(KernelDiagnosticContext),
+    PreparationTooLate(KernelDiagnosticContext),
+    ExpectationAlreadyPrepared(KernelDiagnosticContext),
     ExpectationPreparationFailed {
-        key: CaseKey,
+        context: KernelDiagnosticContext,
         source: ExpectationPreparationError,
     },
 }
@@ -578,15 +666,20 @@ impl CaseRegistry {
                     .expect("the exact driver cardinality was validated"),
             )?;
 
+            let case = RegisteredCase {
+                key,
+                definition: registration.definition,
+                metadata: registration.metadata,
+                provider,
+                driver,
+            };
+            let context = KernelDiagnosticContext::registered(&case);
             cases.insert(
-                key.clone(),
-                RegistrationState::Registered(Some(RegisteredCase {
-                    key,
-                    definition: registration.definition,
-                    metadata: registration.metadata,
-                    provider,
-                    driver,
-                })),
+                case.key.clone(),
+                RegistrationState::Registered {
+                    case: Some(case),
+                    context,
+                },
             );
         }
 
@@ -600,11 +693,15 @@ impl CaseRegistry {
         &self,
         key: &CaseKey,
     ) -> Result<ExecutionPermit, KernelError> {
-        if self.cases.contains_key(key) {
-            Err(KernelError::PreparationRequired(key.clone()))
-        } else {
-            Err(KernelError::UnknownCase(key.clone()))
-        }
+        let state = self
+            .cases
+            .get(key)
+            .ok_or_else(|| KernelError::UnknownCase(key.clone()))?;
+        Err(KernelError::PreparationRequired(
+            state
+                .context()
+                .for_operation(KernelOperation::ExecutionAdmission),
+        ))
     }
 
     pub(super) fn record_external_activity(
@@ -617,17 +714,17 @@ impl CaseRegistry {
             .get_mut(key)
             .ok_or_else(|| KernelError::UnknownCase(key.clone()))?;
         match state {
-            RegistrationState::Registered(_) => {
-                *state = RegistrationState::ExternalActivity(activity);
+            RegistrationState::Registered { context, .. } => {
+                *state =
+                    RegistrationState::ExternalActivity(context.after_external_activity(activity));
                 Ok(())
             }
-            RegistrationState::ExternalActivity(previous) => Err(KernelError::PreparationTooLate {
-                key: key.clone(),
-                activity: *previous,
-            }),
-            RegistrationState::Prepared => {
-                Err(KernelError::ExpectationAlreadyPrepared(key.clone()))
-            }
+            RegistrationState::ExternalActivity(context) => Err(KernelError::PreparationTooLate(
+                context.for_operation(KernelOperation::RecordExternalActivity(activity)),
+            )),
+            RegistrationState::Prepared(context) => Err(KernelError::ExpectationAlreadyPrepared(
+                context.for_operation(KernelOperation::RecordExternalActivity(activity)),
+            )),
         }
     }
 
@@ -640,18 +737,21 @@ impl CaseRegistry {
             .cases
             .get_mut(key)
             .ok_or_else(|| KernelError::UnknownCase(key.clone()))?;
-        let mut registered = match state {
-            RegistrationState::Registered(registered) => registered
-                .take()
-                .expect("a registered phase retains its case authority"),
-            RegistrationState::ExternalActivity(activity) => {
-                return Err(KernelError::PreparationTooLate {
-                    key: key.clone(),
-                    activity: *activity,
-                });
+        let (mut registered, context) = match state {
+            RegistrationState::Registered { case, context } => (
+                case.take()
+                    .expect("a registered phase retains its case authority"),
+                context.clone(),
+            ),
+            RegistrationState::ExternalActivity(context) => {
+                return Err(KernelError::PreparationTooLate(
+                    context.for_operation(KernelOperation::ExpectationPreparation),
+                ));
             }
-            RegistrationState::Prepared => {
-                return Err(KernelError::ExpectationAlreadyPrepared(key.clone()));
+            RegistrationState::Prepared(context) => {
+                return Err(KernelError::ExpectationAlreadyPrepared(
+                    context.for_operation(KernelOperation::ExpectationPreparation),
+                ));
             }
         };
 
@@ -664,15 +764,19 @@ impl CaseRegistry {
         let expectation = match expectation {
             Ok(expectation) => expectation,
             Err(source) => {
-                *state = RegistrationState::Registered(Some(registered));
+                let error_context = context.for_operation(KernelOperation::ExpectationPreparation);
+                *state = RegistrationState::Registered {
+                    case: Some(registered),
+                    context,
+                };
                 return Err(KernelError::ExpectationPreparationFailed {
-                    key: key.clone(),
+                    context: error_context,
                     source,
                 });
             }
         };
 
-        *state = RegistrationState::Prepared;
+        *state = RegistrationState::Prepared(context.after_preparation());
         Ok(PreparedCase {
             permit: ExecutionPermit {
                 key: registered.key.clone(),
@@ -985,7 +1089,8 @@ mod tests {
 
         assert!(matches!(
             result,
-            Err(KernelError::PreparationRequired(unprepared)) if unprepared == key("TOP-01")
+            Err(KernelError::PreparationRequired(context))
+                if context.key() == &key("TOP-01")
         ));
 
         let prepared = registry
@@ -1149,8 +1254,8 @@ mod tests {
 
         assert!(matches!(
             reused,
-            Err(KernelError::ExpectationAlreadyPrepared(rejected))
-                if rejected == key("TOP-01")
+            Err(KernelError::ExpectationAlreadyPrepared(context))
+                if context.key() == &key("TOP-01")
         ));
     }
 
@@ -1172,10 +1277,163 @@ mod tests {
 
             assert!(matches!(
                 result,
-                Err(KernelError::PreparationTooLate { key: rejected, activity: observed })
-                    if rejected == key("TOP-01") && observed == activity
+                Err(KernelError::PreparationTooLate(context))
+                    if context.key() == &key("TOP-01") && context.activity() == Some(activity)
             ));
         }
+    }
+
+    fn assert_diagnostic_context(
+        context: &KernelDiagnosticContext,
+        expected_key: &CaseKey,
+        expected_phase: KernelPhase,
+        expected_selector: &ReproductionSelector,
+        expected_activity: Option<ExternalActivity>,
+        expected_operation: KernelOperation,
+    ) {
+        assert_eq!(context.key(), expected_key);
+        assert_eq!(context.phase(), expected_phase);
+        assert_eq!(context.reproduction_selector(), expected_selector);
+        assert_eq!(context.activity(), expected_activity);
+        assert_eq!(context.operation(), expected_operation);
+    }
+
+    #[test]
+    fn preparation_errors_retain_phase_selector_and_applicable_activity() {
+        let expected_key = key("TOP-01");
+        let expected_selector = metadata().reproduction_selector().clone();
+
+        let unprepared = CaseRegistry::validate(
+            known_obligations(),
+            vec![registration("TOP-01")],
+            vec![expectation("TOP-01")],
+            vec![ordinary_driver("TOP-01")],
+        )
+        .unwrap_or_else(|_| panic!("valid unprepared registry"));
+        let error = unprepared
+            .try_admit_execution(&expected_key)
+            .expect_err("execution admission requires preparation");
+        let KernelError::PreparationRequired(context) = error else {
+            panic!("unexpected preparation-required error: {error:?}");
+        };
+        assert_diagnostic_context(
+            &context,
+            &expected_key,
+            KernelPhase::Registered,
+            &expected_selector,
+            None,
+            KernelOperation::ExecutionAdmission,
+        );
+
+        let mut externally_active = CaseRegistry::validate(
+            known_obligations(),
+            vec![registration("TOP-01")],
+            vec![expectation("TOP-01")],
+            vec![ordinary_driver("TOP-01")],
+        )
+        .unwrap_or_else(|_| panic!("valid externally active registry"));
+        externally_active
+            .record_external_activity(&expected_key, ExternalActivity::PublicCall)
+            .expect("first external activity is retained");
+        let error = externally_active
+            .record_external_activity(&expected_key, ExternalActivity::DriverCall)
+            .expect_err("a second external activity is rejected");
+        let KernelError::PreparationTooLate(context) = error else {
+            panic!("unexpected late-activity error: {error:?}");
+        };
+        assert_diagnostic_context(
+            &context,
+            &expected_key,
+            KernelPhase::ExternalActivity,
+            &expected_selector,
+            Some(ExternalActivity::PublicCall),
+            KernelOperation::RecordExternalActivity(ExternalActivity::DriverCall),
+        );
+        let error = match externally_active.prepare(&expected_key, preparation_inputs()) {
+            Err(error) => error,
+            Ok(_) => panic!("preparation after external activity was accepted"),
+        };
+        let KernelError::PreparationTooLate(context) = error else {
+            panic!("unexpected late-preparation error: {error:?}");
+        };
+        assert_diagnostic_context(
+            &context,
+            &expected_key,
+            KernelPhase::ExternalActivity,
+            &expected_selector,
+            Some(ExternalActivity::PublicCall),
+            KernelOperation::ExpectationPreparation,
+        );
+
+        let mut prepared = CaseRegistry::validate(
+            known_obligations(),
+            vec![registration("TOP-01")],
+            vec![expectation("TOP-01")],
+            vec![ordinary_driver("TOP-01")],
+        )
+        .unwrap_or_else(|_| panic!("valid prepared registry"));
+        prepared
+            .prepare(&expected_key, preparation_inputs())
+            .expect("initial preparation succeeds");
+        let error = prepared
+            .record_external_activity(&expected_key, ExternalActivity::DriverCall)
+            .expect_err("activity after preparation is rejected");
+        let KernelError::ExpectationAlreadyPrepared(context) = error else {
+            panic!("unexpected post-preparation activity error: {error:?}");
+        };
+        assert_diagnostic_context(
+            &context,
+            &expected_key,
+            KernelPhase::Prepared,
+            &expected_selector,
+            None,
+            KernelOperation::RecordExternalActivity(ExternalActivity::DriverCall),
+        );
+        let error = match prepared.prepare(&expected_key, preparation_inputs()) {
+            Err(error) => error,
+            Ok(_) => panic!("expectation preparation was reused"),
+        };
+        let KernelError::ExpectationAlreadyPrepared(context) = error else {
+            panic!("unexpected duplicate-preparation error: {error:?}");
+        };
+        assert_diagnostic_context(
+            &context,
+            &expected_key,
+            KernelPhase::Prepared,
+            &expected_selector,
+            None,
+            KernelOperation::ExpectationPreparation,
+        );
+
+        let mut provider_failure = CaseRegistry::validate(
+            known_obligations(),
+            vec![registration("TOP-01")],
+            vec![ExpectationBinding::new(
+                expected_key.clone(),
+                Box::new(UnavailableProvider),
+            )],
+            vec![ordinary_driver("TOP-01")],
+        )
+        .unwrap_or_else(|_| panic!("valid failing-provider registry"));
+        let error = match provider_failure.prepare(&expected_key, preparation_inputs()) {
+            Err(error) => error,
+            Ok(_) => panic!("provider failure was discarded"),
+        };
+        let KernelError::ExpectationPreparationFailed { context, source } = error else {
+            panic!("unexpected provider-preparation error: {error:?}");
+        };
+        assert_eq!(
+            source,
+            ExpectationPreparationError::IndependentOracleUnavailable
+        );
+        assert_diagnostic_context(
+            &context,
+            &expected_key,
+            KernelPhase::Registered,
+            &expected_selector,
+            None,
+            KernelOperation::ExpectationPreparation,
+        );
     }
 
     #[test]
@@ -1309,9 +1567,9 @@ mod tests {
             assert!(matches!(
                 result,
                 Err(KernelError::ExpectationPreparationFailed {
-                    key: rejected,
+                    context,
                     source: ExpectationPreparationError::IndependentOracleUnavailable,
-                }) if rejected == key("TOP-01")
+                }) if context.key() == &key("TOP-01")
             ));
         }
     }
