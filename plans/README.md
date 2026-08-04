@@ -15,6 +15,7 @@ The standalone P04 packet is the only active planning authority.
 | `plans/cycles/p04-server-owned-hierarchy-c05-replanning-and-dependency-topology.md` | complete | `6e47465b194b56d94780457c552adef9283f43d7be4cbbc1a0adaa717be40432` | `d19fe26b9af52c7cf7b88fef3ad37ad0a6d923da` |
 | `plans/cycles/p04-server-owned-hierarchy-c05-topology-replanning-matrix.tsv` | reviewed companion matrix | `d7f75dcebfd97984051006bb40ec86b6a9ec1278eb3480acd6bbc5eb436518fa` | `3b6e348e4f49e14c2b453b11af58e37877e4e657` |
 | `plans/cycles/p04-server-owned-hierarchy-c06-case-lifecycle-kernel-foundation.md` | complete | `b835321c3177fe2de132c871642b0d6c71b457495af277e9950ccab12a877765` | `26b737bc27183f672f85388c1643d847d2fdc712` |
+| `plans/cycles/p04-server-owned-hierarchy-c07-c05-behavioral-kernel-cutover.md` | draft | pending review | pending review |
 
 `C05 Replanning And Dependency Topology` is complete, published, and present on
 `origin/main` at `af18e963b2ad7f1773251acc8978f71eb3f25d3e`. Its immutable historical
@@ -29,8 +30,9 @@ case lifecycle and external-consumer integration boundary; C07 migrates C05's 28
 product cases and retires the four executable audit rows; C08 migrates generated
 lifecycle cases; and C09 consolidates remaining scenarios, tiers, receipt audit,
 and the complete handoff inventory for a separately planned legacy-test retrofit.
-C06 is complete. C07 is the next sequence entry, and no C07 or later cycle plan
-exists.
+C06 is complete and published at
+`c45ad7144de032b874af23427143c4500094631d`. C07 is the current draft cycle;
+no C08 or later cycle plan exists.
 
 C05's exact historical characterization rerun remains:
 
