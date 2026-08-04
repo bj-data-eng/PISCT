@@ -248,11 +248,25 @@ impl<'a> ExpectationContext<'a> {
     }
 }
 
-pub(super) struct PreparedExpectation(Box<str>);
+pub(super) struct PreparedExpectation(Box<str>, ExecutionExpectation);
 
 impl PreparedExpectation {
     pub(super) fn seal(value: &str) -> Self {
-        Self(value.into())
+        Self(
+            value.into(),
+            ExecutionExpectation::new(
+                MutationKind::Ordinary,
+                RawDriverResult::new(value),
+                PublicReadbackRequest::new("public-status"),
+                NormalizedPublicReadback::new(value),
+                0,
+                OracleClosure::NoEffect,
+            ),
+        )
+    }
+
+    pub(super) fn for_execution(evidence: &str, expectation: ExecutionExpectation) -> Self {
+        Self(evidence.into(), expectation)
     }
 }
 
@@ -326,6 +340,7 @@ impl ExecutionPermit {
 
 pub(super) struct ValidatedDriverBinding<'a> {
     key: &'a CaseKey,
+    program: Option<&'a DeclarativeProgram>,
     capability: Option<ExceptionalCapability>,
 }
 
@@ -337,21 +352,212 @@ impl<'a> ValidatedDriverBinding<'a> {
     pub(super) fn capability(&self) -> Option<ExceptionalCapability> {
         self.capability
     }
+
+    pub(super) fn program(&self) -> Option<&'a DeclarativeProgram> {
+        self.program
+    }
 }
 
-pub(super) struct FixtureExecutionCapabilities;
-pub(super) struct DriverExecution;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RawDriverResult(Box<str>);
+
+impl RawDriverResult {
+    pub(super) fn new(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ExecutedOperationTrace(Vec<Box<str>>);
+
+impl ExecutedOperationTrace {
+    pub(super) fn new(operations: &[&str]) -> Self {
+        Self(
+            operations
+                .iter()
+                .map(|operation| (*operation).into())
+                .collect(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PublicReadbackRequest(Box<str>);
+
+impl PublicReadbackRequest {
+    pub(super) fn new(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NormalizedPublicReadback(Box<str>);
+
+impl NormalizedPublicReadback {
+    pub(super) fn new(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MutationKind {
+    Ordinary,
+    Administrative,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum OracleClosure {
+    Successor(IndependentOracleState),
+    NoEffect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ExecutionExpectation {
+    mutation: MutationKind,
+    raw_result: RawDriverResult,
+    readback_request: PublicReadbackRequest,
+    public_readback: NormalizedPublicReadback,
+    public_pre_observation: u64,
+    oracle_closure: OracleClosure,
+}
+
+impl ExecutionExpectation {
+    pub(super) fn new(
+        mutation: MutationKind,
+        raw_result: RawDriverResult,
+        readback_request: PublicReadbackRequest,
+        public_readback: NormalizedPublicReadback,
+        public_pre_observation: u64,
+        oracle_closure: OracleClosure,
+    ) -> Self {
+        Self {
+            mutation,
+            raw_result,
+            readback_request,
+            public_readback,
+            public_pre_observation,
+            oracle_closure,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FreshPublicReadback {
+    request: PublicReadbackRequest,
+    observation: u64,
+    normalized: NormalizedPublicReadback,
+}
+
+impl FreshPublicReadback {
+    pub(super) fn new(
+        request: PublicReadbackRequest,
+        observation: u64,
+        normalized: NormalizedPublicReadback,
+    ) -> Self {
+        Self {
+            request,
+            observation,
+            normalized,
+        }
+    }
+
+    pub(super) fn request(&self) -> &PublicReadbackRequest {
+        &self.request
+    }
+
+    pub(super) fn observation(&self) -> u64 {
+        self.observation
+    }
+
+    pub(super) fn normalized(&self) -> &NormalizedPublicReadback {
+        &self.normalized
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ResourceOwner(Box<str>);
+
+impl ResourceOwner {
+    pub(super) fn new(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+pub(super) struct FixtureExecutionCapabilities {
+    resource_owner: ResourceOwner,
+    public_readback: Option<FreshPublicReadback>,
+    declarative_driver: Option<Box<dyn CaseDriver>>,
+    driver_capabilities: DriverExecutionCapabilities,
+}
+
+pub(super) struct DriverExecutionCapabilities;
+
+impl FixtureExecutionCapabilities {
+    pub(super) fn new(
+        resource_owner: ResourceOwner,
+        public_readback: Option<FreshPublicReadback>,
+    ) -> Self {
+        Self {
+            resource_owner,
+            public_readback,
+            declarative_driver: None,
+            driver_capabilities: DriverExecutionCapabilities,
+        }
+    }
+
+    pub(super) fn with_declarative_driver(
+        resource_owner: ResourceOwner,
+        public_readback: Option<FreshPublicReadback>,
+        declarative_driver: Box<dyn CaseDriver>,
+    ) -> Self {
+        Self {
+            resource_owner,
+            public_readback,
+            declarative_driver: Some(declarative_driver),
+            driver_capabilities: DriverExecutionCapabilities,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DriverExecution {
+    trace: ExecutedOperationTrace,
+    raw_result: RawDriverResult,
+    readback_request: PublicReadbackRequest,
+}
+
+impl DriverExecution {
+    pub(super) fn new(
+        trace: ExecutedOperationTrace,
+        raw_result: RawDriverResult,
+        readback_request: PublicReadbackRequest,
+    ) -> Self {
+        Self {
+            trace,
+            raw_result,
+            readback_request,
+        }
+    }
+
+    pub(super) fn trace(&self) -> &ExecutedOperationTrace {
+        &self.trace
+    }
+
+    pub(super) fn raw_result(&self) -> &RawDriverResult {
+        &self.raw_result
+    }
+
+    pub(super) fn readback_request(&self) -> &PublicReadbackRequest {
+        &self.readback_request
+    }
+}
 
 pub(super) trait CaseDriver: sealed::CaseDriver {
-    #[expect(
-        dead_code,
-        reason = "T02 seals the T03 driver-call boundary without executing a case"
-    )]
     fn execute(
         &mut self,
         permit: ExecutionPermit,
         binding: ValidatedDriverBinding<'_>,
-        fixture: &mut FixtureExecutionCapabilities,
+        capabilities: &mut DriverExecutionCapabilities,
     ) -> DriverExecution;
 }
 
@@ -453,12 +659,17 @@ pub(super) enum KernelPhase {
     Registered,
     ExternalActivity,
     Prepared,
+    Executed,
+    ComparisonFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum KernelOperation {
     Registration,
     ExecutionAdmission,
+    DriverExecution,
+    PublicReadback,
+    Comparison,
     ExpectationPreparation,
     RecordExternalActivity(ExternalActivity),
 }
@@ -502,6 +713,21 @@ impl KernelDiagnosticContext {
         context.phase = KernelPhase::Prepared;
         context.activity = None;
         context.operation = KernelOperation::ExpectationPreparation;
+        context
+    }
+
+    fn after_execution(&self) -> Self {
+        let mut context = self.clone();
+        context.phase = KernelPhase::Executed;
+        context.activity = Some(ExternalActivity::DriverCall);
+        context.operation = KernelOperation::DriverExecution;
+        context
+    }
+
+    fn after_comparison_failure(&self) -> Self {
+        let mut context = self.clone();
+        context.phase = KernelPhase::ComparisonFailed;
+        context.operation = KernelOperation::Comparison;
         context
     }
 
@@ -704,6 +930,43 @@ impl CaseRegistry {
         ))
     }
 
+    pub(super) fn try_execute(
+        &mut self,
+        key: &CaseKey,
+        fixture: FixtureExecutionCapabilities,
+    ) -> Result<ExecutedCase, ExecutionFailure> {
+        let Some(state) = self.cases.get(key) else {
+            return Err(ExecutionFailure(Box::new(ExecutionFailureData {
+                kind: ExecutionFailureKind::ExecutionUnavailable,
+                context: KernelDiagnosticContext {
+                    key: key.clone(),
+                    phase: KernelPhase::Registered,
+                    reproduction_selector: ReproductionSelector::new("unknown case")
+                        .expect("valid diagnostic selector"),
+                    activity: None,
+                    operation: KernelOperation::DriverExecution,
+                },
+                admission: None,
+                fixture,
+                actual: None,
+                public_readback: None,
+                oracle_before: None,
+            })));
+        };
+        let context = state
+            .context()
+            .for_operation(KernelOperation::DriverExecution);
+        Err(ExecutionFailure(Box::new(ExecutionFailureData {
+            kind: ExecutionFailureKind::PreparationRequired,
+            context,
+            admission: None,
+            fixture,
+            actual: None,
+            public_readback: None,
+            oracle_before: None,
+        })))
+    }
+
     pub(super) fn record_external_activity(
         &mut self,
         key: &CaseKey,
@@ -785,6 +1048,7 @@ impl CaseRegistry {
             definition: registered.definition,
             metadata: registered.metadata,
             expectation,
+            oracle_before: inputs.oracle_state,
             driver: registered.driver,
         })
     }
@@ -848,6 +1112,7 @@ pub(super) struct PreparedCase {
     definition: SemanticDefinition,
     metadata: CaseMetadata,
     expectation: PreparedExpectation,
+    oracle_before: IndependentOracleState,
     driver: DriverBinding,
     permit: ExecutionPermit,
 }
@@ -859,6 +1124,7 @@ impl PreparedCase {
             definition: self.definition,
             metadata: self.metadata,
             expectation: self.expectation,
+            oracle_before: self.oracle_before,
             driver: self.driver,
             permit: self.permit,
         }
@@ -870,12 +1136,401 @@ pub(super) struct ExecutionAdmission {
     definition: SemanticDefinition,
     metadata: CaseMetadata,
     expectation: PreparedExpectation,
+    oracle_before: IndependentOracleState,
     driver: DriverBinding,
     permit: ExecutionPermit,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ExecutionFailureKind {
+    ExecutionUnavailable,
+    PreparationRequired,
+    CaseKeyMismatch { requested: CaseKey },
+    ReadbackRequestMismatch,
+    FreshReadbackRequired { mutation: MutationKind },
+    ReusedPublicReadback,
+    ExecutionAlreadyConsumed,
+}
+
+struct ExecutionFailureData {
+    kind: ExecutionFailureKind,
+    context: KernelDiagnosticContext,
+    admission: Option<ExecutionAdmission>,
+    fixture: FixtureExecutionCapabilities,
+    actual: Option<DriverExecution>,
+    public_readback: Option<FreshPublicReadback>,
+    oracle_before: Option<IndependentOracleState>,
+}
+
+pub(super) struct ExecutionFailure(Box<ExecutionFailureData>);
+
+impl ExecutionFailure {
+    pub(super) fn kind(&self) -> &ExecutionFailureKind {
+        &self.0.kind
+    }
+
+    pub(super) fn context(&self) -> &KernelDiagnosticContext {
+        &self.0.context
+    }
+
+    pub(super) fn resource_owner(&self) -> &ResourceOwner {
+        &self.0.fixture.resource_owner
+    }
+
+    pub(super) fn actual(&self) -> Option<&DriverExecution> {
+        self.0.actual.as_ref()
+    }
+
+    pub(super) fn public_readback(&self) -> Option<&FreshPublicReadback> {
+        self.0.public_readback.as_ref()
+    }
+
+    pub(super) fn oracle_state(&self) -> Option<&IndependentOracleState> {
+        self.0.oracle_before.as_ref().or_else(|| {
+            self.0
+                .admission
+                .as_ref()
+                .map(|admission| &admission.oracle_before)
+        })
+    }
+
+    pub(super) fn into_retry(self) -> Option<(ExecutionAdmission, FixtureExecutionCapabilities)> {
+        let failure = *self.0;
+        failure
+            .admission
+            .map(|admission| (admission, failure.fixture))
+    }
+}
+
+pub(super) struct ExecutedCase {
+    key: CaseKey,
+    metadata: CaseMetadata,
+    expectation: PreparedExpectation,
+    oracle_before: IndependentOracleState,
+    driver: DriverBinding,
+    fixture: FixtureExecutionCapabilities,
+    actual: DriverExecution,
+    public_readback: FreshPublicReadback,
+    context: KernelDiagnosticContext,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ComparisonFailureKind {
+    RawResultMismatch,
+    PublicReadbackMismatch,
+}
+
+struct ComparisonFailureData {
+    kind: ComparisonFailureKind,
+    executed: ExecutedCase,
+    context: KernelDiagnosticContext,
+}
+
+pub(super) struct ComparisonFailure(Box<ComparisonFailureData>);
+
+struct ReexecutionFailureData {
+    executed: ExecutedCase,
+    context: KernelDiagnosticContext,
+}
+
+pub(super) struct ReexecutionFailure(Box<ReexecutionFailureData>);
+
+impl ReexecutionFailure {
+    pub(super) fn kind(&self) -> ExecutionFailureKind {
+        ExecutionFailureKind::ExecutionAlreadyConsumed
+    }
+
+    pub(super) fn context(&self) -> &KernelDiagnosticContext {
+        &self.0.context
+    }
+
+    pub(super) fn resource_owner(&self) -> &ResourceOwner {
+        &self.0.executed.fixture.resource_owner
+    }
+
+    pub(super) fn into_executed(self) -> ExecutedCase {
+        self.0.executed
+    }
+}
+
+impl ComparisonFailure {
+    pub(super) fn kind(&self) -> ComparisonFailureKind {
+        self.0.kind
+    }
+
+    pub(super) fn context(&self) -> &KernelDiagnosticContext {
+        &self.0.context
+    }
+
+    pub(super) fn actual(&self) -> &DriverExecution {
+        &self.0.executed.actual
+    }
+
+    pub(super) fn public_readback(&self) -> &FreshPublicReadback {
+        &self.0.executed.public_readback
+    }
+
+    pub(super) fn resource_owner(&self) -> &ResourceOwner {
+        &self.0.executed.fixture.resource_owner
+    }
+
+    pub(super) fn oracle_state(&self) -> &IndependentOracleState {
+        &self.0.executed.oracle_before
+    }
+}
+
+pub(super) struct ComparedCase {
+    key: CaseKey,
+    metadata: CaseMetadata,
+    actual: DriverExecution,
+    public_readback: FreshPublicReadback,
+    oracle_state: IndependentOracleState,
+    driver: DriverBinding,
+    fixture: FixtureExecutionCapabilities,
+}
+
+impl ComparedCase {
+    pub(super) fn key(&self) -> &CaseKey {
+        &self.key
+    }
+
+    pub(super) fn oracle_state(&self) -> &IndependentOracleState {
+        &self.oracle_state
+    }
+
+    pub(super) fn metadata(&self) -> &CaseMetadata {
+        &self.metadata
+    }
+
+    pub(super) fn actual(&self) -> &DriverExecution {
+        &self.actual
+    }
+
+    pub(super) fn public_readback(&self) -> &FreshPublicReadback {
+        &self.public_readback
+    }
+
+    pub(super) fn exceptional_capability(&self) -> Option<ExceptionalCapability> {
+        match &self.driver {
+            DriverBinding::Ordinary(_) => None,
+            DriverBinding::Exceptional { capability, .. } => Some(*capability),
+        }
+    }
+
+    pub(super) fn resource_owner(&self) -> &ResourceOwner {
+        &self.fixture.resource_owner
+    }
+}
+
+impl ExecutionAdmission {
+    pub(super) fn execute_for_key(
+        mut self,
+        requested_key: &CaseKey,
+        mut fixture: FixtureExecutionCapabilities,
+    ) -> Result<ExecutedCase, ExecutionFailure> {
+        if requested_key != &self.key {
+            let context = KernelDiagnosticContext {
+                key: self.key.clone(),
+                phase: KernelPhase::Prepared,
+                reproduction_selector: self.metadata.reproduction_selector().clone(),
+                activity: None,
+                operation: KernelOperation::DriverExecution,
+            };
+            return Err(ExecutionFailure(Box::new(ExecutionFailureData {
+                kind: ExecutionFailureKind::CaseKeyMismatch {
+                    requested: requested_key.clone(),
+                },
+                context,
+                admission: Some(self),
+                fixture,
+                actual: None,
+                public_readback: None,
+                oracle_before: None,
+            })));
+        }
+
+        let actual = match &mut self.driver {
+            DriverBinding::Ordinary(program) => {
+                let Some(mut driver) = fixture.declarative_driver.take() else {
+                    return Err(ExecutionFailure(Box::new(ExecutionFailureData {
+                        kind: ExecutionFailureKind::ExecutionUnavailable,
+                        context: KernelDiagnosticContext {
+                            key: self.key,
+                            phase: KernelPhase::Prepared,
+                            reproduction_selector: self.metadata.reproduction_selector().clone(),
+                            activity: None,
+                            operation: KernelOperation::DriverExecution,
+                        },
+                        admission: None,
+                        fixture,
+                        actual: None,
+                        public_readback: None,
+                        oracle_before: Some(self.oracle_before),
+                    })));
+                };
+                let actual = driver.execute(
+                    self.permit,
+                    ValidatedDriverBinding {
+                        key: &self.key,
+                        program: Some(program),
+                        capability: None,
+                    },
+                    &mut fixture.driver_capabilities,
+                );
+                fixture.declarative_driver = Some(driver);
+                actual
+            }
+            DriverBinding::Exceptional {
+                capability, driver, ..
+            } => driver.execute(
+                self.permit,
+                ValidatedDriverBinding {
+                    key: &self.key,
+                    program: None,
+                    capability: Some(*capability),
+                },
+                &mut fixture.driver_capabilities,
+            ),
+        };
+
+        if actual.readback_request != self.expectation.1.readback_request {
+            return Err(ExecutionFailure(Box::new(ExecutionFailureData {
+                kind: ExecutionFailureKind::ReadbackRequestMismatch,
+                context: KernelDiagnosticContext {
+                    key: self.key,
+                    phase: KernelPhase::Executed,
+                    reproduction_selector: self.metadata.reproduction_selector().clone(),
+                    activity: Some(ExternalActivity::DriverCall),
+                    operation: KernelOperation::PublicReadback,
+                },
+                admission: None,
+                fixture,
+                actual: Some(actual),
+                public_readback: None,
+                oracle_before: Some(self.oracle_before),
+            })));
+        }
+        let Some(public_readback) = fixture.public_readback.take() else {
+            return Err(ExecutionFailure(Box::new(ExecutionFailureData {
+                kind: ExecutionFailureKind::FreshReadbackRequired {
+                    mutation: self.expectation.1.mutation,
+                },
+                context: KernelDiagnosticContext {
+                    key: self.key,
+                    phase: KernelPhase::Executed,
+                    reproduction_selector: self.metadata.reproduction_selector().clone(),
+                    activity: Some(ExternalActivity::DriverCall),
+                    operation: KernelOperation::PublicReadback,
+                },
+                admission: None,
+                fixture,
+                actual: Some(actual),
+                public_readback: None,
+                oracle_before: Some(self.oracle_before),
+            })));
+        };
+        if public_readback.request != self.expectation.1.readback_request {
+            return Err(ExecutionFailure(Box::new(ExecutionFailureData {
+                kind: ExecutionFailureKind::ReadbackRequestMismatch,
+                context: KernelDiagnosticContext {
+                    key: self.key,
+                    phase: KernelPhase::Executed,
+                    reproduction_selector: self.metadata.reproduction_selector().clone(),
+                    activity: Some(ExternalActivity::DriverCall),
+                    operation: KernelOperation::PublicReadback,
+                },
+                admission: None,
+                fixture,
+                actual: Some(actual),
+                public_readback: Some(public_readback),
+                oracle_before: Some(self.oracle_before),
+            })));
+        }
+        if public_readback.observation <= self.expectation.1.public_pre_observation {
+            return Err(ExecutionFailure(Box::new(ExecutionFailureData {
+                kind: ExecutionFailureKind::ReusedPublicReadback,
+                context: KernelDiagnosticContext {
+                    key: self.key,
+                    phase: KernelPhase::Executed,
+                    reproduction_selector: self.metadata.reproduction_selector().clone(),
+                    activity: Some(ExternalActivity::DriverCall),
+                    operation: KernelOperation::PublicReadback,
+                },
+                admission: None,
+                fixture,
+                actual: Some(actual),
+                public_readback: Some(public_readback),
+                oracle_before: Some(self.oracle_before),
+            })));
+        }
+        let context = KernelDiagnosticContext {
+            key: self.key.clone(),
+            phase: KernelPhase::Prepared,
+            reproduction_selector: self.metadata.reproduction_selector().clone(),
+            activity: None,
+            operation: KernelOperation::ExecutionAdmission,
+        }
+        .after_execution();
+        Ok(ExecutedCase {
+            key: self.key,
+            metadata: self.metadata,
+            expectation: self.expectation,
+            oracle_before: self.oracle_before,
+            driver: self.driver,
+            fixture,
+            actual,
+            public_readback,
+            context,
+        })
+    }
+}
+
+impl ExecutedCase {
+    pub(super) fn try_execute_again(self) -> Result<Self, ReexecutionFailure> {
+        let context = self.context.for_operation(KernelOperation::DriverExecution);
+        Err(ReexecutionFailure(Box::new(ReexecutionFailureData {
+            executed: self,
+            context,
+        })))
+    }
+
+    pub(super) fn compare(self) -> Result<ComparedCase, ComparisonFailure> {
+        let failure_kind = if self.actual.raw_result != self.expectation.1.raw_result {
+            Some(ComparisonFailureKind::RawResultMismatch)
+        } else if self.public_readback.normalized != self.expectation.1.public_readback {
+            Some(ComparisonFailureKind::PublicReadbackMismatch)
+        } else {
+            None
+        };
+        if let Some(kind) = failure_kind {
+            let context = self.context.after_comparison_failure();
+            return Err(ComparisonFailure(Box::new(ComparisonFailureData {
+                kind,
+                executed: self,
+                context,
+            })));
+        }
+        let oracle_state = match &self.expectation.1.oracle_closure {
+            OracleClosure::Successor(successor) => successor.clone(),
+            OracleClosure::NoEffect => self.oracle_before.clone(),
+        };
+        Ok(ComparedCase {
+            key: self.key,
+            metadata: self.metadata,
+            actual: self.actual,
+            public_readback: self.public_readback,
+            oracle_state,
+            driver: self.driver,
+            fixture: self.fixture,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use super::*;
 
     struct IndependentProvider;
@@ -906,11 +1561,105 @@ mod tests {
             &mut self,
             permit: ExecutionPermit,
             binding: ValidatedDriverBinding<'_>,
-            _fixture: &mut FixtureExecutionCapabilities,
+            _capabilities: &mut DriverExecutionCapabilities,
         ) -> DriverExecution {
             assert_eq!(permit.key(), binding.key());
             assert!(binding.capability().is_some());
-            DriverExecution
+            assert!(binding.program().is_none());
+            DriverExecution::new(
+                ExecutedOperationTrace::new(&["private-interruption"]),
+                RawDriverResult::new("accepted"),
+                PublicReadbackRequest::new("public-status"),
+            )
+        }
+    }
+
+    struct ExecutionProvider {
+        expectation: Option<ExecutionExpectation>,
+    }
+
+    impl sealed::ExpectationProvider for ExecutionProvider {}
+
+    impl ExpectationProvider for ExecutionProvider {
+        fn prepare(
+            &mut self,
+            _context: ExpectationContext<'_>,
+        ) -> Result<PreparedExpectation, ExpectationPreparationError> {
+            Ok(PreparedExpectation::for_execution(
+                "independently-prepared",
+                self.expectation
+                    .take()
+                    .expect("one independently prepared expectation"),
+            ))
+        }
+    }
+
+    struct CountingExecutionProvider {
+        calls: Rc<Cell<usize>>,
+        expectation: Option<ExecutionExpectation>,
+    }
+
+    impl sealed::ExpectationProvider for CountingExecutionProvider {}
+
+    impl ExpectationProvider for CountingExecutionProvider {
+        fn prepare(
+            &mut self,
+            _context: ExpectationContext<'_>,
+        ) -> Result<PreparedExpectation, ExpectationPreparationError> {
+            self.calls.set(self.calls.get() + 1);
+            Ok(PreparedExpectation::for_execution(
+                "independently-prepared",
+                self.expectation
+                    .take()
+                    .expect("one independently prepared expectation"),
+            ))
+        }
+    }
+
+    struct RecordingDriver {
+        calls: Rc<Cell<usize>>,
+        actual: DriverExecution,
+    }
+
+    impl sealed::CaseDriver for RecordingDriver {}
+
+    impl CaseDriver for RecordingDriver {
+        fn execute(
+            &mut self,
+            permit: ExecutionPermit,
+            binding: ValidatedDriverBinding<'_>,
+            _capabilities: &mut DriverExecutionCapabilities,
+        ) -> DriverExecution {
+            assert_eq!(permit.key(), binding.key());
+            assert!(binding.program().is_none());
+            assert!(binding.capability().is_some());
+            self.calls.set(self.calls.get() + 1);
+            self.actual.clone()
+        }
+    }
+
+    struct DeclarativeRecordingDriver {
+        calls: Rc<Cell<usize>>,
+        actual: DriverExecution,
+    }
+
+    impl sealed::CaseDriver for DeclarativeRecordingDriver {}
+
+    impl CaseDriver for DeclarativeRecordingDriver {
+        fn execute(
+            &mut self,
+            permit: ExecutionPermit,
+            binding: ValidatedDriverBinding<'_>,
+            _capabilities: &mut DriverExecutionCapabilities,
+        ) -> DriverExecution {
+            assert_eq!(permit.key(), binding.key());
+            assert_eq!(binding.capability(), None);
+            assert_eq!(
+                binding.program(),
+                DeclarativeProgram::new(&["read-public-status"]).as_ref()
+            );
+            self.calls.set(self.calls.get() + 1);
+            self.actual.clone()
         }
     }
 
@@ -981,6 +1730,561 @@ mod tests {
             NormalizedPublicPreState::new("normalized-pre-state"),
             IndependentOracleState::new("independent-oracle"),
         )
+    }
+
+    fn execution_expectation(
+        mutation: MutationKind,
+        raw_result: &str,
+        public_readback: &str,
+        oracle_closure: OracleClosure,
+    ) -> ExecutionExpectation {
+        ExecutionExpectation::new(
+            mutation,
+            RawDriverResult::new(raw_result),
+            PublicReadbackRequest::new("public-status"),
+            NormalizedPublicReadback::new(public_readback),
+            7,
+            oracle_closure,
+        )
+    }
+
+    fn driver_execution(raw_result: &str) -> DriverExecution {
+        DriverExecution::new(
+            ExecutedOperationTrace::new(&["admin-correct", "public-status"]),
+            RawDriverResult::new(raw_result),
+            PublicReadbackRequest::new("public-status"),
+        )
+    }
+
+    fn execution_registry(
+        case_id: &str,
+        prepared: ExecutionExpectation,
+        actual: DriverExecution,
+        calls: Rc<Cell<usize>>,
+    ) -> CaseRegistry {
+        CaseRegistry::validate(
+            known_obligations(),
+            vec![registration(case_id)],
+            vec![ExpectationBinding::new(
+                key(case_id),
+                Box::new(ExecutionProvider {
+                    expectation: Some(prepared),
+                }),
+            )],
+            vec![DriverBindingDraft::exceptional(
+                key(case_id),
+                Some(ExceptionalCapability::PrivateInterruption),
+                Some("records one bounded driver execution".into()),
+                Some(Box::new(RecordingDriver { calls, actual })),
+            )],
+        )
+        .unwrap_or_else(|_| panic!("valid execution registry"))
+    }
+
+    fn execution_fixture(
+        public_readback: Option<FreshPublicReadback>,
+    ) -> FixtureExecutionCapabilities {
+        FixtureExecutionCapabilities::new(ResourceOwner::new("fixture-TOP-01"), public_readback)
+    }
+
+    fn fresh_readback(value: &str) -> FreshPublicReadback {
+        FreshPublicReadback::new(
+            PublicReadbackRequest::new("public-status"),
+            8,
+            NormalizedPublicReadback::new(value),
+        )
+    }
+
+    #[test]
+    fn execution_without_prepared_expectation_is_rejected_before_driver_call() {
+        let calls = Rc::new(Cell::new(0));
+        let mut registry = execution_registry(
+            "TOP-01",
+            execution_expectation(
+                MutationKind::Ordinary,
+                "accepted",
+                "normalized-successor",
+                OracleClosure::Successor(IndependentOracleState::new("successor-oracle")),
+            ),
+            driver_execution("accepted"),
+            calls.clone(),
+        );
+
+        let failure = match registry.try_execute(
+            &key("TOP-01"),
+            execution_fixture(Some(fresh_readback("normalized-successor"))),
+        ) {
+            Err(failure) => failure,
+            Ok(_) => panic!("execution bypassed independent expectation preparation"),
+        };
+
+        assert_eq!(failure.kind(), &ExecutionFailureKind::PreparationRequired);
+        assert_eq!(failure.context().key(), &key("TOP-01"));
+        assert_eq!(
+            failure.resource_owner(),
+            &ResourceOwner::new("fixture-TOP-01")
+        );
+        assert_eq!(calls.get(), 0, "driver ran before expectation preparation");
+    }
+
+    #[test]
+    fn mismatched_case_key_does_not_consume_prepared_intent() {
+        let calls = Rc::new(Cell::new(0));
+        let mut registry = execution_registry(
+            "TOP-01",
+            execution_expectation(
+                MutationKind::Ordinary,
+                "accepted",
+                "normalized-successor",
+                OracleClosure::Successor(IndependentOracleState::new("successor-oracle")),
+            ),
+            driver_execution("accepted"),
+            calls.clone(),
+        );
+        let admission = registry
+            .prepare(&key("TOP-01"), preparation_inputs())
+            .expect("expectation is independently prepared")
+            .admit_execution();
+
+        let failure = match admission.execute_for_key(
+            &key("TOP-02"),
+            execution_fixture(Some(fresh_readback("normalized-successor"))),
+        ) {
+            Err(failure) => failure,
+            Ok(_) => panic!("mismatched case key executed the prepared intent"),
+        };
+        assert_eq!(
+            failure.kind(),
+            &ExecutionFailureKind::CaseKeyMismatch {
+                requested: key("TOP-02")
+            }
+        );
+        assert_eq!(calls.get(), 0, "mismatched key reached the driver");
+
+        let (admission, fixture) = failure
+            .into_retry()
+            .expect("mismatched admission retains the prepared intent and fixture");
+        let executed = admission
+            .execute_for_key(&key("TOP-01"), fixture)
+            .unwrap_or_else(|_| panic!("retained prepared intent executes for its own key"));
+        let compared = executed
+            .compare()
+            .unwrap_or_else(|_| panic!("independent expected result and readback match"));
+        assert_eq!(compared.key(), &key("TOP-01"));
+        assert_eq!(
+            compared.oracle_state(),
+            &IndependentOracleState::new("successor-oracle")
+        );
+        assert_eq!(
+            calls.get(),
+            1,
+            "exactly one matching driver call is admitted"
+        );
+    }
+
+    #[test]
+    fn administrative_success_without_fresh_readback_does_not_advance_expectation() {
+        let calls = Rc::new(Cell::new(0));
+        let mut registry = execution_registry(
+            "TOP-01",
+            execution_expectation(
+                MutationKind::Administrative,
+                "accepted",
+                "normalized-successor",
+                OracleClosure::Successor(IndependentOracleState::new("successor-oracle")),
+            ),
+            driver_execution("accepted"),
+            calls.clone(),
+        );
+        let admission = registry
+            .prepare(&key("TOP-01"), preparation_inputs())
+            .expect("administrative expectation is prepared before execution")
+            .admit_execution();
+
+        let failure = match admission.execute_for_key(&key("TOP-01"), execution_fixture(None)) {
+            Err(failure) => failure,
+            Ok(_) => panic!("administrative success advanced without public readback"),
+        };
+
+        assert_eq!(
+            failure.kind(),
+            &ExecutionFailureKind::FreshReadbackRequired {
+                mutation: MutationKind::Administrative,
+            }
+        );
+        assert_eq!(
+            calls.get(),
+            1,
+            "the one admitted driver execution is retained"
+        );
+        assert_eq!(
+            failure.actual().map(DriverExecution::raw_result),
+            Some(&RawDriverResult::new("accepted"))
+        );
+        assert_eq!(
+            failure.oracle_state(),
+            Some(&IndependentOracleState::new("independent-oracle")),
+            "the prepared oracle remains at its pre-execution state"
+        );
+        assert_eq!(
+            failure.resource_owner(),
+            &ResourceOwner::new("fixture-TOP-01")
+        );
+    }
+
+    #[test]
+    fn divergent_result_or_readback_does_not_create_compared_case() {
+        for (actual_result, actual_readback, expected_kind) in [
+            (
+                "rejected",
+                "normalized-successor",
+                ComparisonFailureKind::RawResultMismatch,
+            ),
+            (
+                "accepted",
+                "divergent-successor",
+                ComparisonFailureKind::PublicReadbackMismatch,
+            ),
+        ] {
+            let calls = Rc::new(Cell::new(0));
+            let mut registry = execution_registry(
+                "TOP-01",
+                execution_expectation(
+                    MutationKind::Administrative,
+                    "accepted",
+                    "normalized-successor",
+                    OracleClosure::Successor(IndependentOracleState::new("successor-oracle")),
+                ),
+                driver_execution(actual_result),
+                calls.clone(),
+            );
+            let executed = registry
+                .prepare(&key("TOP-01"), preparation_inputs())
+                .expect("expectation is prepared independently")
+                .admit_execution()
+                .execute_for_key(
+                    &key("TOP-01"),
+                    execution_fixture(Some(fresh_readback(actual_readback))),
+                )
+                .unwrap_or_else(|_| panic!("driver execution and fresh readback are retained"));
+
+            let failure = match executed.compare() {
+                Err(failure) => failure,
+                Ok(_) => panic!("divergent actual evidence created a compared case"),
+            };
+            assert_eq!(failure.kind(), expected_kind);
+            assert_eq!(failure.context().phase(), KernelPhase::ComparisonFailed);
+            assert_eq!(
+                failure.actual().trace(),
+                &ExecutedOperationTrace::new(&["admin-correct", "public-status"])
+            );
+            assert_eq!(
+                failure.actual().raw_result(),
+                &RawDriverResult::new(actual_result)
+            );
+            assert_eq!(
+                failure.public_readback().normalized(),
+                &NormalizedPublicReadback::new(actual_readback)
+            );
+            assert_eq!(
+                failure.resource_owner(),
+                &ResourceOwner::new("fixture-TOP-01")
+            );
+            assert_eq!(
+                failure.oracle_state(),
+                &IndependentOracleState::new("independent-oracle")
+            );
+            assert_eq!(calls.get(), 1);
+        }
+    }
+
+    #[test]
+    fn second_execution_is_rejected_without_another_driver_call() {
+        let calls = Rc::new(Cell::new(0));
+        let mut registry = execution_registry(
+            "TOP-01",
+            execution_expectation(
+                MutationKind::Ordinary,
+                "accepted",
+                "normalized-successor",
+                OracleClosure::Successor(IndependentOracleState::new("successor-oracle")),
+            ),
+            driver_execution("accepted"),
+            calls.clone(),
+        );
+        let executed = registry
+            .prepare(&key("TOP-01"), preparation_inputs())
+            .expect("one prepared intent")
+            .admit_execution()
+            .execute_for_key(
+                &key("TOP-01"),
+                execution_fixture(Some(fresh_readback("normalized-successor"))),
+            )
+            .unwrap_or_else(|_| panic!("first execution is admitted"));
+
+        let failure = match executed.try_execute_again() {
+            Err(failure) => failure,
+            Ok(_) => panic!("executed case admitted a second driver call"),
+        };
+        assert_eq!(
+            failure.kind(),
+            ExecutionFailureKind::ExecutionAlreadyConsumed
+        );
+        assert_eq!(failure.context().phase(), KernelPhase::Executed);
+        assert_eq!(
+            failure.resource_owner(),
+            &ResourceOwner::new("fixture-TOP-01")
+        );
+        assert_eq!(calls.get(), 1, "only the first driver execution occurred");
+
+        let compared = failure
+            .into_executed()
+            .compare()
+            .unwrap_or_else(|_| panic!("the first execution still compares"));
+        assert_eq!(compared.key(), &key("TOP-01"));
+    }
+
+    #[test]
+    fn pre_execution_observation_reused_as_post_readback_is_rejected() {
+        let calls = Rc::new(Cell::new(0));
+        let mut registry = execution_registry(
+            "TOP-01",
+            execution_expectation(
+                MutationKind::Administrative,
+                "accepted",
+                "normalized-successor",
+                OracleClosure::Successor(IndependentOracleState::new("successor-oracle")),
+            ),
+            driver_execution("accepted"),
+            calls.clone(),
+        );
+        let reused = FreshPublicReadback::new(
+            PublicReadbackRequest::new("public-status"),
+            7,
+            NormalizedPublicReadback::new("normalized-successor"),
+        );
+
+        let failure = match registry
+            .prepare(&key("TOP-01"), preparation_inputs())
+            .expect("expectation is prepared before execution")
+            .admit_execution()
+            .execute_for_key(&key("TOP-01"), execution_fixture(Some(reused)))
+        {
+            Err(failure) => failure,
+            Ok(_) => panic!("reused pre-execution observation was treated as fresh"),
+        };
+
+        assert_eq!(failure.kind(), &ExecutionFailureKind::ReusedPublicReadback);
+        let observed = failure
+            .public_readback()
+            .expect("reused observation is retained for diagnosis");
+        assert_eq!(observed.observation(), 7);
+        assert_eq!(
+            observed.request(),
+            &PublicReadbackRequest::new("public-status")
+        );
+        assert_eq!(
+            failure.oracle_state(),
+            Some(&IndependentOracleState::new("independent-oracle"))
+        );
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn expectation_prepared_after_driver_activity_is_rejected_as_late_intent() {
+        let provider_calls = Rc::new(Cell::new(0));
+        let mut registry = CaseRegistry::validate(
+            known_obligations(),
+            vec![registration("TOP-01")],
+            vec![ExpectationBinding::new(
+                key("TOP-01"),
+                Box::new(CountingExecutionProvider {
+                    calls: provider_calls.clone(),
+                    expectation: Some(execution_expectation(
+                        MutationKind::Ordinary,
+                        "accepted",
+                        "normalized-successor",
+                        OracleClosure::Successor(IndependentOracleState::new("successor-oracle")),
+                    )),
+                }),
+            )],
+            vec![ordinary_driver("TOP-01")],
+        )
+        .unwrap_or_else(|_| panic!("valid late-intent registry"));
+        registry
+            .record_external_activity(&key("TOP-01"), ExternalActivity::DriverCall)
+            .expect("driver activity is recorded before intent preparation");
+
+        let result = registry.prepare(&key("TOP-01"), preparation_inputs());
+
+        assert!(matches!(
+            result,
+            Err(KernelError::PreparationTooLate(context))
+                if context.key() == &key("TOP-01")
+                    && context.activity() == Some(ExternalActivity::DriverCall)
+        ));
+        assert_eq!(
+            provider_calls.get(),
+            0,
+            "late intent never reaches the expectation provider"
+        );
+    }
+
+    #[test]
+    fn exact_result_and_no_effect_readback_close_without_oracle_advance() {
+        let calls = Rc::new(Cell::new(0));
+        let mut registry = execution_registry(
+            "TOP-01",
+            execution_expectation(
+                MutationKind::Administrative,
+                "coordination-rejected",
+                "normalized-no-effect",
+                OracleClosure::NoEffect,
+            ),
+            driver_execution("coordination-rejected"),
+            calls.clone(),
+        );
+
+        let compared = registry
+            .prepare(&key("TOP-01"), preparation_inputs())
+            .expect("no-effect expectation is prepared first")
+            .admit_execution()
+            .execute_for_key(
+                &key("TOP-01"),
+                execution_fixture(Some(fresh_readback("normalized-no-effect"))),
+            )
+            .unwrap_or_else(|_| panic!("one execution and fresh readback complete"))
+            .compare()
+            .unwrap_or_else(|_| panic!("exact no-effect result and readback compare"));
+
+        assert_eq!(
+            compared.oracle_state(),
+            &IndependentOracleState::new("independent-oracle")
+        );
+        assert_eq!(compared.metadata(), &metadata());
+        assert_eq!(
+            compared.actual().raw_result(),
+            &RawDriverResult::new("coordination-rejected")
+        );
+        assert_eq!(
+            compared.actual().readback_request(),
+            &PublicReadbackRequest::new("public-status")
+        );
+        assert_eq!(compared.public_readback().observation(), 8);
+        assert_eq!(
+            compared.exceptional_capability(),
+            Some(ExceptionalCapability::PrivateInterruption)
+        );
+        assert_eq!(
+            compared.resource_owner(),
+            &ResourceOwner::new("fixture-TOP-01")
+        );
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn ordinary_declarative_program_uses_the_shared_execution_and_comparison_closure() {
+        let calls = Rc::new(Cell::new(0));
+        let mut registry = CaseRegistry::validate(
+            known_obligations(),
+            vec![registration("TOP-01")],
+            vec![ExpectationBinding::new(
+                key("TOP-01"),
+                Box::new(ExecutionProvider {
+                    expectation: Some(execution_expectation(
+                        MutationKind::Ordinary,
+                        "accepted",
+                        "normalized-successor",
+                        OracleClosure::Successor(IndependentOracleState::new("successor-oracle")),
+                    )),
+                }),
+            )],
+            vec![ordinary_driver("TOP-01")],
+        )
+        .unwrap_or_else(|_| panic!("valid ordinary execution registry"));
+        let fixture = FixtureExecutionCapabilities::with_declarative_driver(
+            ResourceOwner::new("fixture-TOP-01"),
+            Some(fresh_readback("normalized-successor")),
+            Box::new(DeclarativeRecordingDriver {
+                calls: calls.clone(),
+                actual: DriverExecution::new(
+                    ExecutedOperationTrace::new(&["read-public-status"]),
+                    RawDriverResult::new("accepted"),
+                    PublicReadbackRequest::new("public-status"),
+                ),
+            }),
+        );
+
+        let compared = registry
+            .prepare(&key("TOP-01"), preparation_inputs())
+            .expect("ordinary expectation is independently prepared")
+            .admit_execution()
+            .execute_for_key(&key("TOP-01"), fixture)
+            .unwrap_or_else(|_| panic!("ordinary driver executes once"))
+            .compare()
+            .unwrap_or_else(|_| panic!("ordinary result and public readback compare"));
+
+        assert_eq!(calls.get(), 1);
+        assert_eq!(compared.exceptional_capability(), None);
+        assert_eq!(
+            compared.actual().trace(),
+            &ExecutedOperationTrace::new(&["read-public-status"])
+        );
+        assert_eq!(
+            compared.oracle_state(),
+            &IndependentOracleState::new("successor-oracle")
+        );
+    }
+
+    #[test]
+    fn driver_or_fixture_readback_substitution_is_rejected_before_comparison() {
+        for (driver_request, fixture_request, retained_readback) in [
+            ("wrong-status", "public-status", false),
+            ("public-status", "wrong-status", true),
+        ] {
+            let calls = Rc::new(Cell::new(0));
+            let mut registry = execution_registry(
+                "TOP-01",
+                execution_expectation(
+                    MutationKind::Administrative,
+                    "accepted",
+                    "normalized-successor",
+                    OracleClosure::Successor(IndependentOracleState::new("successor-oracle")),
+                ),
+                DriverExecution::new(
+                    ExecutedOperationTrace::new(&["admin-correct", "public-status"]),
+                    RawDriverResult::new("accepted"),
+                    PublicReadbackRequest::new(driver_request),
+                ),
+                calls.clone(),
+            );
+            let fixture = execution_fixture(Some(FreshPublicReadback::new(
+                PublicReadbackRequest::new(fixture_request),
+                8,
+                NormalizedPublicReadback::new("normalized-successor"),
+            )));
+
+            let failure = match registry
+                .prepare(&key("TOP-01"), preparation_inputs())
+                .expect("readback request is independently prepared")
+                .admit_execution()
+                .execute_for_key(&key("TOP-01"), fixture)
+            {
+                Err(failure) => failure,
+                Ok(_) => panic!("substituted readback request reached comparison"),
+            };
+
+            assert_eq!(
+                failure.kind(),
+                &ExecutionFailureKind::ReadbackRequestMismatch
+            );
+            assert_eq!(failure.public_readback().is_some(), retained_readback);
+            assert_eq!(
+                failure.actual().map(DriverExecution::readback_request),
+                Some(&PublicReadbackRequest::new(driver_request))
+            );
+            assert_eq!(calls.get(), 1);
+        }
     }
 
     #[test]
