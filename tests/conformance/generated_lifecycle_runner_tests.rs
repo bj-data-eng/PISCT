@@ -314,7 +314,7 @@ fn p04_c04_t07_corrupted_production_observation_minimizes_through_real_stdio() {
 }
 
 #[test]
-fn p04_c04_t07_real_receipt_path_rejects_generation_and_dependency_corruption() {
+fn real_receipt_path_rejects_generation_and_dependency_corruption() {
     for (prefix, mutation, field) in [
         (
             1,
