@@ -2255,7 +2255,7 @@ const RESERVATION_CAPABILITIES: [CapabilityCell; 3] = [
 
 const CORRECTION_CAPABILITIES: [CapabilityCell; 4] = [
     CapabilityCell {
-        action: LifecycleAction::ReturnAssignment,
+        action: LifecycleAction::RequestCorrection,
         role: Role::Reviewer,
         stage: Stage::PlanningReview,
         path_kind: PathKind::Project,

@@ -292,7 +292,17 @@ fn derive_action(semantic: &Value) -> Result<LifecycleAction, ReceiptMismatch> {
                 return Err(ReceiptMismatch::Action);
             }
             match exact_string(correction.get("operation"), ReceiptMismatch::Action)? {
-                "return_assignment" | "release_reservation" => LifecycleAction::ReturnAssignment,
+                "return_assignment" | "release_reservation" => {
+                    let kind = exact_string(
+                        before_action(semantic)?.get("kind"),
+                        ReceiptMismatch::Action,
+                    )?;
+                    if kind == "planning_review" {
+                        LifecycleAction::RequestCorrection
+                    } else {
+                        LifecycleAction::ReturnAssignment
+                    }
+                }
                 "resolve_finding" => LifecycleAction::RequestCorrection,
                 "reopen_accepted" => LifecycleAction::Invalidate,
                 _ => return Err(ReceiptMismatch::Action),
@@ -354,6 +364,11 @@ fn derive_action(semantic: &Value) -> Result<LifecycleAction, ReceiptMismatch> {
         return Err(ReceiptMismatch::Action);
     }
     Ok(action)
+}
+
+#[cfg(test)]
+pub(super) fn derive_action_for_test(semantic: &Value) -> Result<LifecycleAction, ReceiptMismatch> {
+    derive_action(semantic)
 }
 
 fn derive_role(semantic: &Value, action: LifecycleAction) -> Result<Role, ReceiptMismatch> {

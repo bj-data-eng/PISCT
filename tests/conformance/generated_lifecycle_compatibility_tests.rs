@@ -52,6 +52,94 @@ fn returned_assignment_tuple() -> super::generated_lifecycle_model::AuthoredLife
 }
 
 #[test]
+fn correction_prefixes_before_request_correction_remain_available_and_executable() {
+    let expected = [
+        (
+            "return-assignment-call",
+            1,
+            LifecycleAction::RequestCorrection,
+            PublicSetupAvailability::Available,
+            true,
+        ),
+        (
+            "returned-review-call",
+            2,
+            LifecycleAction::ReturnAssignment,
+            PublicSetupAvailability::Available,
+            true,
+        ),
+        (
+            "request-correction-call",
+            3,
+            LifecycleAction::RequestCorrection,
+            PublicSetupAvailability::DeferredPlanningFinding,
+            false,
+        ),
+        (
+            "invalidate-call",
+            4,
+            LifecycleAction::Invalidate,
+            PublicSetupAvailability::DeferredPlanningFinding,
+            false,
+        ),
+    ];
+    let inventory = derive_pair_inventories().expect("compatibility inventory");
+    let covering = derive_generated_covering().expect("generated covering");
+    let inputs = compatibility_inputs_for_test().expect("compatibility inputs");
+
+    for (call_id, ordinal, expected_action, expected_availability, expected_executable) in expected
+    {
+        let capability = inventory
+            .authored_capabilities()
+            .iter()
+            .find(|capability| {
+                capability.prefix().family() == TemplateFamily::CorrectionAndInvalidation
+                    && capability.prefix().ordinal() == ordinal
+                    && capability.call_id() == call_id
+            })
+            .unwrap_or_else(|| panic!("authored correction prefix {ordinal}: {call_id}"));
+        assert_eq!(
+            capability.authored().values()[0],
+            AxisValue::LifecycleAction(expected_action),
+            "correction prefix {ordinal}: {call_id} authored action"
+        );
+        assert_eq!(
+            capability.public_setup(),
+            expected_availability,
+            "correction prefix {ordinal}: {call_id} public setup availability"
+        );
+        assert_eq!(
+            inventory.available_capabilities().contains(capability),
+            expected_availability == PublicSetupAvailability::Available,
+            "correction prefix {ordinal}: {call_id} available admission"
+        );
+        assert_eq!(
+            inventory.deferred_capabilities().contains(capability),
+            expected_availability == PublicSetupAvailability::DeferredPlanningFinding,
+            "correction prefix {ordinal}: {call_id} deferred admission"
+        );
+
+        let mut family_inputs = inputs.clone();
+        family_inputs.retain_family_for_test(TemplateFamily::CorrectionAndInvalidation);
+        let admitted = evaluate_authored_tuple(capability.authored(), &family_inputs)
+            .is_ok_and(|case| case.prefix() == capability.prefix());
+        assert_eq!(
+            admitted, expected_executable,
+            "correction prefix {ordinal}: {call_id} executable admission"
+        );
+        if !expected_executable {
+            assert!(
+                covering
+                    .selected()
+                    .iter()
+                    .all(|selected| selected.case().prefix() != capability.prefix()),
+                "deferred correction prefix {ordinal}: {call_id} cannot reach execution, receipt, or coverage"
+            );
+        }
+    }
+}
+
+#[test]
 fn request_correction_without_public_finding_setup_is_deferred_without_receipt() {
     let inventory = derive_pair_inventories().expect("compatibility inventory");
     let request_correction = inventory

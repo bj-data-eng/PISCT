@@ -538,12 +538,6 @@ fn build_compatibility_inputs(
     let mut authored_capabilities = Vec::new();
     let axes = GeneratedLifecycleAxes::new(FrozenSeed::from_compatibility());
     for template in templates.families() {
-        let requires_unavailable_public_planning_finding = template
-            .scenario()
-            .document()
-            .steps()
-            .iter()
-            .any(|step| step.id() == "request-correction-call");
         for (index, (capability, prefix)) in template
             .capabilities()
             .iter()
@@ -559,6 +553,11 @@ fn build_compatibility_inputs(
             let authored = axes
                 .author(capability.axis_values())
                 .expect("capability cells retain the canonical closed-axis order");
+            let requires_unavailable_public_planning_finding = prefix
+                .document()
+                .steps()
+                .iter()
+                .any(|step| step.id() == "request-correction-call");
             let public_setup = if requires_unavailable_public_planning_finding {
                 PublicSetupAvailability::DeferredPlanningFinding
             } else {

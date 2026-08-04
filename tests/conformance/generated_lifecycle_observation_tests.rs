@@ -8,7 +8,7 @@ use super::{
     },
     generated_lifecycle_observation::{
         DerivedCoverage, ReceiptAudit, ReceiptMismatch, canonical_semantic_json_for_test,
-        sha256_hex,
+        derive_action_for_test, sha256_hex,
     },
     generated_lifecycle_receipt::{
         ExecutedLifecycleReceipt, GeneratedReceiptSelection, receipt_from_values_for_test,
@@ -16,6 +16,77 @@ use super::{
     generated_lifecycle_templates::generated_templates,
     scenario_runner::run_validated_scenario_for_generated_receipt_test,
 };
+
+#[test]
+fn planning_review_admin_returns_derive_request_correction_without_rewriting_other_returns() {
+    let expected = [
+        (
+            "return_assignment",
+            "planning_review",
+            "reviewer",
+            LifecycleAction::RequestCorrection,
+        ),
+        (
+            "release_reservation",
+            "planning_review",
+            "reviewer",
+            LifecycleAction::RequestCorrection,
+        ),
+        (
+            "return_assignment",
+            "author",
+            "coordinator",
+            LifecycleAction::ReturnAssignment,
+        ),
+        (
+            "release_reservation",
+            "author",
+            "coordinator",
+            LifecycleAction::ReturnAssignment,
+        ),
+    ];
+
+    for (operation, before_kind, before_role, expected_action) in expected {
+        let semantic = json!({
+            "actual_tool": "admin_correct",
+            "normalized_request_arguments": {
+                "correction": {
+                    "operation": operation,
+                    "path": "P01",
+                    "generation": 1,
+                    "context_digest": "sha256:assignment-key",
+                    "reason": "return generated assignment"
+                }
+            },
+            "oracle_transition": {
+                "before": {
+                    "eligible_action": {
+                        "generation": 1,
+                        "kind": before_kind,
+                        "path": "P01",
+                        "role": before_role,
+                        "state": "reserved"
+                    }
+                },
+                "selected": {
+                    "action": match expected_action {
+                        LifecycleAction::RequestCorrection => "request_correction",
+                        LifecycleAction::ReturnAssignment => "return_assignment",
+                        _ => unreachable!("closed expected admin-return actions"),
+                    },
+                    "role": before_role,
+                    "target": "P01"
+                }
+            }
+        });
+
+        assert_eq!(
+            derive_action_for_test(&semantic),
+            Ok(expected_action),
+            "admin_correct {operation} from {before_kind}"
+        );
+    }
+}
 
 #[test]
 fn p04_c04_t06_real_closed_receipt_derives_without_diagnostic_authority() {
