@@ -26,9 +26,13 @@ use super::{
     dependency_replanning_program::{DependencyReplanningPrograms, ProgramCatalogError},
     dependency_topology_runner::{
         InvalidTopologyKernelDriverEvidence, PreparedInvalidTopologyKernelExpectation,
-        PreparedTopologyKernelExpectation, TopologyExecutionError, TopologyKernelDriverEvidence,
-        execute_invalid_topology_for_kernel, execute_topology_for_kernel,
-        prepare_invalid_topology_kernel_expectation, prepare_topology_kernel_expectation,
+        PreparedReplanningKernelExpectation, PreparedRes03KernelExpectation,
+        PreparedTopologyKernelExpectation, ReplanningKernelDriverEvidence,
+        Res03KernelDriverEvidence, Res03PrivateControl, TopologyExecutionError,
+        TopologyKernelDriverEvidence, execute_invalid_topology_for_kernel,
+        execute_replanning_for_kernel, execute_res03_for_kernel, execute_topology_for_kernel,
+        prepare_invalid_topology_kernel_expectation, prepare_replanning_kernel_expectation,
+        prepare_res03_kernel_expectation, prepare_topology_kernel_expectation,
     },
 };
 
@@ -44,6 +48,40 @@ impl TopologyKernelRun {
 
 pub(super) struct InvalidTopologyKernelRun {
     receipts: Vec<AuthoritativeCaseReceipt>,
+}
+
+pub(super) struct ReplanningKernelRun {
+    receipts: Vec<AuthoritativeCaseReceipt>,
+}
+
+impl ReplanningKernelRun {
+    pub(super) fn receipts(&self) -> &[AuthoritativeCaseReceipt] {
+        &self.receipts
+    }
+}
+
+pub(super) struct Res03KernelRun {
+    receipts: Vec<AuthoritativeCaseReceipt>,
+    interruption: Res03KernelDriverEvidence,
+}
+
+impl Res03KernelRun {
+    pub(super) fn receipts(&self) -> &[AuthoritativeCaseReceipt] {
+        &self.receipts
+    }
+
+    pub(super) const fn interruption(&self) -> &Res03KernelDriverEvidence {
+        &self.interruption
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct UnpreparedRes03Evidence {
+    pub(super) failure: TopologyKernelExecutionError,
+    pub(super) driver_entered: bool,
+    pub(super) receipt_minted: bool,
+    pub(super) coverage_admission_rejection: Option<CoverageRejectionKind>,
 }
 
 #[cfg(test)]
@@ -163,6 +201,119 @@ pub(super) enum TopologyKernelExecutionError {
     Kernel(String),
     Cleanup(String),
     Coverage(String),
+}
+
+pub(super) fn execute_replanning_through_kernel()
+-> Result<ReplanningKernelRun, TopologyKernelExecutionError> {
+    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let programs = DependencyReplanningPrograms::lower(&matrix)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let mut suite = register_c05_product_cases()
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let requirements = suite.replanning_coverage_requirements()?;
+    let mut audit = CoverageAudit::new(&suite.registry, requirements);
+    let mut receipts = Vec::new();
+    for case in matrix
+        .cases()
+        .iter()
+        .filter(|case| case.family() == MatrixCaseFamily::Replanning)
+    {
+        let case_id = case.id().as_str();
+        let program = programs.program(&case_id).ok_or_else(|| {
+            TopologyKernelExecutionError::Registration(format!(
+                "missing replanning program {case_id}"
+            ))
+        })?;
+        let receipt = suite.execute_replanning_case(case, program)?;
+        let credit = audit
+            .admit(CoverageSubmission::Receipt(receipt))
+            .map_err(|rejection| {
+                TopologyKernelExecutionError::Coverage(format!("{:?}", rejection.kind()))
+            })?;
+        receipts.push(credit.into_receipt().ok_or_else(|| {
+            TopologyKernelExecutionError::Coverage(
+                "kernel credit did not retain its replanning receipt".into(),
+            )
+        })?);
+    }
+    Ok(ReplanningKernelRun { receipts })
+}
+
+pub(super) fn execute_res03_through_kernel() -> Result<Res03KernelRun, TopologyKernelExecutionError>
+{
+    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let programs = DependencyReplanningPrograms::lower(&matrix)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let case = matrix
+        .cases()
+        .iter()
+        .find(|case| case.id().as_str() == "RES-03")
+        .ok_or_else(|| TopologyKernelExecutionError::Registration("RES-03 is absent".into()))?;
+    let program = programs.program("RES-03").ok_or_else(|| {
+        TopologyKernelExecutionError::Registration("RES-03 program is absent".into())
+    })?;
+    let mut suite = register_c05_product_cases()
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let requirements = suite.res03_coverage_requirements()?;
+    let mut audit = CoverageAudit::new(&suite.registry, requirements);
+    let (receipt, interruption) = suite.execute_res03_case(case, program)?;
+    let credit = audit
+        .admit(CoverageSubmission::Receipt(receipt))
+        .map_err(|rejection| {
+            TopologyKernelExecutionError::Coverage(format!("{:?}", rejection.kind()))
+        })?;
+    let receipt = credit.into_receipt().ok_or_else(|| {
+        TopologyKernelExecutionError::Coverage(
+            "kernel credit did not retain the RES-03 receipt".into(),
+        )
+    })?;
+    Ok(Res03KernelRun {
+        receipts: vec![receipt],
+        interruption,
+    })
+}
+
+#[cfg(test)]
+pub(super) fn execute_res03_without_prepared_intent_for_test()
+-> Result<UnpreparedRes03Evidence, TopologyKernelExecutionError> {
+    let mut suite = register_c05_product_cases()
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let key = product_key("RES-03");
+    let failure = match suite.registry.try_execute(
+        &key,
+        FixtureExecutionCapabilities::new(ResourceOwner::new("unprepared-res03"), None),
+    ) {
+        Err(failure) => failure,
+        Ok(_) => {
+            return Err(TopologyKernelExecutionError::Kernel(
+                "unprepared RES-03 entered private control".into(),
+            ));
+        }
+    };
+    let failure = match failure.kind() {
+        ExecutionFailureKind::PreparationRequired => {
+            TopologyKernelExecutionError::PreparationRequired
+        }
+        other => TopologyKernelExecutionError::Kernel(format!("{other:?}")),
+    };
+    let requirements = suite.res03_coverage_requirements()?;
+    let mut audit = CoverageAudit::new(&suite.registry, requirements);
+    let coverage_admission_rejection = audit
+        .admit(CoverageSubmission::Claim(CoverageClaim::new(
+            key,
+            product_obligation_id("RES-03"),
+        )))
+        .err()
+        .map(|rejection| rejection.kind().clone());
+    let driver_entered = suite.res03_capture.borrow().entered;
+    Ok(UnpreparedRes03Evidence {
+        failure,
+        driver_entered,
+        receipt_minted: false,
+        coverage_admission_rejection,
+    })
 }
 
 pub(super) fn execute_invalid_topology_through_kernel()
@@ -504,6 +655,9 @@ pub(super) struct DependencyTopologyKernel {
     exceptional_driver_keys: BTreeSet<CaseKey>,
     topology_expectations: BTreeMap<CaseKey, PreparedTopologyKernelExpectation>,
     invalid_topology_expectations: BTreeMap<CaseKey, PreparedInvalidTopologyKernelExpectation>,
+    replanning_expectations: BTreeMap<CaseKey, PreparedReplanningKernelExpectation>,
+    res03_expectation: Option<PreparedRes03KernelExpectation>,
+    res03_capture: Rc<RefCell<Res03TransportCapture>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -621,6 +775,303 @@ impl DependencyTopologyKernel {
                 ))
             })
             .collect()
+    }
+
+    fn replanning_coverage_requirements(
+        &self,
+    ) -> Result<Vec<CoverageRequirement>, TopologyKernelExecutionError> {
+        self.replanning_expectations
+            .iter()
+            .map(|(key, expectation)| {
+                let operation = expectation.operation_trace().first().ok_or_else(|| {
+                    TopologyKernelExecutionError::Coverage(format!(
+                        "{} has no replanning operation requirement",
+                        key.case_id().as_str()
+                    ))
+                })?;
+                Ok(CoverageRequirement::new(
+                    product_obligation_id(key.case_id().as_str()),
+                    product_family(MatrixCaseFamily::Replanning),
+                    RawDriverResult::new(expectation.raw_result()),
+                    operation,
+                    NormalizedPublicPreState::new(expectation.public_pre_readback()),
+                    NormalizedPublicReadback::new(expectation.public_post_readback()),
+                    PublicReadbackRequest::new(expectation.readback_request()),
+                ))
+            })
+            .collect()
+    }
+
+    fn res03_coverage_requirements(
+        &self,
+    ) -> Result<Vec<CoverageRequirement>, TopologyKernelExecutionError> {
+        let expectation = self.res03_expectation.as_ref().ok_or_else(|| {
+            TopologyKernelExecutionError::Coverage("RES-03 expectation is absent".into())
+        })?;
+        let operation = expectation.operation_trace().first().ok_or_else(|| {
+            TopologyKernelExecutionError::Coverage(
+                "RES-03 has no interruption operation requirement".into(),
+            )
+        })?;
+        Ok(vec![CoverageRequirement::new(
+            product_obligation_id("RES-03"),
+            product_family(MatrixCaseFamily::Resumption),
+            RawDriverResult::new(expectation.raw_result()),
+            operation,
+            NormalizedPublicPreState::new(expectation.public_pre_readback()),
+            NormalizedPublicReadback::new(expectation.public_post_readback()),
+            PublicReadbackRequest::new(expectation.readback_request()),
+        )])
+    }
+
+    fn execute_replanning_case(
+        &mut self,
+        case: &MatrixCase,
+        program: &super::dependency_replanning_program::ValidatedPublicProgram,
+    ) -> Result<AuthoritativeCaseReceipt, TopologyKernelExecutionError> {
+        let key = product_key(&case.id().as_str());
+        let expectation = self
+            .replanning_expectations
+            .get(&key)
+            .cloned()
+            .ok_or_else(|| {
+                TopologyKernelExecutionError::Registration(format!(
+                    "{} has no prepared replanning intent",
+                    case.id().as_str()
+                ))
+            })?;
+        let prepared = self
+            .registry
+            .prepare(
+                &key,
+                PreparationInputs::new(
+                    FixtureFacts::new("real isolated stdio replanning fixture"),
+                    NormalizedPublicPreState::new(expectation.public_pre_readback()),
+                    IndependentOracleState::new(expectation.public_post_readback()),
+                ),
+            )
+            .map_err(|error| TopologyKernelExecutionError::Kernel(format!("{error:?}")))?;
+        let resources = BTreeSet::from([
+            FixtureResource::new("stdio-runtime"),
+            FixtureResource::new("turso-database"),
+        ]);
+        let capture = Rc::new(RefCell::new(ReplanningTransportCapture::default()));
+        let fixture = FixtureExecutionCapabilities::with_declarative_driver(
+            ResourceOwner::new("replanning-stdio-fixture"),
+            Some(FreshPublicReadback::new(
+                PublicReadbackRequest::new(expectation.readback_request()),
+                1,
+                NormalizedPublicReadback::new(expectation.public_post_readback()),
+            )),
+            Box::new(ReplanningTransportDriver::new(
+                case.clone(),
+                program.clone(),
+                capture.clone(),
+            )),
+        )
+        .with_resources(resources.clone());
+        let executed = prepared
+            .admit_execution()
+            .execute_for_key(&key, fixture)
+            .map_err(|failure| {
+                TopologyKernelExecutionError::Kernel(format!("{:?}", failure.kind()))
+            })?;
+        let evidence = capture
+            .borrow_mut()
+            .outcome
+            .take()
+            .ok_or_else(|| {
+                TopologyKernelExecutionError::Runner(
+                    "admitted replanning driver returned no transport evidence".into(),
+                )
+            })?
+            .map_err(|error| TopologyKernelExecutionError::Runner(format!("{error:?}")))?;
+        if evidence.operation_trace() != expectation.operation_trace() {
+            return Err(TopologyKernelExecutionError::OperationTraceDivergence);
+        }
+        if evidence.raw_result() != expectation.raw_result() {
+            return Err(TopologyKernelExecutionError::RawResultDivergence);
+        }
+        if evidence.public_pre_readback() != expectation.public_pre_readback()
+            || evidence.public_post_readback() != expectation.public_post_readback()
+            || evidence.readback_request() != expectation.readback_request()
+        {
+            return Err(TopologyKernelExecutionError::Runner(format!(
+                "{} replanning readback divergence: expected pre={} post={} request={}; actual pre={} post={} request={}",
+                case.id().as_str(),
+                expectation.public_pre_readback(),
+                expectation.public_post_readback(),
+                expectation.readback_request(),
+                evidence.public_pre_readback(),
+                evidence.public_post_readback(),
+                evidence.readback_request(),
+            )));
+        }
+        let compared = executed.compare().map_err(|failure| match failure.kind() {
+            ComparisonFailureKind::RawResultMismatch => {
+                TopologyKernelExecutionError::RawResultDivergence
+            }
+            ComparisonFailureKind::PublicReadbackMismatch => {
+                TopologyKernelExecutionError::PublicReadbackDivergence
+            }
+        })?;
+        let cleanup = evidence.cleanup();
+        let closed = cleanup.spawned_processes == 0 && cleanup.database_residue == 0;
+        compared
+            .begin_cleanup()
+            .close(CleanupObservation::new(
+                if closed {
+                    resources.clone()
+                } else {
+                    Default::default()
+                },
+                if !closed {
+                    resources
+                } else {
+                    Default::default()
+                },
+                false,
+            ))
+            .map_err(|failure| {
+                TopologyKernelExecutionError::Cleanup(format!("{:?}", failure.kind()))
+            })
+            .map(|closed| closed.mint_receipt())
+    }
+
+    fn execute_res03_case(
+        &mut self,
+        _case: &MatrixCase,
+        _program: &super::dependency_replanning_program::ValidatedPublicProgram,
+    ) -> Result<(AuthoritativeCaseReceipt, Res03KernelDriverEvidence), TopologyKernelExecutionError>
+    {
+        let key = product_key("RES-03");
+        let expectation = self.res03_expectation.clone().ok_or_else(|| {
+            TopologyKernelExecutionError::Registration(
+                "RES-03 has no prepared interruption intent".into(),
+            )
+        })?;
+        let prepared = self
+            .registry
+            .prepare(
+                &key,
+                PreparationInputs::new(
+                    FixtureFacts::new("isolated RES-03 private interruption fixture"),
+                    NormalizedPublicPreState::new(expectation.public_pre_readback()),
+                    IndependentOracleState::new(expectation.public_post_readback()),
+                ),
+            )
+            .map_err(|error| TopologyKernelExecutionError::Kernel(format!("{error:?}")))?;
+        let resources = BTreeSet::from([
+            FixtureResource::new("private-process"),
+            FixtureResource::new("process-reaper"),
+            FixtureResource::new("fixture-root"),
+            FixtureResource::new("turso-database"),
+        ]);
+        let fixture = FixtureExecutionCapabilities::new(
+            ResourceOwner::new("res03-private-interruption-fixture"),
+            Some(FreshPublicReadback::new(
+                PublicReadbackRequest::new(expectation.readback_request()),
+                1,
+                NormalizedPublicReadback::new(expectation.public_post_readback()),
+            )),
+        )
+        .with_resources(resources.clone());
+        let executed = prepared
+            .admit_execution()
+            .execute_for_key(&key, fixture)
+            .map_err(|failure| {
+                TopologyKernelExecutionError::Kernel(format!("{:?}", failure.kind()))
+            })?;
+        let evidence = self
+            .res03_capture
+            .borrow_mut()
+            .outcome
+            .take()
+            .ok_or_else(|| {
+                TopologyKernelExecutionError::Runner(
+                    "private interruption driver returned no actual evidence".into(),
+                )
+            })?
+            .map_err(|error| TopologyKernelExecutionError::Runner(format!("{error:?}")))?;
+        if evidence.operation_trace() != expectation.operation_trace() {
+            return Err(TopologyKernelExecutionError::OperationTraceDivergence);
+        }
+        if evidence.raw_result() != expectation.raw_result() {
+            return Err(TopologyKernelExecutionError::RawResultDivergence);
+        }
+        if evidence.public_pre_readback() != expectation.public_pre_readback()
+            || evidence.public_post_readback() != expectation.public_post_readback()
+            || evidence.readback_request() != expectation.readback_request()
+            || evidence.interruption_classification() != "lifecycle.planning_snapshot_proposed"
+            || evidence.interruption_point() != "before_commit"
+            || evidence.failure_code() != "backend_error"
+            || !evidence.failure_retryable()
+            || evidence.failure_interruption() != "before_commit"
+            || evidence.durable_pre_state() != evidence.durable_post_state()
+            || evidence.retry_planning_event_delta() != 1
+            || evidence.retry_role_event_delta() != 1
+            || evidence
+                .retry_public_readback()
+                .pointer("/scope/lifecycle_stage")
+                .and_then(serde_json::Value::as_str)
+                != Some("planning_review")
+            || evidence
+                .retry_public_readback()
+                .pointer("/scope/planning/candidate")
+                .is_none_or(serde_json::Value::is_null)
+        {
+            return Err(TopologyKernelExecutionError::Runner(format!(
+                "RES-03 interruption divergence: expected pre={} post={} request={}; actual pre={} post={} request={} classification={} point={} failure={}/{}/{} durable_pre={} durable_post={} retry_deltas={}/{} retry_public={} cleanup={:?}",
+                expectation.public_pre_readback(),
+                expectation.public_post_readback(),
+                expectation.readback_request(),
+                evidence.public_pre_readback(),
+                evidence.public_post_readback(),
+                evidence.readback_request(),
+                evidence.interruption_classification(),
+                evidence.interruption_point(),
+                evidence.failure_code(),
+                evidence.failure_retryable(),
+                evidence.failure_interruption(),
+                evidence.durable_pre_state(),
+                evidence.durable_post_state(),
+                evidence.retry_planning_event_delta(),
+                evidence.retry_role_event_delta(),
+                evidence.retry_public_readback(),
+                evidence.cleanup(),
+            )));
+        }
+        let compared = executed.compare().map_err(|failure| match failure.kind() {
+            ComparisonFailureKind::RawResultMismatch => {
+                TopologyKernelExecutionError::RawResultDivergence
+            }
+            ComparisonFailureKind::PublicReadbackMismatch => {
+                TopologyKernelExecutionError::PublicReadbackDivergence
+            }
+        })?;
+        let cleanup = evidence.cleanup();
+        let closed =
+            cleanup.live_processes == 0 && !cleanup.pending_reaper && !cleanup.retained_fixture;
+        let receipt = compared
+            .begin_cleanup()
+            .close(CleanupObservation::new(
+                if closed {
+                    resources.clone()
+                } else {
+                    Default::default()
+                },
+                if !closed {
+                    resources
+                } else {
+                    Default::default()
+                },
+                cleanup.retained_fixture,
+            ))
+            .map_err(|failure| {
+                TopologyKernelExecutionError::Cleanup(format!("{:?}", failure.kind()))
+            })?
+            .mint_receipt();
+        Ok((receipt, evidence))
     }
 
     fn execute_topology_case(
@@ -867,6 +1318,9 @@ pub(super) fn register_c05_product_cases()
     let mut exceptional_driver_keys = BTreeSet::new();
     let mut topology_expectations = BTreeMap::new();
     let mut invalid_topology_expectations = BTreeMap::new();
+    let mut replanning_expectations = BTreeMap::new();
+    let mut res03_expectation = None;
+    let res03_capture = Rc::new(RefCell::new(Res03TransportCapture::default()));
 
     for row in matrix
         .cases()
@@ -905,12 +1359,20 @@ pub(super) fn register_c05_product_cases()
         let invalid_topology_expectation = (row.family() == MatrixCaseFamily::InvalidTopology)
             .then(|| prepare_invalid_topology_kernel_expectation(row, program))
             .transpose()?;
+        let replanning_expectation = (row.family() == MatrixCaseFamily::Replanning)
+            .then(|| prepare_replanning_kernel_expectation(row, program))
+            .transpose()?;
+        let row_res03_expectation = (row.family() == MatrixCaseFamily::Resumption)
+            .then(|| prepare_res03_kernel_expectation(row, program))
+            .transpose()?;
         expectation_bindings.push(ExpectationBinding::new(
             key.clone(),
             Box::new(MatrixExpectationProvider::new(
                 row,
                 topology_expectation.clone(),
                 invalid_topology_expectation.clone(),
+                replanning_expectation.clone(),
+                row_res03_expectation.clone(),
             )),
         ));
         if let Some(expectation) = topology_expectation {
@@ -918,6 +1380,12 @@ pub(super) fn register_c05_product_cases()
         }
         if let Some(expectation) = invalid_topology_expectation {
             invalid_topology_expectations.insert(key.clone(), expectation);
+        }
+        if let Some(expectation) = replanning_expectation {
+            replanning_expectations.insert(key.clone(), expectation);
+        }
+        if let Some(expectation) = row_res03_expectation {
+            res03_expectation = Some(expectation);
         }
         expectation_keys.insert(key.clone());
 
@@ -927,7 +1395,10 @@ pub(super) fn register_c05_product_cases()
                 key,
                 Some(ExceptionalCapability::PrivateInterruption),
                 Some(RES03_EXCEPTION_JUSTIFICATION.to_owned()),
-                Some(Box::new(Res03InterruptionDriver)),
+                Some(Box::new(Res03InterruptionDriver::new(
+                    res03_capture.clone(),
+                    Res03PrivateControl::new(program.token(), program.required_readback()),
+                ))),
             ));
             ProductDriverRegistration::Exceptional {
                 capability: ExceptionalCapability::PrivateInterruption,
@@ -967,6 +1438,9 @@ pub(super) fn register_c05_product_cases()
         exceptional_driver_keys,
         topology_expectations,
         invalid_topology_expectations,
+        replanning_expectations,
+        res03_expectation,
+        res03_capture,
     })
 }
 
@@ -983,11 +1457,8 @@ fn product_obligation(row: &MatrixCase) -> CoverageObligation {
     match row.family() {
         MatrixCaseFamily::Topology => product_obligation_id(&row.id().as_str()),
         MatrixCaseFamily::InvalidTopology => product_obligation_id(&row.id().as_str()),
-        MatrixCaseFamily::Replanning => {
-            CoverageObligation::new("c05-replanning").expect("stable replanning obligation")
-        }
-        MatrixCaseFamily::Resumption => {
-            CoverageObligation::new("c05-resumption").expect("stable resumption obligation")
+        MatrixCaseFamily::Replanning | MatrixCaseFamily::Resumption => {
+            product_obligation_id(&row.id().as_str())
         }
         MatrixCaseFamily::Coverage => panic!("coordination rows have no product obligation"),
     }
@@ -1027,6 +1498,8 @@ struct MatrixExpectationProvider {
     required_readback: Box<str>,
     topology: Option<PreparedTopologyKernelExpectation>,
     invalid_topology: Option<PreparedInvalidTopologyKernelExpectation>,
+    replanning: Option<PreparedReplanningKernelExpectation>,
+    res03: Option<PreparedRes03KernelExpectation>,
 }
 
 impl MatrixExpectationProvider {
@@ -1034,6 +1507,8 @@ impl MatrixExpectationProvider {
         row: &MatrixCase,
         topology: Option<PreparedTopologyKernelExpectation>,
         invalid_topology: Option<PreparedInvalidTopologyKernelExpectation>,
+        replanning: Option<PreparedReplanningKernelExpectation>,
+        res03: Option<PreparedRes03KernelExpectation>,
     ) -> Self {
         Self {
             case_id: row.id().as_str().into(),
@@ -1041,6 +1516,8 @@ impl MatrixExpectationProvider {
             required_readback: row.required_readback().into(),
             topology,
             invalid_topology,
+            replanning,
+            res03,
         }
     }
 }
@@ -1077,6 +1554,26 @@ impl ExpectationProvider for MatrixExpectationProvider {
                     NormalizedPublicReadback::new(expectation.public_post_readback()),
                     0,
                     if expectation.public_pre_readback() == expectation.public_post_readback() {
+                        OracleClosure::NoEffect
+                    } else {
+                        OracleClosure::Successor(IndependentOracleState::new(
+                            expectation.public_post_readback(),
+                        ))
+                    },
+                ),
+            ));
+        }
+        if let Some(expectation) = self.replanning.as_ref().or(self.res03.as_ref()) {
+            let no_effect = expectation.public_pre_readback() == expectation.public_post_readback();
+            return Ok(PreparedExpectation::for_execution(
+                "independent replanning or interruption expectation",
+                ExecutionExpectation::new(
+                    MutationKind::Ordinary,
+                    RawDriverResult::new(expectation.raw_result()),
+                    PublicReadbackRequest::new(expectation.readback_request()),
+                    NormalizedPublicReadback::new(expectation.public_post_readback()),
+                    0,
+                    if no_effect {
                         OracleClosure::NoEffect
                     } else {
                         OracleClosure::Successor(IndependentOracleState::new(
@@ -1196,6 +1693,67 @@ struct InvalidTopologyTransportDriver {
     program: super::dependency_replanning_program::ValidatedPublicProgram,
     divergence: Option<InvalidTopologyEvidenceDivergence>,
     capture: Rc<RefCell<InvalidTopologyTransportCapture>>,
+}
+
+#[derive(Default)]
+struct ReplanningTransportCapture {
+    outcome: Option<Result<ReplanningKernelDriverEvidence, TopologyExecutionError>>,
+}
+
+struct ReplanningTransportDriver {
+    case: MatrixCase,
+    program: super::dependency_replanning_program::ValidatedPublicProgram,
+    capture: Rc<RefCell<ReplanningTransportCapture>>,
+}
+
+impl ReplanningTransportDriver {
+    fn new(
+        case: MatrixCase,
+        program: super::dependency_replanning_program::ValidatedPublicProgram,
+        capture: Rc<RefCell<ReplanningTransportCapture>>,
+    ) -> Self {
+        Self {
+            case,
+            program,
+            capture,
+        }
+    }
+}
+
+impl case_kernel::sealed::CaseDriver for ReplanningTransportDriver {}
+
+impl CaseDriver for ReplanningTransportDriver {
+    fn execute(
+        &mut self,
+        permit: ExecutionPermit,
+        binding: ValidatedDriverBinding<'_>,
+        _capabilities: &mut DriverExecutionCapabilities,
+    ) -> DriverExecution {
+        debug_assert_eq!(permit.key(), binding.key());
+        debug_assert!(binding.program().is_some());
+        let outcome = execute_replanning_for_kernel(&self.case, &self.program);
+        let execution = match &outcome {
+            Ok(evidence) => {
+                let operations = evidence
+                    .operation_trace()
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                DriverExecution::new(
+                    ExecutedOperationTrace::new(&operations),
+                    RawDriverResult::new(evidence.raw_result()),
+                    PublicReadbackRequest::new(evidence.readback_request()),
+                )
+            }
+            Err(_) => DriverExecution::new(
+                ExecutedOperationTrace::new(&[]),
+                RawDriverResult::new("replanning_transport_failed"),
+                PublicReadbackRequest::new(self.program.required_readback()),
+            ),
+        };
+        self.capture.borrow_mut().outcome = Some(outcome);
+        execution
+    }
 }
 
 impl InvalidTopologyTransportDriver {
@@ -1338,7 +1896,22 @@ fn expected_result_class(result: ExpectedResult) -> &'static str {
     }
 }
 
-struct Res03InterruptionDriver;
+#[derive(Default)]
+struct Res03TransportCapture {
+    entered: bool,
+    outcome: Option<Result<Res03KernelDriverEvidence, TopologyExecutionError>>,
+}
+
+struct Res03InterruptionDriver {
+    capture: Rc<RefCell<Res03TransportCapture>>,
+    control: Res03PrivateControl,
+}
+
+impl Res03InterruptionDriver {
+    fn new(capture: Rc<RefCell<Res03TransportCapture>>, control: Res03PrivateControl) -> Self {
+        Self { capture, control }
+    }
+}
 
 impl case_kernel::sealed::CaseDriver for Res03InterruptionDriver {}
 
@@ -1354,10 +1927,30 @@ impl CaseDriver for Res03InterruptionDriver {
             binding.capability(),
             Some(ExceptionalCapability::PrivateInterruption)
         );
-        DriverExecution::new(
-            ExecutedOperationTrace::new(&["coordinator_publish"]),
-            RawDriverResult::new("retryable_backend_failure"),
-            PublicReadbackRequest::new("no candidate review action lifecycle or cursor residue"),
-        )
+        self.capture.borrow_mut().entered = true;
+        let outcome = execute_res03_for_kernel(&self.control);
+        let execution = match &outcome {
+            Ok(evidence) => {
+                let operations = evidence
+                    .operation_trace()
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                DriverExecution::new(
+                    ExecutedOperationTrace::new(&operations),
+                    RawDriverResult::new(evidence.raw_result()),
+                    PublicReadbackRequest::new(evidence.readback_request()),
+                )
+            }
+            Err(_) => DriverExecution::new(
+                ExecutedOperationTrace::new(&[]),
+                RawDriverResult::new("res03_private_interruption_failed"),
+                PublicReadbackRequest::new(
+                    "no candidate review action lifecycle or cursor residue",
+                ),
+            ),
+        };
+        self.capture.borrow_mut().outcome = Some(outcome);
+        execution
     }
 }

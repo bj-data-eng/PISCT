@@ -13,7 +13,8 @@ use super::{
         SCENARIO_ID, TopologyEvidenceDivergence, TopologyKernelExecutionError,
         execute_invalid_topology_through_kernel, execute_invalid_topology_with_divergence_for_test,
         execute_partial_batch_evidence_mutation_for_test,
-        execute_partial_batch_half_evidence_mutation_for_test,
+        execute_partial_batch_half_evidence_mutation_for_test, execute_replanning_through_kernel,
+        execute_res03_through_kernel, execute_res03_without_prepared_intent_for_test,
         execute_topology_before_preparation_for_test, execute_topology_through_kernel,
         execute_topology_with_divergence_for_test, register_c05_product_cases,
     },
@@ -616,4 +617,143 @@ fn partial_batch_effect_cannot_earn_kernel_credit() {
             Err(TopologyKernelExecutionError::PublicReadbackDivergence)
         );
     }
+}
+
+#[test]
+fn replanning_cases_require_prepared_successor_readback_before_receipt() {
+    let run = execute_replanning_through_kernel()
+        .expect("the three ordinary replanning programs must close through the shared kernel");
+    let case_ids = run
+        .receipts()
+        .iter()
+        .map(|receipt| receipt.view().key().case_id().as_str())
+        .collect::<Vec<_>>();
+
+    assert_eq!(case_ids, ["RPL-01", "RPL-02", "RPL-03"]);
+    assert_eq!(case_ids.iter().copied().collect::<BTreeSet<_>>().len(), 3);
+    for receipt in run.receipts() {
+        let evidence = receipt.view();
+        let raw: serde_json::Value = serde_json::from_str(evidence.raw_result().as_str())
+            .expect("replanning RawDriverResult must be compact JSON");
+        assert_eq!(raw["target"], "P01");
+        assert!(matches!(
+            raw["class"]["kind"].as_str(),
+            Some("success" | "coordination_rejected")
+        ));
+        assert_eq!(
+            evidence.public_readback().request(),
+            evidence.driver_readback_request()
+        );
+        assert_eq!(
+            evidence.cleanup().closed_resources(),
+            evidence.registered_resources()
+        );
+        assert!(evidence.cleanup().residual_resources().is_empty());
+    }
+
+    let rpl01 = run.receipts()[0].view();
+    let rpl01_pre: serde_json::Value =
+        serde_json::from_str(rpl01.public_pre_state().as_str()).expect("RPL-01 pre-readback");
+    let rpl01_post: serde_json::Value =
+        serde_json::from_str(rpl01.public_readback().normalized().as_str())
+            .expect("RPL-01 successor readback");
+    assert_eq!(rpl01_pre["candidate_active"], false);
+    assert_eq!(rpl01_post["candidate_active"], true);
+    assert_eq!(rpl01_post["candidate_review_state"], "checked_out");
+    assert_eq!(rpl01_post["candidate_review_matches_candidate"], true);
+
+    for receipt in &run.receipts()[1..] {
+        let evidence = receipt.view();
+        assert_eq!(
+            evidence.public_pre_state().as_str(),
+            evidence.public_readback().normalized().as_str(),
+            "frozen and nested candidate rejections require exact no-effect readback"
+        );
+    }
+}
+
+#[test]
+fn private_interruption_driver_cannot_mint_or_credit_res03() {
+    let evidence = execute_res03_without_prepared_intent_for_test()
+        .expect("missing prepared intent must fail before private interruption control");
+
+    assert_eq!(
+        evidence.failure,
+        TopologyKernelExecutionError::PreparationRequired
+    );
+    assert!(!evidence.driver_entered);
+    assert!(!evidence.receipt_minted);
+    assert_eq!(
+        evidence.coverage_admission_rejection,
+        Some(CoverageRejectionKind::NonAuthoritativeClaim)
+    );
+}
+
+#[test]
+fn res03_rollback_and_retry_close_with_zero_live_processes() {
+    let run = execute_res03_through_kernel()
+        .expect("RES-03 must close through its sole private-interruption driver and shared kernel");
+    let [receipt] = run.receipts() else {
+        panic!("RES-03 must mint exactly one authoritative kernel receipt");
+    };
+    let evidence = receipt.view();
+    let raw: serde_json::Value = serde_json::from_str(evidence.raw_result().as_str())
+        .expect("RES-03 RawDriverResult must be compact JSON");
+
+    assert_eq!(evidence.key().case_id().as_str(), "RES-03");
+    assert_eq!(
+        raw["operations"],
+        serde_json::json!(["coordinator_publish"])
+    );
+    assert_eq!(raw["target"], "P02");
+    assert_eq!(raw["class"]["kind"], "retryable_backend_failure");
+    assert_eq!(
+        evidence.public_pre_state().as_str(),
+        evidence.public_readback().normalized().as_str(),
+        "before-commit interruption must leave exact public state unchanged"
+    );
+    assert_eq!(
+        evidence.binding(),
+        &super::case_kernel::DriverBindingEvidence::Exceptional(
+            ExceptionalCapability::PrivateInterruption
+        )
+    );
+    assert_eq!(
+        evidence.cleanup().closed_resources(),
+        evidence.registered_resources()
+    );
+    assert!(evidence.cleanup().residual_resources().is_empty());
+    assert!(!evidence.cleanup().retained_diagnostic_fixture());
+    let interruption = run.interruption();
+    assert_eq!(
+        interruption.interruption_classification(),
+        "lifecycle.planning_snapshot_proposed"
+    );
+    assert_eq!(interruption.interruption_point(), "before_commit");
+    assert_eq!(interruption.failure_code(), "backend_error");
+    assert!(interruption.failure_retryable());
+    assert_eq!(interruption.failure_interruption(), "before_commit");
+    assert_eq!(
+        interruption.durable_pre_state(),
+        interruption.durable_post_state()
+    );
+    assert_eq!(interruption.retry_planning_event_delta(), 1);
+    assert_eq!(interruption.retry_role_event_delta(), 1);
+    assert_eq!(
+        interruption
+            .retry_public_readback()
+            .pointer("/scope/lifecycle_stage")
+            .and_then(serde_json::Value::as_str),
+        Some("planning_review")
+    );
+    assert!(
+        interruption
+            .retry_public_readback()
+            .pointer("/scope/planning/candidate")
+            .is_some_and(|candidate| !candidate.is_null())
+    );
+    assert_eq!(interruption.cleanup().spawned_processes, 1);
+    assert_eq!(interruption.cleanup().live_processes, 0);
+    assert!(!interruption.cleanup().pending_reaper);
+    assert!(!interruption.cleanup().retained_fixture);
 }

@@ -21,9 +21,9 @@ use super::{
     },
     dependency_replanning_program::{
         CaptureSlot, CapturedBindings, CapturedValue, CaseSemantic, DependencyMutation,
-        DependencyMutationKind, DependencyReplanningPrograms, DocumentMutation, PublicOperation,
-        PublicRequestShape, ReviewLifecycleState, TaskLifecycleState, TaskReference,
-        ValidatedPublicProgram,
+        DependencyMutationKind, DependencyReplanningPrograms, DocumentMutation, ProgramToken,
+        PublicOperation, PublicRequestShape, ReviewLifecycleState, TaskLifecycleState,
+        TaskReference, ValidatedPublicProgram,
     },
     dependency_replanning_receipt::{
         AuthoritativeTestReceipt, CapturedAssignmentState, CapturedPlanningState,
@@ -460,6 +460,176 @@ pub(super) struct InvalidTopologyKernelDriverEvidence {
     cleanup: CleanupReport,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PreparedReplanningKernelExpectation {
+    raw_result: String,
+    operation_trace: Vec<String>,
+    public_pre_readback: String,
+    public_post_readback: String,
+    readback_request: String,
+}
+
+pub(super) type PreparedRes03KernelExpectation = PreparedReplanningKernelExpectation;
+
+impl PreparedReplanningKernelExpectation {
+    pub(super) fn raw_result(&self) -> &str {
+        &self.raw_result
+    }
+
+    pub(super) fn operation_trace(&self) -> &[String] {
+        &self.operation_trace
+    }
+
+    pub(super) fn public_pre_readback(&self) -> &str {
+        &self.public_pre_readback
+    }
+
+    pub(super) fn public_post_readback(&self) -> &str {
+        &self.public_post_readback
+    }
+
+    pub(super) fn readback_request(&self) -> &str {
+        &self.readback_request
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReplanningKernelDriverEvidence {
+    raw_result: String,
+    operation_trace: Vec<String>,
+    public_pre_readback: String,
+    public_post_readback: String,
+    readback_request: String,
+    cleanup: CleanupReport,
+}
+
+impl ReplanningKernelDriverEvidence {
+    pub(super) fn raw_result(&self) -> &str {
+        &self.raw_result
+    }
+
+    pub(super) fn operation_trace(&self) -> &[String] {
+        &self.operation_trace
+    }
+
+    pub(super) fn public_pre_readback(&self) -> &str {
+        &self.public_pre_readback
+    }
+
+    pub(super) fn public_post_readback(&self) -> &str {
+        &self.public_post_readback
+    }
+
+    pub(super) fn readback_request(&self) -> &str {
+        &self.readback_request
+    }
+
+    pub(super) const fn cleanup(&self) -> &CleanupReport {
+        &self.cleanup
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Res03KernelDriverEvidence {
+    raw_result: String,
+    operation_trace: Vec<String>,
+    public_pre_readback: String,
+    public_post_readback: String,
+    readback_request: String,
+    interruption_classification: String,
+    interruption_point: String,
+    failure_code: String,
+    failure_retryable: bool,
+    failure_interruption: String,
+    durable_pre_state: String,
+    durable_post_state: String,
+    retry_public_readback: Value,
+    retry_planning_event_delta: u64,
+    retry_role_event_delta: usize,
+    cleanup: Res03ObservedCleanup,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Res03PrivateControl {
+    program_token: ProgramToken,
+    readback_request: String,
+}
+
+impl Res03PrivateControl {
+    pub(super) fn new(program_token: ProgramToken, readback_request: &str) -> Self {
+        Self {
+            program_token,
+            readback_request: readback_request.to_owned(),
+        }
+    }
+}
+
+impl Res03KernelDriverEvidence {
+    pub(super) fn raw_result(&self) -> &str {
+        &self.raw_result
+    }
+
+    pub(super) fn operation_trace(&self) -> &[String] {
+        &self.operation_trace
+    }
+
+    pub(super) fn public_pre_readback(&self) -> &str {
+        &self.public_pre_readback
+    }
+
+    pub(super) fn public_post_readback(&self) -> &str {
+        &self.public_post_readback
+    }
+
+    pub(super) fn readback_request(&self) -> &str {
+        &self.readback_request
+    }
+
+    pub(super) fn interruption_classification(&self) -> &str {
+        &self.interruption_classification
+    }
+
+    pub(super) fn interruption_point(&self) -> &str {
+        &self.interruption_point
+    }
+
+    pub(super) fn failure_code(&self) -> &str {
+        &self.failure_code
+    }
+
+    pub(super) const fn failure_retryable(&self) -> bool {
+        self.failure_retryable
+    }
+
+    pub(super) fn failure_interruption(&self) -> &str {
+        &self.failure_interruption
+    }
+
+    pub(super) fn durable_pre_state(&self) -> &str {
+        &self.durable_pre_state
+    }
+
+    pub(super) fn durable_post_state(&self) -> &str {
+        &self.durable_post_state
+    }
+
+    pub(super) const fn retry_public_readback(&self) -> &Value {
+        &self.retry_public_readback
+    }
+
+    pub(super) const fn retry_planning_event_delta(&self) -> u64 {
+        self.retry_planning_event_delta
+    }
+
+    pub(super) const fn retry_role_event_delta(&self) -> usize {
+        self.retry_role_event_delta
+    }
+
+    pub(super) const fn cleanup(&self) -> &Res03ObservedCleanup {
+        &self.cleanup
+    }
+}
+
 impl InvalidTopologyKernelDriverEvidence {
     pub(super) fn raw_result(&self) -> &str {
         &self.raw_result
@@ -706,6 +876,20 @@ struct InvalidTopologyKernelReadback {
     foreign_project_unchanged: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct ReplanningKernelReadback {
+    target: String,
+    stage: String,
+    allocation_cursor: u64,
+    lifecycle_revision: u64,
+    accepted_basis_active: bool,
+    candidate_active: bool,
+    candidate_review_state: Option<String>,
+    candidate_review_matches_candidate: bool,
+    interrupted_stage: Option<String>,
+    task_one_state: String,
+}
+
 pub(super) fn prepare_topology_kernel_expectation(
     case: &MatrixCase,
     program: &ValidatedPublicProgram,
@@ -882,6 +1066,289 @@ pub(super) fn execute_invalid_topology_for_kernel(
         readback_request: program.required_readback().to_owned(),
         cleanup: execution.cleanup,
     })
+}
+
+pub(super) fn prepare_replanning_kernel_expectation(
+    case: &MatrixCase,
+    program: &ValidatedPublicProgram,
+) -> Result<PreparedReplanningKernelExpectation, TopologyExecutionError> {
+    if case.family() != CaseFamily::Replanning || program.case_id() != case.id() {
+        return Err(TopologyExecutionError::Program(
+            "replanning kernel expectation requires one matching RPL program".into(),
+        ));
+    }
+    let operation_trace = program
+        .result_operations()
+        .into_iter()
+        .map(|operation| operation.tool().to_owned())
+        .collect::<Vec<_>>();
+    let (public_pre_readback, public_post_readback) =
+        expected_replanning_kernel_readbacks(program)?;
+    Ok(PreparedReplanningKernelExpectation {
+        raw_result: encode_raw_driver_result(
+            &operation_trace,
+            "P01",
+            expected_public_result_class(case.expected_result()),
+        )?,
+        operation_trace,
+        public_pre_readback,
+        public_post_readback,
+        readback_request: program.required_readback().to_owned(),
+    })
+}
+
+pub(super) fn execute_replanning_for_kernel(
+    case: &MatrixCase,
+    program: &ValidatedPublicProgram,
+) -> Result<ReplanningKernelDriverEvidence, TopologyExecutionError> {
+    if case.family() != CaseFamily::Replanning || program.case_id() != case.id() {
+        return Err(TopologyExecutionError::Program(
+            "replanning kernel driver requires one matching RPL program".into(),
+        ));
+    }
+    let tasks = TopologyTasks::new();
+    let label = format!("p04-c07-t05-{}", case.id().as_str().to_lowercase());
+    let mut scenario = LifecycleScenario::new(&label, REPLANNING_RERUN).map_err(fixture)?;
+    establish_four_task_project(&mut scenario, "P01")?;
+    let semantic = program.descriptor().semantic;
+    let active_worker = (semantic == CaseSemantic::Rpl02)
+        .then(|| reserve_replanning_worker(&mut scenario))
+        .transpose()?;
+    let prepared = prepare_and_execute_replanning_row(
+        &mut scenario,
+        &tasks,
+        semantic,
+        active_worker.as_ref(),
+    )?;
+    let pre_readback = captured_readback(&prepared.pre_status, &tasks, 0)?;
+    let (transport_result, post_status) = prepared.execute(&mut scenario, &tasks)?;
+    let post_readback = captured_readback(
+        &post_status,
+        &tasks,
+        u64::from(semantic == CaseSemantic::Rpl01),
+    )?;
+    let repeated = scenario.status("P01").map_err(fixture)?;
+    if repeated != post_status {
+        return Err(TopologyExecutionError::PublicReadback(
+            "replanning final status was not byte-stable".into(),
+        ));
+    }
+    let operation_trace = transport_result.operation_names.clone();
+    let raw_result = encode_raw_driver_result(
+        &operation_trace,
+        &transport_result.target,
+        transport_result.class,
+    )?;
+    let public_pre_readback = actual_replanning_kernel_readback(&pre_readback, &tasks)?;
+    let public_post_readback = actual_replanning_kernel_readback(&post_readback, &tasks)?;
+    let workspace = pre_readback.workspace.clone();
+    let cleanup = scenario.finish_with_cleanup_report().map_err(fixture)?;
+    Ok(ReplanningKernelDriverEvidence {
+        raw_result,
+        operation_trace,
+        public_pre_readback,
+        public_post_readback,
+        readback_request: program.required_readback().to_owned(),
+        cleanup: CleanupReport {
+            owner: label,
+            workspace,
+            spawned_processes: cleanup.spawned_processes,
+            database_residue: cleanup.database_residue,
+        },
+    })
+}
+
+pub(super) fn prepare_res03_kernel_expectation(
+    case: &MatrixCase,
+    program: &ValidatedPublicProgram,
+) -> Result<PreparedRes03KernelExpectation, TopologyExecutionError> {
+    if case.family() != CaseFamily::Resumption
+        || case.id().as_str() != "RES-03"
+        || program.case_id() != case.id()
+    {
+        return Err(TopologyExecutionError::Program(
+            "RES-03 kernel expectation requires the reviewed resumption program".into(),
+        ));
+    }
+    let operation_trace = program
+        .result_operations()
+        .into_iter()
+        .map(|operation| operation.tool().to_owned())
+        .collect::<Vec<_>>();
+    let readback = serialize_replanning_kernel_readback(ReplanningKernelReadback {
+        target: "P02".into(),
+        stage: "implementation".into(),
+        allocation_cursor: 2,
+        lifecycle_revision: 0,
+        accepted_basis_active: true,
+        candidate_active: false,
+        candidate_review_state: None,
+        candidate_review_matches_candidate: false,
+        interrupted_stage: None,
+        task_one_state: "checked_out".into(),
+    })?;
+    Ok(PreparedReplanningKernelExpectation {
+        raw_result: encode_raw_driver_result(
+            &operation_trace,
+            "P02",
+            PublicResultClass::RetryableBackendFailure,
+        )?,
+        operation_trace,
+        public_pre_readback: readback.clone(),
+        public_post_readback: readback,
+        readback_request: program.required_readback().to_owned(),
+    })
+}
+
+pub(super) fn execute_res03_for_kernel(
+    control: &Res03PrivateControl,
+) -> Result<Res03KernelDriverEvidence, TopologyExecutionError> {
+    let mut tasks = TopologyTasks::new();
+    tasks.paths = [1_u16, 2, 3, 4].map(|number| format!("P02/I01/S01/C01/T{number:02}"));
+    let execution = execute_res03_private_artifact(&control.program_token, &tasks)?;
+    let operation_trace = execution.evidence.result.operation_names.clone();
+    Ok(Res03KernelDriverEvidence {
+        raw_result: encode_raw_driver_result(
+            &operation_trace,
+            execution.evidence.result.target.as_str(),
+            execution.evidence.result.class,
+        )?,
+        operation_trace,
+        public_pre_readback: actual_replanning_kernel_readback(
+            &execution.evidence.pre_readback,
+            &tasks,
+        )?,
+        public_post_readback: actual_replanning_kernel_readback(
+            &execution.evidence.post_readback,
+            &tasks,
+        )?,
+        readback_request: control.readback_request.clone(),
+        interruption_classification: execution.artifact.interruption_classification.clone(),
+        interruption_point: execution.artifact.interruption_point.clone(),
+        failure_code: execution.artifact.failure.code.clone(),
+        failure_retryable: execution.artifact.failure.retryable,
+        failure_interruption: execution.artifact.failure.interruption.clone(),
+        durable_pre_state: serde_json::to_string(&execution.artifact.pre_state)
+            .map_err(|error| TopologyExecutionError::Receipt(error.to_string()))?,
+        durable_post_state: serde_json::to_string(&execution.artifact.post_state)
+            .map_err(|error| TopologyExecutionError::Receipt(error.to_string()))?,
+        retry_public_readback: execution.artifact.retry_state.public.clone(),
+        retry_planning_event_delta: execution.artifact.retry_planning_event_delta,
+        retry_role_event_delta: execution.artifact.retry_role_event_delta,
+        cleanup: execution.cleanup,
+    })
+}
+
+fn expected_replanning_kernel_readbacks(
+    program: &ValidatedPublicProgram,
+) -> Result<(String, String), TopologyExecutionError> {
+    let (pre, post) = match program.descriptor().semantic {
+        CaseSemantic::Rpl01 => (
+            ReplanningKernelReadback {
+                target: "P01".into(),
+                stage: "implementation".into(),
+                allocation_cursor: 8,
+                lifecycle_revision: 0,
+                accepted_basis_active: true,
+                candidate_active: false,
+                candidate_review_state: None,
+                candidate_review_matches_candidate: false,
+                interrupted_stage: None,
+                task_one_state: "pending".into(),
+            },
+            ReplanningKernelReadback {
+                target: "P01".into(),
+                stage: "replanning_review".into(),
+                allocation_cursor: 8,
+                lifecycle_revision: 1,
+                accepted_basis_active: true,
+                candidate_active: true,
+                candidate_review_state: Some("checked_out".into()),
+                candidate_review_matches_candidate: true,
+                interrupted_stage: Some("implementation".into()),
+                task_one_state: "pending".into(),
+            },
+        ),
+        CaseSemantic::Rpl02 => {
+            let state = ReplanningKernelReadback {
+                target: "P01".into(),
+                stage: "replanning_review".into(),
+                allocation_cursor: 8,
+                lifecycle_revision: 0,
+                accepted_basis_active: true,
+                candidate_active: true,
+                candidate_review_state: Some("pending".into()),
+                candidate_review_matches_candidate: true,
+                interrupted_stage: Some("implementation".into()),
+                task_one_state: "checked_out".into(),
+            };
+            (state.clone(), state)
+        }
+        CaseSemantic::Rpl03 => {
+            let state = ReplanningKernelReadback {
+                target: "P01".into(),
+                stage: "replanning_review".into(),
+                allocation_cursor: 8,
+                lifecycle_revision: 0,
+                accepted_basis_active: true,
+                candidate_active: true,
+                candidate_review_state: Some("pending".into()),
+                candidate_review_matches_candidate: true,
+                interrupted_stage: Some("implementation".into()),
+                task_one_state: "pending".into(),
+            };
+            (state.clone(), state)
+        }
+        other => {
+            return Err(TopologyExecutionError::Program(format!(
+                "non-RPL semantic {other:?} reached replanning expectation preparation"
+            )));
+        }
+    };
+    Ok((
+        serialize_replanning_kernel_readback(pre)?,
+        serialize_replanning_kernel_readback(post)?,
+    ))
+}
+
+fn actual_replanning_kernel_readback(
+    readback: &CapturedPublicReadback,
+    tasks: &TopologyTasks,
+) -> Result<String, TopologyExecutionError> {
+    let candidate = readback.state.planning.candidate_snapshot_id.as_deref();
+    let review = readback.state.planning.review_assignment.as_ref();
+    serialize_replanning_kernel_readback(ReplanningKernelReadback {
+        target: readback.target.clone(),
+        stage: readback.state.stage.clone(),
+        allocation_cursor: readback.state.allocation_cursor,
+        lifecycle_revision: readback.state.lifecycle_revision,
+        accepted_basis_active: readback.state.planning.accepted_snapshot_id.is_some(),
+        candidate_active: candidate.is_some()
+            && readback.state.planning.candidate_snapshot.is_some(),
+        candidate_review_state: candidate
+            .and_then(|_| review.map(|assignment| assignment.state.clone())),
+        candidate_review_matches_candidate: candidate.is_some_and(|candidate| {
+            review.is_some_and(|assignment| assignment.context_key == candidate)
+        }),
+        interrupted_stage: readback.state.planning.interrupted_stage.clone(),
+        task_one_state: readback
+            .state
+            .task_lifecycle
+            .get(&tasks.identities[0])
+            .cloned()
+            .ok_or_else(|| {
+                TopologyExecutionError::PublicReadback(
+                    "replanning readback omitted task one lifecycle".into(),
+                )
+            })?,
+    })
+}
+
+fn serialize_replanning_kernel_readback(
+    readback: ReplanningKernelReadback,
+) -> Result<String, TopologyExecutionError> {
+    serde_json::to_string(&readback)
+        .map_err(|error| TopologyExecutionError::PublicReadback(error.to_string()))
 }
 
 fn expected_invalid_topology_transport_trace(program: &ValidatedPublicProgram) -> Vec<String> {
@@ -2235,7 +2702,7 @@ pub(super) fn execute_reviewed_replanning()
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Res03DurableArtifact {
     public: Value,
@@ -2289,6 +2756,15 @@ struct Res03ObservationArtifact {
     retry_planning_event_delta: u64,
     retry_role_event_delta: usize,
     internal_fixture_exists_after_drop: bool,
+}
+
+struct Res03PrivateExecution {
+    prepared: Res03PreparedArtifact,
+    artifact: Res03ObservationArtifact,
+    nonce: String,
+    program_token: String,
+    evidence: ObservationEvidence,
+    cleanup: Res03ObservedCleanup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2412,16 +2888,79 @@ pub(super) fn execute_reviewed_resumption()
             "RES-03 received receipt credit before private execution".into(),
         ));
     }
-    let execution = execute_res03_private_artifact(&mut observation, program, &oracle, &tasks)?;
-    Ok(execution)
+    let program_token = program.token();
+    let execution = execute_res03_private_artifact(&program_token, &tasks)?;
+    validate_res03_program_pre_state(program, &oracle, &tasks, &execution.evidence.pre_readback)?;
+    validate_res03_artifact(
+        &execution.prepared,
+        &execution.artifact,
+        &execution.nonce,
+        &execution.program_token,
+    )?;
+    prove_res03_artifact_tampering_is_rejected(
+        &execution.prepared,
+        &execution.artifact,
+        &execution.nonce,
+        &execution.program_token,
+    )?;
+    let bindings = captured_bindings_for_target(
+        program,
+        &execution.evidence.pre_readback,
+        &tasks,
+        "p04-c05-t06-res03",
+        "P02",
+    )?;
+    observation
+        .bind_deferred_exact(
+            &bindings,
+            &oracle,
+            execution.evidence.pre_readback.clone(),
+            execution.evidence.pre_readback.clone(),
+        )
+        .map_err(|error| {
+            TopologyExecutionError::Receipt(format!(
+                "RES-03 pre-execution observation binding failed: {error:?}"
+            ))
+        })?;
+    let mut absent_preparation = PreparedObservationClosure::new();
+    if absent_preparation.observe(execution.evidence.clone()) != Err(ObservationError::NotPrepared)
+    {
+        return Err(TopologyExecutionError::Receipt(
+            "RES-03 evidence received credit without preparation".into(),
+        ));
+    }
+    let mut cleanup_tamper = execution.evidence.clone();
+    cleanup_tamper.cleanup.spawned_processes = 1;
+    if observation.observe(cleanup_tamper) != Err(ObservationError::CleanupMismatch) {
+        return Err(TopologyExecutionError::Receipt(
+            "RES-03 cleanup tampering received receipt credit".into(),
+        ));
+    }
+    let receipt = observation
+        .observe(execution.evidence.clone())
+        .map_err(|error| TopologyExecutionError::Receipt(format!("RES-03 observation: {error:?}")))?
+        .clone();
+    if observation.observe(execution.evidence) != Err(ObservationError::SecondCommit) {
+        return Err(TopologyExecutionError::Receipt(
+            "RES-03 accepted a second observation".into(),
+        ));
+    }
+    Ok(ReviewedResumptionReceipt {
+        receipt,
+        result_class: execution.artifact.result_class.clone(),
+        interruption_classification: execution.artifact.interruption_classification.clone(),
+        interruption_point: execution.artifact.interruption_point.clone(),
+        durable_state_unchanged: execution.artifact.pre_state == execution.artifact.post_state,
+        clean_retry_committed_once: execution.artifact.retry_planning_event_delta == 1
+            && execution.artifact.retry_role_event_delta == 1,
+        cleanup: execution.cleanup,
+    })
 }
 
 fn execute_res03_private_artifact(
-    observation: &mut PreparedObservationClosure,
-    program: &ValidatedPublicProgram,
-    oracle: &OracleDependencyGraph,
+    admitted_program_token: &ProgramToken,
     tasks: &TopologyTasks,
-) -> Result<ReviewedResumptionReceipt, TopologyExecutionError> {
+) -> Result<Res03PrivateExecution, TopologyExecutionError> {
     let test_executable = prepare_res03_private_test_executable()?;
     let metrics = ScenarioMetrics::new();
     let fixture =
@@ -2433,7 +2972,7 @@ fn execute_res03_private_artifact(
     let release_path = fixture.root().join("res03-release");
     let observation_path = fixture.root().join("res03-observation.json");
     let nonce = uuid::Uuid::now_v7().to_string();
-    let program_token = format!("{:?}", program.token());
+    let program_token = format!("{admitted_program_token:?}");
     let request = json!({
         "schema": RES03_REQUEST_SCHEMA,
         "nonce": nonce,
@@ -2488,21 +3027,6 @@ fn execute_res03_private_artifact(
         ));
     }
     let pre_readback = captured_res03_readback(&prepared.pre_state.public, tasks)?;
-    let bindings =
-        captured_bindings_for_target(program, &pre_readback, tasks, "p04-c05-t06-res03", "P02")?;
-    validate_res03_program_pre_state(program, oracle, tasks, &pre_readback)?;
-    observation
-        .bind_deferred_exact(
-            &bindings,
-            oracle,
-            pre_readback.clone(),
-            pre_readback.clone(),
-        )
-        .map_err(|error| {
-            TopologyExecutionError::Receipt(format!(
-                "RES-03 pre-execution observation binding failed: {error:?}"
-            ))
-        })?;
     fs::write(&release_path, nonce.as_bytes())
         .map_err(|error| TopologyExecutionError::Fixture(error.to_string()))?;
 
@@ -2526,8 +3050,7 @@ fn execute_res03_private_artifact(
         serde_json::from_slice(&observation_bytes).map_err(|error| {
             TopologyExecutionError::Receipt(format!("RES-03 observation artifact: {error}"))
         })?;
-    validate_res03_artifact(&prepared, &artifact, &nonce, &program_token)?;
-    prove_res03_artifact_tampering_is_rejected(&prepared, &artifact, &nonce, &program_token)?;
+    validate_res03_artifact_identity(&prepared, &artifact, &nonce, &program_token)?;
 
     let post_readback = captured_res03_readback(&artifact.post_state.public, tasks)?;
     let workspace = pre_readback.workspace.clone();
@@ -2539,58 +3062,42 @@ fn execute_res03_private_artifact(
         spawned_processes: process_cleanup.live_processes,
         database_residue: usize::from(retained_fixture),
     };
+    let result_class = match artifact.result_class.as_str() {
+        "retryable backend failure" => PublicResultClass::RetryableBackendFailure,
+        other => {
+            return Err(TopologyExecutionError::PublicReadback(format!(
+                "RES-03 actual result class {other:?} is outside the closed driver result domain"
+            )));
+        }
+    };
     let evidence = ObservationEvidence {
-        execution_id: nonce,
+        execution_id: nonce.clone(),
         case_id: "RES-03".into(),
-        program_token: program.token(),
+        program_token: admitted_program_token.clone(),
         workspace,
         client: CLIENT.into(),
         target: "P02".into(),
         result: CapturedTransportResult {
-            operation_names: vec!["coordinator_publish".into()],
-            target: "P02".into(),
-            class: PublicResultClass::RetryableBackendFailure,
+            operation_names: vec![artifact.operation.clone()],
+            target: artifact.target.clone(),
+            class: result_class,
         },
         pre_readback,
         post_readback,
         cleanup,
     };
-    let mut absent_preparation = PreparedObservationClosure::new();
-    if absent_preparation.observe(evidence.clone()) != Err(ObservationError::NotPrepared) {
-        return Err(TopologyExecutionError::Receipt(
-            "RES-03 evidence received credit without preparation".into(),
-        ));
-    }
-    let mut cleanup_tamper = evidence.clone();
-    cleanup_tamper.cleanup.spawned_processes = 1;
-    if observation.observe(cleanup_tamper) != Err(ObservationError::CleanupMismatch) {
-        return Err(TopologyExecutionError::Receipt(
-            "RES-03 cleanup tampering received receipt credit".into(),
-        ));
-    }
-    let receipt = observation
-        .observe(evidence.clone())
-        .map_err(|error| TopologyExecutionError::Receipt(format!("RES-03 observation: {error:?}")))?
-        .clone();
-    if observation.observe(evidence) != Err(ObservationError::SecondCommit) {
-        return Err(TopologyExecutionError::Receipt(
-            "RES-03 accepted a second observation".into(),
-        ));
-    }
     let cleanup = Res03ObservedCleanup {
         spawned_processes: process_cleanup.spawned_processes,
         live_processes: process_cleanup.live_processes,
         pending_reaper: process_cleanup.pending_reaper,
         retained_fixture: retained_fixture || fixture_root.exists(),
     };
-    Ok(ReviewedResumptionReceipt {
-        receipt,
-        result_class: artifact.result_class.clone(),
-        interruption_classification: artifact.interruption_classification.clone(),
-        interruption_point: artifact.interruption_point.clone(),
-        durable_state_unchanged: artifact.pre_state == artifact.post_state,
-        clean_retry_committed_once: artifact.retry_planning_event_delta == 1
-            && artifact.retry_role_event_delta == 1,
+    Ok(Res03PrivateExecution {
+        prepared,
+        artifact,
+        nonce,
+        program_token,
+        evidence,
         cleanup,
     })
 }
@@ -2805,12 +3312,9 @@ fn validate_res03_artifact(
     nonce: &str,
     program_token: &str,
 ) -> Result<(), TopologyExecutionError> {
+    validate_res03_artifact_identity(prepared, artifact, nonce, program_token)?;
     let retry_scope = artifact.retry_state.public.get("scope");
-    if artifact.schema != RES03_OBSERVATION_SCHEMA
-        || artifact.nonce != nonce
-        || artifact.case_id != "RES-03"
-        || artifact.program_token != program_token
-        || artifact.operation != "coordinator_publish"
+    if artifact.operation != "coordinator_publish"
         || artifact.target != "P02"
         || artifact.result_class != "retryable backend failure"
         || artifact.interruption_classification != "lifecycle.planning_snapshot_proposed"
@@ -2837,6 +3341,28 @@ fn validate_res03_artifact(
         return Err(TopologyExecutionError::Receipt(
             "RES-03 private execution artifact violated its prepared result/readback/retry contract"
                 .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_res03_artifact_identity(
+    prepared: &Res03PreparedArtifact,
+    artifact: &Res03ObservationArtifact,
+    nonce: &str,
+    program_token: &str,
+) -> Result<(), TopologyExecutionError> {
+    if prepared.schema != RES03_PRE_SCHEMA
+        || prepared.nonce != nonce
+        || prepared.case_id != "RES-03"
+        || prepared.program_token != program_token
+        || artifact.schema != RES03_OBSERVATION_SCHEMA
+        || artifact.nonce != nonce
+        || artifact.case_id != "RES-03"
+        || artifact.program_token != program_token
+    {
+        return Err(TopologyExecutionError::Receipt(
+            "RES-03 private artifacts did not preserve the admitted control identity".into(),
         ));
     }
     Ok(())
