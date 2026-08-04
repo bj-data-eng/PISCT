@@ -19,6 +19,10 @@ impl ScenarioId {
         validate_scenario_id(value)?;
         Ok(Self(value.into()))
     }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -28,6 +32,10 @@ impl CaseId {
     pub(super) fn new(value: &str) -> Result<Self, IdentityError> {
         validate_case_id(value)?;
         Ok(Self(value.into()))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -103,6 +111,10 @@ impl CaseFamily {
     pub(super) fn new(value: &str) -> Result<Self, IdentityError> {
         validate_scenario_id(value)?;
         Ok(Self(value.into()))
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -211,6 +223,10 @@ pub(super) struct NormalizedPublicPreState(Box<str>);
 impl NormalizedPublicPreState {
     pub(super) fn new(value: &str) -> Self {
         Self(value.into())
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -365,6 +381,10 @@ impl RawDriverResult {
     pub(super) fn new(value: &str) -> Self {
         Self(value.into())
     }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -379,6 +399,10 @@ impl ExecutedOperationTrace {
                 .collect(),
         )
     }
+
+    pub(super) fn operations(&self) -> &[Box<str>] {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,6 +412,10 @@ impl PublicReadbackRequest {
     pub(super) fn new(value: &str) -> Self {
         Self(value.into())
     }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -396,6 +424,10 @@ pub(super) struct NormalizedPublicReadback(Box<str>);
 impl NormalizedPublicReadback {
     pub(super) fn new(value: &str) -> Self {
         Self(value.into())
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -489,6 +521,10 @@ pub(super) struct FixtureResource(Box<str>);
 impl FixtureResource {
     pub(super) fn new(value: &str) -> Self {
         Self(value.into())
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -1402,6 +1438,18 @@ impl CleanupObservation {
             retained_diagnostic_fixture,
         }
     }
+
+    pub(super) fn closed_resources(&self) -> &BTreeSet<FixtureResource> {
+        &self.closed_resources
+    }
+
+    pub(super) fn residual_resources(&self) -> &BTreeSet<FixtureResource> {
+        &self.residual_resources
+    }
+
+    pub(super) fn retained_diagnostic_fixture(&self) -> bool {
+        self.retained_diagnostic_fixture
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1503,6 +1551,56 @@ struct ReceiptEvidence {
 }
 
 pub(super) struct AuthoritativeCaseReceipt(ReceiptEvidence);
+
+pub(super) struct MintedReceiptEvidenceView<'a>(&'a ReceiptEvidence);
+
+impl AuthoritativeCaseReceipt {
+    pub(super) fn view(&self) -> MintedReceiptEvidenceView<'_> {
+        MintedReceiptEvidenceView(&self.0)
+    }
+}
+
+impl<'a> MintedReceiptEvidenceView<'a> {
+    pub(super) fn key(&self) -> &'a CaseKey {
+        &self.0.key
+    }
+
+    pub(super) fn family(&self) -> &'a CaseFamily {
+        &self.0.family
+    }
+
+    pub(super) fn operation_trace(&self) -> &'a ExecutedOperationTrace {
+        &self.0.trace
+    }
+
+    pub(super) fn raw_result(&self) -> &'a RawDriverResult {
+        &self.0.result
+    }
+
+    pub(super) fn public_pre_state(&self) -> &'a NormalizedPublicPreState {
+        &self.0.public_pre_state
+    }
+
+    pub(super) fn public_readback(&self) -> &'a FreshPublicReadback {
+        &self.0.public_readback
+    }
+
+    pub(super) fn driver_readback_request(&self) -> &'a PublicReadbackRequest {
+        &self.0.driver_readback_request
+    }
+
+    pub(super) fn binding(&self) -> &'a DriverBindingEvidence {
+        &self.0.binding
+    }
+
+    pub(super) fn registered_resources(&self) -> &'a BTreeSet<FixtureResource> {
+        &self.0.registered_resources
+    }
+
+    pub(super) fn cleanup(&self) -> &'a CleanupObservation {
+        &self.0.cleanup
+    }
+}
 
 impl CleanupClosedCase {
     pub(super) fn mint_receipt(self) -> AuthoritativeCaseReceipt {
@@ -2458,6 +2556,110 @@ mod tests {
             Err(rejection) => rejection.kind().clone(),
             Ok(_) => panic!("coverage was awarded to rejected evidence"),
         }
+    }
+
+    #[test]
+    fn minted_receipt_view_retains_actual_execution_and_cleanup_evidence() {
+        let (_, compared) = ordinary_case();
+        let receipt = close_and_mint(compared);
+        let view = receipt.view();
+
+        assert_eq!(view.key().scenario_id().as_str(), "kernel-registration");
+        assert_eq!(view.key().case_id().as_str(), "TOP-01");
+        assert_eq!(view.family().as_str(), "lifecycle");
+        assert_eq!(
+            view.operation_trace()
+                .operations()
+                .iter()
+                .map(Box::as_ref)
+                .collect::<Vec<_>>(),
+            ["admin-correct", "public-status"],
+            "the minted view retains the actual driver operation trace"
+        );
+        assert_eq!(view.raw_result().as_str(), "accepted");
+        assert_eq!(view.public_pre_state().as_str(), "normalized-pre-state");
+        assert_eq!(view.public_readback().request().as_str(), "public-status");
+        assert_eq!(view.public_readback().observation(), 8);
+        assert_eq!(
+            view.public_readback().normalized().as_str(),
+            "normalized-successor"
+        );
+        assert_eq!(view.driver_readback_request().as_str(), "public-status");
+        assert_eq!(view.binding(), &DriverBindingEvidence::Declarative);
+        assert_eq!(view.registered_resources(), &fixture_resources());
+        assert_eq!(view.cleanup().closed_resources(), &fixture_resources());
+        assert!(view.cleanup().residual_resources().is_empty());
+        assert!(!view.cleanup().retained_diagnostic_fixture());
+        assert_eq!(
+            view.registered_resources()
+                .iter()
+                .map(FixtureResource::as_str)
+                .collect::<Vec<_>>(),
+            ["database", "runtime", "sidecar"]
+        );
+
+        let (_, exceptional_compared) = case_with_actual_evidence(
+            "RES-03",
+            ActualEvidence {
+                family: "lifecycle",
+                result: "accepted",
+                operations: &["private-interruption", "public-status"],
+                public_pre_state: "normalized-pre-state",
+                public_readback: "normalized-successor",
+                readback_request: "public-status",
+                exceptional: true,
+            },
+        );
+        let exceptional_receipt = close_and_mint(exceptional_compared);
+        assert_eq!(
+            exceptional_receipt.view().binding(),
+            &DriverBindingEvidence::Exceptional(ExceptionalCapability::PrivateInterruption)
+        );
+    }
+
+    #[test]
+    fn pre_cleanup_or_forged_values_cannot_create_receipt_view() {
+        let (mut audit, compared) = ordinary_case();
+        let cleanup_failure = match compared.begin_cleanup().close(CleanupObservation::new(
+            fixture_resources(),
+            BTreeSet::new(),
+            true,
+        )) {
+            Err(failure) => failure,
+            Ok(_) => panic!("retained diagnostics cannot close cleanup"),
+        };
+        assert_eq!(
+            cleanup_failure.kind(),
+            &CleanupFailureKind::DiagnosticFixtureRetained
+        );
+
+        let rejected_claim = match audit.admit(CoverageSubmission::Claim(CoverageClaim::new(
+            key("TOP-01"),
+            obligation(),
+        ))) {
+            Err(rejection) => rejection,
+            Ok(_) => panic!("a claim without execution cannot earn coverage"),
+        };
+        assert_eq!(
+            rejected_claim.kind(),
+            &CoverageRejectionKind::NonAuthoritativeClaim
+        );
+        assert!(rejected_claim.claim().is_some());
+        assert!(
+            rejected_claim.into_receipt().is_none(),
+            "a rejected claim cannot yield the receipt required to create a view"
+        );
+
+        let receipt = cleanup_failure
+            .into_guard()
+            .close(CleanupObservation::new(
+                fixture_resources(),
+                BTreeSet::new(),
+                false,
+            ))
+            .unwrap_or_else(|_| panic!("zero-residue cleanup closes after diagnostic retry"))
+            .mint_receipt();
+        assert_eq!(receipt.view().key(), &key("TOP-01"));
     }
 
     #[test]
