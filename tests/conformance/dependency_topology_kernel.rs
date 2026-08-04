@@ -4,6 +4,8 @@ use std::{
     rc::Rc,
 };
 
+use serde::Serialize;
+
 use super::{
     case_kernel::{
         self, AuthoritativeCaseReceipt, CaseDriver, CaseId as KernelCaseId, CaseKey, CaseMetadata,
@@ -25,6 +27,10 @@ use super::{
         MatrixParseError,
     },
     dependency_replanning_program::{DependencyReplanningPrograms, ProgramCatalogError},
+    dependency_topology_legacy_characterization::{
+        LegacyCharacterizationReceipt, LegacyInterruptionCharacterization,
+        execute_fresh_legacy_characterization,
+    },
     dependency_topology_runner::{
         InvalidTopologyKernelDriverEvidence, PreparedInvalidTopologyKernelExpectation,
         PreparedReplanningKernelExpectation, PreparedRes03KernelExpectation,
@@ -64,6 +70,370 @@ impl ReplanningKernelRun {
 pub(super) struct Res03KernelRun {
     receipts: Vec<AuthoritativeCaseReceipt>,
     interruption: Res03KernelDriverEvidence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct C05KernelEquivalence {
+    compared_cases: usize,
+}
+
+impl C05KernelEquivalence {
+    pub(super) const fn compared_cases(&self) -> usize {
+        self.compared_cases
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct C05KernelReportPair {
+    canonical: Vec<u8>,
+    reordered: Vec<u8>,
+}
+
+impl C05KernelReportPair {
+    pub(super) fn canonical(&self) -> &[u8] {
+        &self.canonical
+    }
+
+    pub(super) fn reordered(&self) -> &[u8] {
+        &self.reordered
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum C05KernelReportMutationOutcome {
+    Rejected,
+}
+
+pub(super) fn prove_fresh_legacy_kernel_equivalence()
+-> Result<C05KernelEquivalence, TopologyKernelExecutionError> {
+    let legacy = execute_fresh_legacy_characterization()
+        .map_err(|error| TopologyKernelExecutionError::Runner(format!("{error:?}")))?;
+    let kernel = execute_all_product_cases_through_kernel()?;
+    if legacy.len() != 28 || kernel.receipts.len() != 28 {
+        return Err(TopologyKernelExecutionError::Kernel(format!(
+            "fresh equivalence requires 28 legacy and kernel cases, observed {}/{}",
+            legacy.len(),
+            kernel.receipts.len()
+        )));
+    }
+    for (legacy, receipt) in legacy.iter().zip(&kernel.receipts) {
+        let interruption = (receipt.view().key().case_id().as_str() == "RES-03")
+            .then_some(&kernel.res03_interruption);
+        let actual = characterize_kernel_receipt(receipt, interruption)?;
+        compare_characterization_fields(legacy, &actual)?;
+    }
+    Ok(C05KernelEquivalence {
+        compared_cases: legacy.len(),
+    })
+}
+
+pub(super) fn render_equal_c05_kernel_reports()
+-> Result<C05KernelReportPair, TopologyKernelExecutionError> {
+    let kernel = execute_all_product_cases_through_kernel()?;
+    let canonical = render_c05_kernel_report(kernel.receipts.iter(), &kernel.res03_interruption)?;
+    let reordered =
+        render_c05_kernel_report(kernel.receipts.iter().rev(), &kernel.res03_interruption)?;
+    Ok(C05KernelReportPair {
+        canonical,
+        reordered,
+    })
+}
+
+pub(super) fn probe_mutated_actual_evidence_for_kernel_report()
+-> Result<C05KernelReportMutationOutcome, TopologyKernelExecutionError> {
+    match execute_topology_with_divergence_for_test(TopologyEvidenceDivergence::RawResult) {
+        Err(TopologyKernelExecutionError::RawResultDivergence) => {
+            Ok(C05KernelReportMutationOutcome::Rejected)
+        }
+        Err(other) => Err(TopologyKernelExecutionError::Kernel(format!(
+            "actual evidence mutation failed at the wrong boundary: {other:?}"
+        ))),
+        Ok(()) => Err(TopologyKernelExecutionError::Kernel(
+            "mutated actual evidence reached receipt minting and report admission".into(),
+        )),
+    }
+}
+
+struct C05KernelExecution {
+    receipts: Vec<AuthoritativeCaseReceipt>,
+    res03_interruption: Res03KernelDriverEvidence,
+}
+
+fn execute_all_product_cases_through_kernel()
+-> Result<C05KernelExecution, TopologyKernelExecutionError> {
+    let topology = execute_topology_through_kernel()?;
+    let invalid = execute_invalid_topology_through_kernel()?;
+    let replanning = execute_replanning_through_kernel()?;
+    let resumption = execute_res03_through_kernel()?;
+    let mut receipts = Vec::with_capacity(28);
+    receipts.extend(topology.receipts);
+    receipts.extend(invalid.receipts);
+    receipts.extend(replanning.receipts);
+    receipts.extend(resumption.receipts);
+    Ok(C05KernelExecution {
+        receipts,
+        res03_interruption: resumption.interruption,
+    })
+}
+
+fn characterize_kernel_receipt(
+    receipt: &AuthoritativeCaseReceipt,
+    interruption: Option<&Res03KernelDriverEvidence>,
+) -> Result<LegacyCharacterizationReceipt, TopologyKernelExecutionError> {
+    let view = receipt.view();
+    let interruption = interruption.map(|evidence| LegacyInterruptionCharacterization {
+        classification: evidence.interruption_classification().to_owned(),
+        point: evidence.interruption_point().to_owned(),
+    });
+    Ok(LegacyCharacterizationReceipt {
+        case_id: view.key().case_id().as_str().to_owned(),
+        family: view.family().as_str().to_owned(),
+        public_request: view
+            .operation_trace()
+            .operations()
+            .iter()
+            .map(|operation| operation.as_ref().to_owned())
+            .collect(),
+        raw_result: view.raw_result().as_str().to_owned(),
+        pre_readback: view.public_pre_state().as_str().to_owned(),
+        post_readback: view.public_readback().normalized().as_str().to_owned(),
+        required_readback: view.driver_readback_request().as_str().to_owned(),
+        interruption,
+        cleanup_closed: view.cleanup().closed_resources() == view.registered_resources()
+            && view.cleanup().residual_resources().is_empty()
+            && !view.cleanup().retained_diagnostic_fixture(),
+    })
+}
+
+fn compare_characterization_fields(
+    legacy: &LegacyCharacterizationReceipt,
+    kernel: &LegacyCharacterizationReceipt,
+) -> Result<(), TopologyKernelExecutionError> {
+    let fields = [
+        ("case_id", legacy.case_id == kernel.case_id),
+        ("family", legacy.family == kernel.family),
+        (
+            "public_request",
+            legacy.public_request == kernel.public_request,
+        ),
+        ("raw_result", legacy.raw_result == kernel.raw_result),
+        ("pre_readback", legacy.pre_readback == kernel.pre_readback),
+        (
+            "post_readback",
+            legacy.post_readback == kernel.post_readback,
+        ),
+        (
+            "required_readback",
+            legacy.required_readback == kernel.required_readback,
+        ),
+        ("interruption", legacy.interruption == kernel.interruption),
+        ("cleanup", legacy.cleanup_closed == kernel.cleanup_closed),
+    ];
+    if let Some((field, _)) = fields.into_iter().find(|(_, equal)| !equal) {
+        return Err(TopologyKernelExecutionError::Kernel(format!(
+            "fresh legacy/kernel equivalence diverged for {} field {field}",
+            legacy.case_id
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct C05KernelReportInterruption<'a> {
+    classification: &'a str,
+    point: &'a str,
+}
+
+#[derive(Serialize)]
+struct C05KernelReportCleanup<'a> {
+    closed_resources: Vec<&'a str>,
+    residual_resources: Vec<&'a str>,
+    retained_diagnostic_fixture: bool,
+}
+
+#[derive(Serialize)]
+struct C05KernelReportRow<'a> {
+    case_key: String,
+    family: &'a str,
+    result_class: String,
+    operations: Vec<&'a str>,
+    pre_readback: &'a str,
+    post_readback: &'a str,
+    required_readback: &'a str,
+    interruption: Option<C05KernelReportInterruption<'a>>,
+    binding: &'static str,
+    cleanup: C05KernelReportCleanup<'a>,
+}
+
+fn render_c05_kernel_report<'a>(
+    receipts: impl Iterator<Item = &'a AuthoritativeCaseReceipt>,
+    res03_interruption: &'a Res03KernelDriverEvidence,
+) -> Result<Vec<u8>, TopologyKernelExecutionError> {
+    let mut receipts = receipts.collect::<Vec<_>>();
+    if receipts.len() != 28 {
+        return Err(TopologyKernelExecutionError::Kernel(format!(
+            "successor report requires 28 authoritative receipts, observed {}",
+            receipts.len()
+        )));
+    }
+    receipts.sort_by_key(|receipt| report_order(receipt.view().key().case_id().as_str()));
+    let mut unique = BTreeSet::new();
+    let mut report = b"c05_kernel_report=v1\n".to_vec();
+    for receipt in receipts {
+        let view = receipt.view();
+        let case_id = view.key().case_id().as_str();
+        if view.key().scenario_id().as_str() != SCENARIO_ID
+            || report_order(case_id).is_none()
+            || !unique.insert(case_id)
+        {
+            return Err(TopologyKernelExecutionError::Kernel(format!(
+                "non-unique or non-product receipt reached the report: {case_id}"
+            )));
+        }
+        let row = report_row(view, res03_interruption)?;
+        report.extend(
+            serde_json::to_vec(&row)
+                .map_err(|error| TopologyKernelExecutionError::Kernel(error.to_string()))?,
+        );
+        report.push(b'\n');
+    }
+    Ok(report)
+}
+
+fn report_row<'a>(
+    view: case_kernel::MintedReceiptEvidenceView<'a>,
+    res03_interruption: &'a Res03KernelDriverEvidence,
+) -> Result<C05KernelReportRow<'a>, TopologyKernelExecutionError> {
+    let case_id = view.key().case_id().as_str();
+    let raw: serde_json::Value = serde_json::from_str(view.raw_result().as_str())
+        .map_err(|error| TopologyKernelExecutionError::Kernel(error.to_string()))?;
+    let raw_operations = raw
+        .get("operations")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| {
+            TopologyKernelExecutionError::Kernel(format!(
+                "{case_id} RawDriverResult has no operations array"
+            ))
+        })?;
+    let operations = view
+        .operation_trace()
+        .operations()
+        .iter()
+        .map(|operation| operation.as_ref())
+        .collect::<Vec<_>>();
+    if raw_operations.len() != operations.len()
+        || raw_operations
+            .iter()
+            .zip(&operations)
+            .any(|(raw, receipt)| raw.as_str() != Some(receipt))
+    {
+        return Err(TopologyKernelExecutionError::OperationTraceDivergence);
+    }
+    let result_class = raw
+        .pointer("/class/kind")
+        .and_then(serde_json::Value::as_str)
+        .filter(|class| {
+            matches!(
+                *class,
+                "success"
+                    | "coordination_rejected"
+                    | "stale_generation"
+                    | "retryable_backend_failure"
+            )
+        })
+        .ok_or_else(|| {
+            TopologyKernelExecutionError::Kernel(format!(
+                "{case_id} RawDriverResult has no closed result class"
+            ))
+        })?
+        .to_owned();
+    if view.public_readback().request() != view.driver_readback_request() {
+        return Err(TopologyKernelExecutionError::PublicReadbackDivergence);
+    }
+    let (binding, interruption) = match view.binding() {
+        case_kernel::DriverBindingEvidence::Declarative if case_id != "RES-03" => {
+            ("declarative", None)
+        }
+        case_kernel::DriverBindingEvidence::Exceptional(
+            ExceptionalCapability::PrivateInterruption,
+        ) if case_id == "RES-03" => (
+            "private-interruption",
+            Some(C05KernelReportInterruption {
+                classification: res03_interruption.interruption_classification(),
+                point: res03_interruption.interruption_point(),
+            }),
+        ),
+        _ => {
+            return Err(TopologyKernelExecutionError::Kernel(format!(
+                "{case_id} has a report-ineligible driver binding"
+            )));
+        }
+    };
+    let expected_family = report_family(case_id).ok_or_else(|| {
+        TopologyKernelExecutionError::Kernel(format!("{case_id} has no report family"))
+    })?;
+    if view.family().as_str() != expected_family {
+        return Err(TopologyKernelExecutionError::Kernel(format!(
+            "{case_id} receipt family diverged from its stable report family"
+        )));
+    }
+    if view.cleanup().closed_resources() != view.registered_resources()
+        || !view.cleanup().residual_resources().is_empty()
+        || view.cleanup().retained_diagnostic_fixture()
+    {
+        return Err(TopologyKernelExecutionError::Cleanup(format!(
+            "{case_id} is not cleanup-closed"
+        )));
+    }
+    Ok(C05KernelReportRow {
+        case_key: format!("{SCENARIO_ID}/{case_id}"),
+        family: view.family().as_str(),
+        result_class,
+        operations,
+        pre_readback: view.public_pre_state().as_str(),
+        post_readback: view.public_readback().normalized().as_str(),
+        required_readback: view.driver_readback_request().as_str(),
+        interruption,
+        binding,
+        cleanup: C05KernelReportCleanup {
+            closed_resources: view
+                .cleanup()
+                .closed_resources()
+                .iter()
+                .map(FixtureResource::as_str)
+                .collect(),
+            residual_resources: view
+                .cleanup()
+                .residual_resources()
+                .iter()
+                .map(FixtureResource::as_str)
+                .collect(),
+            retained_diagnostic_fixture: view.cleanup().retained_diagnostic_fixture(),
+        },
+    })
+}
+
+fn report_order(case_id: &str) -> Option<(u8, u8)> {
+    let (prefix, number) = case_id.split_once('-')?;
+    let number = number.parse::<u8>().ok()?;
+    let group = match (prefix, number) {
+        ("TOP", 1..=10) => 0,
+        ("NEG", 1..=14) => 1,
+        ("RPL", 1..=3) => 2,
+        ("RES", 3) => 3,
+        _ => return None,
+    };
+    Some((group, number))
+}
+
+fn report_family(case_id: &str) -> Option<&'static str> {
+    match case_id.split_once('-')?.0 {
+        "TOP" => Some("topology"),
+        "NEG" => Some("invalid-topology"),
+        "RPL" => Some("replanning"),
+        "RES" => Some("resumption"),
+        _ => None,
+    }
 }
 
 impl Res03KernelRun {
@@ -725,6 +1095,8 @@ pub(super) fn execute_topology_with_divergence_for_test(
 }
 
 pub(super) const SCENARIO_ID: &str = "replanning-dependency-topology";
+pub(super) const P04_C07_C05_KERNEL_REPORT_SHA256: &str =
+    "sha256:e3ab2ec013174d6b4d7dd3f35dd936c977c76d318b6452ce737b7f02498a038f";
 pub(super) const RES03_EXCEPTION_JUSTIFICATION: &str =
     "force a private before-commit interruption and capture its failure artifact";
 

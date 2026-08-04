@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use serde::{Deserialize, Serialize};
+
 use super::{
     case_kernel::{
         CaseId as KernelCaseId, CaseKey, CoverageRejectionKind, ExceptionalCapability,
@@ -8,18 +10,21 @@ use super::{
     },
     dependency_replanning_matrix::{CaseFamily, DependencyReplanningMatrix},
     dependency_topology_kernel::{
-        DriverEvidenceAuthority, InvalidTopologyEvidenceDivergence, PartialBatchMutationBoundary,
-        PartialBatchMutationHalf, ProductDriverRegistration, RES03_EXCEPTION_JUSTIFICATION,
-        ReplanningReadbackDivergence, Res03ReadbackDivergence, SCENARIO_ID,
-        TopologyEvidenceDivergence, TopologyKernelExecutionError,
-        execute_invalid_topology_through_kernel, execute_invalid_topology_with_divergence_for_test,
+        C05KernelReportMutationOutcome, DriverEvidenceAuthority, InvalidTopologyEvidenceDivergence,
+        P04_C07_C05_KERNEL_REPORT_SHA256, PartialBatchMutationBoundary, PartialBatchMutationHalf,
+        ProductDriverRegistration, RES03_EXCEPTION_JUSTIFICATION, ReplanningReadbackDivergence,
+        Res03ReadbackDivergence, SCENARIO_ID, TopologyEvidenceDivergence,
+        TopologyKernelExecutionError, execute_invalid_topology_through_kernel,
+        execute_invalid_topology_with_divergence_for_test,
         execute_partial_batch_evidence_mutation_for_test,
         execute_partial_batch_half_evidence_mutation_for_test, execute_replanning_through_kernel,
         execute_replanning_with_actual_readback_divergence_for_test, execute_res03_through_kernel,
         execute_res03_with_actual_readback_divergence_for_test,
         execute_res03_without_prepared_intent_for_test,
         execute_topology_before_preparation_for_test, execute_topology_through_kernel,
-        execute_topology_with_divergence_for_test, register_c05_product_cases,
+        execute_topology_with_divergence_for_test, probe_mutated_actual_evidence_for_kernel_report,
+        prove_fresh_legacy_kernel_equivalence, register_c05_product_cases,
+        render_equal_c05_kernel_reports,
     },
 };
 
@@ -30,6 +35,156 @@ const MATRIX: &[u8] = include_bytes!(concat!(
 
 fn matrix() -> DependencyReplanningMatrix {
     DependencyReplanningMatrix::parse(MATRIX).expect("reviewed C05 matrix must validate")
+}
+
+#[test]
+fn kernel_receipts_match_fresh_legacy_characterization_for_28_product_cases() {
+    let equivalence = prove_fresh_legacy_kernel_equivalence()
+        .expect("fresh legacy and independent kernel evidence must compare field-for-field");
+
+    assert_eq!(equivalence.compared_cases(), 28);
+}
+
+#[test]
+fn equal_kernel_receipts_render_byte_identical_28_case_report() {
+    let reports = render_equal_c05_kernel_reports()
+        .expect("admitted cleanup-closed receipts must render the successor report");
+
+    let canonical = reports.canonical();
+    assert_eq!(
+        super::test_digest::digest_hex(canonical),
+        P04_C07_C05_KERNEL_REPORT_SHA256,
+        "the independent SHA-256 utility freezes only the semantically validated report bytes"
+    );
+    assert_eq!(canonical, reports.reordered());
+    assert!(canonical.starts_with(b"c05_kernel_report=v1\n"));
+    assert!(canonical.ends_with(b"\n"));
+    assert!(!canonical.contains(&b'\r'));
+    let text = std::str::from_utf8(canonical).expect("the report contract is UTF-8");
+    let lines = text.lines().collect::<Vec<_>>();
+    assert_eq!(lines[0], "c05_kernel_report=v1");
+    assert_eq!(lines.len(), 29);
+
+    let expected_ids = (1..=10)
+        .map(|number| format!("TOP-{number:02}"))
+        .chain((1..=14).map(|number| format!("NEG-{number:02}")))
+        .chain((1..=3).map(|number| format!("RPL-{number:02}")))
+        .chain(["RES-03".to_owned()])
+        .collect::<Vec<_>>();
+    let matrix = matrix();
+    for ((line, expected_id), matrix_row) in lines[1..].iter().zip(&expected_ids).zip(
+        matrix
+            .cases()
+            .iter()
+            .filter(|row| row.family() != CaseFamily::Coverage),
+    ) {
+        let row: ParsedKernelReportRow =
+            serde_json::from_str(line).expect("each successor row is one compact JSON object");
+        assert_eq!(
+            serde_json::to_string(&row).expect("canonical row serialization"),
+            *line,
+            "row key order and compact escaping are exact"
+        );
+        assert_eq!(matrix_row.id().as_str(), *expected_id);
+        assert_eq!(
+            row.case_key,
+            format!("replanning-dependency-topology/{expected_id}")
+        );
+        assert!(!row.case_key.contains("COV-"));
+        let (family, binding, closed_resources) = match expected_id.as_bytes()[0] {
+            b'T' => (
+                "topology",
+                "declarative",
+                vec!["stdio-runtime", "turso-database"],
+            ),
+            b'N' => (
+                "invalid-topology",
+                "declarative",
+                vec!["stdio-runtime", "turso-database"],
+            ),
+            b'R' if expected_id.starts_with("RPL-") => (
+                "replanning",
+                "declarative",
+                vec!["stdio-runtime", "turso-database"],
+            ),
+            b'R' => (
+                "resumption",
+                "private-interruption",
+                vec![
+                    "fixture-root",
+                    "private-process",
+                    "process-reaper",
+                    "turso-database",
+                ],
+            ),
+            _ => unreachable!("closed report case family"),
+        };
+        assert_eq!(row.family, family);
+        assert!(matches!(
+            row.result_class.as_str(),
+            "success" | "coordination_rejected" | "stale_generation" | "retryable_backend_failure"
+        ));
+        assert!(!row.operations.is_empty());
+        assert!(row.operations.iter().all(|operation| !operation.is_empty()));
+        serde_json::from_str::<serde_json::Value>(&row.pre_readback)
+            .expect("pre_readback is the normalized receipt string");
+        serde_json::from_str::<serde_json::Value>(&row.post_readback)
+            .expect("post_readback is the normalized receipt string");
+        assert_eq!(row.required_readback, matrix_row.required_readback());
+        assert_eq!(row.binding, binding);
+        if expected_id == "RES-03" {
+            assert_eq!(
+                row.interruption,
+                Some(ParsedKernelReportInterruption {
+                    classification: "lifecycle.planning_snapshot_proposed".into(),
+                    point: "before_commit".into(),
+                })
+            );
+        } else {
+            assert_eq!(row.interruption, None);
+        }
+        assert_eq!(row.cleanup.closed_resources, closed_resources);
+        assert!(row.cleanup.residual_resources.is_empty());
+        assert!(!row.cleanup.retained_diagnostic_fixture);
+    }
+}
+
+#[test]
+fn mutated_actual_evidence_changes_or_rejects_kernel_report() {
+    let outcome = probe_mutated_actual_evidence_for_kernel_report()
+        .expect("the actual receipt-evidence mutation must reach the report boundary");
+
+    assert!(matches!(outcome, C05KernelReportMutationOutcome::Rejected));
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParsedKernelReportRow {
+    case_key: String,
+    family: String,
+    result_class: String,
+    operations: Vec<String>,
+    pre_readback: String,
+    post_readback: String,
+    required_readback: String,
+    interruption: Option<ParsedKernelReportInterruption>,
+    binding: String,
+    cleanup: ParsedKernelReportCleanup,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParsedKernelReportInterruption {
+    classification: String,
+    point: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParsedKernelReportCleanup {
+    closed_resources: Vec<String>,
+    residual_resources: Vec<String>,
+    retained_diagnostic_fixture: bool,
 }
 
 fn key(case_id: &str) -> CaseKey {
