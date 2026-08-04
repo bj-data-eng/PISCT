@@ -455,6 +455,36 @@ impl TopologyKernelDriverEvidence {
             self.public_post_readback
                 .replacen("\"target\":\"P01\"", "\"target\":\"P99\"", 1);
     }
+
+    #[cfg(test)]
+    pub(super) fn remove_operation_for_test(&mut self) -> Result<(), TopologyExecutionError> {
+        self.operation_trace
+            .pop()
+            .ok_or(TopologyExecutionError::MissingExecutionEvidence)?;
+        self.reencode_operations_for_test()
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_operation_for_test(&mut self) -> Result<(), TopologyExecutionError> {
+        self.operation_trace.push("coordinator_status".into());
+        self.reencode_operations_for_test()
+    }
+
+    #[cfg(test)]
+    pub(super) fn reorder_operations_for_test(&mut self) -> Result<(), TopologyExecutionError> {
+        if self.operation_trace.len() < 2 {
+            return Err(TopologyExecutionError::MissingExecutionEvidence);
+        }
+        self.operation_trace.swap(0, 1);
+        self.reencode_operations_for_test()
+    }
+
+    #[cfg(test)]
+    fn reencode_operations_for_test(&mut self) -> Result<(), TopologyExecutionError> {
+        self.raw_result =
+            encode_raw_driver_result(&self.operation_trace, "P01", PublicResultClass::Success)?;
+        Ok(())
+    }
 }
 
 #[derive(Serialize)]
@@ -492,10 +522,7 @@ pub(super) fn prepare_topology_kernel_expectation(
     }
     let final_oracle = predicted_final_oracle(program, &tasks, &pre_oracle)?;
     let (selected_tasks, accepted_count) = predicted_selected_tasks(program, &tasks, &pre_oracle)?;
-    let operation_trace = program
-        .operations()
-        .map(|operation| operation.tool().to_owned())
-        .collect::<Vec<_>>();
+    let operation_trace = expected_topology_transport_trace(program)?;
     let public_pre_readback = expected_kernel_readback(&pre_oracle, &tasks, &[], 0, 0, &[])?;
     let edit_calls = program
         .requests()
@@ -541,7 +568,7 @@ pub(super) fn execute_topology_for_kernel(
 ) -> Result<TopologyKernelDriverEvidence, TopologyExecutionError> {
     let (receipt, transport_trace) =
         TopologyCaseExecution::start(case, program, None)?.execute_with_transport_trace()?;
-    let operation_trace = lower_actual_program_trace(program, &transport_trace)?;
+    let operation_trace = transport_trace;
     Ok(TopologyKernelDriverEvidence {
         raw_result: encode_raw_driver_result(
             &operation_trace,
@@ -556,21 +583,65 @@ pub(super) fn execute_topology_for_kernel(
     })
 }
 
-fn lower_actual_program_trace(
+fn expected_topology_transport_trace(
     program: &ValidatedPublicProgram,
-    transport_trace: &[String],
 ) -> Result<Vec<String>, TopologyExecutionError> {
-    let mut remaining = transport_trace;
-    let mut actual = Vec::new();
-    for expected in program.operations().map(PublicOperation::tool) {
-        let index = remaining
-            .iter()
-            .position(|operation| operation == expected)
-            .ok_or(TopologyExecutionError::MissingExecutionEvidence)?;
-        actual.push(remaining[index].clone());
-        remaining = &remaining[index + 1..];
+    let mut trace = vec![PublicOperation::CoordinatorStatus.tool().to_owned()];
+    if program.descriptor().semantic == CaseSemantic::Top07 {
+        trace.extend([
+            PublicOperation::CoordinatorStatus.tool().to_owned(),
+            PublicOperation::CoordinatorEdit.tool().to_owned(),
+            PublicOperation::CoordinatorStatus.tool().to_owned(),
+        ]);
     }
-    Ok(actual)
+
+    for request in program.requests() {
+        if let PublicRequestShape::DependencyEdit(edit) = request {
+            for _ in emitted_edit_calls(&edit.edits)? {
+                push_operation_with_readback(&mut trace, PublicOperation::CoordinatorEdit);
+            }
+        }
+    }
+
+    let accepted_count = match program.descriptor().semantic {
+        CaseSemantic::Top01 | CaseSemantic::Top07 | CaseSemantic::Top08 | CaseSemantic::Top10 => {
+            push_operation_with_readback(&mut trace, PublicOperation::CoordinatorNext);
+            0
+        }
+        CaseSemantic::Top02 | CaseSemantic::Top05 | CaseSemantic::Top06 | CaseSemantic::Top09 => 1,
+        CaseSemantic::Top03 | CaseSemantic::Top04 => 2,
+        semantic => {
+            return Err(TopologyExecutionError::Program(format!(
+                "non-T03 semantic {semantic:?} reached topology trace preparation"
+            )));
+        }
+    };
+    for _ in 0..accepted_count {
+        for operation in [
+            PublicOperation::CoordinatorNext,
+            PublicOperation::CoordinatorPrompt,
+            PublicOperation::CoordinatorVerify,
+            PublicOperation::CoordinatorSubmit,
+            PublicOperation::CoordinatorNext,
+            PublicOperation::CoordinatorPrompt,
+            PublicOperation::CoordinatorVerify,
+            PublicOperation::CoordinatorSubmit,
+            PublicOperation::CoordinatorNext,
+            PublicOperation::CoordinatorSubmit,
+        ] {
+            push_operation_with_readback(&mut trace, operation);
+        }
+    }
+    trace.extend([
+        PublicOperation::CoordinatorStatus.tool().to_owned(),
+        PublicOperation::CoordinatorStatus.tool().to_owned(),
+    ]);
+    Ok(trace)
+}
+
+fn push_operation_with_readback(trace: &mut Vec<String>, operation: PublicOperation) {
+    trace.push(operation.tool().to_owned());
+    trace.push(PublicOperation::CoordinatorStatus.tool().to_owned());
 }
 
 fn expected_public_result_class(result: ExpectedResult) -> PublicResultClass {

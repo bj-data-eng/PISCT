@@ -1,4 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use super::{
     case_kernel::{
@@ -39,6 +43,9 @@ impl TopologyKernelRun {
 pub(super) enum TopologyEvidenceDivergence {
     RawResult,
     PublicReadback,
+    MissingOperation,
+    ExtraOperation,
+    ReorderedOperations,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +53,7 @@ pub(super) enum TopologyKernelExecutionError {
     PreparationRequired,
     RawResultDivergence,
     PublicReadbackDivergence,
+    OperationTraceDivergence,
     Registration(String),
     Runner(String),
     Kernel(String),
@@ -92,18 +100,38 @@ pub(super) fn execute_topology_through_kernel()
 
 #[cfg(test)]
 pub(super) fn execute_topology_before_preparation_for_test()
--> Result<(), TopologyKernelExecutionError> {
+-> Result<UnpreparedTopologyEvidence, TopologyKernelExecutionError> {
+    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let programs = DependencyReplanningPrograms::lower(&matrix)
+        .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
+    let case = matrix
+        .cases()
+        .iter()
+        .find(|case| case.id().as_str() == "TOP-01")
+        .ok_or_else(|| TopologyKernelExecutionError::Registration("TOP-01 is absent".into()))?;
+    let program = programs.program("TOP-01").ok_or_else(|| {
+        TopologyKernelExecutionError::Registration("TOP-01 program is absent".into())
+    })?;
+    let expectation = prepare_topology_kernel_expectation(case, program)
+        .map_err(|error| TopologyKernelExecutionError::Runner(format!("{error:?}")))?;
     let mut suite = register_c05_product_cases()
         .map_err(|error| TopologyKernelExecutionError::Registration(format!("{error:?}")))?;
     let key = product_key("TOP-01");
+    let capture = Rc::new(RefCell::new(TopologyTransportCapture::default()));
     let fixture = FixtureExecutionCapabilities::with_declarative_driver(
         ResourceOwner::new("unprepared-topology"),
         Some(FreshPublicReadback::new(
-            PublicReadbackRequest::new("first task is eligible and dependency lists are empty"),
+            PublicReadbackRequest::new(expectation.readback_request()),
             1,
-            NormalizedPublicReadback::new("unprepared-readback"),
+            NormalizedPublicReadback::new(expectation.public_post_readback()),
         )),
-        Box::new(UnreachableTopologyDriver),
+        Box::new(TopologyTransportDriver::new(
+            case.clone(),
+            program.clone(),
+            None,
+            capture.clone(),
+        )),
     );
     let failure = match suite.registry.try_execute(&key, fixture) {
         Err(failure) => failure,
@@ -114,11 +142,28 @@ pub(super) fn execute_topology_before_preparation_for_test()
         }
     };
     match failure.kind() {
-        ExecutionFailureKind::PreparationRequired => {
-            Err(TopologyKernelExecutionError::PreparationRequired)
-        }
+        ExecutionFailureKind::PreparationRequired => Ok(()),
         other => Err(TopologyKernelExecutionError::Kernel(format!("{other:?}"))),
-    }
+    }?;
+    let capture = capture.borrow();
+    Ok(UnpreparedTopologyEvidence {
+        failure: TopologyKernelExecutionError::PreparationRequired,
+        transport_entered: capture.transport_entered,
+        public_operations: capture
+            .outcome
+            .as_ref()
+            .and_then(|outcome| outcome.as_ref().ok())
+            .map(|evidence| evidence.operation_trace().to_vec())
+            .unwrap_or_default(),
+    })
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct UnpreparedTopologyEvidence {
+    pub(super) failure: TopologyKernelExecutionError,
+    pub(super) transport_entered: bool,
+    pub(super) public_operations: Vec<String>,
 }
 
 #[cfg(test)]
@@ -315,28 +360,24 @@ impl DependencyTopologyKernel {
             )
             .map_err(|error| TopologyKernelExecutionError::Kernel(format!("{error:?}")))?;
 
-        let mut evidence = execute_topology_for_kernel(case, program)
-            .map_err(|error| TopologyKernelExecutionError::Runner(format!("{error:?}")))?;
-        apply_divergence(&mut evidence, divergence);
-        if evidence.public_pre_readback() != expectation.public_pre_readback() {
-            return Err(TopologyKernelExecutionError::PublicReadbackDivergence);
-        }
         let resources = BTreeSet::from([
             FixtureResource::new("stdio-runtime"),
             FixtureResource::new("turso-database"),
         ]);
+        let capture = Rc::new(RefCell::new(TopologyTransportCapture::default()));
         let fixture = FixtureExecutionCapabilities::with_declarative_driver(
             ResourceOwner::new("topology-stdio-fixture"),
             Some(FreshPublicReadback::new(
-                PublicReadbackRequest::new(evidence.readback_request()),
+                PublicReadbackRequest::new(expectation.readback_request()),
                 1,
-                NormalizedPublicReadback::new(evidence.public_post_readback()),
+                NormalizedPublicReadback::new(expectation.public_post_readback()),
             )),
-            Box::new(CapturedTopologyDriver {
-                raw_result: evidence.raw_result().into(),
-                operation_trace: evidence.operation_trace().to_vec(),
-                readback_request: evidence.readback_request().into(),
-            }),
+            Box::new(TopologyTransportDriver::new(
+                case.clone(),
+                program.clone(),
+                divergence,
+                capture.clone(),
+            )),
         )
         .with_resources(resources.clone());
         let executed = prepared
@@ -345,6 +386,27 @@ impl DependencyTopologyKernel {
             .map_err(|failure| {
                 TopologyKernelExecutionError::Kernel(format!("{:?}", failure.kind()))
             })?;
+        let evidence = capture
+            .borrow_mut()
+            .outcome
+            .take()
+            .ok_or_else(|| {
+                TopologyKernelExecutionError::Runner(
+                    "admitted topology driver returned no transport evidence".into(),
+                )
+            })?
+            .map_err(|error| TopologyKernelExecutionError::Runner(format!("{error:?}")))?;
+        if evidence.operation_trace() != expectation.operation_trace() {
+            return Err(TopologyKernelExecutionError::OperationTraceDivergence);
+        }
+        if evidence.raw_result() != expectation.raw_result() {
+            return Err(TopologyKernelExecutionError::RawResultDivergence);
+        }
+        if evidence.public_pre_readback() != expectation.public_pre_readback()
+            || evidence.public_post_readback() != expectation.public_post_readback()
+        {
+            return Err(TopologyKernelExecutionError::PublicReadbackDivergence);
+        }
         let compared = executed.compare().map_err(|failure| match failure.kind() {
             ComparisonFailureKind::RawResultMismatch => {
                 TopologyKernelExecutionError::RawResultDivergence
@@ -604,15 +666,38 @@ impl ExpectationProvider for MatrixExpectationProvider {
     }
 }
 
-struct CapturedTopologyDriver {
-    raw_result: Box<str>,
-    operation_trace: Vec<String>,
-    readback_request: Box<str>,
+#[derive(Default)]
+struct TopologyTransportCapture {
+    transport_entered: bool,
+    outcome: Option<Result<TopologyKernelDriverEvidence, TopologyExecutionError>>,
 }
 
-impl case_kernel::sealed::CaseDriver for CapturedTopologyDriver {}
+struct TopologyTransportDriver {
+    case: MatrixCase,
+    program: super::dependency_replanning_program::ValidatedPublicProgram,
+    divergence: Option<TopologyEvidenceDivergence>,
+    capture: Rc<RefCell<TopologyTransportCapture>>,
+}
 
-impl CaseDriver for CapturedTopologyDriver {
+impl TopologyTransportDriver {
+    fn new(
+        case: MatrixCase,
+        program: super::dependency_replanning_program::ValidatedPublicProgram,
+        divergence: Option<TopologyEvidenceDivergence>,
+        capture: Rc<RefCell<TopologyTransportCapture>>,
+    ) -> Self {
+        Self {
+            case,
+            program,
+            divergence,
+            capture,
+        }
+    }
+}
+
+impl case_kernel::sealed::CaseDriver for TopologyTransportDriver {}
+
+impl CaseDriver for TopologyTransportDriver {
     fn execute(
         &mut self,
         permit: ExecutionPermit,
@@ -621,38 +706,40 @@ impl CaseDriver for CapturedTopologyDriver {
     ) -> DriverExecution {
         debug_assert_eq!(permit.key(), binding.key());
         debug_assert!(binding.program().is_some());
-        let operations = self
-            .operation_trace
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        DriverExecution::new(
-            ExecutedOperationTrace::new(&operations),
-            RawDriverResult::new(&self.raw_result),
-            PublicReadbackRequest::new(&self.readback_request),
-        )
-    }
-}
-
-struct UnreachableTopologyDriver;
-
-impl case_kernel::sealed::CaseDriver for UnreachableTopologyDriver {}
-
-impl CaseDriver for UnreachableTopologyDriver {
-    fn execute(
-        &mut self,
-        _permit: ExecutionPermit,
-        _binding: ValidatedDriverBinding<'_>,
-        _capabilities: &mut DriverExecutionCapabilities,
-    ) -> DriverExecution {
-        panic!("unprepared topology transport crossed the kernel admission boundary")
+        self.capture.borrow_mut().transport_entered = true;
+        let outcome =
+            execute_topology_for_kernel(&self.case, &self.program).and_then(|mut evidence| {
+                apply_divergence(&mut evidence, self.divergence)?;
+                Ok(evidence)
+            });
+        let execution = match &outcome {
+            Ok(evidence) => {
+                let operations = evidence
+                    .operation_trace()
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>();
+                DriverExecution::new(
+                    ExecutedOperationTrace::new(&operations),
+                    RawDriverResult::new(evidence.raw_result()),
+                    PublicReadbackRequest::new(evidence.readback_request()),
+                )
+            }
+            Err(_) => DriverExecution::new(
+                ExecutedOperationTrace::new(&[]),
+                RawDriverResult::new("topology_transport_failed"),
+                PublicReadbackRequest::new(self.program.required_readback()),
+            ),
+        };
+        self.capture.borrow_mut().outcome = Some(outcome);
+        execution
     }
 }
 
 fn apply_divergence(
     evidence: &mut TopologyKernelDriverEvidence,
     divergence: Option<TopologyEvidenceDivergence>,
-) {
+) -> Result<(), TopologyExecutionError> {
     match divergence {
         Some(TopologyEvidenceDivergence::RawResult) => {
             evidence.diverge_raw_target_for_test();
@@ -660,8 +747,18 @@ fn apply_divergence(
         Some(TopologyEvidenceDivergence::PublicReadback) => {
             evidence.diverge_public_readback_target_for_test();
         }
+        Some(TopologyEvidenceDivergence::MissingOperation) => {
+            evidence.remove_operation_for_test()?;
+        }
+        Some(TopologyEvidenceDivergence::ExtraOperation) => {
+            evidence.add_operation_for_test()?;
+        }
+        Some(TopologyEvidenceDivergence::ReorderedOperations) => {
+            evidence.reorder_operations_for_test()?;
+        }
         None => {}
     }
+    Ok(())
 }
 
 fn product_key(case_id: &str) -> CaseKey {

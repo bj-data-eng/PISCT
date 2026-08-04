@@ -213,10 +213,15 @@ fn ten_topology_cases_close_through_kernel_with_zero_residue() {
 
 #[test]
 fn topology_transport_before_preparation_produces_no_receipt() {
+    let evidence = execute_topology_before_preparation_for_test()
+        .expect("the unprepared real topology boundary must fail closed");
+
     assert_eq!(
-        execute_topology_before_preparation_for_test(),
-        Err(TopologyKernelExecutionError::PreparationRequired)
+        evidence.failure,
+        TopologyKernelExecutionError::PreparationRequired
     );
+    assert!(!evidence.transport_entered);
+    assert!(evidence.public_operations.is_empty());
 }
 
 #[test]
@@ -229,4 +234,14 @@ fn topology_result_or_readback_divergence_blocks_kernel_credit() {
         execute_topology_with_divergence_for_test(TopologyEvidenceDivergence::PublicReadback),
         Err(TopologyKernelExecutionError::PublicReadbackDivergence)
     );
+    for divergence in [
+        TopologyEvidenceDivergence::MissingOperation,
+        TopologyEvidenceDivergence::ExtraOperation,
+        TopologyEvidenceDivergence::ReorderedOperations,
+    ] {
+        assert_eq!(
+            execute_topology_with_divergence_for_test(divergence),
+            Err(TopologyKernelExecutionError::OperationTraceDivergence)
+        );
+    }
 }
