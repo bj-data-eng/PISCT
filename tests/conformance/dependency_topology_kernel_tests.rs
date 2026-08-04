@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 
 use super::{
     case_kernel::{
-        CaseId as KernelCaseId, CaseKey, ExceptionalCapability, FixtureFacts,
-        IndependentOracleState, KernelError, NormalizedPublicPreState, PreparationInputs,
-        ScenarioId,
+        CaseId as KernelCaseId, CaseKey, CoverageRejectionKind, ExceptionalCapability,
+        FixtureFacts, IndependentOracleState, KernelError, NormalizedPublicPreState,
+        PreparationInputs, ScenarioId,
     },
     dependency_replanning_matrix::{CaseFamily, DependencyReplanningMatrix},
     dependency_topology_kernel::{
@@ -369,11 +369,25 @@ fn partial_batch_effect_cannot_earn_kernel_credit() {
         .expect("NEG-13 must expose its persisted half-batch through public readback");
     assert_eq!(
         partial.failure(),
-        Some(&TopologyKernelExecutionError::OperationTraceDivergence),
-        "a persisted half-batch must appear in the complete public operation trace"
+        Some(&TopologyKernelExecutionError::PublicReadbackDivergence),
+        "a persisted half-batch must diverge from the prepared atomic readback"
     );
     assert!(!partial.receipt_minted());
-    assert!(!partial.coverage_admitted());
+    assert_eq!(
+        partial.coverage_admission_rejection(),
+        Some(&CoverageRejectionKind::NonAuthoritativeClaim),
+    );
+    assert!(
+        partial
+            .coverage_incomplete()
+            .unexecuted()
+            .iter()
+            .any(|entry| {
+                entry.key().case_id().as_str() == "NEG-13"
+                    && entry.obligation().as_str() == "c05-neg-13"
+            }),
+        "the real coverage audit must retain NEG-13 as uncredited"
+    );
 
     let driver = partial.driver();
     assert_eq!(
@@ -382,11 +396,11 @@ fn partial_batch_effect_cannot_earn_kernel_credit() {
             "coordinator_status",
             "document_read",
             "coordinator_edit",
-            "coordinator_edit",
             "coordinator_status",
             "coordinator_status",
             "document_read",
-        ]
+        ],
+        "the faulted mixed batch must be the only logical coordinator_edit"
     );
     let raw: serde_json::Value =
         serde_json::from_str(driver.raw_result()).expect("partial-batch RawDriverResult");
@@ -427,10 +441,24 @@ fn partial_batch_effect_cannot_earn_kernel_credit() {
             .expect("NEG-14 must expose its persisted dependency half through public readback");
     assert_eq!(
         graph_partial.failure(),
-        Some(&TopologyKernelExecutionError::OperationTraceDivergence)
+        Some(&TopologyKernelExecutionError::PublicReadbackDivergence)
     );
     assert!(!graph_partial.receipt_minted());
-    assert!(!graph_partial.coverage_admitted());
+    assert_eq!(
+        graph_partial.coverage_admission_rejection(),
+        Some(&CoverageRejectionKind::NonAuthoritativeClaim),
+    );
+    assert!(
+        graph_partial
+            .coverage_incomplete()
+            .unexecuted()
+            .iter()
+            .any(|entry| {
+                entry.key().case_id().as_str() == "NEG-14"
+                    && entry.obligation().as_str() == "c05-neg-14"
+            }),
+        "the real coverage audit must retain NEG-14 as uncredited"
+    );
     let graph_driver = graph_partial.driver();
     assert_eq!(graph_driver.operation_trace(), driver.operation_trace());
     let graph_raw: serde_json::Value =

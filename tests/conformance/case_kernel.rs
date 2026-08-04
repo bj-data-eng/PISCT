@@ -126,6 +126,10 @@ impl CoverageObligation {
         validate_scenario_id(value)?;
         Ok(Self(value.into()))
     }
+
+    pub(super) fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1729,6 +1733,16 @@ impl CoverageCredit {
 pub(super) struct UnexecutedObligation {
     key: CaseKey,
     obligation: CoverageObligation,
+}
+
+impl UnexecutedObligation {
+    pub(super) fn key(&self) -> &CaseKey {
+        &self.key
+    }
+
+    pub(super) fn obligation(&self) -> &CoverageObligation {
+        &self.obligation
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

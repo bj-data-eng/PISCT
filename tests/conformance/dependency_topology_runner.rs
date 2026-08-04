@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    client::{ToolCallOutcome, ToolCallWireRecord},
+    client::{MixedBatchPartialCommitFault, ToolCallOutcome, ToolCallWireRecord},
     dependency_replanning_matrix::{
         CaseFamily, CoordinationIdentity, CycleIdentity, DependencyEdge, DependencyEdit,
         DependencyReplanningMatrix, ExpectedResult, MatrixCase, OracleDependencyGraph,
@@ -3572,7 +3572,19 @@ fn execute_invalid_topology_case_with_evidence(
     } else {
         None
     };
-    let record = execute_invalid_edit(&mut scenario, program, &tasks, &pre_readback)?;
+    let partial_commit_fault =
+        persist_partial_batch_effect.then(|| match program.descriptor().semantic {
+            CaseSemantic::Neg13 => MixedBatchPartialCommitFault::PersistDocumentRejectDependency,
+            CaseSemantic::Neg14 => MixedBatchPartialCommitFault::PersistDependencyRejectDocument,
+            _ => unreachable!("partial batch semantics were validated before fixture setup"),
+        });
+    let record = execute_invalid_edit(
+        &mut scenario,
+        program,
+        &tasks,
+        &pre_readback,
+        partial_commit_fault,
+    )?;
     let result = match case.expected_result() {
         ExpectedResult::Success => {
             let expectation = PreparedTransportExpectation {
@@ -3602,16 +3614,6 @@ fn execute_invalid_topology_case_with_evidence(
             )));
         }
     };
-    if persist_partial_batch_effect {
-        persist_valid_batch_half_for_test(
-            &mut scenario,
-            program,
-            &tasks,
-            &pre_readback,
-            &target_path,
-            &pre_document,
-        )?;
-    }
     let post_status = scenario.status("P01").map_err(fixture)?;
     let post_readback = captured_readback(
         &post_status,
@@ -3705,74 +3707,6 @@ fn execute_invalid_topology_case_with_evidence(
         document_unchanged,
         foreign_project_unchanged,
     })
-}
-
-fn persist_valid_batch_half_for_test(
-    scenario: &mut LifecycleScenario,
-    program: &ValidatedPublicProgram,
-    tasks: &TopologyTasks,
-    pre_readback: &CapturedPublicReadback,
-    target_path: &str,
-    pre_document: &Value,
-) -> Result<(), TopologyExecutionError> {
-    let edit = program
-        .requests()
-        .find_map(|request| match request {
-            PublicRequestShape::DependencyEdit(edit) => Some(edit),
-            _ => None,
-        })
-        .ok_or_else(|| TopologyExecutionError::Program("partial batch has no edit".into()))?;
-    if edit.semantic == CaseSemantic::Neg14 {
-        let target = edit
-            .edits
-            .first()
-            .ok_or_else(|| TopologyExecutionError::Program("partial batch has no target".into()))?
-            .target;
-        let generation = pre_readback
-            .state
-            .assignments
-            .get(&tasks.identity(target)?)
-            .ok_or_else(|| {
-                TopologyExecutionError::PublicReadback(
-                    "partial dependency half target assignment is absent".into(),
-                )
-            })?
-            .generation;
-        let record =
-            apply_dependency_edit_direct(scenario, tasks, &edit.edits, Some(generation), None)?;
-        return PreparedTransportExpectation::success(PublicOperation::CoordinatorEdit, "P01")
-            .observe_success(&record)
-            .map(|_| ());
-    }
-    let generation = pre_document
-        .pointer("/structuredContent/generation")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| {
-            TopologyExecutionError::PublicReadback(
-                "partial batch fixture document omitted its generation".into(),
-            )
-        })?;
-    let record = scenario
-        .call_recorded(
-            "coordinator_edit",
-            json!({
-                "path": target_path,
-                "expected_generation": generation,
-                "document_operations": [{
-                    "operation": "insert",
-                    "parent_section_id": null,
-                    "ordinal": 2,
-                    "heading": "Atomic section",
-                    "body": "This section must roll back with the dependency edit.",
-                    "section_kind": "narrative"
-                }],
-                "dependency_operations": []
-            }),
-        )
-        .map_err(fixture)?;
-    PreparedTransportExpectation::success(PublicOperation::CoordinatorEdit, "P01")
-        .observe_success(&record)
-        .map(|_| ())
 }
 
 #[cfg(test)]
@@ -5934,6 +5868,17 @@ fn apply_dependency_edit_direct(
     generation: Option<u64>,
     document: Option<DocumentMutation>,
 ) -> Result<ToolCallWireRecord, TopologyExecutionError> {
+    apply_dependency_edit_direct_with_fault(scenario, tasks, edits, generation, document, None)
+}
+
+fn apply_dependency_edit_direct_with_fault(
+    scenario: &mut LifecycleScenario,
+    tasks: &TopologyTasks,
+    edits: &[DependencyMutation],
+    generation: Option<u64>,
+    document: Option<DocumentMutation>,
+    fault: Option<MixedBatchPartialCommitFault>,
+) -> Result<ToolCallWireRecord, TopologyExecutionError> {
     let target = edits
         .first()
         .ok_or_else(|| TopologyExecutionError::Program("empty dependency edit".into()))?
@@ -5981,17 +5926,24 @@ fn apply_dependency_edit_direct(
             "section_kind": "narrative"
         })],
     };
-    scenario
-        .call_recorded(
-            "coordinator_edit",
-            json!({
-                "path": target_path,
-                "expected_generation": generation,
-                "document_operations": document_operations,
-                "dependency_operations": operations,
-            }),
-        )
-        .map_err(fixture)
+    let arguments = json!({
+        "path": target_path,
+        "expected_generation": generation,
+        "document_operations": document_operations,
+        "dependency_operations": operations,
+    });
+    match fault {
+        Some(fault) => scenario
+            .call_recorded_with_mixed_batch_partial_commit_fault(
+                "coordinator_edit",
+                arguments,
+                fault,
+            )
+            .map_err(fixture),
+        None => scenario
+            .call_recorded("coordinator_edit", arguments)
+            .map_err(fixture),
+    }
 }
 
 fn invalid_target_path(
@@ -6015,6 +5967,7 @@ fn execute_invalid_edit(
     program: &ValidatedPublicProgram,
     tasks: &TopologyTasks,
     pre: &CapturedPublicReadback,
+    fault: Option<MixedBatchPartialCommitFault>,
 ) -> Result<ToolCallWireRecord, TopologyExecutionError> {
     let edit = program
         .requests()
@@ -6038,12 +5991,13 @@ fn execute_invalid_edit(
             .ok_or_else(|| TopologyExecutionError::Oracle("target assignment is absent".into()))?
             .generation
     };
-    apply_dependency_edit_direct(
+    apply_dependency_edit_direct_with_fault(
         scenario,
         tasks,
         &edit.edits,
         Some(generation),
         edit.document,
+        fault,
     )
 }
 

@@ -8,8 +8,9 @@ use super::{
     case_kernel::{
         self, AuthoritativeCaseReceipt, CaseDriver, CaseId as KernelCaseId, CaseKey, CaseMetadata,
         CaseRegistration, CaseRegistry, CleanupObservation, ComparisonFailureKind, CoverageAudit,
-        CoverageObligation, CoverageRequirement, CoverageSubmission, DeclarativeProgram,
-        DriverBindingDraft, DriverExecution, DriverExecutionCapabilities, ExceptionalCapability,
+        CoverageClaim, CoverageIncomplete, CoverageObligation, CoverageRejectionKind,
+        CoverageRequirement, CoverageSubmission, DeclarativeProgram, DriverBindingDraft,
+        DriverExecution, DriverExecutionCapabilities, ExceptionalCapability,
         ExecutedOperationTrace, ExecutionExpectation, ExecutionFailureKind, ExecutionPermit,
         ExpectationBinding, ExpectationContext, ExpectationPreparationError, ExpectationProvider,
         FixtureExecutionCapabilities, FixtureFacts, FixtureResource, FreshPublicReadback,
@@ -50,7 +51,8 @@ pub(super) struct PartialBatchEffectKernelEvidence {
     failure: Option<TopologyKernelExecutionError>,
     driver: InvalidTopologyKernelDriverEvidence,
     receipt_minted: bool,
-    coverage_admitted: bool,
+    coverage_admission_rejection: Option<CoverageRejectionKind>,
+    coverage_incomplete: CoverageIncomplete,
 }
 
 #[cfg(test)]
@@ -67,8 +69,12 @@ impl PartialBatchEffectKernelEvidence {
         self.receipt_minted
     }
 
-    pub(super) const fn coverage_admitted(&self) -> bool {
-        self.coverage_admitted
+    pub(super) const fn coverage_admission_rejection(&self) -> Option<&CoverageRejectionKind> {
+        self.coverage_admission_rejection.as_ref()
+    }
+
+    pub(super) const fn coverage_incomplete(&self) -> &CoverageIncomplete {
+        &self.coverage_incomplete
     }
 }
 
@@ -229,18 +235,38 @@ pub(super) fn execute_persisted_partial_batch_half_for_test(
             "persisted partial batch probe captured no driver evidence".into(),
         )
     })?;
-    let (failure, receipt_minted, coverage_admitted) = match outcome {
+    let (failure, receipt_minted, coverage_admission_rejection) = match outcome {
         Ok(receipt) => {
-            let coverage_admitted = audit.admit(CoverageSubmission::Receipt(receipt)).is_ok();
-            (None, true, coverage_admitted)
+            let rejection = audit
+                .admit(CoverageSubmission::Receipt(receipt))
+                .err()
+                .map(|rejection| rejection.kind().clone());
+            (None, true, rejection)
         }
-        Err(failure) => (Some(failure), false, false),
+        Err(failure) => {
+            let rejection = match audit.admit(CoverageSubmission::Claim(CoverageClaim::new(
+                product_key(case_id),
+                product_obligation_id(case_id),
+            ))) {
+                Err(rejection) => rejection.kind().clone(),
+                Ok(_) => {
+                    return Err(TopologyKernelExecutionError::Coverage(
+                        "a non-receipt coverage claim was admitted".into(),
+                    ));
+                }
+            };
+            (Some(failure), false, Some(rejection))
+        }
     };
+    let coverage_incomplete = audit.finish().expect_err(
+        "one partial invalid-topology execution cannot complete the product coverage audit",
+    );
     Ok(PartialBatchEffectKernelEvidence {
         failure,
         driver,
         receipt_minted,
-        coverage_admitted,
+        coverage_admission_rejection,
+        coverage_incomplete,
     })
 }
 
