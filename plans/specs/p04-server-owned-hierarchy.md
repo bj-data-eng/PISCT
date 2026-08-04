@@ -56,15 +56,18 @@ Source inspection and realistic use also established these independent defects:
    public operation can create, so their public lifecycle and replay contract is
    currently unprovable without forbidden fixture-owned database mutation.
 
-At initiative intake, the existing conformance harness proved the raw stdio boundary, transport
-limits, several lifecycle paths, restart behavior, and bounded multi-process
-operation. It does not yet provide strict declarative scenarios, an independent
-lifecycle oracle, exhaustive operation and coverage catalogs, systematic
-negative and recovery matrices, or typed private interruption coverage.
+At initiative intake, the conformance harness proved the raw stdio boundary,
+transport limits, several lifecycle paths, restart behavior, and bounded
+multi-process operation. Published C02 through C04 and the completed C05 source
+at `af18e963b2ad7f1773251acc8978f71eb3f25d3e` subsequently supplied strict
+declarative scenarios, an independent lifecycle oracle, generated coverage, and
+the first complete dependency/replanning evidence set. Fresh remote readback
+places that C05 source on `origin/main`, and its cycle plan has status `complete`.
+The prose following the active-packet table in `plans/README.md` at that revision
+still describes the preceding final-review action; the next planning transition
+must reconcile that stale administrative summary without changing C05 history.
 
-Published C02 through C05 have since supplied those foundations and frozen the
-first complete dependency/replanning evidence set, but their independent growth
-has exposed a new harness defect. The same C05 case identity is currently
+Those test layers also exposed a new harness defect. The same C05 case identity is currently
 repeated across a 32-variant semantic enum, a 32-element runner inventory,
 program and lifecycle matches, coverage ownership matches, and report assembly.
 Generated lifecycle and dependency/replanning paths construct different receipt
@@ -74,15 +77,19 @@ registry and a handwritten dispatch match. Adding one ordinary semantic case
 therefore requires coordinated edits across unrelated registries and matches,
 and those parallel authorities can drift even though each local meta-test passes.
 
-C05 is the immutable characterization baseline for correcting that defect. Its
+C05 is immutable historical characterization for correcting that defect. Its
 reviewed 32-row matrix digest is
 `d7f75dcebfd97984051006bb40ec86b6a9ec1278eb3480acd6bbc5eb436518fa`;
 its exact rows are `TOP-01..10`, `NEG-01..14`, `RPL-01..03`, `RES-03`, and
 `COV-01..04`; and its frozen rendered report digest is
 `sha256:ded8a7e98216edb7941de6bf2000e628ad1340ea7b6b44008a83f0ff73018ba9`.
-The correction preserves those obligations and observable evidence while
-replacing duplicated harness machinery with the case-lifecycle kernel in
-Section 13.9.
+The four `COV` rows assert matrix ownership, report stability, tier policy, and
+planning/publication handoff rather than product behavior. Under the current
+test-evidence authority they cannot remain executable cases or earn behavioral
+coverage. The correction preserves the 28 product-behavior rows and their
+observable request/result/readback/cleanup evidence, retains the 32-row artifact
+and old digest only as historical characterization, and replaces duplicated or
+invalid harness evidence through Sections 13.9 and 13.10.
 
 ## 4. Ownership And Authority
 
@@ -1224,7 +1231,8 @@ is current. `blocking_planning_finding_ids` includes exactly planning findings
 with open disposition and current state. `current_review_evidence_ids` includes
 every evidence row whose state is current. Bucket counts equal the corresponding
 full-status partitions, and identity prefixes equal the first matching full
-records; meta-tests enforce both directions. Therefore
+records; public full/summary consumer tests prove both directions from the same
+captured snapshot. Therefore
 `finding_counts.planning.open.current > 0` decides blocking evidence even when an
 identity prefix truncates.
 
@@ -1595,10 +1603,12 @@ consume raw discovered JSON schemas and wire values but must not import the
 production tool inventory, request enums, transition reducer, or expected
 results.
 
-One registry meta-test fails on any discovered/expected tool or resource
-asymmetry, unknown scenario coverage key, uncovered stable error or invariant,
-missing positive or negative transition edge, or tool without applicable
-success, rejection, schema, annotation, and help coverage.
+The kernel registry validates authored references before execution. Coverage
+audit then compares public discovery and independently authored obligations with
+actual cleanup-closed receipts. Unknown obligations, discovery asymmetry,
+missing positive or negative transition evidence, and a tool without executed
+success, rejection, schema, annotation, and help evidence fail the audit. Merely
+registering a scenario or counting a linked row earns no credit.
 
 ### 13.5 MCP Operation Catalog
 
@@ -1614,22 +1624,25 @@ operation variant. Every row records:
 
 Rows cover every tagged request branch, submission outcome, generation mode,
 correction operation, publication target, create result/error, and
-state-dependent selection result. Meta-tests compare discovered tagged schemas
-with the catalog, prove every linked scenario exists and declares the matching
-coverage, reject unlinked scenarios, and reject a catalog row whose mandatory
-evidence exists only in a more expensive tier.
+state-dependent selection result. The audit compares publicly discovered tagged
+schemas with independently authored obligations and executed kernel receipts.
+It rejects unknown receipt obligations, missing actual evidence, and mandatory
+evidence executed only in a more expensive tier; catalog linkage or scenario
+existence alone is not proof.
 
 Every stateful MCP boundary first selects a finite private decision enum before
-mutation. A no-wildcard exhaustive match maps every decision variant to its
-operation-catalog ID under `#[cfg(test)]`. Adding a decision variant therefore
-fails compilation until the owning source test and independent catalog classify
-it and link both success and rejection evidence.
+mutation. Its owning crate-private tests exercise each semantic decision through
+real inputs and observable results. The independent operation catalog classifies
+the public result and required receipt obligations without importing that enum;
+no source mapping or registration count stands in for execution evidence.
 
 ### 13.6 Private Interruption Catalog
 
 Every store-owned write transaction enters through one private wrapper that
-requires a closed `MutationProcedure`. A source contract test rejects direct
-write-transaction creation outside that wrapper. Multi-transaction public
+requires a closed `MutationProcedure`. Private fields, narrow visibility, and
+the consuming wrapper encode that construction boundary; exact-range review
+verifies its implementation. Crate-private behavior tests exercise every
+procedure through valid and interrupted transactions. Multi-transaction public
 orchestration remains public crash/recovery coverage and is not mislabeled as
 one atomic procedure.
 
@@ -1644,17 +1657,18 @@ enums. Every catalog row records:
 - focused test ID; and
 - replay-equivalence predicate.
 
-Adding a private variant without a catalog arm fails compilation. Meta-tests
-fail when a wrapper procedure or failpoint is unclassified, a row has no focused
-test, or a test omits rollback/commit or replay evidence. Failpoint activation
-and catalog inspection remain `#[cfg(test)]` only and add no public crate, MCP,
-environment, schema, or production runtime surface.
+The closed private matches remain compile-exhaustive. Executing the interruption
+catalog fails when a procedure or failpoint is unclassified or when actual
+rollback/commit, replay, and cleanup observations do not satisfy its independent
+predicate. Row existence and a named test ID cannot satisfy that evidence.
+Failpoint activation and catalog inspection remain `#[cfg(test)]` only and add
+no public crate, MCP, environment, schema, or production runtime surface.
 
 ### 13.7 Tier Binding
 
 Every scenario declares exactly one minimum tier:
 
-- `fast` covers discovery and all catalog/meta-tests, at least one success and
+- `fast` covers discovery and the receipt-backed catalog audit, at least one success and
   applicable rejection for every public tool, stable errors, and the critical
   author-review-implement-task-review-holistic lifecycle;
 - `comprehensive` adds the full canonical, negative, pairwise, generated,
@@ -1664,7 +1678,7 @@ Every scenario declares exactly one minimum tier:
 
 The default all-targets test gate executes every fast scenario. The named
 comprehensive runner executes fast plus comprehensive membership. The named
-stress runner first executes registry/catalog consistency and then stress
+stress runner first executes the registry/catalog receipt audit and then stress
 membership. A stress-only scenario cannot satisfy a required fast or
 comprehensive catalog row. Scenario discovery, registry reports, and tier
 membership are sorted and deterministic.
@@ -1847,7 +1861,7 @@ by prose or a dependency-free edit.
 
 `tests/conformance/case_kernel.rs` owns one test-only case lifecycle shared by
 checked-in declarative scenarios, generated lifecycle cases, C05
-dependency/replanning cases, catalog proofs, interruption cases, and retained
+dependency/replanning cases, interruption cases, and retained
 handwritten scenarios. It is an internal harness module and adds no production
 crate, MCP, schema, feature, dependency, environment variable, or public Rust
 surface. Suite modules continue to own domain-specific programs, independent
@@ -1855,11 +1869,25 @@ expectations, normalization, and diagnostics; the kernel owns only the common
 phase transitions and the single authority that can mint evidence and award
 coverage.
 
+The kernel correction is the mandatory successor to completed C05 and the
+mandatory predecessor of Section 11.1 structured planning-review reports. No
+structured-report implementation or deferred `RPL-04..07`, `REC-01..09`, or
+`RES-01/02/04/05` case begins until kernel migration, immediate touched-test
+evidence correction, duplicate-authority retirement, publication, and handoff are
+complete. The durable implementation boundaries are: establish the generic
+kernel and valid integration-test boundary; migrate the 28 C05 product cases;
+migrate generated and existing scenario execution; then close the evidence
+defects in every changed kernel/conformance surface and record the untouched
+inventory for the follow-on initiative. The implementation sequence may split those
+boundaries further where file ownership or characterization dependencies require
+an independently releasable cycle, but it may not reorder removal ahead of valid
+replacement evidence.
+
 The kernel model has these fixture/runtime phases:
 
 | Phase | Owned representation | Required property |
 | --- | --- | --- |
-| normalized | `RegisteredCase` | one validated `CaseKey`, metadata, expectation provider, and exactly one driver binding |
+| normalized | `RegisteredCase` | one validated `CaseKey`, metadata, expectation provider, and exactly one execution driver |
 | fixture | `PreparedCase` | public pre-state and independent expectation are frozen before execution admission |
 | runtime | `ExecutedCase` | contains the consumed transport permit, actual execution trace, and fresh public post-readback |
 | fixture | `ComparedCase` | consumes the prepared expectation and proves exact result/readback or no-effect closure |
@@ -1888,7 +1916,7 @@ for another. `CaseMetadata` records the minimum tier, platform, family, stable
 reproduction selector, and declared coverage obligations. It records no expected
 result. `RegisteredCase` has private fields and is created only after catalog
 validation proves unique keys, stable order, known coverage obligations, one
-expectation provider, and one driver binding.
+expectation provider, and one execution driver.
 
 Two small sealed harness boundaries provide the intentionally variable behavior:
 
@@ -1913,12 +1941,11 @@ traits remain private and sealed; downstream or production implementations are
 not supported.
 
 An ordinary case binds one matrix/semantic entry, one independent expectation,
-and zero or one declarative operation sequence in one `RegisteredCase` record.
-The driver defaults to the declarative runner when a sequence is present. A
+and one declarative operation sequence in one `RegisteredCase` record. A
 suite may derive repeated metadata from its matrix, but it cannot maintain a
 second case-ID list or dispatch match. Adding an ordinary case therefore changes
 only its authoritative matrix/semantic entry, its independent expectation, and,
-when the default is insufficient, its declarative sequence.
+its declarative sequence.
 
 The exceptional escape hatch is explicit and narrow. A handwritten driver is
 admitted only when the case requires process topology, private interruption,
@@ -1977,23 +2004,30 @@ variant per case merely to route behavior.
 reconstructs the case key, family, result class, executed operations, normalized
 pre/post readbacks, required-readback binding, and cleanup closure from receipt
 evidence, compares them with the registered obligations, and rejects label-only,
-unexecuted, duplicated, unknown, or residue-bearing credit. Meta cases execute
-after their prerequisite receipt set is sealed and receive their own prepared,
-compared, no-runtime cleanup-closed receipt; derivation from prerequisite
-receipts does not bypass the lifecycle. Reports may project receipts into
-suite-specific stable formats, but a report or digest cannot create credit.
+unexecuted, duplicated, unknown, or residue-bearing credit. A registry, report,
+matrix, test count, case label, planning record, review verdict, publication
+state, or derived audit proof cannot create behavioral credit.
 
-C05 migration preserves the reviewed matrix bytes and digest, all 32 stable row
-IDs and ownership/family/result classifications, 28 operational and four meta
-closures, public request/result/readback semantics, interruption behavior,
-mutation rejection classes, exact comprehensive filter, zero-residue guarantee,
-rendered report bytes, and frozen report digest. During migration the legacy C05
-executor may run only as a characterization oracle. Its receipts cannot be
-combined with kernel receipts or satisfy kernel coverage. Cutover requires the
-same matrix order and report bytes from independently executed kernel receipts;
-after that proof, the duplicated C05 semantic enum, runner inventory, receipt
-minting path, coverage authority, and per-case dispatch matches are removed or
-reduced to domain helpers derived from the kernel record.
+C05 migration preserves `TOP-01..10`, `NEG-01..14`, `RPL-01..03`, and `RES-03`
+as 28 executed product cases with their public request/result/readback semantics,
+interruption behavior, mutation rejection of actual evidence, exact
+comprehensive filter, and zero-residue guarantee. The historical 32-row matrix
+and frozen report remain unchanged evidence of what C05 previously asserted,
+but they are not input to new coverage. `COV-01..04` are retired as executable
+cases; their matrix/report/tier/planning assertions neither receive replacement
+receipts nor appear in the new behavioral report. A new kernel report is derived
+only from the 28 authoritative receipts and receives its own reviewed stable
+format and digest.
+
+During migration the legacy C05 executor may run only for characterization. Its
+receipts cannot be combined with kernel receipts or satisfy kernel coverage.
+Cutover requires field-for-field equivalence of the 28 independently executed
+kernel receipts for requests, actual results, normalized pre/post public
+readbacks, required-readback binding, interruption classification, and cleanup.
+After that proof, the duplicated C05 semantic enum, runner inventory, receipt
+minting path, coverage authority, per-case dispatch matches, planning-state test
+helpers, and executable `COV` machinery are removed or reduced to domain helpers
+derived from the kernel record.
 
 All existing scenario work enters the kernel before migration completes:
 
@@ -2003,7 +2037,7 @@ All existing scenario work enters the kernel before migration completes:
 | generated lifecycle model | ordinary generated registered cases using its independent oracle; generated receipt and coverage types are replaced by kernel phases/projections |
 | C05 `TOP`, `NEG`, and `RPL` rows | ordinary matrix-backed cases with declarative public-operation programs and independent expectations |
 | C05 `RES-03` and cases requiring private interruption or process artifacts | explicitly justified exceptional drivers under the same kernel lifecycle |
-| C05 `COV` rows | prerequisite-bound meta cases that execute through the kernel and mint cleanup-closed receipts |
+| C05 `COV` rows | retained only in immutable historical artifacts; removed from executable tests, behavioral coverage, and the new report |
 | retained legacy fast/comprehensive/stress overlays | migrate to ordinary cases where expressible; otherwise become individually justified exceptional drivers |
 | scenario registry, tier selection, operation/coverage catalogs | derived consumers of the kernel registry and authoritative receipts, never parallel execution or credit authorities |
 
@@ -2011,23 +2045,142 @@ Temporary adapters may preserve observable behavior between published migration
 cycles, but no adapter may mint a second authoritative receipt or award coverage.
 Migration is complete only when every discovered scenario/case is classified,
 all ordinary and exceptional paths use the kernel lifecycle, the old direct
-dispatch and credit paths are absent or provably inert projections, and mutation
-tests prove they cannot be reactivated.
+dispatch and credit paths are absent or inert projections, behavioral tests prove
+no public or kernel input can obtain unexecuted credit, and exact-range review
+confirms no second construction authority remains.
 
 Characterization and equivalence gates preserve stable scenario IDs, tier
 membership, exact rerun filters, deterministic ordering, raw public requests and
 results, normalized readbacks, oracle transitions, generated seed/prefix and
-minimization behavior, failure diagnostics, report bytes and contractual digests,
-process/interruption behavior, and cleanup guarantees. The final fast,
-comprehensive, and stress commands execute only kernel-registered membership.
+minimization behavior, failure diagnostics, valid product-artifact bytes and
+contractual digests, process/interruption behavior, and cleanup guarantees. The
+historical C05 report is excluded because its four coordination rows are not
+product evidence. The final fast, comprehensive, and stress commands execute
+only kernel-registered membership.
 
 Rejected alternatives are deliberate. A universal scenario DSL would force
-private interruption and process topology into an unsafe abstraction and obscure
+private interruption and process topology into an over-general abstraction and obscure
 the handwritten escape hatch. A macro or generator that derives expectations
 from the same row used to execute the candidate would create circular evidence.
 A permanent compatibility adapter or dual coverage audit would retain the drift
 the kernel exists to remove. One giant per-case enum would relocate rather than
 eliminate the coordination burden.
+
+### 13.10 Test-Evidence Boundary And Follow-On Retrofit
+
+The current Surgeist test-evidence authority applies to every existing and new
+Rust and Node test in this repository. Historical acceptance or a prior clean
+review does not grandfather proxy evidence, coordination-state assertions,
+private integration reach-through, timing assumptions, unsupported doubles, or
+plan-step names.
+
+P04 immediately corrects every test created or materially changed by the kernel
+migration, all executable C05 coordination rows and planning-state tests, and
+the private integration reach-through on which the shared conformance module
+currently depends. An independently releasable follow-on test-evidence
+initiative owns the complete retrofit of otherwise untouched `#[cfg(test)]`
+modules under `src/`, targets under `tests/`, Node test targets, and executable
+documentation assertions. That initiative is designed after the kernel is
+published so it can reuse the final lifecycle instead of refactoring legacy
+tests twice. Deferral changes implementation ownership and timing only: the
+inventory below remains mandatory, no listed defect is waived, and invalid
+legacy evidence cannot be cited as completion evidence in the meantime.
+
+Every existing assertion receives exactly one classification:
+
+| Classification | Required disposition |
+| --- | --- |
+| product behavior | retain or replace with one real stimulus and observable value, error, state, event, record, protocol response, or external effect |
+| independent oracle or invariant | retain only when the expected value is requirement-derived before candidate execution and comparison uses actual observations |
+| exact product artifact | parse or exercise the declared manifest, schema, generated artifact, wire document, asset, or documented literal through its consumer; inspect bytes only when those exact bytes are themselves the contract |
+| characterization | label as non-completion evidence and retain only until valid replacement behavior is green |
+| proxy or coordination evidence | remove after any product behavior it was standing in for has valid replacement evidence |
+
+Rust source text, AST shape, tokens, symbols, call sites, match arms, module
+privacy, constructor placement, absence of a helper name, file/test/scenario
+counts, registration placement, and broad substring searches are never exact
+product artifacts. Their current source-scan assertions are removed. Intended
+architecture is encoded with private fields, consuming phase types, narrow
+module visibility, owned constructors, and semantic errors, then reviewed from
+the exact implementation range. Behavioral tests exercise those boundaries by
+attempting valid and invalid construction or transitions; test code does not scan
+the implementation to prove the implementation's shape.
+
+Active specifications, sequences, cycle plans, status indexes, task heads,
+review markers, reviewed digests, closeout prose, publication timing, and the
+presence or absence of a future plan are coordination records, not product test
+inputs. All executable C05 planning-authority and closeout assertions are
+removed. This does not prohibit product tests from passing a strict
+`plans/Pxx-*` bootstrap packet through `admin_import`: that packet is public API
+input and the test must assert the resulting public behavior rather than the
+repository's own current workflow state.
+
+An integration target under `tests/` uses only the same library API, binary,
+protocol, manifests, and assets available to an external consumer. The current
+`#[path = "../../src/coordination/..."]` inclusions of private schema, digest,
+and transaction-boundary modules are removed. Independent test-owned digest or
+normalization logic remains test-owned; schema expectations are discovered from
+the public MCP contract; private transaction behavior is tested in its owning
+crate-private module. A black-box scenario may consume a bounded artifact emitted
+by a deliberately selected private interruption unit test, but it may not compile
+the private production module into the integration target or use its reducer as
+an oracle.
+
+Repository source evidence establishes the mandatory follow-on correction
+families. A family already touched by the kernel cycles is corrected there and
+removed from the handoff rather than repeated:
+
+1. 537 Rust tests currently carry `Pxx_Cxx_Txx` planning prefixes. Every retained
+   test is renamed for its triggering condition and observable outcome; stable
+   scenario IDs and public rerun filters remain unchanged.
+2. Rust source-shape assertions in production unit modules, runtime-contract
+   integration tests, scenario tier/contract tests, lifecycle-oracle tests,
+   generated-lifecycle tests, and C05 dependency/replanning tests are replaced by
+   behavior through their real owning boundary or removed when they prove only
+   layout.
+3. C05 closeout tests that parse `plans/README.md`, the C05 cycle plan, task
+   heads, status transitions, or future-plan absence are removed completely and
+   provide no kernel or coverage input.
+4. Generated-lifecycle assertions keep their independent combinatorial and
+   receipt behavior but replace tests that search source for forbidden field,
+   method, or ordering spellings with invalid-construction, derivation, receipt,
+   and coverage stimuli.
+5. Operation and coverage catalogs retain semantic asymmetry checks only when
+   they compare public discovery or independently authored obligations with
+   executed receipts. The existence, count, or placement of registrations and
+   scenarios is not behavior evidence by itself.
+6. Dashboard, widget, manifest, schema, and documentation tests identify the
+   exact product artifact they protect. JavaScript behavior executes the shipped
+   asset and asserts rendered state, navigation request, routing result, or
+   process effect. A DOM double remains only after its supported DOM operations,
+   events, mutation semantics, and omissions are explicit and sufficient for
+   those effects; raw HTML/CSS inspection remains only for literal asset
+   requirements that no available consumer can observe.
+7. Asynchronous Rust and Node tests subscribe before triggering or poll fresh
+   observable state with diagnostic deadlines. Existing timers used solely as
+   rejection deadlines may remain; no timer, delay, or sleep can stand in for
+   completion. Production polling intervals are not test evidence and are tested
+   through their observable runtime outcome.
+
+Replacement order is evidence-preserving. When an invalid proxy was the only
+claim for product behavior, first add the smallest real-boundary behavior test
+and establish its characterization or required RED/GREEN evidence, then remove
+the proxy. When the proxy asserted only code layout or coordination state, remove
+it without inventing replacement behavior. A behavior-preserving rename or
+internal reorganization does not fabricate RED; new kernel behavior and any
+production correction use focused RED/GREEN evidence through the owning API.
+
+The kernel handoff records every remaining file, assertion family, current
+classification, required disposition, owning consumer boundary, and focused
+verification command. It does not create an executable enforcement script or
+claim the remaining invalid tests as accepted evidence. The follow-on
+initiative is complete only when no test outcome is a plan state,
+review/publication state, source-code spelling, registration/test count, or
+elapsed delay; every retained test name states condition and outcome; every
+integration target respects the external boundary; each test double has an
+explicit semantic justification; and each exact-artifact inspection names the
+artifact contract. No replacement source-scanning test, CI rule, dependency, or
+external tool is added.
 
 ## 14. Coverage Matrix
 
@@ -2100,8 +2253,9 @@ The operation and coverage catalogs account for:
   exact selectors, generated-manifest v2, retired allocation evidence, and
   strict explicit import.
 - `tests/conformance/` and `tests/mcp_conformance.rs` own the independent
-  black-box harness, coverage registry, operation catalog, scenarios, tier
-  membership, and catalog meta-tests.
+  black-box harness, operation obligations, scenarios, tier selection, and
+  executed-receipt audit through public consumer boundaries. Integration tests
+  do not include or call private production modules.
 - `tests/conformance/case_kernel.rs` owns test-only `ScenarioId`, `CaseId`,
   `CaseKey`, registered/prepared/executed/compared/cleanup-closed phases,
   sealed expectation and driver boundaries, authoritative receipts, registry
@@ -2187,16 +2341,28 @@ Focused Rust tests must prove:
   residue-bearing receipt rejection; ordinary and exceptional driver parity;
   and proof that exceptional drivers cannot mint evidence or coverage;
 - complete migration inventory for all checked-in, generated, C05, legacy, and
-  stress cases; stable scenario/tier/filter selection from the kernel registry;
-  and source/meta-tests proving no independent overlay list, per-case runner
-  list, broad case-routing enum, direct receipt constructor, or parallel coverage
-  authority remains;
-- C05 kernel equivalence for all 32 rows, 28 operational and four meta receipts,
-  matrix and report digests, byte-stable report order, mutation classes, exact
-  public result/readback evidence, interruption behavior, and zero residue;
+  stress cases and stable scenario/tier/filter selection from the kernel
+  registry, with every selected case producing actual execution, comparison,
+  public readback, cleanup, and receipt evidence;
+- C05 kernel equivalence for the 28 product-behavior rows, a new receipt-derived
+  28-case report and reviewed digest, mutation classes, exact public
+  result/readback evidence, interruption behavior, and zero residue; the four
+  historical coordination rows produce no executable case, receipt, or credit;
 - mutation of every generated lifecycle axis through its real request, pre-state,
   result, and readback owner, plus proof that summaries, labels, and authored
   fingerprints cannot satisfy semantic evidence;
+- external-consumer conformance using only public library, binary, protocol,
+  manifest, schema-discovery, and asset boundaries; private transaction behavior
+  through its owning crate-private tests; and independent test-owned digest and
+  normalization logic;
+- runtime-contract, lifecycle, scenario, and dependency assertions through real
+  inputs and observable results rather than Rust source spelling, registration
+  counts, or repository planning records;
+- shipped dashboard and widget behavior through supported consumer interactions,
+  with exact literal artifact assertions only for declared byte contracts and
+  explicit semantic bounds for retained DOM doubles;
+- asynchronous completion through subscribed events or fresh observable-state
+  polling with diagnostic deadlines, never elapsed delay as the asserted result;
 - initial project authoring and imported-candidate planning-review seeding;
 - structured planning-review report schema/help with unknown fields denied;
   clean and changes-requested success; exact UUIDv7 identity/order readback;
@@ -2375,17 +2541,35 @@ plugin, refreshing a cache, restarting Codex, or operating a plugin runtime.
     construction, tier membership, and coverage credit across every existing and
     future conformance case.
 29. Every ordinary case requires one authoritative matrix/semantic entry, one
-    independently prepared expectation, and at most one declarative operation
-    sequence; no case ID is repeated in an independent runner, dispatch, receipt,
-    or coverage registry.
+    independently prepared expectation, and one declarative operation sequence;
+    no case ID is repeated in an independent runner, dispatch, receipt, or
+    coverage registry.
 30. Every exceptional case records a bounded capability justification and uses
     the same pre-execution expectation, public readback, comparison, cleanup,
     receipt, and coverage lifecycle; handwritten code cannot certify itself.
-31. C05 remains byte-for-byte reproducible at its reviewed matrix and report
-    digests through kernel receipts for all 32 rows, after which its duplicate
-    semantic routing, execution inventory, receipt authority, and coverage
-    authority are absent or inert derived projections.
+31. The 28 C05 product-behavior cases produce equivalent raw results, normalized
+    public readbacks, interruption classifications, and cleanup closure through
+    kernel receipts and a new stable 28-case report. The immutable historical
+    32-row artifact remains historical only; `COV-01..04` produce no executable
+    case, receipt, report row, or behavioral credit. Duplicate C05 semantic
+    routing, execution inventory, receipt authority, coverage authority, and
+    planning-state helpers are absent or inert derived projections.
 32. All checked-in declarative, generated lifecycle, C05, legacy imperative,
     private interruption, and stress scenario work is classified and migrated;
     the final tier runners execute only kernel registry membership and only
     executed cleanup-closed authoritative receipts can earn coverage.
+33. Every test created or materially changed by the kernel cycles asserts a
+    product behavior, independent invariant, or declared exact-artifact contract
+    through its real owning boundary and has a condition/outcome name.
+34. The shared conformance integration target no longer includes private
+    production modules. Schema behavior is discovered through the public
+    contract, private transaction behavior remains in crate-private unit tests,
+    and test-owned expectations do not reuse production reducers or
+    expected-result helpers.
+35. Executable C05 coordination rows, planning-state/closeout tests, and any
+    source-shape proxy touched by migration are removed rather than converted
+    into kernel receipts or replacement source scans.
+36. The kernel handoff carries the complete classified inventory and bounded
+    disposition for all untouched legacy Rust and Node evidence into a separate
+    follow-on initiative. Until that initiative is complete, those legacy tests
+    cannot satisfy P04 acceptance merely because they pass.
