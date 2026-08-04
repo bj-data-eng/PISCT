@@ -1,3 +1,4 @@
+mod case_kernel;
 mod client;
 mod contract;
 mod coverage_registry;
