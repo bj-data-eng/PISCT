@@ -2700,6 +2700,133 @@ pub(super) fn execute_reviewed_topology()
     execute_valid_topology(&matrix, &programs)
 }
 
+pub(super) struct RetainedLegacyC05Execution {
+    pub(super) family: CaseFamily,
+    pub(super) receipt: AuthoritativeTestReceipt,
+    pub(super) operation_trace: Vec<String>,
+    pub(super) pre_document: Option<Value>,
+    pub(super) post_document: Option<Value>,
+    pub(super) document_unchanged: Option<bool>,
+    pub(super) foreign_project_unchanged: Option<bool>,
+    pub(super) interruption: Option<(String, String)>,
+    pub(super) cleanup_closed: bool,
+}
+
+pub(super) fn execute_retained_legacy_c05_product_cases()
+-> Result<Vec<RetainedLegacyC05Execution>, TopologyExecutionError> {
+    let matrix = DependencyReplanningMatrix::parse(MATRIX)
+        .map_err(|error| TopologyExecutionError::Matrix(format!("{error:?}")))?;
+    let programs = DependencyReplanningPrograms::lower(&matrix)
+        .map_err(|error| TopologyExecutionError::Program(format!("{error:?}")))?;
+    let mut executions = Vec::with_capacity(28);
+
+    for case in matrix
+        .cases()
+        .iter()
+        .filter(|case| case.family() == CaseFamily::Topology)
+    {
+        let program = registered_program(&programs, case)?;
+        let (receipt, operation_trace) =
+            TopologyCaseExecution::start(case, program, None)?.execute_with_transport_trace()?;
+        let cleanup_closed =
+            receipt.cleanup().spawned_processes == 0 && receipt.cleanup().database_residue == 0;
+        executions.push(RetainedLegacyC05Execution {
+            family: CaseFamily::Topology,
+            receipt,
+            operation_trace,
+            pre_document: None,
+            post_document: None,
+            document_unchanged: None,
+            foreign_project_unchanged: None,
+            interruption: None,
+            cleanup_closed,
+        });
+    }
+
+    for case in matrix
+        .cases()
+        .iter()
+        .filter(|case| case.family() == CaseFamily::InvalidTopology)
+    {
+        let program = registered_program(&programs, case)?;
+        let execution = execute_invalid_topology_case_with_evidence(case, program)?;
+        let receipt = execution.receipt.ok_or_else(|| {
+            TopologyExecutionError::Receipt(format!(
+                "retained legacy execution produced no receipt for {}",
+                case.id().as_str()
+            ))
+        })?;
+        let cleanup_closed =
+            receipt.cleanup().spawned_processes == 0 && receipt.cleanup().database_residue == 0;
+        executions.push(RetainedLegacyC05Execution {
+            family: CaseFamily::InvalidTopology,
+            receipt,
+            operation_trace: execution.operation_trace,
+            pre_document: Some(
+                serde_json::to_value(execution.pre_document)
+                    .map_err(|error| TopologyExecutionError::Receipt(error.to_string()))?,
+            ),
+            post_document: Some(
+                serde_json::to_value(execution.post_document)
+                    .map_err(|error| TopologyExecutionError::Receipt(error.to_string()))?,
+            ),
+            document_unchanged: Some(execution.document_unchanged),
+            foreign_project_unchanged: Some(execution.foreign_project_unchanged),
+            interruption: None,
+            cleanup_closed,
+        });
+    }
+
+    for case in matrix
+        .cases()
+        .iter()
+        .filter(|case| case.family() == CaseFamily::Replanning)
+    {
+        let program = registered_program(&programs, case)?;
+        let receipt = execute_replanning_case(case, program)?;
+        let operation_trace = receipt.result().operation_names.clone();
+        let cleanup_closed =
+            receipt.cleanup().spawned_processes == 0 && receipt.cleanup().database_residue == 0;
+        executions.push(RetainedLegacyC05Execution {
+            family: CaseFamily::Replanning,
+            receipt,
+            operation_trace,
+            pre_document: None,
+            post_document: None,
+            document_unchanged: None,
+            foreign_project_unchanged: None,
+            interruption: None,
+            cleanup_closed,
+        });
+    }
+
+    let resumption = execute_reviewed_resumption()?;
+    let receipt = resumption.authoritative_receipt().clone();
+    let operation_trace = receipt.result().operation_names.clone();
+    let cleanup = resumption.cleanup();
+    let cleanup_closed =
+        cleanup.live_processes == 0 && !cleanup.pending_reaper && !cleanup.retained_fixture;
+    executions.push(RetainedLegacyC05Execution {
+        family: CaseFamily::Resumption,
+        receipt,
+        operation_trace,
+        pre_document: None,
+        post_document: None,
+        document_unchanged: None,
+        foreign_project_unchanged: None,
+        interruption: Some((
+            resumption.interruption_classification().to_owned(),
+            resumption.interruption_point().to_owned(),
+        )),
+        cleanup_closed,
+    });
+
+    if executions.len() != 28 {
+        return Err(TopologyExecutionError::MissingExecutionEvidence);
+    }
+    Ok(executions)
+}
+
 pub(super) fn execute_reviewed_invalid_topology()
 -> Result<Vec<AuthoritativeTestReceipt>, TopologyExecutionError> {
     let matrix = DependencyReplanningMatrix::parse(MATRIX)

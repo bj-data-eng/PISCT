@@ -181,6 +181,25 @@ fn characterize_kernel_receipt(
     interruption: Option<&Res03KernelDriverEvidence>,
 ) -> Result<LegacyCharacterizationReceipt, TopologyKernelExecutionError> {
     let view = receipt.view();
+    let raw_result = serde_json::from_str(view.raw_result().as_str()).map_err(|error| {
+        TopologyKernelExecutionError::Kernel(format!(
+            "{} kernel raw result is not JSON: {error}",
+            view.key().case_id().as_str()
+        ))
+    })?;
+    let pre_readback = serde_json::from_str(view.public_pre_state().as_str()).map_err(|error| {
+        TopologyKernelExecutionError::Kernel(format!(
+            "{} kernel pre-readback is not JSON: {error}",
+            view.key().case_id().as_str()
+        ))
+    })?;
+    let post_readback = serde_json::from_str(view.public_readback().normalized().as_str())
+        .map_err(|error| {
+            TopologyKernelExecutionError::Kernel(format!(
+                "{} kernel post-readback is not JSON: {error}",
+                view.key().case_id().as_str()
+            ))
+        })?;
     let interruption = interruption.map(|evidence| LegacyInterruptionCharacterization {
         classification: evidence.interruption_classification().to_owned(),
         point: evidence.interruption_point().to_owned(),
@@ -194,9 +213,9 @@ fn characterize_kernel_receipt(
             .iter()
             .map(|operation| operation.as_ref().to_owned())
             .collect(),
-        raw_result: view.raw_result().as_str().to_owned(),
-        pre_readback: view.public_pre_state().as_str().to_owned(),
-        post_readback: view.public_readback().normalized().as_str().to_owned(),
+        raw_result,
+        pre_readback,
+        post_readback,
         required_readback: view.driver_readback_request().as_str().to_owned(),
         interruption,
         cleanup_closed: view.cleanup().closed_resources() == view.registered_resources()
