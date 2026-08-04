@@ -208,11 +208,21 @@ scanner, generator, CI rule, or external acquisition.
   SHA-256 utility.
 - Outcome: compare fresh legacy characterization and independent kernel runs for
   all 28 product cases, then render a successor report only from admitted kernel
-  receipts. The report is UTF-8/LF, begins `c05_kernel_report=v1`, ends with one
-  newline, and contains one compact canonical JSON object per product case in
-  TOP/NEG/RPL/RES order with fixed fields `case_key`, `family`, `result_class`,
-  `operations`, `pre_readback`, `post_readback`, `required_readback`,
-  `interruption`, `binding`, and `cleanup`.
+  receipts. The byte grammar is UTF-8/LF: exact header
+  `c05_kernel_report=v1\n`, followed by 28 JSON-lines and no other bytes. Rows
+  are ordered `TOP-01..10`, `NEG-01..14`, `RPL-01..03`, `RES-03`; each ends
+  `\n` and is one compact JSON object with keys emitted in this exact order:
+  `case_key`, `family`, `result_class`, `operations`, `pre_readback`,
+  `post_readback`, `required_readback`, `interruption`, `binding`, `cleanup`.
+  Strings use `serde_json` compact escaping; arrays preserve receipt trace
+  order; no map is serialized. `case_key` is
+  `replanning-dependency-topology/<case-id>`; `pre_readback` and
+  `post_readback` are the exact normalized receipt strings;
+  `interruption` is `null` except for `RES-03`, whose object keys are exactly
+  `classification` then `point`; `binding` is `declarative` or
+  `private-interruption`; and `cleanup` has exact keys `closed_resources`,
+  `residual_resources`, `retained_diagnostic_fixture`, with resource arrays
+  sorted lexically.
 - RED evidence: record failures for
   `kernel_receipts_match_fresh_legacy_characterization_for_28_product_cases`,
   `equal_kernel_receipts_render_byte_identical_28_case_report`, and
@@ -223,6 +233,10 @@ scanner, generator, CI rule, or external acquisition.
   the report has exactly 28 unique receipt-backed rows and no `COV` row; equal
   evidence is byte-stable under input reorder; the new digest is frozen only
   after semantic row validation and is never used as the behavioral oracle.
+  The digest is SHA-256 over the complete report bytes, spelled `sha256:` plus
+  64 lowercase hexadecimal digits, and frozen at exact artifact
+  `dependency_topology_kernel.rs::P04_C07_C05_KERNEL_REPORT_SHA256`. The task
+  review fixes that constant's value and report grammar for the C08 handoff.
 - Focused commands:
   - `cargo test --offline --locked --test mcp_conformance 'conformance::dependency_topology_kernel_tests::kernel_receipts_match_fresh_legacy_characterization_for_28_product_cases' -- --exact --nocapture`
   - `cargo test --offline --locked --test mcp_conformance 'conformance::dependency_topology_kernel_tests::equal_kernel_receipts_render_byte_identical_28_case_report' -- --exact --nocapture`
@@ -271,8 +285,8 @@ scanner, generator, CI rule, or external acquisition.
 - RED evidence: record failures for
   `comprehensive_selector_executes_28_kernel_receipts_and_prints_successor_report`
   and `historical_coordination_rows_do_not_affect_tier_or_report_outcome` before
-  dispatch cutover. Documentation-byte deletion uses its direct rerun command,
-  not an artificial test.
+  dispatch cutover. Documentation is checked by the selected comprehensive
+  command and `git diff --check`, not an artificial byte assertion.
 - Acceptance: the exact selector produces 28 compared cleanup-closed receipts,
   one stable successor report, zero `COV` rows, and zero residue; mandatory fast
   evidence remains independent; no parallel C05 dispatch/credit authority or
@@ -305,15 +319,26 @@ cargo clippy --offline --locked --all-targets -- -F unsafe-code -D warnings
 cargo build --offline --locked --release --bin surgeist-agent-mcp
 cargo run --offline --locked --bin surgeist-agent-mcp -- --help
 cargo run --offline --locked --bin surgeist-agent-mcp -- print-path
+manifest_path=/tmp/surgeist-agent-p04-c07-owned-rust.txt
+git ls-files '*.rs' > "$manifest_path"
+git ls-files --others --exclude-standard -- '*.rs' | rg -v '^tmp/' >> "$manifest_path" || true
+LC_ALL=C sort -u -o "$manifest_path" "$manifest_path"
+test -s "$manifest_path"
+! xargs rg -n --pcre2 '#\s*\[\s*(?:unsafe\s*\(|no_mangle\b|export_name\b)|\bunsafe\s*(?:\{|fn\b|trait\b|impl\b|extern\b)|\bstatic\s+mut\b|\bextern\s*(?:"[^"]*")?\s*\{' < "$manifest_path"
+git diff --check c45ad7144de032b874af23427143c4500094631d..HEAD
+git log --oneline c45ad7144de032b874af23427143c4500094631d..HEAD
+git diff --stat c45ad7144de032b874af23427143c4500094631d..HEAD
+test -z "$(git status --porcelain=v1 --untracked-files=no)"
+git status --short --branch
 ```
 
-The final gate also builds the explicit owned-Rust manifest, scans it with the
-canonical unsafe regex, checks the complete exact range and tracked status, and
-preserves the user-owned untracked `tmp/`. After all eight task reviews, final
-checks, and holistic review are clean, publish and remotely read back C07 on
-authority `main`. The handoff freezes the 28-case registry, ordinary and
-exceptional C05 adapters, receipt view, coverage obligations, successor report
-format/digest, and exact comprehensive selector for C08. A genuine blocker is
-limited to a requirement conflict, unowned state, forbidden `unsafe`, missing
-already-authorized tooling, or publication failure under the canonical
+The manifest must be nonempty and the unsafe scan must return no match; the
+exact-range checks must report only C07 work; the tracked-status assertion must
+be empty while preserving the user-owned untracked `tmp/`. After all eight task
+reviews, final checks, and holistic review are clean, publish and remotely read
+back C07 on authority `main`. The handoff freezes the 28-case registry, ordinary
+and exceptional C05 adapters, receipt view, coverage obligations, successor
+report format/digest, and exact comprehensive selector for C08. A genuine
+blocker is limited to a requirement conflict, unowned state, forbidden `unsafe`,
+missing already-authorized tooling, or publication failure under the canonical
 workflow.
