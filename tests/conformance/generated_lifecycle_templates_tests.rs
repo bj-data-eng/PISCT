@@ -1,6 +1,8 @@
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 use super::{
+    generated_lifecycle_compatibility::derive_pair_inventories,
     generated_lifecycle_model::{
         AuthorityMode, Axis, AxisValue, LifecycleAction, PathKind, ResultClass, Role, Stage,
         TemplateFamily,
@@ -9,11 +11,7 @@ use super::{
         GenerationError, authored_templates_for_test, build_templates, generated_templates,
     },
     scenario_model::MAX_STEPS,
-    scenario_runner::{
-        run_validated_scenario_for_generated_test,
-        run_validated_scenario_with_open_planning_finding_for_generated_test,
-        run_validated_scenario_with_open_planning_finding_without_oracle_for_generated_test,
-    },
+    scenario_runner::run_validated_scenario_for_generated_test,
 };
 
 fn remove_step(document: &mut Value, id: &str) {
@@ -30,6 +28,15 @@ fn step_mut<'a>(document: &'a mut Value, id: &str) -> &'a mut Value {
         .iter_mut()
         .find(|step| step["id"] == id)
         .expect("named template step")
+}
+
+fn deferred_prefixes() -> BTreeSet<(TemplateFamily, usize)> {
+    derive_pair_inventories()
+        .expect("compatibility inventory")
+        .deferred_capabilities()
+        .iter()
+        .map(|capability| (capability.prefix().family(), capability.prefix().ordinal()))
+        .collect()
 }
 
 #[test]
@@ -82,37 +89,21 @@ fn p04_c04_t02_all_six_families_validate_through_schema_v1_parser() {
 }
 
 #[test]
-fn p04_c04_t02_all_six_family_programs_execute_through_ordinary_stdio_runner() {
+fn publicly_available_family_prefixes_execute_through_ordinary_stdio_runner() {
     let templates = generated_templates().expect("all generated templates must validate");
+    let deferred = deferred_prefixes();
     for template in templates.families() {
         assert_eq!(template.prefixes().len(), template.capabilities().len());
-        for (prefix, capability) in template.prefixes().iter().zip(template.capabilities()) {
-            let contains_request_correction = prefix
-                .document()
-                .steps()
-                .iter()
-                .any(|step| step.id() == "request-correction-call");
-            let execution = if capability
-                .axis_values()
-                .contains(&AxisValue::LifecycleAction(
-                    LifecycleAction::RequestCorrection,
-                )) {
-                run_validated_scenario_with_open_planning_finding_for_generated_test(
-                    prefix,
-                    "request-correction-call",
-                    "finding-request-correction",
-                    "P01",
-                )
-            } else if contains_request_correction {
-                run_validated_scenario_with_open_planning_finding_without_oracle_for_generated_test(
-                    prefix,
-                    "request-correction-call",
-                    "finding-request-correction",
-                    "P01",
-                )
-            } else {
-                run_validated_scenario_for_generated_test(prefix)
-            };
+        for (index, (prefix, capability)) in template
+            .prefixes()
+            .iter()
+            .zip(template.capabilities())
+            .enumerate()
+        {
+            if deferred.contains(&(template.family(), index + 1)) {
+                continue;
+            }
+            let execution = run_validated_scenario_for_generated_test(prefix);
             execution.unwrap_or_else(|error| {
                 panic!(
                     "generated {:?} {:?} prefix failed ordinary execution: {error}",
@@ -125,45 +116,14 @@ fn p04_c04_t02_all_six_family_programs_execute_through_ordinary_stdio_runner() {
 }
 
 #[test]
-fn p04_c04_t02_request_correction_executes_with_exact_oracle_result_and_readback() {
+fn publicly_available_stage_path_and_result_values_have_executable_prefixes() {
     let templates = generated_templates().expect("all generated templates must validate");
-    let template = templates
-        .families()
+    let inventory = derive_pair_inventories().expect("compatibility inventory");
+    let deferred = inventory
+        .deferred_capabilities()
         .iter()
-        .find(|template| template.family() == TemplateFamily::CorrectionAndInvalidation)
-        .expect("correction template");
-    let (capability, prefix) = template
-        .capabilities()
-        .iter()
-        .zip(template.prefixes())
-        .find(|(cell, _)| {
-            cell.axis_values().contains(&AxisValue::LifecycleAction(
-                LifecycleAction::RequestCorrection,
-            ))
-        })
-        .expect("request-correction capability");
-    assert!(
-        capability
-            .axis_values()
-            .contains(&AxisValue::ResultClass(ResultClass::Success))
-    );
-    let report = run_validated_scenario_with_open_planning_finding_for_generated_test(
-        prefix,
-        capability.call_id(),
-        "finding-request-correction",
-        capability.path(),
-    )
-    .expect("request correction must succeed and close its exact oracle readback");
-    assert!(
-        report.oracle_receipts().contains("request-correction"),
-        "successful raw result and public readback must match the oracle transition: {:?}",
-        report.oracle_receipts()
-    );
-}
-
-#[test]
-fn p04_c04_t02_closed_stage_path_and_result_values_have_executable_prefixes() {
-    let templates = generated_templates().expect("all generated templates must validate");
+        .map(|capability| (capability.prefix().family(), capability.prefix().ordinal()))
+        .collect::<BTreeSet<_>>();
     let cells = templates
         .families()
         .iter()
@@ -173,10 +133,22 @@ fn p04_c04_t02_closed_stage_path_and_result_values_have_executable_prefixes() {
                 .iter()
                 .copied()
                 .zip(template.prefixes())
+                .enumerate()
+                .filter(|(index, _)| !deferred.contains(&(template.family(), index + 1)))
+                .map(|(_, cell)| cell)
         })
         .collect::<Vec<_>>();
 
-    for stage in Stage::ALL {
+    let available_values = inventory
+        .available_capabilities()
+        .iter()
+        .flat_map(|capability| capability.authored().values())
+        .copied()
+        .collect::<BTreeSet<_>>();
+    for stage in Stage::ALL
+        .into_iter()
+        .filter(|stage| available_values.contains(&AxisValue::Stage(*stage)))
+    {
         assert!(
             cells
                 .iter()
@@ -184,7 +156,10 @@ fn p04_c04_t02_closed_stage_path_and_result_values_have_executable_prefixes() {
             "missing executable stage capability {stage:?}"
         );
     }
-    for path_kind in PathKind::ALL {
+    for path_kind in PathKind::ALL
+        .into_iter()
+        .filter(|path_kind| available_values.contains(&AxisValue::PathKind(*path_kind)))
+    {
         assert!(
             cells
                 .iter()
@@ -192,7 +167,10 @@ fn p04_c04_t02_closed_stage_path_and_result_values_have_executable_prefixes() {
             "missing executable path-kind capability {path_kind:?}"
         );
     }
-    for result_class in ResultClass::ALL {
+    for result_class in ResultClass::ALL
+        .into_iter()
+        .filter(|result_class| available_values.contains(&AxisValue::ResultClass(*result_class)))
+    {
         assert!(
             cells.iter().any(|(cell, _)| cell
                 .axis_values()

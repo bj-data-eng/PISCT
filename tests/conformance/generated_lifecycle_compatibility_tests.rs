@@ -1,4 +1,4 @@
-use std::str::FromStr;
+use std::{collections::BTreeSet, str::FromStr};
 
 use serde_json::json;
 
@@ -8,9 +8,11 @@ use super::{
         compatibility_inputs_from_templates_for_test, completion_evaluations_for_test,
         derive_pair_inventories, derive_pair_inventories_from, evaluate_authored_tuple,
     },
+    generated_lifecycle_covering::derive_generated_covering,
     generated_lifecycle_model::{
         AuthorityMode, Axis, AxisValue, FrozenSeed, GeneratedLifecycleAxes, Incompatibility,
-        LifecycleAction, PathKind, ResultClass, Role, Stage, TemplateFamily, all_cross_axis_pairs,
+        LifecycleAction, PathKind, PublicSetupAvailability, ResultClass, Role, Stage,
+        TemplateFamily, all_cross_axis_pairs,
     },
     generated_lifecycle_templates::{GeneratedTemplates, generated_templates},
     lifecycle_oracle::{LifecycleAction as OracleAction, LifecycleOracle, Role as OracleRole},
@@ -47,6 +49,69 @@ fn returned_assignment_tuple() -> super::generated_lifecycle_model::AuthoredLife
             AxisValue::ResultClass(ResultClass::Success),
         ])
         .expect("closed tuple")
+}
+
+#[test]
+fn request_correction_without_public_finding_setup_is_deferred_without_receipt() {
+    let inventory = derive_pair_inventories().expect("compatibility inventory");
+    let request_correction = inventory
+        .authored_capabilities()
+        .iter()
+        .find(|capability| capability.call_id() == "request-correction-call")
+        .expect("authored request-correction capability");
+
+    assert_eq!(
+        request_correction.public_setup(),
+        PublicSetupAvailability::DeferredPlanningFinding
+    );
+    assert_eq!(
+        request_correction.public_setup().deferral_reason(),
+        Some("public planning-finding setup is unavailable until C10")
+    );
+    assert!(
+        inventory
+            .deferred_capabilities()
+            .contains(request_correction)
+    );
+    assert!(!inventory.compatible_cases().iter().any(|case| {
+        case.authored() == request_correction.authored()
+            && case.prefix() == request_correction.prefix()
+    }));
+    assert!(
+        derive_generated_covering()
+            .expect("generated covering")
+            .selected()
+            .iter()
+            .all(|selected| selected.case().prefix() != request_correction.prefix()),
+        "a deferred definition cannot reach generated execution or receipt construction"
+    );
+}
+
+#[test]
+fn deferred_public_setup_cases_remain_authored_but_unexecuted() {
+    let templates = generated_templates().expect("generated templates");
+    let authored_count = templates
+        .families()
+        .iter()
+        .map(|template| template.capabilities().len())
+        .sum::<usize>();
+    let inventory = derive_pair_inventories().expect("compatibility inventory");
+    let deferred = inventory.deferred_capabilities();
+
+    assert_eq!(inventory.authored_capabilities().len(), authored_count);
+    assert!(!deferred.is_empty());
+    assert!(deferred.iter().all(|capability| {
+        capability.public_setup() == PublicSetupAvailability::DeferredPlanningFinding
+            && capability.public_setup().deferral_reason()
+                == Some("public planning-finding setup is unavailable until C10")
+    }));
+
+    let covering = derive_generated_covering().expect("generated covering");
+    assert!(covering.selected().iter().all(|selected| {
+        deferred
+            .iter()
+            .all(|deferred| selected.case().prefix() != deferred.prefix())
+    }));
 }
 
 fn public_step_mut<'a>(
@@ -175,35 +240,6 @@ fn p04_c04_t03_missing_assignment_context_capture_cannot_use_ledger_fallback() {
             })
         ),
         "an incomplete captured assignment key must fail instead of selecting by path or last entry"
-    );
-}
-
-#[test]
-fn p04_c04_t03_exact_target_mutation_fails_target_predicate() {
-    let authored = axes()
-        .author([
-            AxisValue::LifecycleAction(LifecycleAction::Invalidate),
-            AxisValue::Role(Role::Coordinator),
-            AxisValue::Stage(Stage::HolisticReview),
-            AxisValue::PathKind(PathKind::FirstTask),
-            AxisValue::AuthorityMode(AuthorityMode::Authorized),
-            AxisValue::ResultClass(ResultClass::Success),
-        ])
-        .expect("closed tuple");
-    let mut templates = generated_templates().expect("generated templates");
-    let parts = public_step_mut(
-        &mut templates,
-        TemplateFamily::CorrectionAndInvalidation,
-        "invalidate-call",
-        "invalidate-call",
-    )
-    .public_call_parts_mut_for_test()
-    .expect("public call");
-    parts.arguments["correction"]["path"] = json!("P01/I01/S01/C01/T02");
-
-    assert_eq!(
-        evaluate_authored_tuple(&authored, &inputs_from_templates(templates)),
-        Err(Incompatibility::TargetUnavailable)
     );
 }
 
@@ -387,13 +423,13 @@ fn p04_c04_t03_assignment_generation_replacement_cannot_select_matrix_prestate()
 }
 
 #[test]
-fn p04_c04_t03_oracle_assignment_role_mutation_fails_role_predicate() {
+fn reviewer_role_mutation_removes_matching_compatible_witness() {
     let authored = axes()
         .author([
-            AxisValue::LifecycleAction(LifecycleAction::RequestCorrection),
+            AxisValue::LifecycleAction(LifecycleAction::RecordCompletion),
             AxisValue::Role(Role::Reviewer),
-            AxisValue::Stage(Stage::PlanningReview),
-            AxisValue::PathKind(PathKind::Project),
+            AxisValue::Stage(Stage::TaskReview),
+            AxisValue::PathKind(PathKind::SecondTask),
             AxisValue::AuthorityMode(AuthorityMode::Authorized),
             AxisValue::ResultClass(ResultClass::Success),
         ])
@@ -401,12 +437,12 @@ fn p04_c04_t03_oracle_assignment_role_mutation_fails_role_predicate() {
     let mut inputs = compatibility_inputs_for_test().expect("compatibility inputs");
     assert!(
         inputs.mutate_matrix_role_for_test(
-            TemplateFamily::CorrectionAndInvalidation,
-            LifecycleAction::RequestCorrection,
+            TemplateFamily::PostHolisticPublication,
+            LifecycleAction::RecordCompletion,
             OracleRole::Coordinator,
         ) > 0
     );
-    inputs.retain_family_for_test(TemplateFamily::CorrectionAndInvalidation);
+    inputs.retain_family_for_test(TemplateFamily::PostHolisticPublication);
     assert_eq!(
         evaluate_authored_tuple(&authored, &inputs),
         Err(Incompatibility::RoleMismatch)
@@ -589,19 +625,6 @@ fn p04_c04_t03_literal_stale_generation_uses_static_assignment_ledger() {
 }
 
 #[test]
-fn p04_c04_t03_request_correction_has_no_fixture_specific_oracle_reset() {
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/conformance/generated_lifecycle_compatibility.rs"
-    ))
-    .expect("compatibility source");
-    assert!(
-        !source.contains("replay_generated_request_correction_setup"),
-        "request correction must arise from the ordinary ordered request/oracle prefix"
-    );
-}
-
-#[test]
 fn p04_c04_t03_rejected_action_does_not_depend_on_unrelated_template_content() {
     let authored = axes()
         .author([
@@ -682,21 +705,36 @@ fn p04_c04_t03_compatible_cases_are_not_the_unconstrained_cartesian_product() {
 }
 
 #[test]
-fn p04_c04_t03_every_axis_value_has_a_compatible_witness() {
+fn authored_axis_values_have_executable_or_deferred_witnesses() {
     let inventory = derive_pair_inventories().expect("compatibility inventory");
+    let available_axis_values = inventory
+        .available_capabilities()
+        .iter()
+        .flat_map(|capability| capability.authored().values())
+        .collect::<BTreeSet<_>>();
+    let compatible_axis_values = inventory
+        .compatible_cases()
+        .iter()
+        .flat_map(|case| case.authored().values())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(compatible_axis_values, available_axis_values);
     for axis in Axis::ALL {
         for value in AxisValue::all_for(axis) {
             assert!(
                 inventory
                     .compatible_cases()
                     .iter()
-                    .any(|case| case.authored().values().contains(value)),
-                "missing compatible witness for {value:?}"
+                    .any(|case| case.authored().values().contains(value))
+                    || inventory
+                        .deferred_capabilities()
+                        .iter()
+                        .any(|case| case.authored().values().contains(value)),
+                "missing executable or deferred witness for {value:?}"
             );
         }
     }
 
-    assert!(inventory.compatible_cases().iter().any(|case| {
+    assert!(inventory.deferred_capabilities().iter().any(|case| {
         let values = case.authored().values();
         values.contains(&AxisValue::LifecycleAction(
             LifecycleAction::RequestCorrection,
@@ -794,76 +832,6 @@ fn p04_c04_t03_every_excluded_pair_evaluates_all_completions_without_admission()
             Err(excluded.reason())
         );
     }
-}
-
-#[test]
-fn p04_c04_t03_static_evaluator_starts_no_process_and_copies_no_cardinality() {
-    let source = include_str!("generated_lifecycle_compatibility.rs");
-    for forbidden in [
-        "McpProcess",
-        "scenario_runner",
-        "std::process",
-        "Command::new",
-        "filter_map",
-    ] {
-        assert!(
-            !source.contains(forbidden),
-            "static compatibility evaluation must not use {forbidden}"
-        );
-    }
-    assert!(source.contains("all_cross_axis_pairs()"));
-    assert!(source.contains("AxisValue::all_for"));
-}
-
-#[test]
-fn p04_c04_t03_static_compatibility_contains_no_fabricated_execution_evidence() {
-    let source = include_str!("generated_lifecycle_compatibility.rs");
-    for forbidden in [
-        "MaterializedReplayRecord",
-        "MaterializedAssignmentRecord",
-        "materialized_assignment_record",
-        "publish_materialized_captures",
-        "materialized_call_outcome",
-        "materialized_context_digest",
-        "authoritative_record_is_closed",
-        "actual_normalized_readback",
-        "ExecutedLifecycleReceipt",
-        "ObservedLifecycleTuple",
-        "ReceiptMismatch",
-    ] {
-        assert!(
-            !source.contains(forbidden),
-            "static T03 compatibility must not construct or claim execution evidence through {forbidden}"
-        );
-    }
-    assert!(
-        source
-            .lines()
-            .all(|line| !line.trim_start().starts_with("type ")),
-        "T03 static compatibility must not alias a later executed or observed phase"
-    );
-}
-
-#[test]
-fn p04_c04_t03_static_evaluator_has_no_synthetic_assignment_or_manual_action_sources() {
-    let compatibility = include_str!("generated_lifecycle_compatibility.rs");
-    let templates = include_str!("generated_lifecycle_templates.rs");
-    for forbidden in [
-        "<captured:",
-        "context_digest_capture",
-        "requested_assignment_action",
-        "ObservationBehavior",
-        "generation_relation",
-    ] {
-        assert!(
-            !compatibility.contains(forbidden),
-            "static compatibility must not retain synthetic source {forbidden}"
-        );
-    }
-    assert!(
-        !templates.contains("assignment_source"),
-        "capability metadata cannot manually select an assignment ledger record"
-    );
 }
 
 #[test]

@@ -4,10 +4,11 @@ use serde_json::{Value, json};
 
 use super::{
     generated_lifecycle_model::{
-        AuthoredLifecycleTuple, AuthorityMode, Axis, AxisValue, CompatibilityResult,
-        CompatibleLifecycleCase, CrossAxisPair, FrozenSeed, GeneratedLifecycleAxes,
-        Incompatibility, LifecycleAction, PathKind, ResultClass, Role, Stage, TemplateFamily,
-        TemplatePrefix, all_cross_axis_pairs,
+        AuthoredLifecycleCapability, AuthoredLifecycleTuple, AuthorityMode, Axis, AxisValue,
+        CompatibilityResult, CompatibleLifecycleCase, CrossAxisPair, FrozenSeed,
+        GeneratedLifecycleAxes, Incompatibility, LifecycleAction, PathKind,
+        PublicSetupAvailability, ResultClass, Role, Stage, TemplateFamily, TemplatePrefix,
+        all_cross_axis_pairs,
     },
     generated_lifecycle_templates::{
         CapabilityCell, GeneratedTemplates, GenerationError, generated_templates,
@@ -38,6 +39,7 @@ pub(super) enum CompatibilityBuildError {
         action: LifecycleAction,
     },
     AxisValueWithoutCompatibleWitness(AxisValue),
+    CompatibleAxisValueWithoutAvailableCapability(AxisValue),
     UnclassifiedPair(CrossAxisPair),
     DoubleClassifiedPair(CrossAxisPair),
     RequiredPairWithoutWitness(CrossAxisPair),
@@ -126,6 +128,7 @@ impl StaticCompatibilityCell {
 pub(super) struct CompatibilityInputs {
     seed: FrozenSeed,
     cells: Vec<StaticCompatibilityCell>,
+    authored_capabilities: Vec<AuthoredLifecycleCapability>,
 }
 
 #[cfg(test)]
@@ -241,6 +244,9 @@ impl ExcludedPair {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PairInventories {
     compatible_cases: Vec<CompatibleLifecycleCase>,
+    authored_capabilities: Vec<AuthoredLifecycleCapability>,
+    available_capabilities: Vec<AuthoredLifecycleCapability>,
+    deferred_capabilities: Vec<AuthoredLifecycleCapability>,
     required_pairs: Vec<CrossAxisPair>,
     required_witnesses: Vec<(CrossAxisPair, AuthoredLifecycleTuple)>,
     excluded_pairs: Vec<ExcludedPair>,
@@ -250,6 +256,18 @@ pub(super) struct PairInventories {
 impl PairInventories {
     pub(super) fn compatible_cases(&self) -> &[CompatibleLifecycleCase] {
         &self.compatible_cases
+    }
+
+    pub(super) fn authored_capabilities(&self) -> &[AuthoredLifecycleCapability] {
+        &self.authored_capabilities
+    }
+
+    pub(super) fn available_capabilities(&self) -> &[AuthoredLifecycleCapability] {
+        &self.available_capabilities
+    }
+
+    pub(super) fn deferred_capabilities(&self) -> &[AuthoredLifecycleCapability] {
+        &self.deferred_capabilities
     }
 
     pub(super) fn required_pairs(&self) -> &[CrossAxisPair] {
@@ -317,6 +335,19 @@ pub(super) fn derive_pair_inventories_from(
     inputs: CompatibilityInputs,
 ) -> Result<PairInventories, CompatibilityBuildError> {
     let axes = GeneratedLifecycleAxes::new(inputs.seed);
+    let authored_capabilities = inputs.authored_capabilities.clone();
+    let available_capabilities = authored_capabilities
+        .iter()
+        .filter(|capability| capability.public_setup() == PublicSetupAvailability::Available)
+        .cloned()
+        .collect::<Vec<_>>();
+    let deferred_capabilities = authored_capabilities
+        .iter()
+        .filter(|capability| {
+            capability.public_setup() == PublicSetupAvailability::DeferredPlanningFinding
+        })
+        .cloned()
+        .collect::<Vec<_>>();
     let mut compatible_cases = Vec::new();
     for authored in authored_tuples(axes) {
         if let Ok(compatible) = evaluate_authored_tuple(&authored, &inputs) {
@@ -326,13 +357,24 @@ pub(super) fn derive_pair_inventories_from(
 
     for axis in Axis::ALL {
         for value in AxisValue::all_for(axis) {
-            if !compatible_cases
+            let is_available = available_capabilities
                 .iter()
-                .any(|case| case.authored().values().contains(value))
-            {
+                .any(|capability| capability.authored().values().contains(value));
+            let is_deferred = deferred_capabilities
+                .iter()
+                .any(|capability| capability.authored().values().contains(value));
+            let is_compatible = compatible_cases
+                .iter()
+                .any(|case| case.authored().values().contains(value));
+            if !is_available && !is_deferred || is_available && !is_compatible {
                 return Err(CompatibilityBuildError::AxisValueWithoutCompatibleWitness(
                     *value,
                 ));
+            }
+            if is_compatible && !is_available {
+                return Err(
+                    CompatibilityBuildError::CompatibleAxisValueWithoutAvailableCapability(*value),
+                );
             }
         }
     }
@@ -378,6 +420,9 @@ pub(super) fn derive_pair_inventories_from(
 
     let mut inventory = PairInventories {
         compatible_cases,
+        authored_capabilities,
+        available_capabilities,
+        deferred_capabilities,
         required_pairs,
         required_witnesses,
         excluded_pairs,
@@ -490,7 +535,15 @@ fn build_compatibility_inputs(
     templates: GeneratedTemplates,
 ) -> Result<CompatibilityInputs, CompatibilityBuildError> {
     let mut cells = Vec::new();
+    let mut authored_capabilities = Vec::new();
+    let axes = GeneratedLifecycleAxes::new(FrozenSeed::from_compatibility());
     for template in templates.families() {
+        let requires_unavailable_public_planning_finding = template
+            .scenario()
+            .document()
+            .steps()
+            .iter()
+            .any(|step| step.id() == "request-correction-call");
         for (index, (capability, prefix)) in template
             .capabilities()
             .iter()
@@ -498,6 +551,28 @@ fn build_compatibility_inputs(
             .zip(template.prefixes())
             .enumerate()
         {
+            let prefix_identity = TemplatePrefix::from_compatibility(
+                template.family(),
+                index + 1,
+                prefix.document().id(),
+            );
+            let authored = axes
+                .author(capability.axis_values())
+                .expect("capability cells retain the canonical closed-axis order");
+            let public_setup = if requires_unavailable_public_planning_finding {
+                PublicSetupAvailability::DeferredPlanningFinding
+            } else {
+                PublicSetupAvailability::Available
+            };
+            authored_capabilities.push(AuthoredLifecycleCapability::from_authored_definition(
+                authored,
+                prefix_identity.clone(),
+                capability.call_id(),
+                public_setup,
+            ));
+            if public_setup == PublicSetupAvailability::DeferredPlanningFinding {
+                continue;
+            }
             let call = prefix
                 .document()
                 .steps()
@@ -612,11 +687,7 @@ fn build_compatibility_inputs(
             let cell = StaticCompatibilityCell {
                 values,
                 family: template.family(),
-                prefix: TemplatePrefix::from_compatibility(
-                    template.family(),
-                    index + 1,
-                    prefix.document().id(),
-                ),
+                prefix: prefix_identity,
                 oracle_stage,
                 prestate_certified,
                 lowered_action,
@@ -643,6 +714,7 @@ fn build_compatibility_inputs(
     Ok(CompatibilityInputs {
         seed: FrozenSeed::from_compatibility(),
         cells,
+        authored_capabilities,
     })
 }
 
@@ -1557,6 +1629,23 @@ fn validate_inventories(inventory: &PairInventories) -> Result<(), Compatibility
 
 fn render_report(inventory: &PairInventories) -> String {
     let mut report = String::new();
+    report.push_str("deferred\n");
+    for capability in &inventory.deferred_capabilities {
+        write_tuple(&mut report, capability.authored().values());
+        writeln!(
+            report,
+            "|{}|{}|{}|{}|{}",
+            capability.prefix().family().as_str(),
+            capability.prefix().ordinal(),
+            capability.prefix().id(),
+            capability.call_id(),
+            capability
+                .public_setup()
+                .deferral_reason()
+                .expect("deferred capability has one stable reason")
+        )
+        .expect("writing to String cannot fail");
+    }
     report.push_str("compatible\n");
     for case in &inventory.compatible_cases {
         write_tuple(&mut report, case.authored().values());
@@ -1635,6 +1724,8 @@ const fn action_from_values(values: [AxisValue; 6]) -> LifecycleAction {
 impl CompatibilityInputs {
     pub(super) fn remove_axis_value_for_test(&mut self, value: AxisValue) {
         self.cells.retain(|cell| !cell.values.contains(&value));
+        self.authored_capabilities
+            .retain(|capability| !capability.authored().values().contains(&value));
     }
 
     pub(super) fn reverse_for_test(&mut self) {

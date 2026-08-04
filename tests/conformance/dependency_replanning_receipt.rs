@@ -467,7 +467,10 @@ impl FixtureRuntimeProvenance {
         for (slot, value) in &self.admitted_values {
             material.push_str(&format!("{slot:?}={value:?}\n"));
         }
-        format!("sha256:{}", super::sha256::digest_hex(material.as_bytes()))
+        format!(
+            "sha256:{}",
+            super::test_digest::digest_hex(material.as_bytes())
+        )
     }
 
     #[cfg(test)]

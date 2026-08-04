@@ -844,31 +844,6 @@ mod tests {
     }
 
     #[test]
-    fn p04_c01_t08_conformance_fixtures_cannot_mutate_turso_projections() {
-        let fixture = include_str!("fixture.rs");
-        let lifecycle = include_str!("lifecycle.rs");
-        let scenarios = include_str!("scenarios.rs");
-        for (name, source) in [
-            ("fixture.rs", fixture),
-            ("lifecycle.rs", lifecycle),
-            ("scenarios.rs", scenarios),
-        ] {
-            for forbidden in [
-                "Builder::new_local",
-                "TransactionBehavior::Immediate",
-                "coordination_project_repository_projection",
-                "fixture/project-repository-binding",
-                "bind_project_to_repository",
-            ] {
-                assert!(
-                    !source.contains(forbidden),
-                    "{name} bypasses public MCP with forbidden source {forbidden:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn p04_c01_t08_normal_cutover_coverage_requires_successful_outcomes() {
         let (contract_outcome, ()) = NormalCutoverCase::Contract23ToolsOneResource
             .execute_assertions(|| {

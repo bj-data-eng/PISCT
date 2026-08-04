@@ -392,7 +392,7 @@ impl DependencyReplanningMatrix {
                 return Err(MatrixParseError::MissingResult(result));
             }
         }
-        let digest = super::sha256::digest_hex(bytes);
+        let digest = super::test_digest::digest_hex(bytes);
         let actual = digest
             .strip_prefix("sha256:")
             .expect("shared digest utility returns a tagged SHA-256");

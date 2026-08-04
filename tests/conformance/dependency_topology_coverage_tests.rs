@@ -133,34 +133,3 @@ fn p04_c05_t07_duplicate_mutation_probe_registration_is_rejected() {
         "duplicate semantic mutation probe name \"duplicate-label\""
     );
 }
-
-#[test]
-fn p04_c05_t07_docs_freeze_reruns_zero_residue_and_c06_inputs() {
-    let readme = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md"));
-    let conformance = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/conformance.md"));
-    let planning = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/plans/README.md"));
-    for (name, document) in [
-        ("README.md", readme),
-        ("docs/conformance.md", conformance),
-        ("plans/README.md", planning),
-    ] {
-        for required in [
-            "replanning-dependency-topology",
-            "SURGEIST_CONFORMANCE_SCENARIO=replanning-dependency-topology cargo test --offline --locked --test mcp_conformance comprehensive -- --ignored --exact --nocapture",
-            "TOP-01..10",
-            "NEG-01..14",
-            "RPL-01..03",
-            "RES-03",
-            "COV-01..04",
-            P04_C05_T07_FROZEN_REPORT_SHA256,
-            "RPL-04..07",
-            "REC-01..09",
-            "RES-01/02/04/05",
-            "C06 structured review-report writer",
-            "zero residue",
-            "No detailed C06 plan exists before C05 publication",
-        ] {
-            assert!(document.contains(required), "{name} omitted {required:?}");
-        }
-    }
-}

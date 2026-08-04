@@ -59,20 +59,7 @@ mod scenario_report;
 mod scenario_runner;
 mod scenario_tiers;
 mod scenarios;
-#[expect(
-    dead_code,
-    reason = "the conformance fixture reuses only the schema needed by boundary self-tests"
-)]
-#[path = "../../src/coordination/schema.rs"]
-mod schema;
-#[path = "../../src/coordination/sha256.rs"]
-mod sha256;
-#[expect(
-    dead_code,
-    reason = "the conformance fixture reuses only the guarded SQL subset of this boundary"
-)]
-#[path = "../../src/coordination/transaction_boundary.rs"]
-mod transaction_boundary;
+mod test_digest;
 #[cfg(test)]
 pub(crate) use scenario_loader::test_checked_in_scenarios;
 

@@ -12,8 +12,8 @@ use super::{
     generated_lifecycle_observation::ReceiptMismatch,
     generated_lifecycle_runner::{
         ExecutionMode, FilterError, GeneratedFilter, GeneratedRunError, PrefixEvidence,
-        ReceiptFailure, execute_with, parse_filter, production_receipt_mismatch_for_test,
-        rerun_command, run_with_corrupted_production_observation_for_test,
+        ReceiptFailure, execute_with, parse_filter, rerun_command,
+        run_with_corrupted_production_observation_for_test,
         run_with_production_observation_mutation_for_test,
     },
     scenario_runner::GeneratedObservationMutation,
@@ -314,17 +314,7 @@ fn p04_c04_t07_corrupted_production_observation_minimizes_through_real_stdio() {
 }
 
 #[test]
-fn p04_c04_t07_real_receipt_path_rejects_generation_dependency_and_invalidation_corruption() {
-    let covering = derive_generated_covering().expect("generated covering");
-    let invalidation_prefix = covering
-        .selected()
-        .iter()
-        .position(|selected| {
-            selected.case().prefix().id() == "generated-correction-invalidation-prefix-04"
-        })
-        .map(|index| index + 1)
-        .expect("selected invalidation witness");
-
+fn p04_c04_t07_real_receipt_path_rejects_generation_and_dependency_corruption() {
     for (prefix, mutation, field) in [
         (
             1,
@@ -348,55 +338,4 @@ fn p04_c04_t07_real_receipt_path_rejects_generation_dependency_and_invalidation_
             "real {field} corruption was not rejected by the prepared oracle: {error}"
         );
     }
-
-    let mismatch = production_receipt_mismatch_for_test(invalidation_prefix, |receipt| {
-        let invalidated = receipt
-            .semantic_value()
-            .pointer("/oracle_transition/after/invalidated_paths")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|paths| !paths.is_empty());
-        if invalidated {
-            receipt
-                .with_semantic_mutation_for_test(
-                    "/oracle_transition/after/invalidated_paths",
-                    json!([]),
-                )
-                .expect("receipt invalidation mutation")
-        } else {
-            receipt.clone()
-        }
-    })
-    .expect("real invalidation prefix execution");
-    assert_eq!(
-        mismatch,
-        Some(ReceiptMismatch::Closure),
-        "missing authoritative invalidation reached receipt credit"
-    );
-}
-
-#[test]
-fn p04_c04_t07_reopened_task_rejects_retained_accepted_action_before_receipt_credit() {
-    let covering = derive_generated_covering().expect("generated covering");
-    let invalidation_prefix = covering
-        .selected()
-        .iter()
-        .position(|selected| {
-            selected.case().prefix().id() == "generated-correction-invalidation-prefix-04"
-        })
-        .map(|index| index + 1)
-        .expect("selected invalidation witness");
-
-    let error = run_with_production_observation_mutation_for_test(
-        invalidation_prefix,
-        GeneratedObservationMutation::RetainInvalidatedTaskReview,
-    )
-    .expect_err("retained accepted task review must prevent receipt credit");
-    assert!(
-        matches!(error, GeneratedRunError::Executor(_)),
-        "retained accepted task review reached receipt credit: {error}"
-    );
-    assert!(
-        error.to_string().contains("oracle divergence"),
-        "retained accepted task review was not rejected before receipt construction: {error}"
-    );
 }

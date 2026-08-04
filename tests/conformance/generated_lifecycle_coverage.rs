@@ -314,11 +314,15 @@ fn close_coverage(
             transition.clone(),
         ));
     }
-    for axis in Axis::ALL {
-        for value in AxisValue::all_for(axis) {
-            if !audit.axis_witnesses.contains_key(value) {
-                return Err(CoverageClosureError::MissingAxisValue(*value));
-            }
+    let executable_axis_values = inventory
+        .available_capabilities()
+        .iter()
+        .flat_map(|capability| capability.authored().values())
+        .copied()
+        .collect::<BTreeSet<_>>();
+    for value in executable_axis_values {
+        if !audit.axis_witnesses.contains_key(&value) {
+            return Err(CoverageClosureError::MissingAxisValue(value));
         }
     }
 

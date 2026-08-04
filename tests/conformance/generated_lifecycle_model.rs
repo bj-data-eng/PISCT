@@ -461,6 +461,23 @@ pub(super) enum TemplateFamily {
     CrossWorkspaceAuthority,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum PublicSetupAvailability {
+    Available,
+    DeferredPlanningFinding,
+}
+
+impl PublicSetupAvailability {
+    pub(super) const fn deferral_reason(self) -> Option<&'static str> {
+        match self {
+            Self::Available => None,
+            Self::DeferredPlanningFinding => {
+                Some("public planning-finding setup is unavailable until C10")
+            }
+        }
+    }
+}
+
 impl TemplateFamily {
     pub(super) const ALL: [Self; 6] = [
         Self::FreshLifecycle,
@@ -565,6 +582,46 @@ impl TemplatePrefix {
 
     pub(super) fn id(&self) -> &str {
         &self.id
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AuthoredLifecycleCapability {
+    authored: AuthoredLifecycleTuple,
+    prefix: TemplatePrefix,
+    call_id: String,
+    public_setup: PublicSetupAvailability,
+}
+
+impl AuthoredLifecycleCapability {
+    pub(super) fn from_authored_definition(
+        authored: AuthoredLifecycleTuple,
+        prefix: TemplatePrefix,
+        call_id: impl Into<String>,
+        public_setup: PublicSetupAvailability,
+    ) -> Self {
+        Self {
+            authored,
+            prefix,
+            call_id: call_id.into(),
+            public_setup,
+        }
+    }
+
+    pub(super) const fn authored(&self) -> &AuthoredLifecycleTuple {
+        &self.authored
+    }
+
+    pub(super) const fn prefix(&self) -> &TemplatePrefix {
+        &self.prefix
+    }
+
+    pub(super) fn call_id(&self) -> &str {
+        &self.call_id
+    }
+
+    pub(super) const fn public_setup(&self) -> PublicSetupAvailability {
+        self.public_setup
     }
 }
 

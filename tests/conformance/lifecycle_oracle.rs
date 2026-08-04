@@ -4391,35 +4391,6 @@ impl LifecycleOracle {
         fixtures
     }
 
-    pub(crate) fn generated_request_correction_fixture(workspace: impl Into<String>) -> Self {
-        let mut oracle = Self {
-            workspace: FixtureWorkspace::new(workspace),
-            import_authority: None,
-            allocation_cursor: Some(5),
-            allocated_paths: Path::ALL.into_iter().collect(),
-            project_origin: Some(ProjectOrigin::Imported),
-            state: LifecycleState::Work(Work::PlanningReview),
-            lifecycle_revision: 3,
-            assignment_ledger: AssignmentLedger::default(),
-            reservation: ReservationState::Reserved,
-            wire_reservation_active: Some(true),
-            assignment_completed: false,
-            task_one: TaskProgress::Pending,
-            task_two: TaskProgress::Pending,
-            invalidation: Invalidation::None,
-            publication_attested: false,
-        };
-        for state in [
-            LifecycleState::Work(Work::Author),
-            LifecycleState::Work(Work::Author),
-            LifecycleState::Work(Work::PlanningReview),
-            LifecycleState::Work(Work::PlanningReview),
-        ] {
-            oracle.allocate_assignment_for_state(state);
-        }
-        oracle
-    }
-
     pub(crate) fn into_generated_one_task_correction_prestate(self) -> Option<Self> {
         (self.allocation_cursor == Some(5)
             && self.has_generated_one_task_prefix()

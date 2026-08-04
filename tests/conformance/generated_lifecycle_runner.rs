@@ -12,7 +12,6 @@ use super::{
     scenario_runner::{
         GeneratedObservationMutation,
         run_validated_scenario_for_generated_receipt_test_with_observation_mutation,
-        run_validated_scenario_with_open_planning_finding_for_generated_receipt_test,
     },
 };
 
@@ -490,28 +489,6 @@ pub(super) fn run_with_production_observation_mutation_for_test(
     )
 }
 
-#[cfg(test)]
-pub(super) fn production_receipt_mismatch_for_test<F>(
-    prefix: usize,
-    mut corrupt: F,
-) -> Result<Option<ReceiptMismatch>, String>
-where
-    F: FnMut(&ExecutedLifecycleReceipt) -> ExecutedLifecycleReceipt,
-{
-    let covering = derive_generated_covering().map_err(|error| format!("covering: {error:?}"))?;
-    let templates = generated_templates().map_err(|error| format!("templates: {error:?}"))?;
-    let evidence = execute_production_prefix(
-        &covering,
-        &templates,
-        prefix,
-        ExecutionMode::Normal,
-        None,
-        &mut |receipt| corrupt(&receipt),
-    )?
-    .evidence;
-    Ok(evidence.failure.map(|failure| failure.mismatch))
-}
-
 struct ProductionPrefixExecution {
     evidence: PrefixEvidence,
     audit: Option<GeneratedCoverageAudit>,
@@ -563,27 +540,11 @@ where
             scenario.document().id(),
             capability,
         );
-        let contains_request_correction = scenario
-            .document()
-            .steps()
-            .iter()
-            .any(|step| step.id() == "request-correction-call");
-        let report = if contains_request_correction {
-            run_validated_scenario_with_open_planning_finding_for_generated_receipt_test(
-                scenario,
-                selection,
-                observation_mutation,
-                "request-correction-call",
-                "finding-request-correction",
-                "P01",
-            )
-        } else {
-            run_validated_scenario_for_generated_receipt_test_with_observation_mutation(
-                scenario,
-                selection,
-                observation_mutation,
-            )
-        }
+        let report = run_validated_scenario_for_generated_receipt_test_with_observation_mutation(
+            scenario,
+            selection,
+            observation_mutation,
+        )
         .map_err(|error| {
             format!(
                 "selected case {case_ordinal} family={} prefix={} step={}: {error}",
