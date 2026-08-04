@@ -527,15 +527,6 @@ impl InvalidTopologyKernelDriverEvidence {
     }
 
     #[cfg(test)]
-    pub(super) fn apply_partial_batch_effect_for_test(
-        &mut self,
-    ) -> Result<(), TopologyExecutionError> {
-        self.mutate_post_readback_for_test(|readback| {
-            readback["document_unchanged"] = Value::Bool(false);
-        })
-    }
-
-    #[cfg(test)]
     fn mutate_post_readback_for_test(
         &mut self,
         mutation: impl FnOnce(&mut Value),
@@ -640,6 +631,24 @@ struct InvalidAssignmentKernelReadback {
     dependencies: Vec<u16>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct InvalidDocumentSectionKernelReadback {
+    number: Option<String>,
+    heading: String,
+    body: String,
+    kind: String,
+    archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct InvalidDocumentKernelReadback {
+    path: String,
+    title: String,
+    generation: u64,
+    total_sections: u64,
+    sections: Vec<InvalidDocumentSectionKernelReadback>,
+}
+
 #[derive(Serialize)]
 struct InvalidTopologyKernelReadback {
     owner_client: String,
@@ -649,6 +658,7 @@ struct InvalidTopologyKernelReadback {
     assignments: Vec<InvalidAssignmentKernelReadback>,
     accepted_basis_active: bool,
     candidate_active: bool,
+    document: InvalidDocumentKernelReadback,
     document_unchanged: bool,
     foreign_project_unchanged: bool,
 }
@@ -771,12 +781,11 @@ pub(super) fn prepare_invalid_topology_kernel_expectation(
     }
 
     let operation_trace = expected_invalid_topology_transport_trace(program);
-    let public_pre_readback =
-        expected_invalid_kernel_readback(&pre_oracle, &tasks, program.descriptor().semantic, 0)?;
+    let public_pre_readback = expected_invalid_kernel_readback(&pre_oracle, &tasks, program, 0)?;
     let public_post_readback = expected_invalid_kernel_readback(
         &post_oracle,
         &tasks,
-        program.descriptor().semantic,
+        program,
         u64::from(program.descriptor().semantic == CaseSemantic::Neg01),
     )?;
     let class = match case.expected_result() {
@@ -804,27 +813,31 @@ pub(super) fn prepare_invalid_topology_kernel_expectation(
 pub(super) fn execute_invalid_topology_for_kernel(
     case: &MatrixCase,
     program: &ValidatedPublicProgram,
+    persist_partial_batch_effect: bool,
 ) -> Result<InvalidTopologyKernelDriverEvidence, TopologyExecutionError> {
-    let execution = execute_invalid_topology_case_with_evidence(case, program)?;
+    let execution =
+        execute_invalid_topology_case_with_evidence(case, program, persist_partial_batch_effect)?;
     Ok(InvalidTopologyKernelDriverEvidence {
         raw_result: encode_raw_driver_result(
             &execution.operation_trace,
-            &execution.receipt.result().target,
-            execution.receipt.result().class,
+            &execution.result.target,
+            execution.result.class,
         )?,
         operation_trace: execution.operation_trace,
         public_pre_readback: actual_invalid_kernel_readback(
-            execution.receipt.pre_readback(),
+            &execution.pre_readback,
+            &execution.pre_document,
             execution.document_unchanged,
             execution.foreign_project_unchanged,
         )?,
         public_post_readback: actual_invalid_kernel_readback(
-            execution.receipt.post_readback(),
+            &execution.post_readback,
+            &execution.post_document,
             execution.document_unchanged,
             execution.foreign_project_unchanged,
         )?,
-        readback_request: execution.receipt.required_readback().to_owned(),
-        cleanup: execution.receipt.cleanup().clone(),
+        readback_request: program.required_readback().to_owned(),
+        cleanup: execution.cleanup,
     })
 }
 
@@ -851,9 +864,10 @@ fn expected_invalid_topology_transport_trace(program: &ValidatedPublicProgram) -
 fn expected_invalid_kernel_readback(
     oracle: &OracleDependencyGraph,
     tasks: &TopologyTasks,
-    semantic: CaseSemantic,
+    program: &ValidatedPublicProgram,
     lifecycle_revision: u64,
 ) -> Result<String, TopologyExecutionError> {
+    let semantic = program.descriptor().semantic;
     let accepted = semantic == CaseSemantic::Neg11;
     let checked_out = semantic == CaseSemantic::Neg12;
     let task_state = |task: TaskIdentity| {
@@ -943,6 +957,7 @@ fn expected_invalid_kernel_readback(
         assignments,
         accepted_basis_active: true,
         candidate_active: checked_out,
+        document: expected_invalid_document_readback(program, tasks)?,
         document_unchanged: true,
         foreign_project_unchanged: true,
     })
@@ -950,6 +965,7 @@ fn expected_invalid_kernel_readback(
 
 fn actual_invalid_kernel_readback(
     readback: &NormalizedPublicReadback,
+    document: &InvalidDocumentKernelReadback,
     document_unchanged: bool,
     foreign_project_unchanged: bool,
 ) -> Result<String, TopologyExecutionError> {
@@ -990,8 +1006,69 @@ fn actual_invalid_kernel_readback(
         assignments,
         accepted_basis_active: readback.state.planning.accepted_snapshot_id.is_some(),
         candidate_active: readback.state.planning.candidate_snapshot_id.is_some(),
+        document: document.clone(),
         document_unchanged,
         foreign_project_unchanged,
+    })
+}
+
+fn expected_invalid_document_readback(
+    program: &ValidatedPublicProgram,
+    tasks: &TopologyTasks,
+) -> Result<InvalidDocumentKernelReadback, TopologyExecutionError> {
+    let path = invalid_target_path(program, tasks)?;
+    let task = numeric_task(&path).ok_or_else(|| {
+        TopologyExecutionError::Oracle(format!("invalid topology target is not a task: {path}"))
+    })?;
+    Ok(InvalidDocumentKernelReadback {
+        path: path.clone(),
+        title: format!("Topology Task {task:02}"),
+        generation: 1,
+        total_sections: 1,
+        sections: vec![InvalidDocumentSectionKernelReadback {
+            number: Some("01".into()),
+            heading: "Objective".into(),
+            body: format!("Complete {path}."),
+            kind: "objective".into(),
+            archived: false,
+        }],
+    })
+}
+
+fn actual_invalid_document_readback(
+    document: &Value,
+) -> Result<InvalidDocumentKernelReadback, TopologyExecutionError> {
+    let content = document.get("structuredContent").ok_or_else(|| {
+        TopologyExecutionError::PublicReadback("document read omitted structuredContent".into())
+    })?;
+    let sections = required_array(content, "/sections")?
+        .iter()
+        .map(|section| {
+            Ok(InvalidDocumentSectionKernelReadback {
+                number: section
+                    .get("number")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                heading: required_str(section, "/heading")?.to_owned(),
+                body: required_str(section, "/body")?.to_owned(),
+                kind: required_str(section, "/kind")?.to_owned(),
+                archived: section
+                    .get("archived")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| {
+                        TopologyExecutionError::PublicReadback(
+                            "document section omitted archived state".into(),
+                        )
+                    })?,
+            })
+        })
+        .collect::<Result<Vec<_>, TopologyExecutionError>>()?;
+    Ok(InvalidDocumentKernelReadback {
+        path: required_str(content, "/path")?.to_owned(),
+        title: required_str(content, "/title")?.to_owned(),
+        generation: required_u64(content, "/generation")?,
+        total_sections: required_u64(content, "/total_sections")?,
+        sections,
     })
 }
 
@@ -3360,12 +3437,24 @@ fn execute_invalid_topology_case(
     case: &MatrixCase,
     program: &ValidatedPublicProgram,
 ) -> Result<AuthoritativeTestReceipt, TopologyExecutionError> {
-    execute_invalid_topology_case_with_evidence(case, program).map(|execution| execution.receipt)
+    execute_invalid_topology_case_with_evidence(case, program, false).and_then(|execution| {
+        execution.receipt.ok_or_else(|| {
+            TopologyExecutionError::Receipt(
+                "ordinary invalid-topology execution produced no characterization receipt".into(),
+            )
+        })
+    })
 }
 
 struct InvalidTopologyCaseExecution {
-    receipt: AuthoritativeTestReceipt,
+    receipt: Option<AuthoritativeTestReceipt>,
+    result: CapturedTransportResult,
+    pre_readback: NormalizedPublicReadback,
+    post_readback: NormalizedPublicReadback,
+    cleanup: CleanupReport,
     operation_trace: Vec<String>,
+    pre_document: InvalidDocumentKernelReadback,
+    post_document: InvalidDocumentKernelReadback,
     document_unchanged: bool,
     foreign_project_unchanged: bool,
 }
@@ -3373,7 +3462,18 @@ struct InvalidTopologyCaseExecution {
 fn execute_invalid_topology_case_with_evidence(
     case: &MatrixCase,
     program: &ValidatedPublicProgram,
+    persist_partial_batch_effect: bool,
 ) -> Result<InvalidTopologyCaseExecution, TopologyExecutionError> {
+    if persist_partial_batch_effect
+        && !matches!(
+            program.descriptor().semantic,
+            CaseSemantic::Neg13 | CaseSemantic::Neg14
+        )
+    {
+        return Err(TopologyExecutionError::Program(
+            "partial batch persistence is defined only for NEG-13 and NEG-14".into(),
+        ));
+    }
     let tasks = TopologyTasks::new();
     let (mut oracle, oracle_expectation) = invalid_oracle_expectation(case, program, &tasks)?;
     let pre_oracle = oracle.clone();
@@ -3502,9 +3602,22 @@ fn execute_invalid_topology_case_with_evidence(
             )));
         }
     };
+    if persist_partial_batch_effect {
+        persist_valid_batch_half_for_test(
+            &mut scenario,
+            program,
+            &tasks,
+            &pre_readback,
+            &target_path,
+            &pre_document,
+        )?;
+    }
     let post_status = scenario.status("P01").map_err(fixture)?;
-    let post_readback =
-        captured_readback(&post_status, &tasks, expected_post.state.lifecycle_revision)?;
+    let post_readback = captured_readback(
+        &post_status,
+        &tasks,
+        expected_post.state.lifecycle_revision + u64::from(persist_partial_batch_effect),
+    )?;
     let repeated_status = scenario.status("P01").map_err(fixture)?;
     if repeated_status != post_status {
         return Err(TopologyExecutionError::PublicReadback(
@@ -3512,11 +3625,14 @@ fn execute_invalid_topology_case_with_evidence(
         ));
     }
     let post_document = scenario.document(&target_path).map_err(fixture)?;
-    let document_unchanged =
-        document_only_projection(post_document) == document_only_projection(pre_document);
-    if !document_unchanged {
+    let pre_document = actual_invalid_document_readback(&pre_document)?;
+    let post_document = actual_invalid_document_readback(&post_document)?;
+    let document_unchanged = post_document == pre_document;
+    let expected_document_change =
+        persist_partial_batch_effect && program.descriptor().semantic == CaseSemantic::Neg13;
+    if document_unchanged == expected_document_change {
         return Err(TopologyExecutionError::PublicReadback(
-            "dependency edit changed the target document".into(),
+            "invalid topology document effect did not match the selected batch half".into(),
         ));
     }
     let mut foreign_project_unchanged = true;
@@ -3532,6 +3648,20 @@ fn execute_invalid_topology_case_with_evidence(
     let operation_trace = scenario.tool_call_sequence()[trace_start..].to_vec();
     let workspace = bindings.text(CaptureSlot::Workspace).to_owned();
     let cleanup = scenario.finish_with_cleanup_report().map_err(fixture)?;
+    let cleanup = CleanupReport {
+        owner: bindings.text(CaptureSlot::CleanupOwner).to_owned(),
+        workspace: workspace.clone(),
+        spawned_processes: cleanup.spawned_processes,
+        database_residue: cleanup.database_residue,
+    };
+    let normalized_pre_readback = pre_readback
+        .clone()
+        .normalize()
+        .map_err(|error| TopologyExecutionError::PublicReadback(format!("{error:?}")))?;
+    let normalized_post_readback = post_readback
+        .clone()
+        .normalize()
+        .map_err(|error| TopologyExecutionError::PublicReadback(format!("{error:?}")))?;
     let evidence = ObservationEvidence {
         execution_id: format!("stdio:{}:{workspace}", case.id().as_str()),
         case_id: case.id().as_str(),
@@ -3539,39 +3669,110 @@ fn execute_invalid_topology_case_with_evidence(
         workspace: workspace.clone(),
         client: CLIENT.into(),
         target: "P01".into(),
-        result,
-        pre_readback,
-        post_readback,
-        cleanup: CleanupReport {
-            owner: bindings.text(CaptureSlot::CleanupOwner).to_owned(),
-            workspace,
-            spawned_processes: cleanup.spawned_processes,
-            database_residue: cleanup.database_residue,
-        },
+        result: result.clone(),
+        pre_readback: pre_readback.clone(),
+        post_readback: post_readback.clone(),
+        cleanup: cleanup.clone(),
     };
-    let receipt = observation
-        .observe(evidence.clone())
-        .map_err(|error| TopologyExecutionError::Receipt(format!("{error:?}")))?
-        .clone();
-    if observation.observe(evidence) != Err(ObservationError::SecondCommit) {
-        return Err(TopologyExecutionError::Receipt(
-            "invalid-topology receipt was reusable".into(),
-        ));
-    }
+    let receipt = if persist_partial_batch_effect {
+        if observation.observe(evidence) != Err(ObservationError::ReadbackMismatch) {
+            return Err(TopologyExecutionError::Receipt(
+                "persisted partial batch effect did not fail the prepared observation".into(),
+            ));
+        }
+        None
+    } else {
+        let receipt = observation
+            .observe(evidence.clone())
+            .map_err(|error| TopologyExecutionError::Receipt(format!("{error:?}")))?
+            .clone();
+        if observation.observe(evidence) != Err(ObservationError::SecondCommit) {
+            return Err(TopologyExecutionError::Receipt(
+                "invalid-topology receipt was reusable".into(),
+            ));
+        }
+        Some(receipt)
+    };
     Ok(InvalidTopologyCaseExecution {
         receipt,
+        result,
+        pre_readback: normalized_pre_readback,
+        post_readback: normalized_post_readback,
+        cleanup,
         operation_trace,
+        pre_document,
+        post_document,
         document_unchanged,
         foreign_project_unchanged,
     })
 }
 
-fn document_only_projection(mut document: Value) -> Value {
-    document
-        .get_mut("structuredContent")
-        .and_then(Value::as_object_mut)
-        .map(|content| content.remove("planning"));
-    document
+fn persist_valid_batch_half_for_test(
+    scenario: &mut LifecycleScenario,
+    program: &ValidatedPublicProgram,
+    tasks: &TopologyTasks,
+    pre_readback: &CapturedPublicReadback,
+    target_path: &str,
+    pre_document: &Value,
+) -> Result<(), TopologyExecutionError> {
+    let edit = program
+        .requests()
+        .find_map(|request| match request {
+            PublicRequestShape::DependencyEdit(edit) => Some(edit),
+            _ => None,
+        })
+        .ok_or_else(|| TopologyExecutionError::Program("partial batch has no edit".into()))?;
+    if edit.semantic == CaseSemantic::Neg14 {
+        let target = edit
+            .edits
+            .first()
+            .ok_or_else(|| TopologyExecutionError::Program("partial batch has no target".into()))?
+            .target;
+        let generation = pre_readback
+            .state
+            .assignments
+            .get(&tasks.identity(target)?)
+            .ok_or_else(|| {
+                TopologyExecutionError::PublicReadback(
+                    "partial dependency half target assignment is absent".into(),
+                )
+            })?
+            .generation;
+        let record =
+            apply_dependency_edit_direct(scenario, tasks, &edit.edits, Some(generation), None)?;
+        return PreparedTransportExpectation::success(PublicOperation::CoordinatorEdit, "P01")
+            .observe_success(&record)
+            .map(|_| ());
+    }
+    let generation = pre_document
+        .pointer("/structuredContent/generation")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            TopologyExecutionError::PublicReadback(
+                "partial batch fixture document omitted its generation".into(),
+            )
+        })?;
+    let record = scenario
+        .call_recorded(
+            "coordinator_edit",
+            json!({
+                "path": target_path,
+                "expected_generation": generation,
+                "document_operations": [{
+                    "operation": "insert",
+                    "parent_section_id": null,
+                    "ordinal": 2,
+                    "heading": "Atomic section",
+                    "body": "This section must roll back with the dependency edit.",
+                    "section_kind": "narrative"
+                }],
+                "dependency_operations": []
+            }),
+        )
+        .map_err(fixture)?;
+    PreparedTransportExpectation::success(PublicOperation::CoordinatorEdit, "P01")
+        .observe_success(&record)
+        .map(|_| ())
 }
 
 #[cfg(test)]

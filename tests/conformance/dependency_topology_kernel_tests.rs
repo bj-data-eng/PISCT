@@ -8,10 +8,12 @@ use super::{
     },
     dependency_replanning_matrix::{CaseFamily, DependencyReplanningMatrix},
     dependency_topology_kernel::{
-        DriverEvidenceAuthority, InvalidTopologyEvidenceDivergence, ProductDriverRegistration,
-        RES03_EXCEPTION_JUSTIFICATION, SCENARIO_ID, TopologyEvidenceDivergence,
-        TopologyKernelExecutionError, execute_invalid_topology_through_kernel,
-        execute_invalid_topology_with_divergence_for_test,
+        DriverEvidenceAuthority, InvalidTopologyEvidenceDivergence, PersistedPartialBatchHalf,
+        ProductDriverRegistration, RES03_EXCEPTION_JUSTIFICATION, SCENARIO_ID,
+        TopologyEvidenceDivergence, TopologyKernelExecutionError,
+        execute_invalid_topology_through_kernel, execute_invalid_topology_with_divergence_for_test,
+        execute_persisted_partial_batch_effect_for_test,
+        execute_persisted_partial_batch_half_for_test,
         execute_topology_before_preparation_for_test, execute_topology_through_kernel,
         execute_topology_with_divergence_for_test, register_c05_product_cases,
     },
@@ -363,12 +365,104 @@ fn rejected_dependency_edit_without_no_effect_readback_produces_no_receipt() {
 
 #[test]
 fn partial_batch_effect_cannot_earn_kernel_credit() {
+    let partial = execute_persisted_partial_batch_effect_for_test()
+        .expect("NEG-13 must expose its persisted half-batch through public readback");
     assert_eq!(
-        execute_invalid_topology_with_divergence_for_test(
-            InvalidTopologyEvidenceDivergence::PartialBatchEffect,
-        ),
-        Err(TopologyKernelExecutionError::PublicReadbackDivergence)
+        partial.failure(),
+        Some(&TopologyKernelExecutionError::OperationTraceDivergence),
+        "a persisted half-batch must appear in the complete public operation trace"
     );
+    assert!(!partial.receipt_minted());
+    assert!(!partial.coverage_admitted());
+
+    let driver = partial.driver();
+    assert_eq!(
+        driver.operation_trace(),
+        [
+            "coordinator_status",
+            "document_read",
+            "coordinator_edit",
+            "coordinator_edit",
+            "coordinator_status",
+            "coordinator_status",
+            "document_read",
+        ]
+    );
+    let raw: serde_json::Value =
+        serde_json::from_str(driver.raw_result()).expect("partial-batch RawDriverResult");
+    assert_eq!(
+        raw["operations"],
+        serde_json::json!(driver.operation_trace())
+    );
+    assert_eq!(raw["target"], "P01");
+    assert_eq!(raw["class"]["kind"], "coordination_rejected");
+
+    let pre: serde_json::Value =
+        serde_json::from_str(driver.public_pre_readback()).expect("partial-batch pre-readback");
+    let post: serde_json::Value =
+        serde_json::from_str(driver.public_post_readback()).expect("partial-batch post-readback");
+    assert_eq!(pre["state"]["dependencies"], serde_json::json!([]));
+    assert_eq!(post["state"]["dependencies"], serde_json::json!([]));
+    assert_eq!(pre["state"]["lifecycle_revision"], 0);
+    assert_eq!(post["state"]["lifecycle_revision"], 1);
+    assert_eq!(pre["state"]["allocation_cursor"], 8);
+    assert_eq!(post["state"]["allocation_cursor"], 8);
+    assert_eq!(pre["state"]["stage"], "implementation");
+    assert_eq!(post["state"]["stage"], "implementation");
+    assert_eq!(post["assignments"], pre["assignments"]);
+    assert_eq!(pre["document"]["generation"], 1);
+    assert_eq!(pre["document"]["total_sections"], 1);
+    assert_eq!(post["document"]["generation"], 2);
+    assert_eq!(post["document"]["total_sections"], 2);
+    assert_eq!(post["document"]["sections"][1]["number"], "02");
+    assert_eq!(post["document"]["sections"][1]["heading"], "Atomic section");
+    assert_eq!(post["document"]["sections"][1]["kind"], "narrative");
+    assert_eq!(post["document_unchanged"], false);
+    assert_eq!(post["foreign_project_unchanged"], true);
+    assert_eq!(driver.cleanup().spawned_processes, 0);
+    assert_eq!(driver.cleanup().database_residue, 0);
+
+    let graph_partial =
+        execute_persisted_partial_batch_half_for_test(PersistedPartialBatchHalf::ValidDependency)
+            .expect("NEG-14 must expose its persisted dependency half through public readback");
+    assert_eq!(
+        graph_partial.failure(),
+        Some(&TopologyKernelExecutionError::OperationTraceDivergence)
+    );
+    assert!(!graph_partial.receipt_minted());
+    assert!(!graph_partial.coverage_admitted());
+    let graph_driver = graph_partial.driver();
+    assert_eq!(graph_driver.operation_trace(), driver.operation_trace());
+    let graph_raw: serde_json::Value =
+        serde_json::from_str(graph_driver.raw_result()).expect("graph-half RawDriverResult");
+    assert_eq!(
+        graph_raw["operations"],
+        serde_json::json!(graph_driver.operation_trace())
+    );
+    assert_eq!(graph_raw["class"]["kind"], "coordination_rejected");
+    let graph_pre: serde_json::Value =
+        serde_json::from_str(graph_driver.public_pre_readback()).expect("graph-half pre-readback");
+    let graph_post: serde_json::Value = serde_json::from_str(graph_driver.public_post_readback())
+        .expect("graph-half post-readback");
+    assert_eq!(graph_pre["state"]["dependencies"], serde_json::json!([]));
+    assert_eq!(
+        graph_post["state"]["dependencies"],
+        serde_json::json!([[2, 1]])
+    );
+    assert_eq!(graph_pre["state"]["lifecycle_revision"], 0);
+    assert_eq!(graph_post["state"]["lifecycle_revision"], 1);
+    assert_eq!(graph_pre["state"]["allocation_cursor"], 8);
+    assert_eq!(graph_post["state"]["allocation_cursor"], 8);
+    assert_eq!(graph_post["state"]["stage"], "implementation");
+    assert_eq!(
+        graph_post["assignments"][1]["dependencies"],
+        serde_json::json!([1])
+    );
+    assert_eq!(graph_post["document"], graph_pre["document"]);
+    assert_eq!(graph_post["document_unchanged"], true);
+    assert_eq!(graph_driver.cleanup().spawned_processes, 0);
+    assert_eq!(graph_driver.cleanup().database_residue, 0);
+
     assert_eq!(
         execute_invalid_topology_with_divergence_for_test(
             InvalidTopologyEvidenceDivergence::RawResult,
